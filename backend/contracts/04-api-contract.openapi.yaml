@@ -15558,6 +15558,172 @@ paths:
         '503':
           $ref: '#/components/responses/FeatureDisabled'
 
+  /api/v1/cnc-telegram/sawn-signals:
+    get:
+      tags: [CncChatSignals]
+      operationId: listCncSawnSignals
+      summary: Journal of «Распилено» (👍) signals from the CNC chat, independent of the MDF board
+      security: [{ bearerAuth: [] }]
+      x-permission: audit.view
+      parameters:
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: cuttingSequenceNo, in: query, required: false, schema: { type: integer, minimum: 1 } }
+        - name: applyState
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, held_disabled, held_baseline, held_history, held_return_barrier, held_engine, retry_wait, failed_final, applied, already_completed, closed]
+        - { name: openOnly, in: query, required: false, schema: { type: string, enum: ['true', 'false'] } }
+        - { name: page, in: query, required: false, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200':
+          description: Reactor episodes with their packet signal and apply state
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+
+  /api/v1/cnc-telegram/sawn-signals/settings:
+    get:
+      tags: [CncChatSignals]
+      operationId: getCncSawnSignalSettings
+      summary: Read the «move the file to Распилено by 👍» switch and the activation time
+      security: [{ bearerAuth: [] }]
+      x-permission: cut.manage or audit.view
+      responses:
+        '200':
+          description: Current switch state
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+    put:
+      tags: [CncChatSignals]
+      operationId: updateCncSawnSignalSettings
+      summary: Switch the automatic move to «Распилено» by 👍 (idempotent by key; signals are journaled either way)
+      security: [{ bearerAuth: [] }]
+      x-permission: cut.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [applyToPacket, idempotencyKey]
+              properties:
+                applyToPacket: { type: boolean }
+                idempotencyKey: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
+      responses:
+        '200':
+          description: Switch state after the command
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+
+  /api/v1/cnc-telegram/sawn-signals/apply-pending/preview:
+    post:
+      tags: [CncChatSignals]
+      operationId: previewCncSawnSignalsApply
+      summary: Preview applying accumulated «Распилено» signals (real run rolled back; returns effect digests)
+      security: [{ bearerAuth: [] }]
+      x-permission: cut.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Per-signal effect (details, orders, events) and digest
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+
+  /api/v1/cnc-telegram/sawn-signals/apply-pending/confirm:
+    post:
+      tags: [CncChatSignals]
+      operationId: confirmCncSawnSignalsApply
+      summary: Apply accumulated «Распилено» signals whose effect still matches the previewed digest
+      security: [{ bearerAuth: [] }]
+      x-permission: cut.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Per-signal result (applied, digest mismatch, blocked)
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+
+  /api/v1/cnc-telegram/sawn-signals/worker/claim:
+    post:
+      tags: [CncChatSignals]
+      operationId: claimCncSawnSignals
+      summary: Worker claims bot-sent CNC chat messages to re-read their 👍 (requires the current worker session lease headers)
+      security: [{ bearerAuth: [] }]
+      x-permission: cut.manage (configured worker user)
+      responses:
+        '200':
+          description: Claim with message ids and claim token, or null when nothing is due
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+
+  /api/v1/cnc-telegram/sawn-signals/worker/report:
+    post:
+      tags: [CncChatSignals]
+      operationId: reportCncSawnSignals
+      summary: Worker reports the observed 👍 of the claimed messages (fenced by claim token and session lease, idempotent)
+      security: [{ bearerAuth: [] }]
+      x-permission: cut.manage (configured worker user)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Report accepted (replay=true for an identical repeat)
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/FeatureDisabled' }
+
   /api/v1/cnc-telegram/worker-session/claim:
     post:
       tags: [CncTelegramWorkerSession]
