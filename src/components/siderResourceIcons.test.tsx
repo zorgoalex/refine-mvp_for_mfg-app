@@ -11,6 +11,7 @@ const NAVIGATION_RESOURCES = [
   'cut-jobs',
   'bazis-cut-sets',
   'bazis',
+  'bazis_saw_orders',
   'clients',
   'clients_analytics_view',
   'suppliers',

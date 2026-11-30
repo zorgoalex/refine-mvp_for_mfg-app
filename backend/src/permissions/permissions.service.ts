@@ -603,6 +603,8 @@ export class PermissionsService {
         'integrations.duplicates.view': 'Интеграции: журнал дублей', 'integrations.duplicates.resolve': 'Интеграции: решения по дублям',
         'clients.contacts.view': 'Клиенты: экран «Контакты клиентов»', 'clients.contacts.manage': 'Клиенты: правка на экране «Контакты клиентов»',
         'clients.merge': 'Клиенты: объединение дублей',
+        'bazis_saw_orders.view': 'Заказы Базис-распила: просмотр', 'bazis_saw_orders.view_financials': 'Заказы Базис-распила: суммы и оплата',
+        'bazis_saw_orders.manage': 'Заказы Базис-распила: связь с 1С вручную', 'bazis_saw_orders.agents.manage': 'Заказы Базис-распила: агенты на компьютерах',
         'orders.rework': 'Заказы: переделка' } as Partial<Record<PermissionName, string>>)[permission] ?? permission,
       description: null as string | null,
       sortOrder: index + 1,

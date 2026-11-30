@@ -1,0 +1,214 @@
+import { Body, Controller, Get, HttpCode, Inject, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
+import { ApiError } from '../../../common/errors/api-error';
+import type { CurrentUser, RequestWithCurrentUser } from '../../../permissions/current-user';
+import { PermissionsGuard } from '../../../permissions/permissions.guard';
+import { RequirePermissions } from '../../../permissions/require-permissions.decorator';
+import { newRegistrationCode, PgBazisAgentsAdminRepository } from '../adapters/pg-bazis-agents-admin-repository';
+import { PgBazisSawReadRepository, type BazisSawListQuery } from '../adapters/pg-bazis-saw-read-repository';
+import { PgBazisSawRepository } from '../adapters/pg-bazis-saw-repository';
+import { BazisSawRuntimeConfigService } from '../bazis-saw-runtime-config.service';
+
+export const BAZIS_SAW_SCREEN_SOURCE = 'bazis_saw_orders_screen';
+export const BAZIS_SAW_PAGE_MAX = 100;
+
+const codeSchema = z.object({
+  managerUserId: z.number().int().positive().nullable().optional(),
+  isNewWorkshop: z.boolean().optional(),
+  note: z.string().trim().max(200).nullable().optional(),
+}).strict();
+
+const agentPatchSchema = z.object({
+  mode: z.enum(['normal', 'pause_delivery', 'disabled']).optional(),
+  isNewWorkshop: z.boolean().optional(),
+  managerUserId: z.number().int().positive().nullable().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * «Заказы Базис-распила»: the list and the card of the orders the agents send, and the administration of those
+ * agents. Reads only; the sums of the linked 1C order are selected for `bazis_saw_orders.view_financials` alone.
+ */
+@ApiTags('Bazis saw orders')
+@ApiBearerAuth('bearerAuth')
+@Controller()
+@UseGuards(PermissionsGuard)
+export class BazisSawOrdersController {
+  constructor(
+    @Inject(PgBazisSawReadRepository) private readonly reads: PgBazisSawReadRepository,
+    @Inject(PgBazisAgentsAdminRepository) private readonly agents: PgBazisAgentsAdminRepository,
+    @Inject(PgBazisSawRepository) private readonly orders: PgBazisSawRepository,
+    @Inject(BazisSawRuntimeConfigService) private readonly config: BazisSawRuntimeConfigService,
+  ) {}
+
+  @ApiOperation({ summary: 'Orders from the Bazis cutting folders: search, filters, pages' })
+  @Get('bazis-saw-orders') @RequirePermissions(['bazis_saw_orders.view'])
+  async index(@Query() query: Record<string, unknown>, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const user = actor(request).user;
+    const parsed = parseListQuery(query);
+    const { items, total } = await this.reads.list(parsed, canSeeFinancials(user));
+    return { items, total, page: parsed.page, pageSize: parsed.pageSize, ...rights(user) };
+  }
+
+  @ApiOperation({ summary: 'One order: materials, sources (computers), revisions, folder events, the linked 1C order' })
+  @Get('bazis-saw-orders/:orderId') @RequirePermissions(['bazis_saw_orders.view'])
+  async one(@Param('orderId') orderId: string, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const user = actor(request).user;
+    const card = await this.reads.card(parseId(orderId), canSeeFinancials(user));
+    if (!card) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
+    if ('mergedIntoOrderId' in card && Object.keys(card).length === 1) {
+      // A copy that was joined to its original: the client opens the original.
+      throw new ApiError(409, 'BAZIS_SAW_ORDER_MERGED', 'Заказ объединён с другим', { mergedIntoOrderId: card.mergedIntoOrderId });
+    }
+    return { ...card, ...rights(user) };
+  }
+
+  @ApiOperation({ summary: 'Agents on the computers and the registration codes not used yet' })
+  @Get('bazis-agents') @RequirePermissions(['bazis_saw_orders.agents.manage'])
+  async agentsIndex() {
+    this.requireEnabled();
+    return { agents: await this.agents.list(), pendingCodes: await this.agents.pendingCodes() };
+  }
+
+  @ApiOperation({ summary: 'Issue a one-time registration code (valid 24 hours; shown once)' })
+  @Post('bazis-agents/registration-codes') @HttpCode(201) @RequirePermissions(['bazis_saw_orders.agents.manage'])
+  async issueCode(@Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const parsed = codeSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректные параметры кода регистрации');
+    const { user, requestId } = actor(request);
+    const userId = Number(user.id);
+    const code = newRegistrationCode();
+    const managerUserId = parsed.data.managerUserId ?? null;
+    const stored = await this.agents.transaction(async (tx) => {
+      if (managerUserId !== null && !(await this.agents.userExists(tx, managerUserId))) {
+        throw new ApiError(422, 'VALIDATION_ERROR', 'Пользователь не найден');
+      }
+      const row = await this.agents.insertCode(tx, {
+        code, managerUserId, isNewWorkshop: parsed.data.isNewWorkshop ?? false, note: parsed.data.note ?? null, createdBy: userId,
+      });
+      // The code itself never reaches the audit: only that one was issued, for whom and until when.
+      await this.orders.audit(tx, {
+        event: 'bazis_saw.registration_code_issued', entityType: 'bazis_agent_registration_code', entityId: row.codeId,
+        actor: { kind: 'user', userId, username: user.username, role: user.role, requestId }, source: BAZIS_SAW_SCREEN_SOURCE,
+        after: { codeId: row.codeId, managerUserId, isNewWorkshop: parsed.data.isNewWorkshop ?? false,
+          note: parsed.data.note ?? null, expiresAt: row.expiresAt },
+      });
+      return row;
+    });
+    return { codeId: stored.codeId, registrationCode: code, expiresAt: stored.expiresAt };
+  }
+
+  @ApiOperation({ summary: 'Switch an agent off for good: its key stops working, its catalogs are freed' })
+  @Post('bazis-agents/:agentId/revoke') @HttpCode(200) @RequirePermissions(['bazis_saw_orders.agents.manage'])
+  async revoke(@Param('agentId') agentId: string, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const { user, requestId } = actor(request);
+    const id = parseAgentId(agentId);
+    await this.agents.transaction(async (tx) => {
+      const agent = await this.agents.lockAgent(tx, id);
+      if (!agent) throw new ApiError(404, 'BAZIS_AGENT_NOT_FOUND', 'Агент не найден');
+      if (agent.revokedAt !== null) return; // a repeated request changes nothing and writes nothing
+      await this.agents.revoke(tx, id, Number(user.id));
+      await this.orders.audit(tx, {
+        event: 'bazis_saw.agent_revoked', entityType: 'bazis_agent', entityId: id,
+        actor: { kind: 'user', userId: Number(user.id), username: user.username, role: user.role, requestId },
+        source: BAZIS_SAW_SCREEN_SOURCE, before: { revoked: false, machineName: agent.machineName },
+        after: { revoked: true, reason: 'manual' }, dims: { agentId: id },
+      });
+    });
+    return { agentId: id, revoked: true };
+  }
+
+  @ApiOperation({ summary: 'Change the mode of an agent, its «новый цех» mark or its manager' })
+  @Patch('bazis-agents/:agentId') @RequirePermissions(['bazis_saw_orders.agents.manage'])
+  async update(@Param('agentId') agentId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const parsed = agentPatchSchema.safeParse(body);
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректные параметры агента');
+    const { user, requestId } = actor(request);
+    const id = parseAgentId(agentId);
+    return this.agents.transaction(async (tx) => {
+      const before = await this.agents.lockAgent(tx, id);
+      if (!before) throw new ApiError(404, 'BAZIS_AGENT_NOT_FOUND', 'Агент не найден');
+      if (before.revokedAt !== null) throw new ApiError(409, 'BAZIS_AGENT_REVOKED', 'Агент отключён, изменить его нельзя');
+      const managerUserId = parsed.data.managerUserId;
+      if (managerUserId !== undefined && managerUserId !== null && !(await this.agents.userExists(tx, managerUserId))) {
+        throw new ApiError(422, 'VALIDATION_ERROR', 'Пользователь не найден');
+      }
+      // The mark decides whether a folder is an original or a copy when its source is created. Changing it for a
+      // computer that has already sent folders would leave those sources with the wrong role, so it is refused:
+      // the mark is set with the registration code, before the first upload.
+      if (parsed.data.isNewWorkshop !== undefined && parsed.data.isNewWorkshop !== before.isNewWorkshop
+        && await this.agents.hasSources(tx, id)) {
+        throw new ApiError(409, 'BAZIS_AGENT_HAS_ORDERS',
+          'Компьютер уже прислал заказы: отметку «новый цех» менять нельзя. Отключите его и зарегистрируйте заново с нужной отметкой');
+      }
+      const after = await this.agents.update(tx, id, parsed.data);
+      const pick = (row: typeof before) => ({ mode: row.mode, isNewWorkshop: row.isNewWorkshop, managerUserId: row.managerUserId });
+      if (JSON.stringify(pick(before)) !== JSON.stringify(pick(after))) {
+        await this.orders.audit(tx, {
+          event: 'bazis_saw.agent_updated', entityType: 'bazis_agent', entityId: id,
+          actor: { kind: 'user', userId: Number(user.id), username: user.username, role: user.role, requestId },
+          source: BAZIS_SAW_SCREEN_SOURCE, before: pick(before), after: pick(after), dims: { agentId: id },
+        });
+      }
+      return after;
+    });
+  }
+
+  private requireEnabled(): void {
+    if (!this.config.get().enabled) {
+      throw new ApiError(503, 'BAZIS_SAW_ORDERS_DISABLED', 'Раздел «Заказы Базис-распила» сейчас выключен');
+    }
+  }
+}
+
+const canSeeFinancials = (user: CurrentUser): boolean => user.permissions.includes('bazis_saw_orders.view_financials');
+
+const rights = (user: CurrentUser) => ({
+  canViewFinancials: canSeeFinancials(user),
+  canManage: user.permissions.includes('bazis_saw_orders.manage'),
+  canManageAgents: user.permissions.includes('bazis_saw_orders.agents.manage'),
+});
+
+function actor(request: RequestWithCurrentUser): { user: CurrentUser; requestId: string } {
+  if (!request.user) throw new ApiError(401, 'AUTH_REQUIRED', 'Authentication required');
+  if (!request.requestId) throw new ApiError(500, 'INTERNAL_ERROR', 'Missing request id');
+  return { user: request.user, requestId: request.requestId };
+}
+
+function parseId(value: string): number {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный идентификатор');
+  return id;
+}
+
+function parseAgentId(value: string): string {
+  if (!UUID.test(value)) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный идентификатор агента');
+  return value.toLowerCase();
+}
+
+/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD). */
+export function parseListQuery(query: Record<string, unknown>): BazisSawListQuery {
+  const int = (value: unknown, fallback: number, max: number): number => {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? Math.min(parsed, max) : fallback;
+  };
+  const date = (value: unknown): string | null =>
+    typeof value === 'string' && DATE.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) ? value : null;
+  return {
+    q: typeof query.q === 'string' && query.q.trim() ? query.q.trim().slice(0, 200) : null,
+    page: int(query.page, 1, 100_000),
+    pageSize: int(query.pageSize, 50, BAZIS_SAW_PAGE_MAX),
+    onec: query.onec === 'linked' || query.onec === 'unlinked' ? query.onec : null,
+    workshopCopy: query.workshopCopy === 'true',
+    dateFrom: date(query.dateFrom),
+    dateTo: date(query.dateTo),
+  };
+}

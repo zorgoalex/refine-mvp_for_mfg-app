@@ -1,0 +1,39 @@
+# Traefik dynamic configuration (file provider) of the Bazis agent intake — an example.
+# Copy to <project>/data/traefik/dynamic/bazis-agent-router.yml with mode 600 (it holds the ingress secret) and
+# replace the three placeholders. A file-provider router does not depend on backend container labels, so any
+# backend redeploy keeps the route.
+#
+# - The host is the server's Tailscale name; the certificate comes from `tailscale cert` (renew it every two
+#   months) and is read from the directory mounted into Traefik at /letsencrypt.
+# - ipAllowList keeps the route closed to everything outside the Tailscale range even though the entrypoint
+#   itself is public.
+# - The header proves to the backend that the request passed this router (BAZIS_AGENT_INGRESS_SECRET).
+http:
+  routers:
+    bazis-agent:
+      rule: "Host(`<SERVER>.<TAILNET>.ts.net`) && PathPrefix(`/api/integration/bazis-agents/v1/`)"
+      entryPoints: [websecure]
+      tls: {}
+      middlewares: [bazis-tailnet-only, bazis-ratelimit, bazis-ingress-auth]
+      service: bazis-agent
+  middlewares:
+    bazis-tailnet-only:
+      ipAllowList:
+        sourceRange: ["100.64.0.0/10"]
+    bazis-ratelimit:
+      rateLimit:
+        average: 20
+        burst: 60
+    bazis-ingress-auth:
+      headers:
+        customRequestHeaders:
+          X-Bazis-Ingress-Auth: "<BAZIS_AGENT_INGRESS_SECRET>"
+  services:
+    bazis-agent:
+      loadBalancer:
+        servers:
+          - url: "http://backend:3002"
+tls:
+  certificates:
+    - certFile: /letsencrypt/bazis-agent/server.crt
+      keyFile: /letsencrypt/bazis-agent/server.key
