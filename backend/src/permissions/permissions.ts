@@ -239,6 +239,17 @@ export const PERMISSIONS = [
   // matrix; migration 283). The manager owns the order's «own» visibility and its Bitrix24 responsible user. Appended.
   /** Choose another ERP user as the manager of an order (save-order, snapshot import). */
   'orders.manager.change',
+
+  // «Заказы Базис-распила» (migration 300; user decision 2026-11-29: managers see the screen and the 1C sums, top
+  // manager and above link by hand, administrators manage the agents on the computers). Appended.
+  /** The screen: orders from the Bazis cutting folders, their materials, the linked 1C order. */
+  'bazis_saw_orders.view',
+  /** Sum, paid and payment state of the linked 1C order on that screen. */
+  'bazis_saw_orders.view_financials',
+  /** Link to a 1C order by hand, unlink, «не заказ 1С», confirm or move a workshop copy. */
+  'bazis_saw_orders.manage',
+  /** Registration codes of the agent on the computers, switch an agent off, change its mode. */
+  'bazis_saw_orders.agents.manage',
 ] as const;
 
 export type PermissionName = (typeof PERMISSIONS)[number];
@@ -383,6 +394,10 @@ export const ROLE_PERMISSIONS = {
     'groups.participants.view',
 
     'vlm.use',
+
+    'bazis_saw_orders.view',
+    'bazis_saw_orders.view_financials',
+    'bazis_saw_orders.manage',
   ],
 
   manager: [
@@ -468,6 +483,9 @@ export const ROLE_PERMISSIONS = {
     'groups.view',
 
     'vlm.use',
+
+    'bazis_saw_orders.view',
+    'bazis_saw_orders.view_financials',
   ],
 
   operator: [

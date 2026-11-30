@@ -34,6 +34,7 @@ export const RESOURCE_PERMISSION_MAP: Record<string, PermissionName[]> = {
   crm: ['orders.view'],
   clients: ['references.view'],
   client_contacts: ['clients.contacts.view'],
+  bazis_saw_orders: ['bazis_saw_orders.view'],
   bitrix24_incoming_requests: ['bitrix24.requests.view'],
   materials: ['references.view'],
   milling_types: ['references.view'],

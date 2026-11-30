@@ -425,6 +425,14 @@ export const apiRoutes = {
     contacts: (employeeId: number) => backendApiPath(`/employees/${employeeId}/contacts`),
     contactsList: backendApiPath('/employee-contacts'),
   },
+  bazisSawOrders: {
+    list: backendApiPath('/bazis-saw-orders'),
+    row: (orderId: number) => backendApiPath(`/bazis-saw-orders/${orderId}`),
+    agents: backendApiPath('/bazis-agents'),
+    registrationCodes: backendApiPath('/bazis-agents/registration-codes'),
+    agentRevoke: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}/revoke`),
+    agent: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}`),
+  },
   clientContacts: {
     list: backendApiPath('/client-contacts'),
     row: (clientId: number) => backendApiPath(`/client-contacts/${clientId}`),
