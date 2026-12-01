@@ -486,6 +486,7 @@ export const apiRoutes = {
   bazisSawOrders: {
     list: backendApiPath('/bazis-saw-orders'),
     row: (orderId: number) => backendApiPath(`/bazis-saw-orders/${orderId}`),
+    document: (orderId: number) => backendApiPath(`/bazis-saw-orders/${orderId}/document`),
     agents: backendApiPath('/bazis-agents'),
     registrationCodes: backendApiPath('/bazis-agents/registration-codes'),
     agentRevoke: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}/revoke`),

@@ -1,0 +1,414 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Alert, Button, Card, Col, Descriptions, Input, Row, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
+import type { ColumnsType } from 'antd/es/table';
+import { Table } from '../../ui/tooltipDelay';
+import { bazisSawOrdersApi, type SawMaterial, type SawOrderCard, type SawOrderDocument, type SawSource } from '../../api/bazisSawOrdersApi';
+import { useTabStore } from '../../stores/tabStore';
+import { formatDate, formatDateTime } from '../../utils/dateFormat';
+import { formatNumber } from '../../utils/numberFormat';
+import {
+  EDGE_SIDES, asNumber, asObjects, asText, edgeLabel, filterParts, isObject, plainText, sumBy, toPartRows, toSheetRows,
+  type EdgeSide, type Loose, type PartRow, type SheetRow,
+} from './bazisSawOrderDocument';
+import {
+  DATE_SOURCE_LABELS, DISABLED_TEXT, ROLE_LABELS, buildHistory, classifyFailure, primarySource, requestGate, toRow,
+} from './bazisSawOrdersModel';
+
+const DASH = '—';
+const num = (value: number | null | undefined, precision = 0): string => (value === null || value === undefined ? DASH : formatNumber(value, precision));
+/** Sizes come whole or with a tenth («2763,4»): no trailing zeroes. */
+const size = (value: number | null): string => (value === null ? DASH : formatNumber(value, Number.isInteger(value) ? 0 : 1));
+const pair = (a: number | null, b: number | null): string => (a === null && b === null ? DASH : `${size(a)} × ${size(b)}`);
+const text = (value: string | null | undefined): ReactNode => (value ? value : DASH);
+const count = (value: number | boolean | null): string => (typeof value === 'number' ? (value ? formatNumber(value) : '') : '');
+const flag = (value: number | boolean | null): string => (value === true ? 'да' : '');
+const ONEC_HINT = 'Заполнится после сопоставления с заказом 1С';
+
+const EDGE_TITLES: Record<typeof EDGE_SIDES[number], string> = { l1: 'L1', l2: 'L2', w1: 'W1', w2: 'W2' };
+
+function edgeCell(edge: EdgeSide | null): ReactNode {
+  if (!edge) return '';
+  const details = [
+    edge.designation ? `обозначение: ${edge.designation}` : null,
+    edge.thickness !== null ? `толщина: ${edge.thickness} мм` : null,
+    edge.allowance !== null ? `припуск: ${edge.allowance} мм` : null,
+    edge.lengthMm !== null ? `длина: ${formatNumber(edge.lengthMm)} мм` : null,
+    edge.order !== null ? `порядок: ${edge.order}` : null,
+  ].filter(Boolean).join('; ');
+  return <Tooltip title={details}><span>{edgeLabel(edge)}</span></Tooltip>;
+}
+
+const partColumns: ColumnsType<PartRow> = [
+  { title: '№', dataIndex: 'position', width: 150, fixed: 'left', render: text },
+  { title: 'Наименование', dataIndex: 'name', width: 180, fixed: 'left', render: text },
+  { title: 'Длина', dataIndex: 'length', width: 80, align: 'right', render: size, sorter: (a, b) => (a.length ?? 0) - (b.length ?? 0) },
+  { title: 'Ширина', dataIndex: 'width', width: 80, align: 'right', render: size, sorter: (a, b) => (a.width ?? 0) - (b.width ?? 0) },
+  { title: 'Кол-во', dataIndex: 'quantity', width: 70, align: 'right', render: (value: number | null) => num(value) },
+  { title: 'Толщ.', dataIndex: 'thickness', width: 60, align: 'right', render: (value: number | null) => num(value) },
+  { title: 'Материал', dataIndex: 'materialName', width: 240, render: text },
+  { title: 'м² (1 шт)', dataIndex: 'areaM2', width: 90, align: 'right', render: (value: number | null) => num(value, 3) },
+  { title: 'Периметр, м', dataIndex: 'perimeterM', width: 100, align: 'right', render: (value: number | null) => num(value, 3) },
+  {
+    title: 'Размеры', children: [
+      { title: 'Пильный', width: 120, render: (_: unknown, row) => pair(row.sawLength, row.sawWidth) },
+      { title: 'Заготовка', width: 120, render: (_: unknown, row) => pair(row.blankLength, row.blankWidth) },
+      { title: 'Без кромки', width: 130, render: (_: unknown, row) => pair(row.lengthWithoutEdge, row.widthWithoutEdge) },
+    ],
+  },
+  { title: 'Кромка', children: EDGE_SIDES.map((side) => ({ title: EDGE_TITLES[side], width: 170, render: (_: unknown, row: PartRow) => edgeCell(row.edges[side]) })) },
+  {
+    title: 'Облицовка', children: [
+      { title: 'Лицо', dataIndex: 'facingFront', width: 140 },
+      { title: 'Тыл', dataIndex: 'facingBack', width: 140 },
+    ],
+  },
+  {
+    title: 'Отверстия', children: [
+      { title: 'Всего', dataIndex: 'holesTotal', width: 70, align: 'right', render: (value: number | null) => (value ? formatNumber(value) : '') },
+      { title: 'Пласть', width: 70, align: 'right', render: (_: unknown, row) => count(row.machining.holesFace) },
+      { title: 'верх', width: 60, align: 'right', render: (_: unknown, row) => count(row.machining.holesFaceTop) },
+      { title: 'низ', width: 60, align: 'right', render: (_: unknown, row) => count(row.machining.holesFaceBottom) },
+      { title: 'Сквозные', width: 85, align: 'right', render: (_: unknown, row) => count(row.machining.holesThrough) },
+      { title: 'Торец', width: 70, align: 'right', render: (_: unknown, row) => count(row.machining.holesEdge) },
+    ],
+  },
+  {
+    title: 'Обработка', children: [
+      { title: 'Пазы прям.', width: 95, align: 'right', render: (_: unknown, row) => count(row.machining.straightGrooves) },
+      { title: 'Пазы кривол.', width: 105, align: 'right', render: (_: unknown, row) => count(row.machining.curvedGrooves) },
+      { title: 'Вырезы', width: 75, align: 'right', render: (_: unknown, row) => count(row.machining.cutouts) },
+      { title: 'Непрямоуг.', width: 95, render: (_: unknown, row) => flag(row.machining.nonRectangular) },
+      { title: 'Гнутая', width: 70, render: (_: unknown, row) => flag(row.machining.bent) },
+      { title: 'Пластик', width: 75, render: (_: unknown, row) => flag(row.machining.plastic) },
+    ],
+  },
+  {
+    title: 'Контур', children: [
+      { title: 'Отрезки', width: 80, align: 'right', render: (_: unknown, row) => count(row.machining.contourSegments) },
+      { title: 'Дуги', width: 60, align: 'right', render: (_: unknown, row) => count(row.machining.contourArcs) },
+      { title: 'Окружн.', width: 80, align: 'right', render: (_: unknown, row) => count(row.machining.contourCircles) },
+    ],
+  },
+  { title: 'Текстура', dataIndex: 'textureOrientation', width: 100, render: (value: string | null) => value ?? '' },
+  { title: 'Повёрнута', dataIndex: 'rotated', width: 95, render: (value: boolean | null) => (value ? 'да' : '') },
+  { title: 'Листы', dataIndex: 'sheets', width: 90 },
+  { title: 'Бирки', dataIndex: 'labels', width: 90 },
+  { title: 'Изделие', dataIndex: 'product', width: 140, render: (value: string | null) => value ?? '' },
+  { title: 'Модель', dataIndex: 'modelName', width: 140, render: (value: string | null) => value ?? '' },
+  { title: 'Поз. в изделии', dataIndex: 'positionInProduct', width: 130, render: (value: string | null) => value ?? '' },
+  { title: 'Обозначение', dataIndex: 'designation', width: 150, render: (value: string | null) => value ?? '' },
+  { title: 'Обозн. в изделии', dataIndex: 'designationInProduct', width: 150, render: (value: string | null) => value ?? '' },
+  { title: 'Свойства', dataIndex: 'customProperties', width: 220 },
+  { title: 'Эскиз', dataIndex: 'sketchFile', width: 260, render: (value: string | null) => value ?? '' },
+  { title: 'Прочее', width: 240, render: (_: unknown, row) => [row.machiningOther, row.other].filter(Boolean).join('; ') },
+  { title: 'ID детали', dataIndex: 'partId', width: 300, render: (value: string | null) => value ?? '' },
+];
+
+const PART_SCROLL_X = 6200;
+
+/** Under a part: where it lies on the sheets and the row of the Bazis file as it was read. */
+function PartExpanded({ row }: { row: PartRow }) {
+  return (
+    <Space direction="vertical" size="small" style={{ width: '100%' }}>
+      {row.placements.length ? (
+        <div>
+          <Typography.Text strong>Раскладка: </Typography.Text>
+          {row.placements.map((placement, index) => (
+            <Tag key={index}>
+              лист {placement.sheetNumber ?? DASH}{placement.mapNumber !== null ? `, карта ${placement.mapNumber}` : ''}
+              {placement.label !== null ? `, бирка ${placement.label}` : ''} · X {size(placement.x)}, Y {size(placement.y)}
+            </Tag>
+          ))}
+        </div>
+      ) : null}
+      {row.raw.map((raw, index) => (
+        <Descriptions key={index} size="small" bordered column={{ xs: 1, sm: 2, lg: 4 }} title={row.raw.length > 1 ? `Строка Базиса ${index + 1}` : 'Строка Базиса'}>
+          {Object.entries(raw).map(([key, value]) => <Descriptions.Item key={key} label={key}>{plainText(value) || DASH}</Descriptions.Item>)}
+        </Descriptions>
+      ))}
+    </Space>
+  );
+}
+
+function HeaderCard({ title, extra, children }: { title: string; extra?: ReactNode; children: ReactNode }) {
+  return <Card size="small" title={title} extra={extra} style={{ height: '100%' }}>{children}</Card>;
+}
+
+const simpleColumns = (columns: [string, string, ('right' | undefined)?][]): ColumnsType<Loose> =>
+  columns.map(([title, key, align]) => ({
+    title, align, render: (_: unknown, row: Loose) => {
+      const value = row[key];
+      return typeof value === 'number' ? formatNumber(value, Number.isInteger(value) ? 0 : 3) : plainText(value) || DASH;
+    },
+  }));
+
+/** One order of «Заказы Базис-распила» as a full page: the header, every part, materials, sheets and the folder history. */
+export function BazisSawOrderPage() {
+  const { id } = useParams();
+  const orderId = Number(id);
+  const valid = Number.isSafeInteger(orderId) && orderId > 0;
+  const navigate = useNavigate();
+  const setTabTitle = useTabStore((state) => state.setTabTitle);
+  const [card, setCard] = useState<SawOrderCard | null>(null);
+  const [whole, setWhole] = useState<SawOrderDocument | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [partsError, setPartsError] = useState<string | null>(null);
+  const [materialFilter, setMaterialFilter] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
+  const gate = useRef(requestGate()).current;
+
+  useEffect(() => {
+    if (!valid) { setError('Заказ не найден'); return; }
+    const token = gate.start();
+    setLoading(true);
+    setError(null);
+    setPartsError(null);
+    const fail = (caught: unknown, target: (message: string) => void) => {
+      if (!gate.isLatest(token)) return;
+      const failure = classifyFailure(caught);
+      if (failure.kind === 'merged') { navigate(`/bazis-saw-orders/show/${failure.orderId}`, { replace: true }); return; }
+      target(failure.kind === 'disabled' ? DISABLED_TEXT : failure.message);
+    };
+    // The card and the document are independent reads: a slow or failed document must not hide the header.
+    const cardRead = bazisSawOrdersApi.row(orderId).then((answer) => { if (gate.isLatest(token)) setCard(answer); })
+      .catch((caught) => fail(caught, setError));
+    const documentRead = bazisSawOrdersApi.document(orderId).then((answer) => { if (gate.isLatest(token)) setWhole(answer); })
+      .catch((caught) => fail(caught, setPartsError));
+    void Promise.all([cardRead, documentRead]).finally(() => { if (gate.isLatest(token)) setLoading(false); });
+  }, [orderId, valid, gate, navigate, reloadTick]);
+
+  useEffect(() => {
+    if (valid && card?.folderName) setTabTitle(`/bazis-saw-orders/show/${orderId}`, card.folderName);
+  }, [card?.folderName, orderId, setTabTitle, valid]);
+
+  const document = whole?.document ?? null;
+  const header: Loose = isObject(document?.header) ? document.header : {};
+  const parts = useMemo(() => toPartRows(document), [document]);
+  const sheets = useMemo(() => toSheetRows(document), [document]);
+  const shownParts = useMemo(() => filterParts(parts, materialFilter, search), [parts, materialFilter, search]);
+  const history = useMemo(() => (card ? buildHistory(card) : []), [card]);
+  const materialOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const part of parts) if (part.materialKey && !seen.has(part.materialKey)) seen.set(part.materialKey, part.materialName ?? part.materialKey);
+    return [...seen].map(([value, label]) => ({ value, label }));
+  }, [parts]);
+
+  const onec = card?.onec && card.onec.kind === 'linked' ? card.onec : null;
+  const notInOnec = card?.onec?.kind === 'not_in_onec';
+  const row = card ? toRow(card) : null;
+  const primary = card ? primarySource(card) : null;
+  const totals: Loose = isObject(document?.totals) ? document.totals : (card?.totals ?? {});
+  const total = (key: string, precision = 0): string => num(asNumber(totals[key]), precision);
+  const offcuts = asObjects(document?.offcuts);
+  const services = asObjects(document?.services);
+  const products = asObjects(header.products);
+  const files = asObjects(document?.sourceFiles);
+  const warnings = asObjects(document?.warnings);
+  const modelFiles = plainText(header.modelFiles);
+
+  const tabs = [
+    {
+      key: 'parts', label: `Детали (${parts.length})`,
+      children: (
+        <Space direction="vertical" size="small" style={{ width: '100%' }}>
+          <Space wrap>
+            <Select allowClear placeholder="Материал: все" style={{ width: 360, maxWidth: '100%' }} options={materialOptions}
+              value={materialFilter} onChange={(value) => setMaterialFilter(value ?? null)} />
+            <Input.Search allowClear placeholder="Наименование, номер, изделие…" style={{ width: 300, maxWidth: '100%' }}
+              value={search} onChange={(event) => setSearch(event.target.value)} />
+            <Typography.Text type="secondary">
+              Позиций: {formatNumber(shownParts.length)} · Кол-во: {formatNumber(sumBy(shownParts, (part) => part.quantity))} ·
+              {' '}м²: {formatNumber(sumBy(shownParts, (part) => (part.areaM2 ?? 0) * (part.quantity ?? 1)), 2)}
+            </Typography.Text>
+          </Space>
+          {partsError ? <Alert type="error" showIcon message={`Детали не загружены: ${partsError}`} /> : null}
+          <Table<PartRow>
+            size="small" bordered rowKey="key" columns={partColumns} dataSource={shownParts} scroll={{ x: PART_SCROLL_X, y: '60vh' }}
+            loading={loading && !whole}
+            expandable={{ expandedRowRender: (part) => <PartExpanded row={part} />, rowExpandable: (part) => part.raw.length > 0 || part.placements.length > 0 }}
+            pagination={{ defaultPageSize: 100, pageSizeOptions: [50, 100, 200, 500], showSizeChanger: true, showTotal: (value) => `Позиций: ${value}` }}
+          />
+        </Space>
+      ),
+    },
+    {
+      key: 'materials', label: `Материалы (${card?.materials.length ?? 0})`,
+      children: (
+        <Table<SawMaterial>
+          size="small" pagination={false} rowKey={(material, index) => material.materialKey ?? `m${index}`} dataSource={card?.materials ?? []} scroll={{ x: 900 }}
+          columns={[
+            { title: 'Материал', dataIndex: 'name', render: (value: string | null) => value ?? DASH },
+            { title: 'Толщина', dataIndex: 'thickness', align: 'right', render: (value: number | null) => num(value) },
+            { title: 'Лист', render: (_: unknown, material) => (material.sheetLength && material.sheetWidth ? `${num(material.sheetLength)} × ${num(material.sheetWidth)}` : DASH) },
+            { title: 'Листов', dataIndex: 'sheetsUsed', align: 'right', render: (value: number | null) => num(value) },
+            { title: 'Позиций', dataIndex: 'partCount', align: 'right', render: (value: number | null) => num(value) },
+            { title: 'Кол-во', dataIndex: 'pieceCount', align: 'right', render: (value: number | null) => num(value) },
+            { title: 'Площадь листов, м²', dataIndex: 'sheetsAreaM2', align: 'right', render: (value: number | null) => num(value, 2) },
+            { title: 'Площадь деталей, м²', dataIndex: 'partsAreaM2', align: 'right', render: (value: number | null) => num(value, 2) },
+            { title: 'Отход, %', dataIndex: 'wastePercent', align: 'right', render: (value: number | null) => num(value, 1) },
+            { title: 'Длина реза, м', dataIndex: 'cutLengthM', align: 'right', render: (value: number | null) => num(value, 1) },
+          ]}
+        />
+      ),
+    },
+    {
+      key: 'sheets', label: `Листы (${sheets.length})`,
+      children: (
+        <Table<SheetRow>
+          size="small" pagination={false} rowKey="key" dataSource={sheets} scroll={{ x: 900 }}
+          columns={[
+            { title: 'Материал', dataIndex: 'materialName' },
+            { title: 'Карта', dataIndex: 'index', align: 'right', render: (value: number | null) => (value === null ? DASH : value + 1) },
+            { title: 'Листов по карте', dataIndex: 'count', align: 'right', render: (value: number | null) => num(value) },
+            { title: 'Размер', render: (_: unknown, sheet) => pair(sheet.length, sheet.width) },
+            { title: 'Обрезь края', dataIndex: 'trim', align: 'right', render: size },
+            { title: 'Длина реза, м', dataIndex: 'cutLengthM', align: 'right', render: (value: number | null) => num(value, 3) },
+            { title: 'Бирки', dataIndex: 'labels' },
+            { title: 'Свободные области', dataIndex: 'freeAreas' },
+          ]}
+        />
+      ),
+    },
+    {
+      key: 'offcuts', label: `Обрезки (${offcuts.length})`,
+      children: <Table<Loose> size="small" pagination={false} rowKey={(_, index) => `o${index}`} dataSource={offcuts} scroll={{ x: 700 }}
+        columns={simpleColumns([['Материал', 'materialKey'], ['Лист', 'sheetNumber', 'right'], ['Бирка', 'label', 'right'], ['Длина', 'length', 'right'], ['Ширина', 'width', 'right'], ['Толщина', 'thickness', 'right']])} />,
+    },
+    {
+      key: 'services', label: `Услуги (${services.length})`,
+      children: <Table<Loose> size="small" pagination={false} rowKey={(_, index) => `s${index}`} dataSource={services} scroll={{ x: 700 }}
+        columns={simpleColumns([['Услуга', 'name'], ['Материал', 'materialKey'], ['Толщина', 'thickness', 'right'], ['Количество', 'quantity', 'right'], ['Ед.', 'unit'], ['Позиций', 'partCount', 'right']])} />,
+    },
+    {
+      key: 'products', label: `Изделия (${products.length})`,
+      children: <Table<Loose> size="small" pagination={false} rowKey={(_, index) => `p${index}`} dataSource={products} scroll={{ x: 700 }}
+        columns={simpleColumns([['Изделие', 'name'], ['Модель', 'modelName'], ['Проект', 'project'], ['Позиций', 'partCount', 'right'], ['Кол-во', 'pieceCount', 'right']])} />,
+    },
+    {
+      key: 'folders', label: 'Папки и файлы',
+      children: (
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <Table<SawSource>
+            size="small" pagination={false} rowKey="sourceId" dataSource={card?.sources ?? []} scroll={{ x: 800 }}
+            columns={[
+              { title: 'Компьютер', render: (_: unknown, source) => `${source.machineName}${source.managerName ? ` (${source.managerName})` : ''}` },
+              { title: 'Роль', render: (_: unknown, source) => ROLE_LABELS[source.role] ?? source.role },
+              { title: 'Папка', render: (_: unknown, source) => [source.rootPath, source.folderName].filter(Boolean).join(' / ') },
+              { title: 'Версия', dataIndex: 'latestRevisionNo', align: 'right', render: (value: number | null) => value ?? DASH },
+              { title: 'Последняя загрузка', dataIndex: 'lastSeenAt', render: (value: string | null) => (value ? formatDateTime(value) : DASH) },
+              {
+                title: 'Состояние', render: (_: unknown, source) => (
+                  <Space size={4} wrap>
+                    <Tag color={source.folderState === 'removed' ? 'red' : 'green'}>{source.folderState === 'removed' ? 'папка удалена' : 'на месте'}</Tag>
+                    {source.role === 'workshop_copy' && source.pairingState === 'ambiguous' ? <Tag color="orange">требуется проверка</Tag> : null}
+                    {source.role === 'workshop_copy' && source.copyState === 'differs' ? <Tag color="gold">копия отличается</Tag> : null}
+                  </Space>
+                ),
+              },
+            ]}
+          />
+          <Table<Loose> size="small" pagination={false} rowKey={(_, index) => `f${index}`} dataSource={files} scroll={{ x: 800 }}
+            title={() => 'Файлы раскроя'}
+            columns={simpleColumns([['Файл', 'relativePath'], ['Размер, байт', 'size', 'right'], ['SHA-256', 'sha256']])} />
+        </Space>
+      ),
+    },
+    {
+      key: 'history', label: `История (${history.length})`,
+      children: history.length ? (
+        <Space direction="vertical" size={2}>
+          {history.map((item) => <div key={item.key}><Typography.Text type="secondary">{item.at ? formatDateTime(item.at) : DASH}</Typography.Text> {item.text}</div>)}
+        </Space>
+      ) : <Typography.Text type="secondary">Записей нет</Typography.Text>,
+    },
+    ...(warnings.length ? [{
+      key: 'warnings', label: `Замечания (${warnings.length})`,
+      children: <Table<Loose> size="small" pagination={{ defaultPageSize: 50 }} rowKey={(_, index) => `w${index}`} dataSource={warnings}
+        columns={[{ title: 'Код', render: (_: unknown, warning: Loose) => asText(warning.code) ?? DASH },
+          { title: 'Подробности', render: (_: unknown, warning: Loose) => plainText(Object.fromEntries(Object.entries(warning).filter(([key]) => key !== 'code'))) }]} />,
+    }] : []),
+  ];
+
+  return (
+    <Space direction="vertical" size="middle" style={{ width: '100%', padding: 16 }}>
+      <Space wrap align="center">
+        <Link to="/bazis-saw-orders"><Button icon={<ArrowLeftOutlined />}>К списку</Button></Link>
+        <Typography.Title level={4} style={{ margin: 0 }}>{card?.folderName ?? 'Заказ Базис-распила'}</Typography.Title>
+        {row?.workshopCopy ? <Tag color="blue">передан в новый цех</Tag> : null}
+        {row?.folderRemoved ? <Tag color="red">папка удалена</Tag> : null}
+        {row?.copyDiffers ? <Tag color="gold">копия отличается</Tag> : null}
+        {row?.copyAmbiguous ? <Tag color="orange">требуется проверка</Tag> : null}
+        <Button icon={<ReloadOutlined />} aria-label="Обновить" onClick={() => setReloadTick((tick) => tick + 1)} />
+        {loading ? <Spin size="small" /> : null}
+      </Space>
+      {error ? <Alert type="error" showIcon message={error} /> : null}
+      {card ? (
+        <>
+          <Row gutter={[12, 12]}>
+            <Col xs={24} lg={12} xxl={6}>
+              <HeaderCard title="Заказ">
+                <Descriptions size="small" column={1}>
+                  <Descriptions.Item label="Папка">{card.folderName}</Descriptions.Item>
+                  <Descriptions.Item label="Номер в Базисе">{text(card.bazisOrderNumber)}</Descriptions.Item>
+                  <Descriptions.Item label="Дата">{formatDate(card.orderDate)}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
+                  <Descriptions.Item label="Компьютер">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
+                  <Descriptions.Item label="Менеджер">{text(primary?.managerName)}</Descriptions.Item>
+                  <Descriptions.Item label="Модель">{modelFiles || DASH}</Descriptions.Item>
+                  <Descriptions.Item label="Версия загрузки">{whole?.revisionNo ?? DASH}{whole?.receivedAt ? ` от ${formatDateTime(whole.receivedAt)}` : ''}</Descriptions.Item>
+                  <Descriptions.Item label="Программа раскроя">{text(asText(header.optimizerVersion))}</Descriptions.Item>
+                </Descriptions>
+              </HeaderCard>
+            </Col>
+            <Col xs={24} lg={12} xxl={6}>
+              <HeaderCard title="Заказ 1С" extra={notInOnec ? <Tag>не заказ 1С</Tag> : onec ? <Tag color="green">{onec.origin === 'manual' ? 'привязан вручную' : 'привязан автоматически'}</Tag> : <Tag>ещё не найден в 1С</Tag>}>
+                <Descriptions size="small" column={1}>
+                  <Descriptions.Item label="Номер заказа 1С">{text(onec?.number)}</Descriptions.Item>
+                  <Descriptions.Item label="Дата заказа 1С">{onec?.date ? formatDate(onec.date) : DASH}</Descriptions.Item>
+                  <Descriptions.Item label="Клиент">{text(onec?.counterpartyName)}</Descriptions.Item>
+                  <Descriptions.Item label="Состояние в 1С">
+                    {!onec ? DASH : onec.deletedInOnec ? <Tag color="red">удалён в 1С</Tag> : onec.posted === false ? <Tag>не проведён</Tag> : onec.posted ? <Tag color="green">проведён</Tag> : DASH}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="Привязан">{onec?.linkedAt ? formatDateTime(onec.linkedAt) : DASH}</Descriptions.Item>
+                </Descriptions>
+                {!onec && !notInOnec ? <Typography.Text type="secondary">{ONEC_HINT}</Typography.Text> : null}
+              </HeaderCard>
+            </Col>
+            {card.canViewFinancials ? (
+              <Col xs={24} lg={12} xxl={6}>
+                <HeaderCard title="Оплата (из 1С)">
+                  <Descriptions size="small" column={1}>
+                    <Descriptions.Item label="Сумма заказа">{row?.amount ?? DASH}</Descriptions.Item>
+                    <Descriptions.Item label="Оплачено">{DASH}</Descriptions.Item>
+                    <Descriptions.Item label="Остаток">{DASH}</Descriptions.Item>
+                    <Descriptions.Item label="Статус оплаты">{DASH}</Descriptions.Item>
+                    <Descriptions.Item label="Последняя оплата">{DASH}</Descriptions.Item>
+                  </Descriptions>
+                  <Typography.Text type="secondary">{ONEC_HINT}</Typography.Text>
+                </HeaderCard>
+              </Col>
+            ) : null}
+            <Col xs={24} lg={12} xxl={6}>
+              <HeaderCard title="Итоги раскроя">
+                <Descriptions size="small" column={2}>
+                  <Descriptions.Item label="Материалов">{formatNumber(card.materialCount)}</Descriptions.Item>
+                  <Descriptions.Item label="Листов">{total('sheetCount')}</Descriptions.Item>
+                  <Descriptions.Item label="Позиций">{total('partCount')}</Descriptions.Item>
+                  <Descriptions.Item label="Кол-во">{total('pieceCount')}</Descriptions.Item>
+                  <Descriptions.Item label="Детали, м²">{total('partsAreaM2', 2)}</Descriptions.Item>
+                  <Descriptions.Item label="Кромка, м">{total('edgeLengthM', 1)}</Descriptions.Item>
+                  <Descriptions.Item label="Отверстий">{total('holes')}</Descriptions.Item>
+                  <Descriptions.Item label="Обрезков">{formatNumber(offcuts.length)}</Descriptions.Item>
+                </Descriptions>
+              </HeaderCard>
+            </Col>
+          </Row>
+          <Card size="small"><Tabs defaultActiveKey="parts" items={tabs} /></Card>
+        </>
+      ) : null}
+    </Space>
+  );
+}

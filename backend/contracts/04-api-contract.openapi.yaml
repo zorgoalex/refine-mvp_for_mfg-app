@@ -1380,6 +1380,22 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/document:
+    get:
+      tags: [Bazis saw orders]
+      operationId: getBazisSawOrderDocument
+      summary: 'The whole document of the order as the agent sent it: every part, sheet, offcut and service'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.view]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'The latest revision of the main source', content: {application/json: {schema: {type: object, required: [orderId, sourceId, document], properties: {orderId: {type: integer}, sourceId: {type: integer, nullable: true}, role: {type: string, enum: [intake, workshop_copy]}, machineName: {type: string}, revisionNo: {type: integer}, receivedAt: {type: string, format: date-time}, document: {type: object, nullable: true, additionalProperties: true, description: 'bazis-order/v1 as received'}}}}}}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId: the order to open instead)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
   /api/v1/bazis-agents:
     get:
       tags: [Bazis saw orders]

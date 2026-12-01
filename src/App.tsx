@@ -72,6 +72,7 @@ const Bitrix24IncomingRequestsPage = lazy(async () => ({
 }));
 const IntegrationsPage = lazy(async () => ({ default: (await import("./pages/integrations/IntegrationsPage")).IntegrationsPage }));
 const BazisSawOrdersPage = lazy(async () => ({ default: (await import("./pages/bazisSawOrders/BazisSawOrdersPage")).BazisSawOrdersPage }));
+const BazisSawOrderPage = lazy(async () => ({ default: (await import("./pages/bazisSawOrders/BazisSawOrderPage")).BazisSawOrderPage }));
 const ClientContactsPage = lazy(async () => ({ default: (await import("./pages/clientContacts/ClientContactsPage")).ClientContactsPage }));
 const OnecPage = lazy(async () => ({ default: (await import("./pages/onec/OnecPage")).OnecPage }));
 
@@ -607,6 +608,7 @@ const ThemedApp = () => {
                 {
                   name: "bazis_saw_orders",
                   list: "/bazis-saw-orders",
+                  show: "/bazis-saw-orders/show/:id",
                   meta: { idColumnName: "order_id", label: "Заказы Базис-распила" },
                 },
                 {
@@ -1040,6 +1042,7 @@ const ThemedApp = () => {
                     <Route path="show/:id" element={<ClientShow />} />
                   </Route>
                   <Route path="/bazis-saw-orders" element={<PermissionRoute permission="bazis_saw_orders.view"><BazisSawOrdersPage /></PermissionRoute>} />
+                  <Route path="/bazis-saw-orders/show/:id" element={<PermissionRoute permission="bazis_saw_orders.view"><BazisSawOrderPage /></PermissionRoute>} />
                   <Route path="/client-contacts" element={<PermissionRoute permission="clients.contacts.view"><ClientContactsPage /></PermissionRoute>} />
                   <Route path="/bitrix24/incoming-requests" element={<Bitrix24IncomingRequestsPage />} />
                   <Route path="/clients-analytics" >

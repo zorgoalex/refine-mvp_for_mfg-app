@@ -436,6 +436,11 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
         expect(await reads.card(Number(copy.ack.erpOrderId), false)).toEqual({ mergedIntoOrderId: Number(original.ack.erpOrderId) });
       }
       expect(await reads.card(999_999, false)).toBeNull();
+      // The whole document: the latest revision of the original, not of the copy.
+      const whole = (await reads.document(Number(original.ack.erpOrderId)))! as Record<string, unknown>;
+      expect(whole).toMatchObject({ role: 'intake', machineName: 'bazis2', revisionNo: 2 });
+      expect((whole.document as { schema: string; orderKey: string })).toMatchObject({ schema: 'bazis-order/v1', orderKey: '1774' });
+      expect(await reads.document(999_999)).toBeNull();
     });
 
     it('an order with a part without a GUID is never paired with a same-name folder by the set of parts', async () => {
