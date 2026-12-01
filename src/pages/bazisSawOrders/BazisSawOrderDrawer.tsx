@@ -73,7 +73,6 @@ export function BazisSawOrderDrawer({ orderId, onClose, onOpen }: { orderId: num
               size="small" pagination={false} rowKey={(material, index) => material.materialKey ?? `m${index}`} dataSource={card.materials} scroll={{ x: 900 }}
               columns={[
                 { title: 'Материал', dataIndex: 'name', render: (value: string | null) => value ?? '—' },
-                { title: 'Артикул', dataIndex: 'article', render: (value: string | null) => value ?? '—' },
                 { title: 'Толщина', dataIndex: 'thickness', align: 'right', render: (value: number | null) => num(value) },
                 { title: 'Лист', render: (_: unknown, material) => (material.sheetLength && material.sheetWidth ? `${num(material.sheetLength)} × ${num(material.sheetWidth)}` : '—') },
                 { title: 'Листов', dataIndex: 'sheetsUsed', align: 'right', render: (value: number | null) => num(value) },
