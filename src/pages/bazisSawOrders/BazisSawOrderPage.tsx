@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Card, Col, Descriptions, Input, Row, Select, Space, Spin, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Col, Descriptions, Input, Row, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
@@ -9,7 +9,8 @@ import { useTabStore } from '../../stores/tabStore';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import {
-  EDGE_SIDES, asNumber, asObjects, asText, edgeLabel, filterParts, isObject, plainText, sumBy, toPartRows, toSheetRows,
+  EDGE_SIDES, asNumber, asObjects, asText, edgeLabel, filterParts, isObject, ofActiveMaterials, partTotals, plainText, sumBy,
+  toPartRows, toSheetRows,
   type EdgeSide, type Loose, type PartRow, type SheetRow,
 } from './bazisSawOrderDocument';
 import {
@@ -17,6 +18,7 @@ import {
 } from './bazisSawOrdersModel';
 
 const DASH = '—';
+const NO_KEYS: ReadonlySet<string> = new Set();
 const num = (value: number | null | undefined, precision = 0): string => (value === null || value === undefined ? DASH : formatNumber(value, precision));
 /** Sizes come whole or with a tenth («2763,4»): no trailing zeroes. */
 const size = (value: number | null): string => (value === null ? DASH : formatNumber(value, Number.isInteger(value) ? 0 : 1));
@@ -159,6 +161,8 @@ export function BazisSawOrderPage() {
   const [materialFilter, setMaterialFilter] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const [allCuttings, setAllCuttings] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const gate = useRef(requestGate()).current;
 
   useEffect(() => {
@@ -181,14 +185,35 @@ export function BazisSawOrderPage() {
     void Promise.all([cardRead, documentRead]).finally(() => { if (gate.isLatest(token)) setLoading(false); });
   }, [orderId, valid, gate, navigate, reloadTick]);
 
+  // The card and the document were read at different order versions: read both again (a few times at most).
+  const settleTries = useRef(0);
+  useEffect(() => {
+    if (!card || !whole || whole.orderVersion === null || whole.orderVersion === undefined) return;
+    if (whole.orderVersion === card.version) { settleTries.current = 0; return; }
+    if (settleTries.current >= 3) return;
+    settleTries.current += 1;
+    setReloadTick((tick) => tick + 1);
+  }, [card, whole]);
+  const unsettled = Boolean(card && whole && typeof whole.orderVersion === 'number' && whole.orderVersion !== card.version);
+
   useEffect(() => {
     if (valid && card?.folderName) setTabTitle(`/bazis-saw-orders/show/${orderId}`, card.folderName);
   }, [card?.folderName, orderId, setTabTitle, valid]);
 
   const document = whole?.document ?? null;
   const header: Loose = isObject(document?.header) ? document.header : {};
-  const parts = useMemo(() => toPartRows(document), [document]);
-  const sheets = useMemo(() => toSheetRows(document), [document]);
+  // A material folder with several cuttings: only one of them counts. Everything below shows the counted ones
+  // unless the reader asks for all.
+  // The marks come with the document (one snapshot on the server), not from the card: a revision arriving between
+  // the two reads must not mix the parts of one revision with the marks of another.
+  const inactiveKeys = useMemo(() => new Set(whole?.inactiveMaterialKeys
+    ?? (card?.materials ?? []).filter((material) => material.isActive === false).map((material) => material.materialKey).filter((key): key is string => Boolean(key))),
+  [whole, card]);
+  const hasChoice = inactiveKeys.size > 0;
+  const hidden = allCuttings ? NO_KEYS : inactiveKeys;
+  const allParts = useMemo(() => toPartRows(document), [document]);
+  const parts = useMemo(() => allParts.filter((part) => !part.materialKey || !hidden.has(part.materialKey)), [allParts, hidden]);
+  const sheets = useMemo(() => toSheetRows(document).filter((sheet) => !sheet.materialKey || !hidden.has(sheet.materialKey)), [document, hidden]);
   const shownParts = useMemo(() => filterParts(parts, materialFilter, search), [parts, materialFilter, search]);
   const history = useMemo(() => (card ? buildHistory(card) : []), [card]);
   const materialOptions = useMemo(() => {
@@ -201,10 +226,30 @@ export function BazisSawOrderPage() {
   const notInOnec = card?.onec?.kind === 'not_in_onec';
   const row = card ? toRow(card) : null;
   const primary = card ? primarySource(card) : null;
-  const totals: Loose = isObject(document?.totals) ? document.totals : (card?.totals ?? {});
+  // With a cutting left out the totals of the document count it twice: they are summed over the counted parts then.
+  const documentTotals: Loose = isObject(document?.totals) ? document.totals : (card?.totals ?? {});
+  const totals: Loose = hasChoice
+    ? { ...(card?.activeTotals ?? {}), ...(whole ? partTotals(allParts.filter((part) => !part.materialKey || !inactiveKeys.has(part.materialKey))) : {}) }
+    : documentTotals;
   const total = (key: string, precision = 0): string => num(asNumber(totals[key]), precision);
-  const offcuts = asObjects(document?.offcuts);
-  const services = asObjects(document?.services);
+  const offcuts = ofActiveMaterials(asObjects(document?.offcuts), hidden);
+  const services = ofActiveMaterials(asObjects(document?.services), hidden);
+  const shownMaterials = (card?.materials ?? []).filter((material) => allCuttings || material.isActive !== false);
+
+  const choose = async (folder: string, materialKey: string | null) => {
+    if (!card) return;
+    setChoosing(true);
+    try {
+      await bazisSawOrdersApi.chooseCutting(orderId, { folder, materialKey, version: card.version });
+      void message.success(materialKey === null ? 'Действует самый поздний раскрой' : 'Действующий раскрой изменён');
+    } catch (caught) {
+      const failure = classifyFailure(caught);
+      void message.error(failure.kind === 'error' ? failure.message : DISABLED_TEXT);
+    } finally {
+      setChoosing(false);
+      setReloadTick((tick) => tick + 1);
+    }
+  };
   const products = asObjects(header.products);
   const files = asObjects(document?.sourceFiles);
   const warnings = asObjects(document?.warnings);
@@ -236,12 +281,32 @@ export function BazisSawOrderPage() {
       ),
     },
     {
-      key: 'materials', label: `Материалы (${card?.materials.length ?? 0})`,
+      key: 'materials', label: `Материалы (${shownMaterials.length})`,
       children: (
         <Table<SawMaterial>
-          size="small" pagination={false} rowKey={(material, index) => material.materialKey ?? `m${index}`} dataSource={card?.materials ?? []} scroll={{ x: 900 }}
+          size="small" pagination={false} rowKey={(material, index) => material.materialKey ?? `m${index}`} dataSource={shownMaterials} scroll={{ x: 900 }}
           columns={[
             { title: 'Материал', dataIndex: 'name', render: (value: string | null) => value ?? DASH },
+            ...(hasChoice ? [{
+              title: 'Раскрой', render: (_: unknown, material: SawMaterial) => {
+                if (!material.activeBasis || !material.cuttingFolder) return '';
+                const folder = material.cuttingFolder;
+                const file = [material.cuttingSourceFile, material.cuttingModifiedAt ? formatDateTime(material.cuttingModifiedAt) : null].filter(Boolean).join(' · ');
+                return (
+                  <Space size={4} wrap>
+                    {material.isActive === false ? <Tag>не действует</Tag>
+                      : <Tag color="green">{material.activeBasis === 'manual' ? 'действует (выбран вручную)' : 'действует (самый поздний)'}</Tag>}
+                    <Typography.Text type="secondary">{file}</Typography.Text>
+                    {card?.canManage && material.isActive === false && material.materialKey ? (
+                      <Button size="small" loading={choosing} onClick={() => { void choose(folder, material.materialKey); }}>Сделать действующим</Button>
+                    ) : null}
+                    {card?.canManage && material.isActive !== false && material.activeBasis === 'manual' ? (
+                      <Button size="small" loading={choosing} onClick={() => { void choose(folder, null); }}>Вернуть автовыбор</Button>
+                    ) : null}
+                  </Space>
+                );
+              },
+            }] : []),
             { title: 'Толщина', dataIndex: 'thickness', align: 'right', render: (value: number | null) => num(value) },
             { title: 'Лист', render: (_: unknown, material) => (material.sheetLength && material.sheetWidth ? `${num(material.sheetLength)} × ${num(material.sheetWidth)}` : DASH) },
             { title: 'Листов', dataIndex: 'sheetsUsed', align: 'right', render: (value: number | null) => num(value) },
@@ -295,7 +360,7 @@ export function BazisSawOrderPage() {
           <Table<SawSource>
             size="small" pagination={false} rowKey="sourceId" dataSource={card?.sources ?? []} scroll={{ x: 800 }}
             columns={[
-              { title: 'Компьютер', render: (_: unknown, source) => `${source.machineName}${source.managerName ? ` (${source.managerName})` : ''}` },
+              { title: 'Рабочее место', render: (_: unknown, source) => `${source.machineName}${source.managerName ? ` (${source.managerName})` : ''}` },
               { title: 'Роль', render: (_: unknown, source) => ROLE_LABELS[source.role] ?? source.role },
               { title: 'Папка', render: (_: unknown, source) => [source.rootPath, source.folderName].filter(Boolean).join(' / ') },
               { title: 'Версия', dataIndex: 'latestRevisionNo', align: 'right', render: (value: number | null) => value ?? DASH },
@@ -346,6 +411,13 @@ export function BazisSawOrderPage() {
         {loading ? <Spin size="small" /> : null}
       </Space>
       {error ? <Alert type="error" showIcon message={error} /> : null}
+      {unsettled ? <Alert type="info" showIcon message="Заказ обновляется: пришла новая версия папки. Нажмите «Обновить», если данные не совпадают." /> : null}
+      {hasChoice ? (
+        <Alert type="warning" showIcon
+          message="В папке материала несколько раскроев"
+          description="Действующим считается самый поздний по времени файла; остальные в итоги и список деталей не входят. Выбрать другой можно на вкладке «Материалы»."
+          action={<Space>показывать все раскрои <Switch checked={allCuttings} onChange={setAllCuttings} /></Space>} />
+      ) : null}
       {card ? (
         <>
           <Row gutter={[12, 12]}>
@@ -355,7 +427,7 @@ export function BazisSawOrderPage() {
                   <Descriptions.Item label="Папка">{card.folderName}</Descriptions.Item>
                   <Descriptions.Item label="Номер в Базисе">{text(card.bazisOrderNumber)}</Descriptions.Item>
                   <Descriptions.Item label="Дата">{formatDate(card.orderDate)}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
-                  <Descriptions.Item label="Компьютер">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
+                  <Descriptions.Item label="Рабочее место">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
                   <Descriptions.Item label="Менеджер">{text(primary?.managerName)}</Descriptions.Item>
                   <Descriptions.Item label="Модель">{modelFiles || DASH}</Descriptions.Item>
                   <Descriptions.Item label="Версия загрузки">{whole?.revisionNo ?? DASH}{whole?.receivedAt ? ` от ${formatDateTime(whole.receivedAt)}` : ''}</Descriptions.Item>

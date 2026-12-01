@@ -58,3 +58,17 @@ describe('bazis saw order document', () => {
     expect(plainText(undefined)).toBe('');
   });
 });
+
+describe('several cuttings: what counts', () => {
+  it('sums parts the way the agent does and leaves hidden materials out', async () => {
+    const { activeMaterialKeys, ofActiveMaterials, partTotals } = await import('./bazisSawOrderDocument');
+    const rows = toPartRows(document);
+    // Бок: 2 шт., 48 отверстий, кромка 2765 мм на L1; полка: 1 шт. без обработки.
+    expect(partTotals(rows)).toEqual({ partCount: 2, pieceCount: 3, partsAreaM2: 3.265, edgeLengthM: 5.53, holes: 96 });
+    expect(partTotals([])).toEqual({ partCount: 0, pieceCount: 0, partsAreaM2: 0, edgeLengthM: 0, holes: 0 });
+    expect([...activeMaterialKeys([{ materialKey: 'a' }, { materialKey: 'b', isActive: false }, { materialKey: null }])]).toEqual(['a']);
+    const offcuts = [{ materialKey: 'a' }, { materialKey: 'b' }, { name: 'без материала' }];
+    expect(ofActiveMaterials(offcuts, new Set(['b']))).toEqual([offcuts[0], offcuts[2]]);
+    expect(ofActiveMaterials(offcuts, new Set())).toBe(offcuts);
+  });
+});

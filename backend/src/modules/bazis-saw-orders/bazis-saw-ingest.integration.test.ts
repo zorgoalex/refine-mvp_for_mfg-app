@@ -7,6 +7,7 @@ import { ApiError } from '../../common/errors/api-error';
 import type { DatabaseService } from '../../database/database.service';
 import { newRegistrationCode, PgBazisAgentsAdminRepository } from './adapters/pg-bazis-agents-admin-repository';
 import { PgBazisAgentsRepository, sha256 } from './adapters/pg-bazis-agents-repository';
+import { BazisSawOrdersController } from './http/bazis-saw-orders.controller';
 import { PgBazisSawReadRepository } from './adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository, type BazisAgentContext } from './adapters/pg-bazis-saw-repository';
 import { BazisSawIngestService } from './application/bazis-saw-ingest.service';
@@ -88,6 +89,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       CREATE TABLE role_permissions(role_id integer, permission_name text, is_enabled boolean, PRIMARY KEY(role_id, permission_name));`);
     const migration = (await readFile(new URL('../../../db/migrations/300_bazis_saw_orders.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
     await q(migration);
+    await q((await readFile(new URL('../../../db/migrations/301_bazis_saw_cutting_choices.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -121,6 +123,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   beforeEach(async () => {
     await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_events,
       bazis_saw_source_states, bazis_saw_order_onec_links, bazis_saw_order_revisions, bazis_saw_order_materials,
+      bazis_saw_order_cutting_choices,
       bazis_saw_order_sources, bazis_saw_orders, bazis_agent_roots, bazis_agent_registration_codes, bazis_agents CASCADE`);
   });
 
@@ -486,6 +489,109 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       await admin.transaction((tx) => admin.revoke(tx, id, 7));
       expect(await agents.findBySecret(registered.secret)).toMatchObject({ revokedAt: expect.anything() });
       expect(await scalar(`SELECT count(*) AS n FROM bazis_agent_roots WHERE released_at IS NULL`)).toBe(0);
+    });
+  });
+  describe('several cuttings in one material folder', () => {
+    const cutting = (key: string, modifiedUtc: string, sheetsUsed: number) => ({
+      materialKey: `Дуб/${key}`, name: 'Дуб', thickness: 16, sheetsUsed, partCount: 36, pieceCount: 40, partsAreaM2: 10,
+      cuttingVariant: { folder: 'Дуб', sourceFile: `${key}.xbir`, modifiedUtc, guidPartCount: 36, overlaps: [] },
+    });
+    const plainMaterial = { materialKey: 'ХДФ', name: 'ХДФ', thickness: 3, sheetsUsed: 1, partCount: 5, pieceCount: 5, partsAreaM2: 2 };
+    const two = [plainMaterial, cutting('old', '2026-11-09T14:14:00Z', 4), cutting('new', '2026-11-09T14:47:00Z', 3)];
+    const marks = async (orderId: number) => Object.fromEntries((await q<{ key: string; active: boolean; basis: string | null }>(
+      `SELECT material_key AS key, is_active AS active, active_basis AS basis FROM bazis_saw_order_materials
+        WHERE bazis_saw_order_id = $1`, [orderId])).rows.map((row) => [row.key, `${row.active}:${row.basis}`]));
+    const screen = () => new BazisSawOrdersController(reads, admin, orders, { get: () => ({ enabled: true }) } as never);
+    const request = { requestId: 'req-screen', user: { id: '7', username: 'admin', role: 'admin', roleId: 1,
+      permissions: ['bazis_saw_orders.view', 'bazis_saw_orders.manage'] } } as never;
+
+    it('the latest cutting counts; a person can choose another one and take the choice back', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const intake = await agent('bazis2');
+      const stored = await put(intake, '1800', 1, F1, { materials: two });
+      const orderId = Number(stored.ack.erpOrderId);
+      expect(await marks(orderId)).toEqual({ 'ХДФ': 'true:null', 'Дуб/old': 'false:auto', 'Дуб/new': 'true:auto' });
+      let card = (await reads.card(orderId, false))! as Record<string, unknown>;
+      expect(card).toMatchObject({ materialCount: 2, activeTotals: { materialCount: 2, sheetCount: 4, partCount: 41, pieceCount: 45, partsAreaM2: 12 } });
+      expect(await reads.document(orderId)).toMatchObject({ orderVersion: Number(card.version), inactiveMaterialKeys: ['Дуб/old'] });
+      expect((card.materials as { materialKey: string; isActive: boolean; cuttingFolder: string | null }[])
+        .map((material) => [material.materialKey, material.isActive, material.cuttingFolder]))
+        .toEqual([['ХДФ', true, null], ['Дуб/old', false, 'Дуб'], ['Дуб/new', true, 'Дуб']]);
+
+      const version = Number(card.version);
+      const chosen = await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/old', version }, request);
+      expect(chosen).toMatchObject({ activeMaterialKey: 'Дуб/old', basis: 'manual', changed: true, version: version + 1 });
+      expect(await marks(orderId)).toEqual({ 'ХДФ': 'true:null', 'Дуб/old': 'true:manual', 'Дуб/new': 'false:manual' });
+      card = (await reads.card(orderId, false))! as Record<string, unknown>;
+      expect(card.activeTotals).toMatchObject({ sheetCount: 5 });
+      const audit = (await q<{ before_json: Record<string, unknown>; after_json: Record<string, unknown>; user_id: string; source: string; request_id: string }>(
+        `SELECT before_json, after_json, user_id, source, request_id FROM audit_log WHERE event = 'bazis_saw_order.cutting_chosen'`)).rows;
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ before_json: { folder: 'Дуб', activeMaterialKey: 'Дуб/new', basis: 'auto' },
+        after_json: { folder: 'Дуб', activeMaterialKey: 'Дуб/old', basis: 'manual' }, source: 'bazis_saw_orders_screen', request_id: 'req-screen' });
+      expect(Number(audit[0]!.user_id)).toBe(7);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_audit_links WHERE bazis_saw_order_id = $1 AND actor_kind = 'user'`, [orderId])).toBe(1);
+      const event = (await q<{ payload_json: Record<string, unknown> }>(
+        `SELECT payload_json FROM outbox_events WHERE event_type = 'bazis_saw_order.cutting_changed'`)).rows;
+      expect(event).toHaveLength(1);
+      expect(event[0]!.payload_json).toMatchObject({ folder: 'Дуб', activeMaterialKey: 'Дуб/old', previousMaterialKey: 'Дуб/new', basis: 'manual',
+        actor: 'user', actorUserId: 7, requestId: 'req-screen', source: 'bazis_saw_orders_screen' });
+
+      // A repeated request changes nothing and writes nothing; a stale version is refused.
+      expect(await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/old', version: version + 1 }, request))
+        .toMatchObject({ changed: false, version: version + 1 });
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw_order.cutting_changed'`)).toBe(1);
+      expect(await failure(screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/new', version }, request))).toBe('BAZIS_SAW_ORDER_STALE');
+      expect(await failure(screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/нет', version: version + 1 }, request))).toBe('BAZIS_SAW_CUTTING_UNKNOWN');
+      expect(await failure(screen().chooseCutting(String(orderId), { folder: 'ХДФ', materialKey: 'ХДФ', version: version + 1 }, request))).toBe('BAZIS_SAW_CUTTING_UNKNOWN');
+      // Asking for the automatic choice where nothing is chosen is already true: nothing happens.
+      expect(await screen().chooseCutting(String(orderId), { folder: 'ХДФ', materialKey: null, version: version + 1 }, request)).toMatchObject({ changed: false });
+
+      // The choice survives a new revision that still has the cutting.
+      await put(intake, '1800', 2, F1, { materials: two, salt: 'r2' });
+      expect(await marks(orderId)).toMatchObject({ 'Дуб/old': 'true:manual', 'Дуб/new': 'false:manual' });
+      // The chosen cutting is gone: the choice is removed with it, and the revision audit shows that.
+      await put(intake, '1800', 3, F1, { materials: [plainMaterial, cutting('new', '2026-11-09T14:47:00Z', 3), cutting('newest', '2026-11-10T09:00:00Z', 2)], salt: 'r3' });
+      expect(await marks(orderId)).toEqual({ 'ХДФ': 'true:null', 'Дуб/new': 'false:auto', 'Дуб/newest': 'true:auto' });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices`)).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log
+        WHERE before_json->'cuttingChoices' = '[{"folder": "Дуб", "materialKey": "Дуб/old"}]'::jsonb AND after_json->'cuttingChoices' = '[]'::jsonb`)).toBe(1);
+      // It does not come back by itself when the old cutting returns.
+      await put(intake, '1800', 4, F1, { materials: two, salt: 'r4' });
+      expect(await marks(orderId)).toMatchObject({ 'Дуб/old': 'false:auto', 'Дуб/new': 'true:auto' });
+
+      // A manual choice of the latest cutting changes the basis only, and is taken back to automatic.
+      let current = Number(((await reads.card(orderId, false))! as Record<string, unknown>).version);
+      expect(await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/new', version: current }, request))
+        .toMatchObject({ activeMaterialKey: 'Дуб/new', basis: 'manual', changed: true });
+      current += 1;
+      expect(await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: null, version: current }, request))
+        .toMatchObject({ activeMaterialKey: 'Дуб/new', basis: 'auto', changed: true, version: current + 1 });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices`)).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw_order.cutting_chosen'`)).toBe(3);
+    });
+
+    it('a choice made on the copy goes with it when the copy joins its original', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const intake = await agent('bazis2');
+      const copy = await put(workshop, '1802', 1, F1, { materials: two });
+      const copyId = Number(copy.ack.erpOrderId);
+      const version = Number(((await reads.card(copyId, false))! as Record<string, unknown>).version);
+      await screen().chooseCutting(String(copyId), { folder: 'Дуб', materialKey: 'Дуб/old', version }, request);
+      const original = await put(intake, '1802', 1, F1, { materials: two });
+      const orderId = Number(original.ack.erpOrderId);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE merged_into_order_id IS NULL`)).toBe(1);
+      expect(await marks(orderId)).toMatchObject({ 'Дуб/old': 'true:manual', 'Дуб/new': 'false:manual' });
+      expect((await q<{ id: string; key: string }>(`SELECT bazis_saw_order_id AS id, material_key AS key FROM bazis_saw_order_cutting_choices`)).rows)
+        .toEqual([{ id: String(orderId), key: 'Дуб/old' }]);
+    });
+
+    it('an order without several cuttings keeps the totals of the document', async () => {
+      const intake = await agent('bazis2');
+      const stored = await put(intake, '1801', 1, F1);
+      const card = (await reads.card(Number(stored.ack.erpOrderId), false))! as Record<string, unknown>;
+      expect(card).toMatchObject({ materialCount: 1, activeTotals: null });
     });
   });
 });

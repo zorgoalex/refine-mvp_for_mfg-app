@@ -61,7 +61,7 @@ export function BazisSawOrdersPage() {
     { title: 'Материалы', dataIndex: 'materialCount', align: 'right' as const, width: 100, render: (value: number) => formatNumber(value) },
     { title: 'Листов', dataIndex: 'sheets', align: 'right' as const, width: 90, render: (value: number | null) => (value === null ? '—' : formatNumber(value, 0)) },
     {
-      title: 'Компьютер', render: (_: unknown, row: SawRow) => (
+      title: 'Рабочее место', render: (_: unknown, row: SawRow) => (
         <span>{row.machine}{row.manager ? <Typography.Text type="secondary"> · {row.manager}</Typography.Text> : null}</span>
       ),
     },
@@ -71,6 +71,7 @@ export function BazisSawOrdersPage() {
           {row.workshopCopy ? <Tag color="blue">передан в новый цех</Tag> : null}
           {row.copyAmbiguous ? <Tag color="orange">копия: требуется проверка</Tag> : null}
           {row.copyDiffers ? <Tag color="gold">копия отличается</Tag> : null}
+          {row.multipleCuttings ? <Tag color="purple">несколько раскроев</Tag> : null}
         </Space>
       ),
     },
@@ -88,7 +89,7 @@ export function BazisSawOrdersPage() {
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
         <Typography.Title level={4} style={{ margin: 0 }}>Заказы Базис-распила</Typography.Title>
-        {canAgents ? <Button onClick={() => setAgentsOpen(true)}>Компьютеры</Button> : null}
+        {canAgents ? <Button onClick={() => setAgentsOpen(true)}>Рабочие места</Button> : null}
       </Space>
       {disabled ? <Alert type="info" showIcon message={DISABLED_TEXT} /> : (
         <>

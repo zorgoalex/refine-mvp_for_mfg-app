@@ -48,10 +48,24 @@ const SOURCES_JSON = `
      LEFT JOIN bazis_saw_source_states st ON st.agent_id = s.agent_id AND st.root_id = s.root_id AND st.order_key = s.order_key
     WHERE s.bazis_saw_order_id = o.bazis_saw_order_id AND s.replaced_by_source_id IS NULL), '[]'::jsonb)`;
 
+/**
+ * Totals over the cuttings that count, for an order where a material folder holds several cuttings; NULL otherwise
+ * (the totals of the document hold then). Computed from the material rows on every read, so it cannot go stale.
+ */
+const ACTIVE_TOTALS = `
+  (SELECT CASE WHEN bool_or(NOT m.is_active) THEN jsonb_build_object(
+      'materialCount', count(*) FILTER (WHERE m.is_active),
+      'sheetCount', COALESCE(sum(m.sheets_used) FILTER (WHERE m.is_active), 0),
+      'partCount', COALESCE(sum(m.part_count) FILTER (WHERE m.is_active), 0),
+      'pieceCount', COALESCE(sum(m.piece_count) FILTER (WHERE m.is_active), 0),
+      'partsAreaM2', COALESCE(sum(m.parts_area_m2) FILTER (WHERE m.is_active), 0)) END
+     FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = o.bazis_saw_order_id)`;
+
 const orderColumns = (financials: boolean): string => `
   o.bazis_saw_order_id AS "orderId", o.folder_name AS "folderName", o.bazis_order_number AS "bazisOrderNumber",
   o.number_prefix AS "numberPrefix", o.number_value AS "numberValue", to_char(o.order_date, 'YYYY-MM-DD') AS "orderDate",
   o.order_date_source AS "orderDateSource", o.material_count AS "materialCount", o.totals,
+  ${ACTIVE_TOTALS} AS "activeTotals",
   o.first_seen_at AS "firstSeenAt", o.last_seen_at AS "lastSeenAt", o.version,
   ${SOURCES_JSON} AS sources, ${onecLinkJson(financials)} AS onec`;
 
@@ -110,7 +124,9 @@ export class PgBazisSawReadRepository {
               m.sheet_length::float8 AS "sheetLength", m.sheet_width::float8 AS "sheetWidth", m.sheets_used AS "sheetsUsed",
               m.sheets_area_m2::float8 AS "sheetsAreaM2", m.parts_area_m2::float8 AS "partsAreaM2",
               m.waste_percent::float8 AS "wastePercent", m.cut_length_m::float8 AS "cutLengthM",
-              m.part_count AS "partCount", m.piece_count AS "pieceCount"
+              m.part_count AS "partCount", m.piece_count AS "pieceCount",
+              m.cutting_folder AS "cuttingFolder", m.cutting_source_file AS "cuttingSourceFile",
+              m.cutting_modified_at AS "cuttingModifiedAt", m.is_active AS "isActive", m.active_basis AS "activeBasis"
          FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = $1 ORDER BY m.position`, [orderId]);
     // Every source the order ever had, replaced ones too: the history of a reinstalled computer stays readable.
     const revisions = await this.db.query(
@@ -141,9 +157,13 @@ export class PgBazisSawReadRepository {
       `SELECT merged_into_order_id AS "mergedIntoOrderId" FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [orderId]);
     if (!head.rows[0]) return null;
     if (head.rows[0].mergedIntoOrderId !== null) return { mergedIntoOrderId: Number(head.rows[0].mergedIntoOrderId) };
-    const result = await this.db.query<{ body: Buffer; sourceId: string; revisionNo: number; receivedAt: Date; machineName: string; role: string }>(
+    // One statement, one snapshot: the document, the order version and the marks of the cuttings belong together.
+    const result = await this.db.query<{ body: Buffer; sourceId: string; revisionNo: number; receivedAt: Date; machineName: string; role: string;
+      orderVersion: string; inactiveMaterialKeys: string[] }>(
       `SELECT r.body_gzip AS body, s.bazis_saw_order_source_id AS "sourceId", r.revision_no AS "revisionNo",
-              r.received_at AS "receivedAt", a.machine_name AS "machineName", s.role
+              r.received_at AS "receivedAt", a.machine_name AS "machineName", s.role, o.version AS "orderVersion",
+              COALESCE((SELECT jsonb_agg(m.material_key) FROM bazis_saw_order_materials m
+                         WHERE m.bazis_saw_order_id = o.bazis_saw_order_id AND NOT m.is_active), '[]'::jsonb) AS "inactiveMaterialKeys"
          FROM bazis_saw_orders o
          JOIN bazis_saw_order_sources s ON s.bazis_saw_order_id = o.bazis_saw_order_id AND s.replaced_by_source_id IS NULL
          JOIN bazis_saw_order_revisions r ON r.bazis_saw_order_source_id = s.bazis_saw_order_source_id
@@ -153,8 +173,9 @@ export class PgBazisSawReadRepository {
         ORDER BY (s.bazis_saw_order_source_id = o.primary_source_id) DESC, (s.role = 'intake') DESC, s.bazis_saw_order_source_id
         LIMIT 1`, [orderId]);
     const row = result.rows[0];
-    if (!row) return { orderId, sourceId: null, document: null };
+    if (!row) return { orderId, sourceId: null, document: null, orderVersion: null, inactiveMaterialKeys: [] };
     return { orderId, sourceId: Number(row.sourceId), role: row.role, machineName: row.machineName, revisionNo: row.revisionNo,
-      receivedAt: row.receivedAt, document: JSON.parse(gunzipSync(row.body).toString('utf8')) as unknown };
+      receivedAt: row.receivedAt, orderVersion: Number(row.orderVersion), inactiveMaterialKeys: row.inactiveMaterialKeys,
+      document: JSON.parse(gunzipSync(row.body).toString('utf8')) as unknown };
   }
 }

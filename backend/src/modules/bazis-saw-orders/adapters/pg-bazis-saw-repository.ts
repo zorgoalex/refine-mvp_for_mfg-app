@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { auditService } from '../../../common/audit/audit.service';
 import { DatabaseService } from '../../../database/database.service';
 import type { DatabaseClient, TransactionClient } from '../../../database/database.types';
+import { decideCuttings } from '../domain/bazis-cutting-choice';
 import type { BazisOrderMaterial, ParsedBazisOrder } from '../domain/bazis-order-document';
 import type { PairingOrder, SourceRole } from '../domain/bazis-source-pairing';
 
@@ -72,6 +73,9 @@ export interface AuditInput {
   };
 }
 
+/** The cutting that counts for a material folder holding several of them. */
+export interface CuttingState { folder: string; activeMaterialKey: string; basis: 'auto' | 'manual' }
+
 export interface OutboxEnvelope {
   requestId: string;
   actor: 'agent' | 'user' | 'service';
@@ -79,6 +83,8 @@ export interface OutboxEnvelope {
   /** The agent whose request caused the event (it may differ from the agent owning the source). */
   agentId?: string | null;
   correlationId?: string | null;
+  /** Where the change came from; the agent intake when not given. */
+  source?: string;
 }
 
 /** The envelope of an event an agent request caused. */
@@ -292,19 +298,129 @@ export class PgBazisSawRepository {
       position += 1;
       await this.insertMaterial(tx, orderId, position, material);
     }
+    // Several cuttings of one material: only the active ones count in the number of materials and the totals.
+    await this.recomputeCuttings(tx, orderId);
     return { before, after: await this.orderSnapshot(tx, orderId) };
   }
 
   private async insertMaterial(tx: DatabaseClient, orderId: number, position: number, material: BazisOrderMaterial): Promise<void> {
+    const variant = material.cuttingVariant ?? null;
+    const modified = variant?.modifiedUtc ? Date.parse(variant.modifiedUtc) : Number.NaN;
     await tx.query(
       `INSERT INTO bazis_saw_order_materials (bazis_saw_order_id, position, material_key, name, article, thickness,
                                               sheet_length, sheet_width, sheets_used, sheets_area_m2, parts_area_m2,
-                                              waste_percent, cut_length_m, part_count, piece_count)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+                                              waste_percent, cut_length_m, part_count, piece_count,
+                                              cutting_folder, cutting_source_file, cutting_modified_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
       [orderId, position, material.materialKey, material.name ?? null, material.article ?? null, material.thickness ?? null,
         material.sheetLength ?? null, material.sheetWidth ?? null, material.sheetsUsed ?? null, material.sheetsAreaM2 ?? null,
         material.partsAreaM2 ?? null, material.wastePercent ?? null, material.cutLengthM ?? null, material.partCount ?? null,
-        material.pieceCount ?? null]);
+        material.pieceCount ?? null, variant?.folder ?? null, variant?.sourceFile ?? null,
+        Number.isFinite(modified) ? new Date(modified).toISOString() : null]);
+  }
+
+  /**
+   * Decides which cuttings of the order count (see `decideCuttings`) and writes the result: the marks on the
+   * materials and the number of active materials. A stored choice whose cutting is no longer in its folder is
+   * removed here, so a saved choice and the cutting that counts never disagree. Called after the materials are
+   * rebuilt, after a merge and after a person changes a choice: every path ends in the same state.
+   */
+  async recomputeCuttings(tx: DatabaseClient, orderId: number): Promise<CuttingState[]> {
+    const rows = await tx.query<{
+      id: string; materialKey: string; folder: string | null; modifiedAt: Date | null; isActive: boolean; basis: 'auto' | 'manual' | null;
+    }>(
+      `SELECT bazis_saw_order_material_id AS id, material_key AS "materialKey", cutting_folder AS folder,
+              cutting_modified_at AS "modifiedAt", is_active AS "isActive", active_basis AS basis
+         FROM bazis_saw_order_materials WHERE bazis_saw_order_id = $1 ORDER BY position`, [orderId]);
+    const choices = await tx.query<{ folder: string; materialKey: string }>(
+      `SELECT cutting_folder AS folder, material_key AS "materialKey" FROM bazis_saw_order_cutting_choices
+        WHERE bazis_saw_order_id = $1`, [orderId]);
+    const decisions = decideCuttings(
+      rows.rows.map((row) => ({ materialKey: row.materialKey, folder: row.folder, modifiedAt: row.modifiedAt ? new Date(row.modifiedAt).toISOString() : null })),
+      new Map(choices.rows.map((row) => [row.folder, row.materialKey])));
+    const decided = rows.rows.map((row, index) => ({ ...row, isActive: decisions[index]!.isActive, basis: decisions[index]!.basis,
+      changed: row.isActive !== decisions[index]!.isActive || row.basis !== decisions[index]!.basis }));
+    for (const row of decided.filter((item) => item.changed)) {
+      await tx.query(`UPDATE bazis_saw_order_materials SET is_active = $2, active_basis = $3 WHERE bazis_saw_order_material_id = $1`,
+        [row.id, row.isActive, row.basis]);
+    }
+    const states = decided.filter((row) => row.isActive && row.basis !== null)
+      .map((row) => ({ folder: row.folder!, activeMaterialKey: row.materialKey, basis: row.basis! }));
+    // A choice applies only when it names the cutting that counts on the manual basis; anything else is stale.
+    const applied = new Set(states.filter((state) => state.basis === 'manual').map((state) => state.folder));
+    const stale = choices.rows.filter((choice) => !applied.has(choice.folder)).map((choice) => choice.folder);
+    if (stale.length) {
+      await tx.query(`DELETE FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1 AND cutting_folder = ANY($2::text[])`,
+        [orderId, stale]);
+    }
+    await tx.query(`UPDATE bazis_saw_orders SET material_count = $2 WHERE bazis_saw_order_id = $1`,
+      [orderId, decided.filter((row) => row.isActive).length]);
+    return states;
+  }
+
+  /** The cutting a person chose for the folder, or null when the latest one is taken automatically. */
+  async storedCuttingChoice(tx: DatabaseClient, orderId: number, folder: string): Promise<string | null> {
+    const result = await tx.query<{ materialKey: string }>(
+      `SELECT material_key AS "materialKey" FROM bazis_saw_order_cutting_choices
+        WHERE bazis_saw_order_id = $1 AND cutting_folder = $2`, [orderId, folder]);
+    return result.rows[0]?.materialKey ?? null;
+  }
+
+  /**
+   * A merged order hands its manual choices to the order it joined. The receiving order keeps its own choice for a
+   * folder; a handed choice whose cutting the receiving order does not have is dropped by the recompute. Returns
+   * what was taken over and what was left behind, for the audit of the merge.
+   */
+  async carryCuttingChoices(
+    tx: DatabaseClient, fromOrderId: number, toOrderId: number,
+  ): Promise<{ carried: { folder: string; materialKey: string }[]; dropped: { folder: string; materialKey: string }[] }> {
+    const taken = await tx.query<{ folder: string; materialKey: string }>(
+      `INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by, chosen_at)
+       SELECT $2, c.cutting_folder, c.material_key, c.chosen_by, c.chosen_at
+         FROM bazis_saw_order_cutting_choices c WHERE c.bazis_saw_order_id = $1
+       ON CONFLICT (bazis_saw_order_id, cutting_folder) DO NOTHING
+       RETURNING cutting_folder AS folder, material_key AS "materialKey"`, [fromOrderId, toOrderId]);
+    const own = await tx.query<{ folder: string; materialKey: string }>(
+      `DELETE FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1
+       RETURNING cutting_folder AS folder, material_key AS "materialKey"`, [fromOrderId]);
+    if (!own.rows.length) return { carried: [], dropped: [] };
+    await this.recomputeCuttings(tx, toOrderId);
+    const left = await tx.query<{ folder: string; materialKey: string }>(
+      `SELECT cutting_folder AS folder, material_key AS "materialKey" FROM bazis_saw_order_cutting_choices
+        WHERE bazis_saw_order_id = $1`, [toOrderId]);
+    const same = (a: { folder: string; materialKey: string }, b: { folder: string; materialKey: string }) =>
+      a.folder === b.folder && a.materialKey === b.materialKey;
+    const carried = taken.rows.filter((row) => left.rows.some((kept) => same(kept, row)));
+    return { carried, dropped: own.rows.filter((row) => !carried.some((kept) => same(kept, row))) };
+  }
+
+  /** The cuttings of one material folder of the order (two or more when there is something to choose). */
+  async cuttingsOfFolder(tx: DatabaseClient, orderId: number, folder: string): Promise<string[]> {
+    const result = await tx.query<{ materialKey: string }>(
+      `SELECT material_key AS "materialKey" FROM bazis_saw_order_materials
+        WHERE bazis_saw_order_id = $1 AND cutting_folder = $2 ORDER BY position`, [orderId, folder]);
+    return result.rows.map((row) => row.materialKey);
+  }
+
+  /** `materialKey = null` takes the manual choice back: the latest cutting counts again. */
+  async setCuttingChoice(tx: DatabaseClient, orderId: number, folder: string, materialKey: string | null, userId: number): Promise<void> {
+    if (materialKey === null) {
+      await tx.query(`DELETE FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1 AND cutting_folder = $2`, [orderId, folder]);
+      return;
+    }
+    await tx.query(
+      `INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (bazis_saw_order_id, cutting_folder)
+       DO UPDATE SET material_key = EXCLUDED.material_key, chosen_by = EXCLUDED.chosen_by, chosen_at = now()`,
+      [orderId, folder, materialKey, userId]);
+  }
+
+  /** A change made by a person: the version moves, the time the agent last saw the folder does not. */
+  async bumpOrderVersionByUser(tx: DatabaseClient, orderId: number): Promise<number> {
+    const result = await tx.query<{ version: string }>(
+      `UPDATE bazis_saw_orders SET version = version + 1 WHERE bazis_saw_order_id = $1 RETURNING version`, [orderId]);
+    return Number(result.rows[0]!.version);
   }
 
   /** The business fields of an order, for audit before/after (no paths, no document body). */
@@ -314,7 +430,10 @@ export class PgBazisSawRepository {
               o.number_value AS "numberValue", to_char(o.order_date, 'YYYY-MM-DD') AS "orderDate",
               o.material_count AS "materialCount", o.primary_source_id AS "primarySourceId", o.version,
               COALESCE((SELECT jsonb_agg(jsonb_build_object('name', m.name, 'sheetsUsed', m.sheets_used) ORDER BY m.position)
-                          FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = o.bazis_saw_order_id), '[]'::jsonb) AS materials
+                          FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = o.bazis_saw_order_id), '[]'::jsonb) AS materials,
+              -- Manual cutting choices: a revision that removes the chosen cutting drops the choice, and the audit shows it.
+              COALESCE((SELECT jsonb_agg(jsonb_build_object('folder', c.cutting_folder, 'materialKey', c.material_key) ORDER BY c.cutting_folder)
+                          FROM bazis_saw_order_cutting_choices c WHERE c.bazis_saw_order_id = o.bazis_saw_order_id), '[]'::jsonb) AS "cuttingChoices"
          FROM bazis_saw_orders o WHERE o.bazis_saw_order_id = $1`, [orderId]);
     const row = result.rows[0] ?? {};
     return { ...row, numberValue: toInt(row.numberValue), primarySourceId: toInt(row.primarySourceId) };
@@ -440,7 +559,7 @@ export class PgBazisSawRepository {
         eventId: randomUUID(), eventType, bazisSawOrderId: orderId, ...payload,
         actor: context.actor, actorUserId: context.actorUserId, actorAgentId: context.agentId ?? null,
         requestId: context.requestId, correlationId: context.correlationId ?? context.requestId,
-        source: BAZIS_AGENT_AUDIT_SOURCE, occurredAt: new Date().toISOString(),
+        source: context.source ?? BAZIS_AGENT_AUDIT_SOURCE, occurredAt: new Date().toISOString(),
       }), idempotencyKey]);
   }
 }

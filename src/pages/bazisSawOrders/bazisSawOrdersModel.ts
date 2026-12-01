@@ -2,7 +2,7 @@ import { ApiError } from '../../api/apiError';
 import type { SawAgent, SawOrder, SawOrderCard, SawSource, SawEvent, SawRevision } from '../../api/bazisSawOrdersApi';
 
 export const PAGE_SIZE = 50;
-export const EMPTY_TEXT = 'Заказов пока нет. Они появятся, когда утилита на компьютере менеджера отправит первую папку';
+export const EMPTY_TEXT = 'Заказов пока нет. Они появятся, когда утилита на рабочем месте менеджера отправит первую папку';
 export const DISABLED_TEXT = 'Раздел сейчас выключен';
 
 export interface SawRow {
@@ -17,6 +17,8 @@ export interface SawRow {
   copyAmbiguous: boolean;
   copyDiffers: boolean;
   folderRemoved: boolean;
+  /** A material folder holds several cuttings: only one of them counts. */
+  multipleCuttings: boolean;
   onecText: string;
   onecState: 'linked' | 'not_in_onec' | 'unknown';
   amount: string | null;
@@ -47,18 +49,19 @@ export function toRow(order: SawOrder): SawRow {
     folderName: order.folderName,
     orderDate: order.orderDate,
     materialCount: order.materialCount,
-    sheets: sheetsOf(order.totals),
+    sheets: sheetsOf(order.activeTotals ?? order.totals),
     machine: primary?.machineName ?? '—',
     manager: primary?.managerName ?? null,
     workshopCopy: copies.length > 0,
     copyAmbiguous: copies.some((source) => source.pairingState === 'ambiguous'),
     copyDiffers: copies.some((source) => source.copyState === 'differs'),
     folderRemoved: primary?.folderState === 'removed',
+    multipleCuttings: Boolean(order.activeTotals),
     onecText, onecState, amount,
   };
 }
 
-export const ROLE_LABELS: Record<SawSource['role'], string> = { intake: 'приёмный компьютер', workshop_copy: 'новый цех' };
+export const ROLE_LABELS: Record<SawSource['role'], string> = { intake: 'приёмное рабочее место', workshop_copy: 'новый цех' };
 export const DATE_SOURCE_LABELS: Record<SawOrder['orderDateSource'], string> = { received: 'по дню получения', files: 'по файлам' };
 
 export interface HistoryItem { at: string; text: string; key: string }
@@ -102,6 +105,7 @@ export function classifyFailure(caught: unknown): LoadFailure {
       const id = Number((caught.details as { mergedIntoOrderId?: unknown } | undefined)?.mergedIntoOrderId);
       if (Number.isSafeInteger(id) && id > 0) return { kind: 'merged', orderId: id };
     }
+    if (caught.code === 'BAZIS_SAW_ORDER_STALE') return { kind: 'error', message: 'Заказ изменился. Обновите страницу и повторите' };
     if (caught.code === 'BAZIS_SAW_ORDER_NOT_FOUND') return { kind: 'error', message: 'Заказ не найден' };
     if (caught.status === 404) return { kind: 'error', message: 'Экран ещё недоступен: backend не обновлён' };
   }

@@ -261,6 +261,8 @@ export class BazisSawIngestService {
     }
     await this.reassignPrimary(tx, agent, toOrderId, 'moved');
     await this.refreshCopyStates(tx, toOrderId);
+    // A manual cutting choice made on the copy's order goes with it; the original keeps its own choice for a folder.
+    const cuttingChoices = merged ? await this.repository.carryCuttingChoices(tx, fromOrderId, toOrderId) : { carried: [], dropped: [] };
     const version = await this.repository.bumpOrderVersion(tx, toOrderId);
     await this.repository.enqueueMatch(tx, 'order', String(toOrderId), { reason: 'source_moved', sourceId, requestId: agent.requestId });
     await this.repository.audit(tx, {
@@ -273,7 +275,8 @@ export class BazisSawIngestService {
     if (merged) {
       await this.repository.audit(tx, {
         event: 'bazis_saw.order_merged', entityId: fromOrderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
-        after: { mergedIntoOrderId: toOrderId, closedAutoLinkId },
+        after: { mergedIntoOrderId: toOrderId, closedAutoLinkId, cuttingChoicesCarried: cuttingChoices.carried,
+          cuttingChoicesDropped: cuttingChoices.dropped },
         dims: { orderId: fromOrderId, relatedOrderId: toOrderId, sourceId, linkId: closedAutoLinkId },
       });
       await this.repository.outbox(tx, 'bazis_saw.order_merged', `bazis_saw_order:${fromOrderId}:merged:${toOrderId}`,
