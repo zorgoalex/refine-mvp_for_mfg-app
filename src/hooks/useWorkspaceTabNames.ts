@@ -15,6 +15,7 @@ import {
 } from '../utils/tabLabels';
 import { buildRecordTabTitle, pickRecordTitle } from '../utils/recordTitle';
 import { authSession } from '../api/authSession';
+import { bazisSawOrdersApi } from '../api/bazisSawOrdersApi';
 import { projectsApi } from '../api/projectsApi';
 import { bazisCutApi } from '../api/bazisCutApi';
 import { bazisApi } from '../api/bazisApi';
@@ -91,6 +92,11 @@ export async function loadTabName(
   if (cutSet) {
     const set = await bazisCutApi.get(Number(cutSet[1]));
     return set?.name?.trim() ? bazisCutSetTabLabel(set.name) : null;
+  }
+  const sawOrder = key.match(/^\/bazis-saw-orders\/show\/(\d+)$/);
+  if (sawOrder) {
+    const card = await bazisSawOrdersApi.row(Number(sawOrder[1]));
+    return card?.folderName?.trim() || null;
   }
   const bazisProject = key.match(/^\/bazis\/projects\/(\d+)$/);
   if (bazisProject) {
