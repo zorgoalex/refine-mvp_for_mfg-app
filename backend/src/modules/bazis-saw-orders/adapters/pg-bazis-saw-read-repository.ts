@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../../database/database.service';
 
@@ -129,5 +130,31 @@ export class PgBazisSawReadRepository {
     return { ...mapOrder(order.rows[0]), materials: materials.rows,
       revisions: revisions.rows.map((row) => ({ ...row, sourceId: Number(row.sourceId) })),
       events: events.rows.map((row) => ({ ...row, sourceId: Number(row.sourceId) })) };
+  }
+
+  /**
+   * The whole `bazis-order/v1` document of the order as the agent sent it: the latest revision of the main source
+   * (the original when there is one, else the new-workshop copy). `{ mergedIntoOrderId }` for a joined order.
+   */
+  async document(orderId: number): Promise<Record<string, unknown> | { mergedIntoOrderId: number } | null> {
+    const head = await this.db.query<{ mergedIntoOrderId: string | null }>(
+      `SELECT merged_into_order_id AS "mergedIntoOrderId" FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [orderId]);
+    if (!head.rows[0]) return null;
+    if (head.rows[0].mergedIntoOrderId !== null) return { mergedIntoOrderId: Number(head.rows[0].mergedIntoOrderId) };
+    const result = await this.db.query<{ body: Buffer; sourceId: string; revisionNo: number; receivedAt: Date; machineName: string; role: string }>(
+      `SELECT r.body_gzip AS body, s.bazis_saw_order_source_id AS "sourceId", r.revision_no AS "revisionNo",
+              r.received_at AS "receivedAt", a.machine_name AS "machineName", s.role
+         FROM bazis_saw_orders o
+         JOIN bazis_saw_order_sources s ON s.bazis_saw_order_id = o.bazis_saw_order_id AND s.replaced_by_source_id IS NULL
+         JOIN bazis_saw_order_revisions r ON r.bazis_saw_order_source_id = s.bazis_saw_order_source_id
+                                          AND r.revision_no = s.latest_revision_no
+         JOIN bazis_agents a ON a.agent_id = s.agent_id
+        WHERE o.bazis_saw_order_id = $1
+        ORDER BY (s.bazis_saw_order_source_id = o.primary_source_id) DESC, (s.role = 'intake') DESC, s.bazis_saw_order_source_id
+        LIMIT 1`, [orderId]);
+    const row = result.rows[0];
+    if (!row) return { orderId, sourceId: null, document: null };
+    return { orderId, sourceId: Number(row.sourceId), role: row.role, machineName: row.machineName, revisionNo: row.revisionNo,
+      receivedAt: row.receivedAt, document: JSON.parse(gunzipSync(row.body).toString('utf8')) as unknown };
   }
 }

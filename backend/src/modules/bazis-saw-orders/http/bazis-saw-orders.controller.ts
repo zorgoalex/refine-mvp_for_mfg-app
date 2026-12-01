@@ -68,6 +68,18 @@ export class BazisSawOrdersController {
     return { ...card, ...rights(user) };
   }
 
+  @ApiOperation({ summary: 'The whole document of the order as the agent sent it: every part, sheet, offcut and service' })
+  @Get('bazis-saw-orders/:orderId/document') @RequirePermissions(['bazis_saw_orders.view'])
+  async document(@Param('orderId') orderId: string) {
+    this.requireEnabled();
+    const answer = await this.reads.document(parseId(orderId));
+    if (!answer) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
+    if ('mergedIntoOrderId' in answer && Object.keys(answer).length === 1) {
+      throw new ApiError(409, 'BAZIS_SAW_ORDER_MERGED', 'Заказ объединён с другим', { mergedIntoOrderId: answer.mergedIntoOrderId });
+    }
+    return answer;
+  }
+
   @ApiOperation({ summary: 'Agents on the computers and the registration codes not used yet' })
   @Get('bazis-agents') @RequirePermissions(['bazis_saw_orders.agents.manage'])
   async agentsIndex() {

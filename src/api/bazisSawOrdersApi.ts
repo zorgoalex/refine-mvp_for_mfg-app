@@ -96,6 +96,17 @@ export interface SawOrderCard extends SawOrder, SawRights {
   events: SawEvent[];
 }
 
+/** The whole `bazis-order/v1` document of the order: the latest upload of its main source. */
+export interface SawOrderDocument {
+  orderId: number;
+  sourceId: number | null;
+  role?: SawSourceRole;
+  machineName?: string;
+  revisionNo?: number;
+  receivedAt?: string;
+  document: Record<string, unknown> | null;
+}
+
 export type AgentMode = 'normal' | 'pause_delivery' | 'disabled';
 
 export interface SawAgent {
@@ -142,6 +153,7 @@ export function sawOrdersSearch(query: SawListQuery): string {
 export const bazisSawOrdersApi = {
   list: (query: SawListQuery) => httpClient.get<SawOrdersPage>(`${apiRoutes.bazisSawOrders.list}?${sawOrdersSearch(query)}`),
   row: (orderId: number) => httpClient.get<SawOrderCard>(apiRoutes.bazisSawOrders.row(orderId)),
+  document: (orderId: number) => httpClient.get<SawOrderDocument>(apiRoutes.bazisSawOrders.document(orderId)),
   agents: () => httpClient.get<{ agents: SawAgent[]; pendingCodes: SawPendingCode[] }>(apiRoutes.bazisSawOrders.agents),
   issueCode: (note: string | null, isNewWorkshop: boolean) =>
     httpClient.post<{ codeId: number; registrationCode: string; expiresAt: string }>(

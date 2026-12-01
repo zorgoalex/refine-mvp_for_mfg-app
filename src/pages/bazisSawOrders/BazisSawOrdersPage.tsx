@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, DatePicker, Empty, Input, Select, Space, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -7,7 +8,6 @@ import { bazisSawOrdersApi, type SawListQuery, type SawOrdersPage } from '../../
 import { formatDate } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
-import { BazisSawOrderDrawer } from './BazisSawOrderDrawer';
 import { BazisSawOrdersAgents } from './BazisSawOrdersAgents';
 import { DISABLED_TEXT, EMPTY_TEXT, PAGE_SIZE, classifyFailure, requestGate, toRow, type SawRow } from './bazisSawOrdersModel';
 
@@ -19,7 +19,7 @@ export function BazisSawOrdersPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [disabled, setDisabled] = useState(false);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const navigate = useNavigate();
   const [agentsOpen, setAgentsOpen] = useState(false);
   const gate = useRef(requestGate()).current;
 
@@ -109,7 +109,7 @@ export function BazisSawOrdersPage() {
             rowKey="orderId" size="small" loading={loading} columns={columns} scroll={{ x: 1200 }}
             dataSource={(data?.items ?? []).map(toRow)}
             locale={{ emptyText: <Empty description={EMPTY_TEXT} image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
-            onRow={(row) => ({ onClick: () => setOpenId(row.orderId), style: { cursor: 'pointer' } })}
+            onRow={(row) => ({ onClick: () => navigate(`/bazis-saw-orders/show/${row.orderId}`), style: { cursor: 'pointer' } })}
             pagination={{
               current: query.page, pageSize: PAGE_SIZE, total: data?.total ?? 0, showSizeChanger: false,
               showTotal: (total) => `Заказов: ${total}`, onChange: (page) => setQuery((current) => ({ ...current, page })),
@@ -117,7 +117,6 @@ export function BazisSawOrdersPage() {
           />
         </>
       )}
-      <BazisSawOrderDrawer orderId={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
       {canAgents ? <BazisSawOrdersAgents open={agentsOpen} onClose={() => setAgentsOpen(false)} /> : null}
     </Space>
   );
