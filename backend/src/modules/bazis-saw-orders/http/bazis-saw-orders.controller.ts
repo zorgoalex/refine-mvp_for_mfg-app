@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { ApiError } from '../../../common/errors/api-error';
@@ -24,6 +24,13 @@ const agentPatchSchema = z.object({
   isNewWorkshop: z.boolean().optional(),
   managerUserId: z.number().int().positive().nullable().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0);
+
+const cuttingChoiceSchema = z.object({
+  folder: z.string().min(1).max(400),
+  /** The cutting to count; null takes the manual choice back (the latest one counts again). */
+  materialKey: z.string().min(1).max(400).nullable(),
+  version: z.number().int().nonnegative(),
+}).strict();
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -78,6 +85,56 @@ export class BazisSawOrdersController {
       throw new ApiError(409, 'BAZIS_SAW_ORDER_MERGED', 'Заказ объединён с другим', { mergedIntoOrderId: answer.mergedIntoOrderId });
     }
     return answer;
+  }
+
+  @ApiOperation({ summary: 'Choose which cutting of a material folder counts, or return to the automatic choice (the latest one)' })
+  @Put('bazis-saw-orders/:orderId/cutting-choices') @HttpCode(200) @RequirePermissions(['bazis_saw_orders.manage'])
+  async chooseCutting(@Param('orderId') orderId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const parsed = cuttingChoiceSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный выбор раскроя');
+    const { user, requestId } = actor(request);
+    const userId = Number(user.id);
+    const id = parseId(orderId);
+    const { folder, materialKey, version } = parsed.data;
+    return this.orders.transaction(async (tx) => {
+      const order = await this.orders.lockOrder(tx, id);
+      if (!order) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
+      if (order.mergedIntoOrderId !== null) {
+        throw new ApiError(409, 'BAZIS_SAW_ORDER_MERGED', 'Заказ объединён с другим', { mergedIntoOrderId: order.mergedIntoOrderId });
+      }
+      if (order.version !== version) {
+        throw new ApiError(409, 'BAZIS_SAW_ORDER_STALE', 'Заказ изменился. Обновите страницу и повторите', { version: order.version });
+      }
+      const stateOf = (states: { folder: string; activeMaterialKey: string; basis: string }[]) => {
+        const state = states.find((item) => item.folder === folder);
+        return { folder, activeMaterialKey: state?.activeMaterialKey ?? null, basis: state?.basis ?? null };
+      };
+      // The recompute also removes a choice whose cutting is gone, so what is stored below is what applies.
+      const before = { ...stateOf(await this.orders.recomputeCuttings(tx, id)), storedChoice: await this.orders.storedCuttingChoice(tx, id, folder) };
+      // The request asks for what is already stored: nothing is written, not even the time of the choice.
+      if (before.storedChoice === materialKey) {
+        return { orderId: id, version: order.version, folder, activeMaterialKey: before.activeMaterialKey, basis: before.basis, changed: false };
+      }
+      const cuttings = await this.orders.cuttingsOfFolder(tx, id, folder);
+      if (cuttings.length < 2) throw new ApiError(422, 'BAZIS_SAW_CUTTING_UNKNOWN', 'В этой папке материала нет нескольких раскроев');
+      if (materialKey !== null && !cuttings.includes(materialKey)) {
+        throw new ApiError(422, 'BAZIS_SAW_CUTTING_UNKNOWN', 'Такого раскроя в папке материала нет');
+      }
+      await this.orders.setCuttingChoice(tx, id, folder, materialKey, userId);
+      const after = { ...stateOf(await this.orders.recomputeCuttings(tx, id)), storedChoice: materialKey };
+      const nextVersion = await this.orders.bumpOrderVersionByUser(tx, id);
+      await this.orders.audit(tx, {
+        event: 'bazis_saw_order.cutting_chosen', entityId: id,
+        actor: { kind: 'user', userId, username: user.username, role: user.role, requestId }, source: BAZIS_SAW_SCREEN_SOURCE,
+        before, after, metadata: { folder, requested: materialKey === null ? 'auto' : 'manual' }, dims: { orderId: id },
+      });
+      await this.orders.outbox(tx, 'bazis_saw_order.cutting_changed', `bazis_saw_order:${id}:cutting:v${nextVersion}`, id,
+        { folder, activeMaterialKey: after.activeMaterialKey, basis: after.basis, previousMaterialKey: before.activeMaterialKey,
+          storedChoice: after.storedChoice, previousStoredChoice: before.storedChoice },
+        { requestId, actor: 'user', actorUserId: userId, source: BAZIS_SAW_SCREEN_SOURCE });
+      return { orderId: id, version: nextVersion, folder, activeMaterialKey: after.activeMaterialKey, basis: after.basis, changed: true };
+    });
   }
 
   @ApiOperation({ summary: 'Agents on the computers and the registration codes not used yet' })

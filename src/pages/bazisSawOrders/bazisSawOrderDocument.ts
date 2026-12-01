@@ -157,14 +157,14 @@ export function toPartRows(document: Loose | null): PartRow[] {
   });
 }
 
-export interface SheetRow { key: string; materialName: string; index: number | null; count: number | null; length: number | null; width: number | null; trim: number | null; cutLengthM: number | null; labels: string; freeAreas: string }
+export interface SheetRow { key: string; materialKey: string | null; materialName: string; index: number | null; count: number | null; length: number | null; width: number | null; trim: number | null; cutLengthM: number | null; labels: string; freeAreas: string }
 
 export function toSheetRows(document: Loose | null): SheetRow[] {
   if (!document) return [];
   return asObjects(document.materials).flatMap((material, materialIndex) => {
     const materialName = asText(material.name) ?? asText(material.materialKey) ?? '—';
     return asObjects(material.sheets).map((sheet, sheetIndex) => ({
-      key: `${materialIndex}-${sheetIndex}`, materialName, index: asNumber(sheet.index), count: asNumber(sheet.count),
+      key: `${materialIndex}-${sheetIndex}`, materialKey: asText(material.materialKey), materialName, index: asNumber(sheet.index), count: asNumber(sheet.count),
       length: asNumber(sheet.length), width: asNumber(sheet.width), trim: asNumber(sheet.trim), cutLengthM: asNumber(sheet.cutLengthM),
       labels: plainText(sheet.labels), freeAreas: plainText(sheet.freeAreas),
     }));
@@ -184,4 +184,31 @@ export function filterParts(rows: PartRow[], materialKey: string | null, text: s
 
 export function sumBy(rows: PartRow[], pick: (row: PartRow) => number | null): number {
   return rows.reduce((sum, row) => sum + (pick(row) ?? 0), 0);
+}
+
+/** Rows of the document (offcuts, services) without the ones of the hidden materials; a row with no material stays. */
+export function ofActiveMaterials(rows: Loose[], hidden: ReadonlySet<string>): Loose[] {
+  if (!hidden.size) return rows;
+  return rows.filter((row) => { const key = asText(row.materialKey); return !key || !hidden.has(key); });
+}
+
+/** Keys of the materials that count, given the marks of the card. */
+export function activeMaterialKeys(materials: { materialKey: string | null; isActive?: boolean }[]): Set<string> {
+  return new Set(materials.filter((material) => material.isActive !== false).map((material) => material.materialKey).filter((key): key is string => Boolean(key)));
+}
+
+/**
+ * Totals of a set of parts, the way the agent counts them in `totals`: every number is multiplied by the quantity
+ * (checked against real documents: holes, edge length, area and pieces all match).
+ */
+export function partTotals(rows: PartRow[]): Record<string, number> {
+  const each = (pick: (row: PartRow) => number): number => rows.reduce((sum, row) => sum + pick(row) * (row.quantity ?? 1), 0);
+  const edgeMm = each((row) => EDGE_SIDES.reduce((sum, side) => sum + (row.edges[side]?.lengthMm ?? 0), 0));
+  return {
+    partCount: rows.length,
+    pieceCount: each(() => 1),
+    partsAreaM2: Math.round(each((row) => row.areaM2 ?? 0) * 10_000) / 10_000,
+    edgeLengthM: Math.round(edgeMm) / 1000,
+    holes: each((row) => row.holesTotal ?? 0),
+  };
 }

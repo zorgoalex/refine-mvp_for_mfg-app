@@ -40,6 +40,20 @@ const mapAdmin = (row: Record<string, unknown>): AgentAdminRow => ({
   configVersion: Number(row.configVersion),
 });
 
+const stringOrNull = (value: unknown): string | null => (typeof value === 'string' ? value.slice(0, 400) : null);
+
+/** The agent writes `problems` freely; the screen gets plain strings only, whatever was sent. */
+export function normalizeProblems(value: unknown): { code: string | null; orderKey: string | null; rootId: string | null; sinceUtc: string | null }[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null && !Array.isArray(item))
+    .map((item) => ({ code: stringOrNull(item.code), orderKey: stringOrNull(item.orderKey), rootId: stringOrNull(item.rootId), sinceUtc: stringOrNull(item.sinceUtc) }));
+}
+
+export function normalizeQueue(value: unknown): Record<string, number> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])));
+}
+
 /** What an administrator does with the agents: lists them, issues registration codes, switches one off. */
 @Injectable()
 export class PgBazisAgentsAdminRepository {
@@ -53,6 +67,7 @@ export class PgBazisAgentsAdminRepository {
     const result = await this.db.query(
       `SELECT ${ADMIN_COLUMNS}, a.agent_version AS "agentVersion", a.registered_at AS "registeredAt",
               a.last_seen_at AS "lastSeenAt", a.revoked_reason AS "revokedReason", a.superseded_by AS "supersededBy",
+              COALESCE(a.last_heartbeat->'problems', '[]'::jsonb) AS problems, a.last_heartbeat->'queue' AS queue,
               (SELECT COALESCE(NULLIF(btrim(u.full_name), ''), u.username::text) FROM users u WHERE u.user_id = a.manager_user_id) AS "managerName",
               COALESCE((SELECT jsonb_agg(jsonb_build_object('rootId', r.root_id, 'path', r.display_path, 'boundAt', r.bound_at)
                                          ORDER BY r.root_id)
@@ -60,7 +75,8 @@ export class PgBazisAgentsAdminRepository {
               (SELECT count(*) FROM bazis_saw_order_sources s
                 WHERE s.agent_id = a.agent_id AND s.replaced_by_source_id IS NULL)::int AS "sourceCount"
          FROM bazis_agents a ORDER BY (a.revoked_at IS NOT NULL), lower(a.machine_name), a.registered_at DESC`);
-    return result.rows.map((row) => ({ ...row, managerUserId: row.managerUserId === null ? null : Number(row.managerUserId) }));
+    return result.rows.map((row) => ({ ...row, managerUserId: row.managerUserId === null ? null : Number(row.managerUserId),
+      problems: normalizeProblems(row.problems), queue: normalizeQueue(row.queue) }));
   }
 
   /** Codes that can still be used (the code itself is not stored and cannot be shown again). */

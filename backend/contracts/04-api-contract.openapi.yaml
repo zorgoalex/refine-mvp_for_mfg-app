@@ -1390,9 +1390,29 @@ paths:
       parameters:
         - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
       responses:
-        '200': {description: 'The latest revision of the main source', content: {application/json: {schema: {type: object, required: [orderId, sourceId, document], properties: {orderId: {type: integer}, sourceId: {type: integer, nullable: true}, role: {type: string, enum: [intake, workshop_copy]}, machineName: {type: string}, revisionNo: {type: integer}, receivedAt: {type: string, format: date-time}, document: {type: object, nullable: true, additionalProperties: true, description: 'bazis-order/v1 as received'}}}}}}
+        '200': {description: 'The latest revision of the main source', content: {application/json: {schema: {type: object, required: [orderId, sourceId, document], properties: {orderId: {type: integer}, sourceId: {type: integer, nullable: true}, role: {type: string, enum: [intake, workshop_copy]}, machineName: {type: string}, revisionNo: {type: integer}, receivedAt: {type: string, format: date-time}, orderVersion: {type: integer, nullable: true}, inactiveMaterialKeys: {type: array, items: {type: string}, description: 'Cuttings that do not count, from the same snapshot as the document'}, document: {type: object, nullable: true, additionalProperties: true, description: 'bazis-order/v1 as received'}}}}}}
         '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
         '409': {description: 'BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId: the order to open instead)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/cutting-choices:
+    put:
+      tags: [Bazis saw orders]
+      operationId: chooseBazisSawOrderCutting
+      summary: 'Choose which cutting of a material folder counts, or return to the automatic choice (the latest one)'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [folder, materialKey, version], properties: {folder: {type: string, minLength: 1, maxLength: 400}, materialKey: {type: string, minLength: 1, maxLength: 400, nullable: true, description: 'null = automatic: the latest cutting'}, version: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: 'The cutting that counts now', content: {application/json: {schema: {type: object, required: [orderId, version, folder, activeMaterialKey, basis, changed], properties: {orderId: {type: integer}, version: {type: integer}, folder: {type: string}, activeMaterialKey: {type: string, nullable: true}, basis: {type: string, enum: [auto, manual], nullable: true}, changed: {type: boolean}}}}}}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '422': {description: 'VALIDATION_ERROR or BAZIS_SAW_CUTTING_UNKNOWN'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}

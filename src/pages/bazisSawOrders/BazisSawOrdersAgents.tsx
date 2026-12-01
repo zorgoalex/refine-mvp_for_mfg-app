@@ -7,7 +7,12 @@ import { Table } from '../../ui/tooltipDelay';
 import { formatDateTime } from '../../utils/dateFormat';
 import { AGENT_STATE_LABELS, MODE_LABELS, agentState, classifyFailure } from './bazisSawOrdersModel';
 
-/** «Компьютеры»: the utility agents of the managers' computers (only for readers with `bazis_saw_orders.agents.manage`). */
+/** «Рабочие места»: the utility agents of the managers' computers (only for readers with `bazis_saw_orders.agents.manage`). */
+/** Why the utility could not send a folder, in the words of the screen. */
+const PROBLEM_LABELS: Record<string, string> = {
+  ORDER_INVALID: 'папка отклонена', PARSE_FAILED: 'файл не разобран', ROOT_OWNED: 'каталог занят другим рабочим местом',
+};
+
 export function BazisSawOrdersAgents({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [agents, setAgents] = useState<SawAgent[]>([]);
   const [codes, setCodes] = useState<SawPendingCode[]>([]);
@@ -68,13 +73,13 @@ export function BazisSawOrdersAgents({ open, onClose }: { open: boolean; onClose
   };
 
   return (
-    <Modal open={open} onCancel={onClose} footer={null} width={1100} title="Компьютеры утилиты Базис-распила" destroyOnClose>
+    <Modal open={open} onCancel={onClose} footer={null} width={1100} title="Рабочие места утилиты Базис-распила" destroyOnClose>
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <Space wrap>
           <Input placeholder="Заметка к коду (например, имя менеджера)" maxLength={200} style={{ width: 320, maxWidth: '100%' }}
             value={note} onChange={(event) => setNote(event.target.value)} />
           <Checkbox checked={newWorkshop} onChange={(event) => setNewWorkshop(event.target.checked)}>
-            компьютер нового цеха (на нём только копии папок)
+            рабочее место нового цеха (на нём только копии папок)
           </Checkbox>
           <Button type="primary" onClick={() => { void issue(); }}>Выдать код регистрации</Button>
         </Space>
@@ -88,7 +93,7 @@ export function BazisSawOrdersAgents({ open, onClose }: { open: boolean; onClose
         <Table<SawAgent>
           rowKey="agentId" size="small" loading={loading} dataSource={agents} pagination={false} scroll={{ x: 1000 }}
           columns={[
-            { title: 'Компьютер', dataIndex: 'machineName' },
+            { title: 'Рабочее место', dataIndex: 'machineName' },
             { title: 'Менеджер', dataIndex: 'managerName', render: (value: string | null) => value ?? '—' },
             {
               title: 'Режим', render: (_: unknown, agent) => {
@@ -116,8 +121,19 @@ export function BazisSawOrdersAgents({ open, onClose }: { open: boolean; onClose
               },
             },
             {
+              title: 'Не отправлено', render: (_: unknown, agent) => {
+                const problems = Array.isArray(agent.problems) ? agent.problems : [];
+                if (!problems.length) return typeof agent.queue?.rejected === 'number' && agent.queue.rejected > 0 ? `отклонено: ${agent.queue.rejected}` : '—';
+                return problems.map((problem, index) => (
+                  <div key={index} title={typeof problem.sinceUtc === 'string' ? `с ${formatDateTime(problem.sinceUtc)}` : undefined}>
+                    <Tag color="orange">{typeof problem.code === 'string' ? PROBLEM_LABELS[problem.code] ?? problem.code : 'ошибка'}</Tag>{typeof problem.orderKey === 'string' ? problem.orderKey : ''}
+                  </div>
+                ));
+              },
+            },
+            {
               title: '', render: (_: unknown, agent) => (agentState(agent) === 'active' ? (
-                <Popconfirm title="Отключить этот компьютер? Утилита перестанет отправлять папки." okText="Отключить" cancelText="Отмена"
+                <Popconfirm title="Отключить это рабочее место? Утилита перестанет отправлять папки." okText="Отключить" cancelText="Отмена"
                   onConfirm={() => run(() => bazisSawOrdersApi.revoke(agent.agentId))}>
                   <Button danger size="small">Отключить</Button>
                 </Popconfirm>

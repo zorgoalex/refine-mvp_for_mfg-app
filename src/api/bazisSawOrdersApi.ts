@@ -48,6 +48,8 @@ export interface SawOrder {
   orderDateSource: 'received' | 'files';
   materialCount: number;
   totals: Record<string, unknown> | null;
+  /** Totals over the cuttings that count; set only when a material folder holds several cuttings. */
+  activeTotals?: Record<string, unknown> | null;
   firstSeenAt: string | null;
   lastSeenAt: string | null;
   version: number;
@@ -74,6 +76,13 @@ export interface SawMaterial {
   cutLengthM: number | null;
   partCount: number | null;
   pieceCount: number | null;
+  /** The material folder, when it holds several cuttings (each cutting is its own material row then). */
+  cuttingFolder?: string | null;
+  cuttingSourceFile?: string | null;
+  cuttingModifiedAt?: string | null;
+  /** False for a cutting that does not count; absent on an older backend (everything counts). */
+  isActive?: boolean;
+  activeBasis?: 'auto' | 'manual' | null;
 }
 
 export interface SawRevision { sourceId: number; revisionNo: number; receivedAt: string; sizeBytes: number | null; machineName: string; role: SawSourceRole }
@@ -104,6 +113,9 @@ export interface SawOrderDocument {
   machineName?: string;
   revisionNo?: number;
   receivedAt?: string;
+  /** The order version and the cuttings left out, read in the same snapshot as the document. */
+  orderVersion?: number | null;
+  inactiveMaterialKeys?: string[];
   document: Record<string, unknown> | null;
 }
 
@@ -124,6 +136,9 @@ export interface SawAgent {
   revokedReason: 'manual' | 'superseded' | null;
   roots: { rootId: number; path: string; boundAt: string | null }[];
   sourceCount: number;
+  /** What the utility reported in its last signal: folders it could not send and why. */
+  problems?: { code: string | null; orderKey: string | null; rootId: string | null; sinceUtc: string | null }[];
+  queue?: { rejected?: number; ordersTracked?: number; pendingRevisions?: number; pendingEvents?: number; unknownOutcome?: number } | null;
 }
 
 export interface SawPendingCode { codeId: number; note: string | null; createdAt: string; expiresAt: string; managerUserId: number | null; isNewWorkshop: boolean }
@@ -154,6 +169,10 @@ export const bazisSawOrdersApi = {
   list: (query: SawListQuery) => httpClient.get<SawOrdersPage>(`${apiRoutes.bazisSawOrders.list}?${sawOrdersSearch(query)}`),
   row: (orderId: number) => httpClient.get<SawOrderCard>(apiRoutes.bazisSawOrders.row(orderId)),
   document: (orderId: number) => httpClient.get<SawOrderDocument>(apiRoutes.bazisSawOrders.document(orderId)),
+  /** `materialKey = null` returns the folder to the automatic choice (the latest cutting). */
+  chooseCutting: (orderId: number, body: { folder: string; materialKey: string | null; version: number }) =>
+    httpClient.put<{ orderId: number; version: number; activeMaterialKey: string | null; basis: 'auto' | 'manual' | null; changed: boolean }>(
+      apiRoutes.bazisSawOrders.cuttingChoices(orderId), body),
   agents: () => httpClient.get<{ agents: SawAgent[]; pendingCodes: SawPendingCode[] }>(apiRoutes.bazisSawOrders.agents),
   issueCode: (note: string | null, isNewWorkshop: boolean) =>
     httpClient.post<{ codeId: number; registrationCode: string; expiresAt: string }>(

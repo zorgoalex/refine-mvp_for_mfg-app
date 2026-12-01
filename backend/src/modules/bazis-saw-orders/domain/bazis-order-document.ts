@@ -25,6 +25,12 @@ const materialSchema = z.object({
   cutLengthM: optionalNumber,
   partCount: z.number().int().nonnegative().nullish(),
   pieceCount: z.number().int().nonnegative().nullish(),
+  /** Set when the material folder holds several cuttings: each cutting is its own material then. */
+  cuttingVariant: z.object({
+    folder: text(400).min(1),
+    sourceFile: text(1000).nullish(),
+    modifiedUtc: text(100).nullish(),
+  }).passthrough().nullish(),
 }).passthrough();
 
 const documentSchema = z.object({
