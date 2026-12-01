@@ -74,14 +74,14 @@ export function BazisSawOrderDrawer({ orderId, onClose, onOpen }: { orderId: num
               columns={[
                 { title: 'Материал', dataIndex: 'name', render: (value: string | null) => value ?? '—' },
                 { title: 'Артикул', dataIndex: 'article', render: (value: string | null) => value ?? '—' },
-                { title: 'Толщина', dataIndex: 'thickness', align: 'right', render: (value: number | null) => num(value, 1) },
+                { title: 'Толщина', dataIndex: 'thickness', align: 'right', render: (value: number | null) => num(value) },
                 { title: 'Лист', render: (_: unknown, material) => (material.sheetLength && material.sheetWidth ? `${num(material.sheetLength)} × ${num(material.sheetWidth)}` : '—') },
-                { title: 'Листов', dataIndex: 'sheetsUsed', align: 'right', render: (value: number | null) => num(value, 2) },
+                { title: 'Листов', dataIndex: 'sheetsUsed', align: 'right', render: (value: number | null) => num(value) },
+                { title: 'Позиций', dataIndex: 'partCount', align: 'right', render: (value: number | null) => num(value) },
+                { title: 'Кол-во', dataIndex: 'pieceCount', align: 'right', render: (value: number | null) => num(value) },
                 { title: 'Площадь деталей, м²', dataIndex: 'partsAreaM2', align: 'right', render: (value: number | null) => num(value, 2) },
                 { title: 'Отход, %', dataIndex: 'wastePercent', align: 'right', render: (value: number | null) => num(value, 1) },
                 { title: 'Длина реза, м', dataIndex: 'cutLengthM', align: 'right', render: (value: number | null) => num(value, 1) },
-                { title: 'Деталей', dataIndex: 'partCount', align: 'right', render: (value: number | null) => num(value) },
-                { title: 'Штук', dataIndex: 'pieceCount', align: 'right', render: (value: number | null) => num(value) },
               ]}
             />
           </div>
