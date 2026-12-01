@@ -59,7 +59,7 @@ export function BazisSawOrdersPage() {
     { title: 'Заказ', dataIndex: 'folderName', render: (value: string) => <Typography.Text strong>{value}</Typography.Text> },
     { title: 'Дата', dataIndex: 'orderDate', width: 100, render: (value: string) => formatDate(value) },
     { title: 'Материалы', dataIndex: 'materialCount', align: 'right' as const, width: 100, render: (value: number) => formatNumber(value) },
-    { title: 'Листов', dataIndex: 'sheets', align: 'right' as const, width: 90, render: (value: number | null) => (value === null ? '—' : formatNumber(value, 2)) },
+    { title: 'Листов', dataIndex: 'sheets', align: 'right' as const, width: 90, render: (value: number | null) => (value === null ? '—' : formatNumber(value, 0)) },
     {
       title: 'Компьютер', render: (_: unknown, row: SawRow) => (
         <span>{row.machine}{row.manager ? <Typography.Text type="secondary"> · {row.manager}</Typography.Text> : null}</span>
