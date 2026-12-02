@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Card, Descriptions, Input, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
-import type { ColumnsType } from 'antd/es/table';
+import type { ColumnType, ColumnsType } from 'antd/es/table';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawMaterial, type SawOrderCard, type SawOrderDocument, type SawSource } from '../../api/bazisSawOrdersApi';
 import { useTabStore } from '../../stores/tabStore';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import {
-  EDGE_SIDES, asNumber, asObjects, asText, edgeLabel, filterParts, isObject, ofActiveMaterials, partTotals, plainText, sumBy,
+  EDGE_SIDES, asNumber, compareValues, asObjects, asText, edgeLabel, filterParts, isObject, ofActiveMaterials, partTotals, plainText, sumBy,
   toPartRows, toSheetRows,
   type EdgeSide, type Loose, type PartRow, type SheetRow,
 } from './bazisSawOrderDocument';
@@ -42,11 +42,13 @@ function edgeCell(edge: EdgeSide | null): ReactNode {
   return <Tooltip title={details}><span>{edgeLabel(edge)}</span></Tooltip>;
 }
 
-const partColumns: ColumnsType<PartRow> = [
-  { title: '№', dataIndex: 'position', width: 150, fixed: 'left', render: text },
+type PartColumn = ColumnType<PartRow> & { sortBy?: (row: PartRow) => unknown; children?: PartColumn[] };
+
+const PART_COLUMNS: PartColumn[] = [
+  { title: '№', dataIndex: 'position', width: 50, fixed: 'left', render: text, defaultSortOrder: 'ascend' },
   { title: 'Наименование', dataIndex: 'name', width: 180, fixed: 'left', render: text },
-  { title: 'Длина', dataIndex: 'length', width: 80, align: 'right', render: size, sorter: (a, b) => (a.length ?? 0) - (b.length ?? 0) },
-  { title: 'Ширина', dataIndex: 'width', width: 80, align: 'right', render: size, sorter: (a, b) => (a.width ?? 0) - (b.width ?? 0) },
+  { title: 'Длина', dataIndex: 'length', width: 80, align: 'right', render: size },
+  { title: 'Ширина', dataIndex: 'width', width: 80, align: 'right', render: size },
   { title: 'Кол-во', dataIndex: 'quantity', width: 70, align: 'right', render: (value: number | null) => num(value) },
   { title: 'Толщ.', dataIndex: 'thickness', width: 60, align: 'right', render: (value: number | null) => num(value) },
   { title: 'Материал', dataIndex: 'materialName', width: 240, render: text },
@@ -54,12 +56,12 @@ const partColumns: ColumnsType<PartRow> = [
   { title: 'Периметр, м', dataIndex: 'perimeterM', width: 100, align: 'right', render: (value: number | null) => num(value, 3) },
   {
     title: 'Размеры', children: [
-      { title: 'Пильный', width: 120, render: (_: unknown, row) => pair(row.sawLength, row.sawWidth) },
-      { title: 'Заготовка', width: 120, render: (_: unknown, row) => pair(row.blankLength, row.blankWidth) },
-      { title: 'Без кромки', width: 130, render: (_: unknown, row) => pair(row.lengthWithoutEdge, row.widthWithoutEdge) },
+      { title: 'Пильный', width: 120, sortBy: (row) => row.sawLength, render: (_: unknown, row) => pair(row.sawLength, row.sawWidth) },
+      { title: 'Заготовка', width: 120, sortBy: (row) => row.blankLength, render: (_: unknown, row) => pair(row.blankLength, row.blankWidth) },
+      { title: 'Без кромки', width: 130, sortBy: (row) => row.lengthWithoutEdge, render: (_: unknown, row) => pair(row.lengthWithoutEdge, row.widthWithoutEdge) },
     ],
   },
-  { title: 'Кромка', children: EDGE_SIDES.map((side) => ({ title: EDGE_TITLES[side], width: 170, render: (_: unknown, row: PartRow) => edgeCell(row.edges[side]) })) },
+  { title: 'Кромка', children: EDGE_SIDES.map((side): PartColumn => ({ title: EDGE_TITLES[side], width: 170, sortBy: (row) => edgeLabel(row.edges[side]), render: (_: unknown, row: PartRow) => edgeCell(row.edges[side]) })) },
   {
     title: 'Облицовка', children: [
       { title: 'Лицо', dataIndex: 'facingFront', width: 140 },
@@ -69,28 +71,28 @@ const partColumns: ColumnsType<PartRow> = [
   {
     title: 'Отверстия', children: [
       { title: 'Всего', dataIndex: 'holesTotal', width: 70, align: 'right', render: (value: number | null) => (value ? formatNumber(value) : '') },
-      { title: 'Пласть', width: 70, align: 'right', render: (_: unknown, row) => count(row.machining.holesFace) },
-      { title: 'верх', width: 60, align: 'right', render: (_: unknown, row) => count(row.machining.holesFaceTop) },
-      { title: 'низ', width: 60, align: 'right', render: (_: unknown, row) => count(row.machining.holesFaceBottom) },
-      { title: 'Сквозные', width: 85, align: 'right', render: (_: unknown, row) => count(row.machining.holesThrough) },
-      { title: 'Торец', width: 70, align: 'right', render: (_: unknown, row) => count(row.machining.holesEdge) },
+      { title: 'Пласть', width: 70, align: 'right', sortBy: (row) => row.machining.holesFace, render: (_: unknown, row) => count(row.machining.holesFace) },
+      { title: 'верх', width: 60, align: 'right', sortBy: (row) => row.machining.holesFaceTop, render: (_: unknown, row) => count(row.machining.holesFaceTop) },
+      { title: 'низ', width: 60, align: 'right', sortBy: (row) => row.machining.holesFaceBottom, render: (_: unknown, row) => count(row.machining.holesFaceBottom) },
+      { title: 'Сквозные', width: 85, align: 'right', sortBy: (row) => row.machining.holesThrough, render: (_: unknown, row) => count(row.machining.holesThrough) },
+      { title: 'Торец', width: 70, align: 'right', sortBy: (row) => row.machining.holesEdge, render: (_: unknown, row) => count(row.machining.holesEdge) },
     ],
   },
   {
     title: 'Обработка', children: [
-      { title: 'Пазы прям.', width: 95, align: 'right', render: (_: unknown, row) => count(row.machining.straightGrooves) },
-      { title: 'Пазы кривол.', width: 105, align: 'right', render: (_: unknown, row) => count(row.machining.curvedGrooves) },
-      { title: 'Вырезы', width: 75, align: 'right', render: (_: unknown, row) => count(row.machining.cutouts) },
-      { title: 'Непрямоуг.', width: 95, render: (_: unknown, row) => flag(row.machining.nonRectangular) },
-      { title: 'Гнутая', width: 70, render: (_: unknown, row) => flag(row.machining.bent) },
-      { title: 'Пластик', width: 75, render: (_: unknown, row) => flag(row.machining.plastic) },
+      { title: 'Пазы прям.', width: 95, align: 'right', sortBy: (row) => row.machining.straightGrooves, render: (_: unknown, row) => count(row.machining.straightGrooves) },
+      { title: 'Пазы кривол.', width: 105, align: 'right', sortBy: (row) => row.machining.curvedGrooves, render: (_: unknown, row) => count(row.machining.curvedGrooves) },
+      { title: 'Вырезы', width: 75, align: 'right', sortBy: (row) => row.machining.cutouts, render: (_: unknown, row) => count(row.machining.cutouts) },
+      { title: 'Непрямоуг.', width: 95, sortBy: (row) => row.machining.nonRectangular, render: (_: unknown, row) => flag(row.machining.nonRectangular) },
+      { title: 'Гнутая', width: 70, sortBy: (row) => row.machining.bent, render: (_: unknown, row) => flag(row.machining.bent) },
+      { title: 'Пластик', width: 75, sortBy: (row) => row.machining.plastic, render: (_: unknown, row) => flag(row.machining.plastic) },
     ],
   },
   {
     title: 'Контур', children: [
-      { title: 'Отрезки', width: 80, align: 'right', render: (_: unknown, row) => count(row.machining.contourSegments) },
-      { title: 'Дуги', width: 60, align: 'right', render: (_: unknown, row) => count(row.machining.contourArcs) },
-      { title: 'Окружн.', width: 80, align: 'right', render: (_: unknown, row) => count(row.machining.contourCircles) },
+      { title: 'Отрезки', width: 80, align: 'right', sortBy: (row) => row.machining.contourSegments, render: (_: unknown, row) => count(row.machining.contourSegments) },
+      { title: 'Дуги', width: 60, align: 'right', sortBy: (row) => row.machining.contourArcs, render: (_: unknown, row) => count(row.machining.contourArcs) },
+      { title: 'Окружн.', width: 80, align: 'right', sortBy: (row) => row.machining.contourCircles, render: (_: unknown, row) => count(row.machining.contourCircles) },
     ],
   },
   { title: 'Текстура', dataIndex: 'textureOrientation', width: 100, render: (value: string | null) => value ?? '' },
@@ -103,11 +105,48 @@ const partColumns: ColumnsType<PartRow> = [
   { title: 'Обозн. в изделии', dataIndex: 'designationInProduct', width: 150, render: (value: string | null) => value ?? '' },
   { title: 'Свойства', dataIndex: 'customProperties', width: 220 },
   { title: 'Эскиз', dataIndex: 'sketchFile', width: 260, render: (value: string | null) => value ?? '' },
-  { title: 'Прочее', width: 240, render: (_: unknown, row) => [row.machiningOther, row.other].filter(Boolean).join('; ') },
+  { title: 'Прочее', width: 240, sortBy: (row) => [row.machiningOther, row.other].filter(Boolean).join('; '), render: (_: unknown, row) => [row.machiningOther, row.other].filter(Boolean).join('; ') },
   { title: 'ID детали', dataIndex: 'partId', width: 300, render: (value: string | null) => value ?? '' },
 ];
 
-const PART_SCROLL_X = 6110;
+
+const NAME_MIN = 110;
+const NAME_MAX = 640;
+
+/** Width of the «Наименование» column: the longest name of the order, measured in the page font. */
+function nameColumnWidth(rows: PartRow[]): number {
+  let longest = 'Наименование';
+  for (const row of rows) if (row.name && row.name.length > longest.length) longest = row.name;
+  let width = longest.length * 8;
+  try {
+    const context = window.document.createElement('canvas').getContext('2d');
+    if (context) {
+      const style = window.getComputedStyle(window.document.body);
+      context.font = `${style.fontSize} ${style.fontFamily}`;
+      width = Math.max(...rows.map((row) => context.measureText(row.name ?? '').width), context.measureText('Наименование').width + 24);
+    }
+  } catch { /* the estimate by length stays */ }
+  return Math.min(NAME_MAX, Math.max(NAME_MIN, Math.ceil(width) + 20));
+}
+
+/** Every column sorts both ways by a click on its header. */
+function sortable(columns: PartColumn[], nameWidth: number): PartColumn[] {
+  return columns.map((column) => {
+    if (column.children) return { ...column, children: sortable(column.children, nameWidth) };
+    const { sortBy, ...rest } = column;
+    const key = typeof rest.dataIndex === 'string' ? rest.dataIndex as keyof PartRow : null;
+    const pick = sortBy ?? (key ? (row: PartRow) => row[key] : null);
+    return {
+      ...rest, showSorterTooltip: false,
+      ...(rest.dataIndex === 'name' ? { width: nameWidth } : {}),
+      ...(pick ? { sorter: (a: PartRow, b: PartRow) => compareValues(pick(a), pick(b)) } : {}),
+    };
+  });
+}
+
+const widthOf = (columns: PartColumn[]): number =>
+  columns.reduce((sum, column) => sum + (column.children ? widthOf(column.children) : Number(column.width) || 0), 0);
+
 
 /** Under a part: where it lies on the sheets and the row of the Bazis file as it was read. */
 function PartExpanded({ row }: { row: PartRow }) {
@@ -221,6 +260,7 @@ export function BazisSawOrderPage() {
   const allParts = useMemo(() => toPartRows(document), [document]);
   const parts = useMemo(() => allParts.filter((part) => !part.materialKey || !hidden.has(part.materialKey)), [allParts, hidden]);
   const sheets = useMemo(() => toSheetRows(document).filter((sheet) => !sheet.materialKey || !hidden.has(sheet.materialKey)), [document, hidden]);
+  const partColumns = useMemo(() => sortable(PART_COLUMNS, nameColumnWidth(allParts)), [allParts]);
   const shownParts = useMemo(() => filterParts(parts, materialFilter, search), [parts, materialFilter, search]);
   const history = useMemo(() => (card ? buildHistory(card) : []), [card]);
   const materialOptions = useMemo(() => {
@@ -279,7 +319,7 @@ export function BazisSawOrderPage() {
           </Space>
           {partsError ? <Alert type="error" showIcon message={`Детали не загружены: ${partsError}`} /> : null}
           <Table<PartRow>
-            size="small" bordered rowKey="key" columns={partColumns} dataSource={shownParts} scroll={{ x: PART_SCROLL_X, y: '60vh' }}
+            size="small" bordered rowKey="key" columns={partColumns} dataSource={shownParts} scroll={{ x: widthOf(partColumns) + 48, y: '60vh' }}
             loading={loading && !whole}
             expandable={{ expandedRowRender: (part) => <PartExpanded row={part} />, rowExpandable: (part) => part.raw.length > 0 || part.placements.length > 0 }}
             pagination={{ defaultPageSize: 100, pageSizeOptions: [50, 100, 200, 500], showSizeChanger: true, showTotal: (value) => `Позиций: ${value}` }}

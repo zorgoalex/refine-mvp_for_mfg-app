@@ -212,3 +212,11 @@ export function partTotals(rows: PartRow[]): Record<string, number> {
     holes: each((row) => row.holesTotal ?? 0),
   };
 }
+
+/** Empty values go last when ascending; numbers by value, text the natural way («2» before «10»). */
+export function compareValues(a: unknown, b: unknown): number {
+  const empty = (value: unknown) => value === null || value === undefined || value === '' || value === false;
+  if (empty(a) || empty(b)) return empty(a) ? (empty(b) ? 0 : 1) : -1;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return String(a).localeCompare(String(b), 'ru', { numeric: true, sensitivity: 'base' });
+}

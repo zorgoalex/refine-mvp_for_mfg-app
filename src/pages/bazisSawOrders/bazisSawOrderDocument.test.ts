@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterParts, plainText, sumBy, toPartRows, toSheetRows } from './bazisSawOrderDocument';
+import { compareValues, filterParts, plainText, sumBy, toPartRows, toSheetRows } from './bazisSawOrderDocument';
 
 const document = {
   schema: 'bazis-order/v1',
@@ -70,5 +70,12 @@ describe('several cuttings: what counts', () => {
     const offcuts = [{ materialKey: 'a' }, { materialKey: 'b' }, { name: 'без материала' }];
     expect(ofActiveMaterials(offcuts, new Set(['b']))).toEqual([offcuts[0], offcuts[2]]);
     expect(ofActiveMaterials(offcuts, new Set())).toBe(offcuts);
+  });
+});
+
+describe('compareValues', () => {
+  it('sorts positions the natural way and keeps the empty ones last', () => {
+    expect(['10', '2', null, '1'].sort(compareValues)).toEqual(['1', '2', '10', null]);
+    expect([3, null, 1.5].sort(compareValues)).toEqual([1.5, 3, null]);
   });
 });
