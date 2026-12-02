@@ -6,9 +6,13 @@ import type { CurrentUser, RequestWithCurrentUser } from '../../../permissions/c
 import { PermissionsGuard } from '../../../permissions/permissions.guard';
 import { RequirePermissions } from '../../../permissions/require-permissions.decorator';
 import { newRegistrationCode, PgBazisAgentsAdminRepository } from '../adapters/pg-bazis-agents-admin-repository';
+import { OnecCustomerDocumentsReadService } from '../../onec-sync/application/onec-customer-documents-read.service';
+import { PgBazisSawOnecRepository, type OnecOrderDocument } from '../adapters/pg-bazis-saw-onec-repository';
 import { PgBazisSawReadRepository, type BazisSawListQuery } from '../adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository } from '../adapters/pg-bazis-saw-repository';
+import { BazisSawOnecMatchService, type MatchUser } from '../application/bazis-saw-onec-match.service';
 import { BazisSawRuntimeConfigService } from '../bazis-saw-runtime-config.service';
+import { automaticCandidates, splitOnecNumber } from '../domain/bazis-onec-match';
 
 export const BAZIS_SAW_SCREEN_SOURCE = 'bazis_saw_orders_screen';
 export const BAZIS_SAW_PAGE_MAX = 100;
@@ -32,6 +36,17 @@ const cuttingChoiceSchema = z.object({
   version: z.number().int().nonnegative(),
 }).strict();
 
+const onecLinkSchema = z.object({
+  sourceId: z.number().int().positive(),
+  refKey: z.string().uuid(),
+  version: z.number().int().nonnegative(),
+}).strict();
+const versionSchema = z.object({ version: z.number().int().nonnegative() }).strict();
+const notInOnecSchema = z.object({
+  version: z.number().int().nonnegative(),
+  reason: z.string().trim().max(300).nullable().optional(),
+}).strict();
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -49,6 +64,9 @@ export class BazisSawOrdersController {
     @Inject(PgBazisAgentsAdminRepository) private readonly agents: PgBazisAgentsAdminRepository,
     @Inject(PgBazisSawRepository) private readonly orders: PgBazisSawRepository,
     @Inject(BazisSawRuntimeConfigService) private readonly config: BazisSawRuntimeConfigService,
+    @Inject(PgBazisSawOnecRepository) private readonly onec: PgBazisSawOnecRepository,
+    @Inject(BazisSawOnecMatchService) private readonly matcher: BazisSawOnecMatchService,
+    @Inject(OnecCustomerDocumentsReadService) private readonly onecOrders: OnecCustomerDocumentsReadService,
   ) {}
 
   @ApiOperation({ summary: 'Orders from the Bazis cutting folders: search, filters, pages' })
@@ -72,7 +90,79 @@ export class BazisSawOrdersController {
       // A copy that was joined to its original: the client opens the original.
       throw new ApiError(409, 'BAZIS_SAW_ORDER_MERGED', 'Заказ объединён с другим', { mergedIntoOrderId: card.mergedIntoOrderId });
     }
-    return { ...card, ...rights(user) };
+    const financials = canSeeFinancials(user);
+    const whole = card as Record<string, unknown>;
+    const onec = (whole.onec ?? null) as Record<string, unknown> | null;
+    const linked = onec?.kind === 'linked';
+    // An order without a decision shows what the automatic part sees: nothing yet, or several to choose from.
+    const found = onec ? [] : await this.onec.candidatesOf(whole.numberValue as number | null, whole.orderDate as string);
+    const candidates = found.map((item) => candidateView(item, whole.numberPrefix as string, financials));
+    const automatic = candidates.filter((item) => item.automatic).length;
+    const onecState = onec ? (linked ? 'linked' : 'not_in_onec') : automatic > 1 ? 'ambiguous' : 'not_found';
+    return {
+      ...card, onecState, onecCandidates: candidates, matchingEnabled: this.matcher.enabled(),
+      onecPayments: financials && linked ? await this.onecPayments(onec!.documentId) : null,
+      ...rights(user),
+    };
+  }
+
+  @ApiOperation({ summary: '1C customer orders found by a piece of the number, to link one by hand' })
+  @Get('bazis-saw-orders/:orderId/onec-candidates') @RequirePermissions(['bazis_saw_orders.manage'])
+  async onecSearch(@Param('orderId') orderId: string, @Query('q') q: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const user = actor(request).user;
+    const card = await this.reads.card(parseId(orderId), false);
+    if (!card || !('numberPrefix' in card)) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
+    const text = typeof q === 'string' ? q.trim().slice(0, 50) : '';
+    if (text.length < 2) throw new ApiError(422, 'VALIDATION_ERROR', 'Введите не меньше двух знаков номера');
+    const found = await this.onec.search(text);
+    return { items: found.map((item) => candidateView(item, (card as Record<string, unknown>).numberPrefix as string, canSeeFinancials(user))) };
+  }
+
+  @ApiOperation({ summary: 'Link the order to a 1C customer order by hand (the automatic matching leaves it alone afterwards)' })
+  @Post('bazis-saw-orders/:orderId/onec-link') @HttpCode(200) @RequirePermissions(['bazis_saw_orders.manage'])
+  async onecLink(@Param('orderId') orderId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const parsed = onecLinkSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный заказ 1С');
+    return this.matcher.linkManually(parseId(orderId), parsed.data, matchUser(request));
+  }
+
+  @ApiOperation({ summary: 'Take back a manual link or the mark «не заказ 1С»; the automatic matching decides again' })
+  @Post('bazis-saw-orders/:orderId/onec-unlink') @HttpCode(200) @RequirePermissions(['bazis_saw_orders.manage'])
+  async onecUnlink(@Param('orderId') orderId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const parsed = versionSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный запрос');
+    return this.matcher.unlink(parseId(orderId), parsed.data, matchUser(request));
+  }
+
+  @ApiOperation({ summary: 'Mark the order as having no order in 1C: the automatic matching stops looking' })
+  @Post('bazis-saw-orders/:orderId/not-in-onec') @HttpCode(200) @RequirePermissions(['bazis_saw_orders.manage'])
+  async notInOnec(@Param('orderId') orderId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    const parsed = notInOnecSchema.safeParse(body ?? {});
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный запрос');
+    return this.matcher.markNotInOnec(parseId(orderId), { version: parsed.data.version, reason: parsed.data.reason ?? null }, matchUser(request));
+  }
+
+  @ApiOperation({ summary: 'Match every order with 1C again now' })
+  @Post('bazis-saw-orders/rematch') @HttpCode(200) @RequirePermissions(['bazis_saw_orders.manage'])
+  async rematch(@Req() request: RequestWithCurrentUser) {
+    this.requireEnabled();
+    return this.matcher.rematch(matchUser(request));
+  }
+
+  /** Paid and shipped by the 1C order, by the calculation of the 1C screens; nothing when the 1C module is off. */
+  private async onecPayments(documentId: unknown): Promise<{ paid: string | null; shipped: string | null } | null> {
+    const id = Number(documentId);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    try {
+      const order = await this.onecOrders.getOrder(id);
+      return { paid: order.paid ?? null, shipped: order.shipped ?? null };
+    } catch {
+      return null;
+    }
   }
 
   @ApiOperation({ summary: 'The whole document of the order as the agent sent it: every part, sheet, offcut and service' })
@@ -250,6 +340,22 @@ function actor(request: RequestWithCurrentUser): { user: CurrentUser; requestId:
   if (!request.user) throw new ApiError(401, 'AUTH_REQUIRED', 'Authentication required');
   if (!request.requestId) throw new ApiError(500, 'INTERNAL_ERROR', 'Missing request id');
   return { user: request.user, requestId: request.requestId };
+}
+
+function matchUser(request: RequestWithCurrentUser): MatchUser {
+  const { user, requestId } = actor(request);
+  return { userId: Number(user.id), username: user.username, role: user.role, requestId };
+}
+
+/** A 1C order as a candidate on the card; the sum only with the financial right. */
+function candidateView(item: OnecOrderDocument, orderPrefix: string, financials: boolean) {
+  return {
+    sourceId: item.sourceId, refKey: item.refKey, number: item.number, date: item.docDate,
+    counterpartyName: item.counterpartyName, posted: item.posted, series: splitOnecNumber(item.number).series,
+    // Of a series the automatic part links by itself; another series («МДФ-648») only a person links.
+    automatic: automaticCandidates([item], orderPrefix).length === 1,
+    ...(financials ? { amount: item.amount, currency: item.currency } : {}),
+  };
 }
 
 function parseId(value: string): number {

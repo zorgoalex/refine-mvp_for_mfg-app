@@ -130,3 +130,8 @@ export function orderDateParts(orderDate: string, orderCreatedAt: string | null 
   const cut = whole.lastIndexOf(' ');
   return cut > 0 ? { date: whole.slice(0, cut), time: whole.slice(cut + 1) } : { date: whole, time: null };
 }
+
+/** The state of the matching with 1C in words. */
+export function onecStateText(state: 'linked' | 'not_in_onec' | 'ambiguous' | 'not_found'): string {
+  return { linked: 'привязан', not_in_onec: 'не заказ 1С', ambiguous: 'в 1С несколько заказов', not_found: 'ещё не найден в 1С' }[state];
+}

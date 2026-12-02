@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Checkbox, DatePicker, Empty, Input, Select, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, DatePicker, Empty, Input, Select, Space, Tag, Typography, message } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { Table } from '../../ui/tooltipDelay';
@@ -54,6 +54,21 @@ export function BazisSawOrdersPage() {
   const financial = Boolean(data?.canViewFinancials) && can('bazis_saw_orders.view_financials');
   const canAgents = Boolean(data?.canManageAgents) && can('bazis_saw_orders.agents.manage');
 
+  const [rematching, setRematching] = useState(false);
+  const rematch = async () => {
+    setRematching(true);
+    try {
+      const result = await bazisSawOrdersApi.rematch();
+      void message.success(result.skipped ? 'Сопоставление уже идёт' : `Проверено заказов: ${result.checked}, изменено связей: ${result.changed}`);
+      void load();
+    } catch (caught) {
+      const failure = classifyFailure(caught);
+      void message.error(failure.kind === 'error' ? failure.message : DISABLED_TEXT);
+    } finally {
+      setRematching(false);
+    }
+  };
+
   const columns = [
     { title: 'Заказ', dataIndex: 'folderName', render: (value: string) => <Typography.Text strong>{value}</Typography.Text> },
     {
@@ -93,7 +108,10 @@ export function BazisSawOrdersPage() {
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
         <Typography.Title level={4} style={{ margin: 0 }}>Заказы Базис-распила</Typography.Title>
-        {canAgents ? <Button onClick={() => setAgentsOpen(true)}>Рабочие места</Button> : null}
+        <Space wrap>
+          {data?.canManage && can('bazis_saw_orders.manage') ? <Button loading={rematching} onClick={() => { void rematch(); }}>Сопоставить с 1С сейчас</Button> : null}
+          {canAgents ? <Button onClick={() => setAgentsOpen(true)}>Рабочие места</Button> : null}
+        </Space>
       </Space>
       {disabled ? <Alert type="info" showIcon message={DISABLED_TEXT} /> : (
         <>

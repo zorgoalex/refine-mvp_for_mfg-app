@@ -20,6 +20,7 @@ import { OnecCustomerDocumentsController } from './http/onec-customer-documents.
   providers: [OnecDocumentConsumers, OnecDocumentsLoaderService, OnecDocumentsReader, OnecDocumentsEvents,
     OnecCustomerDocumentsReadService, OnecPermissionsGuard],
   // OnecDocumentsReader / OnecDocumentsEvents — read-порт и сигнал документов расхода для проекции склада (план расхода §3.3, §3.5).
-  exports: [OnecDocumentConsumers, OnecDocumentsReader, OnecDocumentsEvents],
+  // OnecCustomerDocumentsReadService — оплаты заказа 1С для карточки «Заказы Базис-распила» (тот же расчёт, не копия).
+  exports: [OnecDocumentConsumers, OnecDocumentsReader, OnecDocumentsEvents, OnecCustomerDocumentsReadService],
 })
 export class OnecSyncModule {}

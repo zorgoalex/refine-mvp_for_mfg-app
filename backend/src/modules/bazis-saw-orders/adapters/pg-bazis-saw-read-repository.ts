@@ -27,10 +27,17 @@ const onecLinkJson = (financials: boolean): string => `
   (SELECT jsonb_build_object(
       'linkId', l.bazis_saw_order_onec_link_id, 'kind', l.kind, 'origin', l.origin, 'linkedAt', l.created_at,
       'number', d.number, 'date', to_char(d.doc_date, 'YYYY-MM-DD'), 'counterpartyName', d.counterparty_name,
-      'posted', d.posted, 'deletedInOnec', d.deleted_in_onec${financials ? `, 'amount', d.amount, 'currency', d.currency` : ''})
+      'posted', d.posted, 'deletedInOnec', d.deleted_in_onec,
+      'documentId', d.onec_document_id, 'sourceId', l.source_id, 'refKey', l.onec_ref_key, 'reason', l.reason,
+      'linkedBy', ${USER_NAME('l.actor_user_id')},
+      'stateName', co.state_name, 'shipmentDate', to_char(co.shipment_date, 'YYYY-MM-DD'),
+      -- The folder number changed after a person made the link: the link stays, the screen asks to check it.
+      'numberChanged', l.kind = 'linked' AND l.origin = 'manual' AND l.order_number_value IS DISTINCT FROM o.number_value${
+        financials ? `, 'amount', d.amount, 'currency', d.currency, 'paymentStatus', co.payment_status` : ''})
      FROM bazis_saw_order_onec_links l
      LEFT JOIN onec_documents d ON d.source_id = l.source_id AND d.onec_ref_key = l.onec_ref_key
                                AND d.doc_kind = 'customer_order'
+     LEFT JOIN onec_customer_orders co ON co.onec_document_id = d.onec_document_id
     WHERE l.bazis_saw_order_id = o.bazis_saw_order_id AND l.removed_at IS NULL)`;
 
 /** A source with the computer it lives on and the state of its folder. */

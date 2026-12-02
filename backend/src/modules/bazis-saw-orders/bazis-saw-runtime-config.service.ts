@@ -16,6 +16,8 @@ export interface BazisSawRuntimeConfig {
   matchOwner: 'none' | 'in_process';
   onecConsumer: boolean;
   matchActorUserId: number | null;
+  /** Connections of the database pool: the matcher needs two (the pass lock and the order it changes). */
+  poolMax: number;
 }
 
 @Injectable()
@@ -36,6 +38,7 @@ export class BazisSawRuntimeConfigService {
       matchOwner: enabled ? this.config.get('BACKEND_BAZIS_SAW_ONEC_MATCH_OWNER', { infer: true }) : 'none',
       onecConsumer: enabled && this.config.get('BACKEND_BAZIS_SAW_ONEC_CONSUMER', { infer: true }),
       matchActorUserId: this.config.get('BACKEND_BAZIS_SAW_MATCH_ACTOR_USER_ID', { infer: true }) ?? null,
+      poolMax: this.config.get('DATABASE_POOL_MAX', { infer: true }),
     };
   }
 }

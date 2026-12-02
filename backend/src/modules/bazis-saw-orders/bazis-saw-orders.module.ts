@@ -5,6 +5,9 @@ import { PermissionsModule } from '../../permissions/permissions.module';
 import { RateLimitModule } from '../../rate-limit/rate-limit.module';
 import { PgBazisAgentsAdminRepository } from './adapters/pg-bazis-agents-admin-repository';
 import { PgBazisAgentsRepository } from './adapters/pg-bazis-agents-repository';
+import { OnecSyncModule } from '../onec-sync/onec-sync.module';
+import { PgBazisSawOnecRepository } from './adapters/pg-bazis-saw-onec-repository';
+import { BazisSawOnecMatchService } from './application/bazis-saw-onec-match.service';
 import { PgBazisSawReadRepository } from './adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository } from './adapters/pg-bazis-saw-repository';
 import { BazisSawIngestService } from './application/bazis-saw-ingest.service';
@@ -18,9 +21,9 @@ import { BazisSawOrdersController } from './http/bazis-saw-orders.controller';
  * order folder as a document; ERP stores it at once and matches it to a 1C customer order later.
  */
 @Module({
-  imports: [DatabaseModule, RateLimitModule, PermissionsModule],
+  imports: [DatabaseModule, RateLimitModule, PermissionsModule, OnecSyncModule],
   controllers: [BazisAgentController, BazisSawOrdersController],
   providers: [BazisSawRuntimeConfigService, PgBazisSawRepository, PgBazisAgentsRepository, BazisSawIngestService, BazisAgentAuthGuard,
-    PgBazisSawReadRepository, PgBazisAgentsAdminRepository, PermissionsGuard],
+    PgBazisSawReadRepository, PgBazisAgentsAdminRepository, PermissionsGuard, PgBazisSawOnecRepository, BazisSawOnecMatchService],
 })
 export class BazisSawOrdersModule {}

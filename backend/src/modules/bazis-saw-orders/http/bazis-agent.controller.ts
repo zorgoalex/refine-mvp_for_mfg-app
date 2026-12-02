@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { ApiError } from '../../../common/errors/api-error';
 import { PgBazisAgentsRepository } from '../adapters/pg-bazis-agents-repository';
 import { agentEnvelope, BAZIS_AGENT_AUDIT_SOURCE, PgBazisSawRepository, type BazisAgentContext } from '../adapters/pg-bazis-saw-repository';
+import { BazisSawOnecMatchService } from '../application/bazis-saw-onec-match.service';
 import { BazisSawIngestService } from '../application/bazis-saw-ingest.service';
 import { BAZIS_AGENT_API_PATH } from '../bazis-saw-runtime-config.service';
 import { BazisAgentAuthGuard, BazisAllowDisabledAgent, BazisNoAgentKey } from './bazis-agent-auth.guard';
@@ -92,6 +93,7 @@ export class BazisAgentController {
     @Inject(PgBazisAgentsRepository) private readonly agents: PgBazisAgentsRepository,
     @Inject(PgBazisSawRepository) private readonly orders: PgBazisSawRepository,
     @Inject(BazisSawIngestService) private readonly ingest: BazisSawIngestService,
+    @Inject(BazisSawOnecMatchService) private readonly matcher: BazisSawOnecMatchService,
     @Inject(BazisAgentAuthGuard) private readonly guard: BazisAgentAuthGuard,
   ) {}
 
@@ -158,6 +160,8 @@ export class BazisAgentController {
     const result = await this.ingest.storeRevision(agent, {
       rootId, orderKey, revisionNo: Number(revisionNo), body: request.rawBody, contentSha256, revisionHash,
     });
+    // The order is matched with 1C at once; a failure there never changes the answer to the agent.
+    this.matcher.signalOrdersChanged();
     response.status(result.created ? 201 : 200).json(result.ack);
   }
 
