@@ -5,6 +5,7 @@ import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnType, ColumnsType } from 'antd/es/table';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawMaterial, type SawOrderCard, type SawOrderDocument, type SawSource } from '../../api/bazisSawOrdersApi';
+import { BazisSawOrderOnec } from './BazisSawOrderOnec';
 import { useTabStore } from '../../stores/tabStore';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
@@ -14,7 +15,7 @@ import {
   type EdgeSide, type Loose, type PartRow, type SheetRow,
 } from './bazisSawOrderDocument';
 import {
-  DATE_SOURCE_LABELS, DISABLED_TEXT, ROLE_LABELS, buildHistory, classifyFailure, orderDateParts, primarySource, requestGate, toRow,
+  DATE_SOURCE_LABELS, DISABLED_TEXT, ROLE_LABELS, buildHistory, classifyFailure, onecStateText, orderDateParts, primarySource, requestGate, toRow,
 } from './bazisSawOrdersModel';
 
 const DASH = '—';
@@ -26,7 +27,6 @@ const pair = (a: number | null, b: number | null): string => (a === null && b ==
 const text = (value: string | null | undefined): ReactNode => (value ? value : DASH);
 const count = (value: number | boolean | null): string => (typeof value === 'number' ? (value ? formatNumber(value) : '') : '');
 const flag = (value: number | boolean | null): string => (value === true ? 'да' : '');
-const ONEC_HINT = 'Заполнится после сопоставления с заказом 1С';
 
 const EDGE_TITLES: Record<typeof EDGE_SIDES[number], string> = { l1: 'L1', l2: 'L2', w1: 'W1', w2: 'W2' };
 
@@ -345,26 +345,7 @@ export function BazisSawOrderPage() {
             <Descriptions.Item label="Версия загрузки">{whole?.revisionNo ?? DASH}{whole?.receivedAt ? ` от ${formatDateTime(whole.receivedAt)}` : ''}</Descriptions.Item>
             <Descriptions.Item label="Программа раскроя">{text(asText(header.optimizerVersion))}</Descriptions.Item>
           </Descriptions>
-          <Descriptions size="small" bordered column={{ xs: 1, md: 2, xl: 4 }}
-            title={<Space>Заказ 1С {notInOnec ? <Tag>не заказ 1С</Tag> : onec ? <Tag color="green">{onec.origin === 'manual' ? 'привязан вручную' : 'привязан автоматически'}</Tag> : <Tag>ещё не найден в 1С</Tag>}</Space>}>
-            <Descriptions.Item label="Номер заказа 1С">{text(onec?.number)}</Descriptions.Item>
-            <Descriptions.Item label="Дата заказа 1С">{onec?.date ? formatDate(onec.date) : DASH}</Descriptions.Item>
-            <Descriptions.Item label="Клиент">{text(onec?.counterpartyName)}</Descriptions.Item>
-            <Descriptions.Item label="Состояние в 1С">
-              {!onec ? DASH : onec.deletedInOnec ? <Tag color="red">удалён в 1С</Tag> : onec.posted === false ? <Tag>не проведён</Tag> : onec.posted ? <Tag color="green">проведён</Tag> : DASH}
-            </Descriptions.Item>
-            <Descriptions.Item label="Привязан">{onec?.linkedAt ? formatDateTime(onec.linkedAt) : DASH}</Descriptions.Item>
-            {card.canViewFinancials ? (
-              <>
-                <Descriptions.Item label="Сумма заказа">{row?.amount ?? DASH}</Descriptions.Item>
-                <Descriptions.Item label="Оплачено">{DASH}</Descriptions.Item>
-                <Descriptions.Item label="Остаток">{DASH}</Descriptions.Item>
-                <Descriptions.Item label="Статус оплаты">{DASH}</Descriptions.Item>
-                <Descriptions.Item label="Последняя оплата">{DASH}</Descriptions.Item>
-              </>
-            ) : null}
-          </Descriptions>
-          {!onec && !notInOnec ? <Typography.Text type="secondary">{ONEC_HINT}</Typography.Text> : null}
+          <BazisSawOrderOnec card={card} onChanged={() => setReloadTick((tick) => tick + 1)} />
           <Descriptions size="small" bordered title="Итоги раскроя" column={{ xs: 2, md: 4, xl: 8 }}>
             <Descriptions.Item label="Материалов">{formatNumber(card.materialCount)}</Descriptions.Item>
             <Descriptions.Item label="Листов">{total('sheetCount')}</Descriptions.Item>
@@ -519,11 +500,11 @@ export function BazisSawOrderPage() {
       {card ? (
         <>
           <div style={SUMMARY_STYLE} aria-label="Сводка заказа">
-            <Fact main={text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : notInOnec ? 'не заказ 1С' : 'ещё не найден в 1С'} />
+            <Fact main={text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : onecStateText(card.onecState ?? (notInOnec ? 'not_in_onec' : 'not_found'))} />
             <Fact main={orderDateNode} sub={primary ? [primary.machineName, primary.managerName].filter(Boolean).join(' · ') : DASH} />
             <Fact main={`${formatNumber(card.materialCount)} матер. · ${total('sheetCount')} лист.`}
               sub={`${total('partCount')} поз. · ${total('pieceCount')} шт. · ${total('partsAreaM2', 2)} м²`} />
-            {card.canViewFinancials ? <Fact right main={row?.amount ?? DASH} sub={`Оплачено ${DASH}`} /> : null}
+            {card.canViewFinancials ? <Fact right main={row?.amount ?? DASH} sub={`Оплачено ${card.onecPayments?.paid ? formatNumber(Number(card.onecPayments.paid), 2) : DASH}`} /> : null}
           </div>
           <Card size="small"><Tabs defaultActiveKey="parts" items={tabs} /></Card>
         </>

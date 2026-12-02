@@ -36,7 +36,36 @@ export interface SawOnec {
   deletedInOnec: boolean | null;
   amount?: string | number | null;
   currency?: string;
+  /** Key of the linked 1C order; absent for «не заказ 1С». */
+  sourceId?: number | null;
+  refKey?: string | null;
+  documentId?: number | null;
+  reason?: string | null;
+  linkedBy?: string | null;
+  stateName?: string | null;
+  shipmentDate?: string | null;
+  /** The folder number changed after a person made the link. */
+  numberChanged?: boolean;
+  paymentStatus?: string | null;
 }
+
+/** A 1C customer order that may be the order of the folder. */
+export interface SawOnecCandidate {
+  sourceId: number;
+  refKey: string;
+  number: string | null;
+  date: string | null;
+  counterpartyName: string | null;
+  posted: boolean | null;
+  series: string;
+  /** Of a series the automatic matching links by itself. */
+  automatic: boolean;
+  amount?: string | number | null;
+  currency?: string | null;
+}
+
+export type SawOnecState = 'linked' | 'not_in_onec' | 'ambiguous' | 'not_found';
+export interface SawManualResult { orderId: number; version: number; changed: boolean }
 
 export interface SawOrder {
   orderId: number;
@@ -105,6 +134,12 @@ export interface SawOrderCard extends SawOrder, SawRights {
   materials: SawMaterial[];
   revisions: SawRevision[];
   events: SawEvent[];
+  onecState?: SawOnecState;
+  onecCandidates?: SawOnecCandidate[];
+  /** Paid and shipped by the linked 1C order; only with the financial right. */
+  onecPayments?: { paid: string | null; shipped: string | null } | null;
+  /** The automatic matching with 1C is switched on. */
+  matchingEnabled?: boolean;
 }
 
 /** The whole `bazis-order/v1` document of the order: the latest upload of its main source. */
@@ -178,6 +213,14 @@ export const bazisSawOrdersApi = {
   chooseCutting: (orderId: number, body: { folder: string; materialKey: string | null; version: number }) =>
     httpClient.put<{ orderId: number; version: number; activeMaterialKey: string | null; basis: 'auto' | 'manual' | null; changed: boolean }>(
       apiRoutes.bazisSawOrders.cuttingChoices(orderId), body),
+  searchOnec: (orderId: number, q: string) =>
+    httpClient.get<{ items: SawOnecCandidate[] }>(`${apiRoutes.bazisSawOrders.onecCandidates(orderId)}?q=${encodeURIComponent(q)}`),
+  linkOnec: (orderId: number, body: { sourceId: number; refKey: string; version: number }) =>
+    httpClient.post<SawManualResult>(apiRoutes.bazisSawOrders.onecLink(orderId), body),
+  /** Takes back a manual link or «не заказ 1С»; the automatic matching decides again. */
+  unlinkOnec: (orderId: number, version: number) => httpClient.post<SawManualResult>(apiRoutes.bazisSawOrders.onecUnlink(orderId), { version }),
+  notInOnec: (orderId: number, version: number) => httpClient.post<SawManualResult>(apiRoutes.bazisSawOrders.notInOnec(orderId), { version }),
+  rematch: () => httpClient.post<{ checked: number; changed: number; skipped: boolean }>(apiRoutes.bazisSawOrders.rematch, {}),
   agents: () => httpClient.get<{ agents: SawAgent[]; pendingCodes: SawPendingCode[] }>(apiRoutes.bazisSawOrders.agents),
   issueCode: (note: string | null, isNewWorkshop: boolean) =>
     httpClient.post<{ codeId: number; registrationCode: string; expiresAt: string }>(

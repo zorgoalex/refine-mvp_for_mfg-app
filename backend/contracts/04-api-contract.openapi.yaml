@@ -1408,6 +1408,96 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/onec-candidates:
+    get:
+      tags: [Bazis saw orders]
+      operationId: searchBazisSawOrderOnecCandidates
+      summary: '1C customer orders found by a piece of the number, to link one by hand'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 50}}
+      responses:
+        '200': {description: 'Found 1C orders (up to 30)', content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {type: object, required: [sourceId, refKey, automatic], properties: {sourceId: {type: integer}, refKey: {type: string, format: uuid}, number: {type: string, nullable: true}, date: {type: string, format: date, nullable: true}, counterpartyName: {type: string, nullable: true}, posted: {type: boolean, nullable: true}, series: {type: string}, automatic: {type: boolean, description: 'Серия, которую автоматика привязывает сама'}, amount: {type: string, nullable: true, description: 'Только с bazis_saw_orders.view_financials'}, currency: {type: string, nullable: true}}}}}}}}}
+        '422': {description: 'VALIDATION_ERROR'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/onec-link:
+    post:
+      tags: [Bazis saw orders]
+      operationId: linkBazisSawOrderToOnec
+      summary: 'Link the order to a 1C customer order by hand (the automatic matching leaves it alone afterwards)'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [sourceId, refKey, version], properties: {sourceId: {type: integer, minimum: 1}, refKey: {type: string, format: uuid}, version: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: 'The order after the change', content: {application/json: {schema: {type: object, required: [orderId, version, changed], properties: {orderId: {type: integer}, version: {type: integer}, changed: {type: boolean}}}}}}
+        '422': {description: 'VALIDATION_ERROR or BAZIS_SAW_ONEC_DOCUMENT_UNKNOWN'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/onec-unlink:
+    post:
+      tags: [Bazis saw orders]
+      operationId: unlinkBazisSawOrderFromOnec
+      summary: 'Take back a manual link or the mark «не заказ 1С»; the automatic matching decides again'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [version], properties: {version: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: 'The order after the change', content: {application/json: {schema: {type: object, required: [orderId, version, changed], properties: {orderId: {type: integer}, version: {type: integer}, changed: {type: boolean}}}}}}
+        '422': {description: 'VALIDATION_ERROR or BAZIS_SAW_ONEC_LINK_AUTO (an automatic link is not removed by hand)'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/not-in-onec:
+    post:
+      tags: [Bazis saw orders]
+      operationId: markBazisSawOrderNotInOnec
+      summary: 'Mark the order as having no order in 1C: the automatic matching stops looking'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [version], properties: {version: {type: integer, minimum: 0}, reason: {type: string, maxLength: 300, nullable: true}}}}}
+      responses:
+        '200': {description: 'The order after the change', content: {application/json: {schema: {type: object, required: [orderId, version, changed], properties: {orderId: {type: integer}, version: {type: integer}, changed: {type: boolean}}}}}}
+        '422': {description: 'VALIDATION_ERROR'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/rematch:
+    post:
+      tags: [Bazis saw orders]
+      operationId: rematchBazisSawOrders
+      summary: 'Match every order with 1C again now'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      responses:
+        '200': {description: 'The pass', content: {application/json: {schema: {type: object, required: [passId, checked, changed, skipped], properties: {passId: {type: string}, checked: {type: integer}, changed: {type: integer}, skipped: {type: boolean, description: 'Another pass is running'}}}}}}
+        '409': {description: 'BAZIS_SAW_MATCHING_OFF'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
   /api/v1/bazis-agents:
     get:
       tags: [Bazis saw orders]

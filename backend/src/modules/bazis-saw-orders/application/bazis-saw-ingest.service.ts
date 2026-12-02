@@ -281,6 +281,16 @@ export class BazisSawIngestService {
       });
       await this.repository.outbox(tx, 'bazis_saw.order_merged', `bazis_saw_order:${fromOrderId}:merged:${toOrderId}`,
         fromOrderId, { mergedIntoOrderId: toOrderId }, agentEnvelope(agent));
+      if (closedAutoLinkId !== null) {
+        // The automatic link of the merged copy is closed with it: whoever follows the links hears of it too.
+        await this.repository.audit(tx, {
+          event: 'bazis_saw.onec_link_removed', entityId: fromOrderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
+          before: { linkId: closedAutoLinkId, kind: 'linked', origin: 'auto' }, after: null, metadata: { reason: 'merged', mergedIntoOrderId: toOrderId },
+          dims: { orderId: fromOrderId, relatedOrderId: toOrderId, linkId: closedAutoLinkId, cause: { reason: 'merged' } },
+        });
+        await this.repository.outbox(tx, 'bazis_saw.onec_unlinked', `bazis_saw_link:${closedAutoLinkId}:removed`, fromOrderId,
+          { linkId: closedAutoLinkId, kind: 'linked', origin: 'auto', reason: 'merged' }, agentEnvelope(agent));
+      }
     }
   }
 

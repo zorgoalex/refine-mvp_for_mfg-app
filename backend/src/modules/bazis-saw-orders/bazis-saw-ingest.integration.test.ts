@@ -10,7 +10,10 @@ import { PgBazisAgentsRepository, sha256 } from './adapters/pg-bazis-agents-repo
 import { BazisSawOrdersController } from './http/bazis-saw-orders.controller';
 import { PgBazisSawReadRepository } from './adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository, type BazisAgentContext } from './adapters/pg-bazis-saw-repository';
+import { PgBazisSawOnecRepository } from './adapters/pg-bazis-saw-onec-repository';
 import { BazisSawIngestService } from './application/bazis-saw-ingest.service';
+import { BazisSawOnecMatchService } from './application/bazis-saw-onec-match.service';
+import type { BazisSawRuntimeConfigService } from './bazis-saw-runtime-config.service';
 import { sha256Hex } from './domain/bazis-order-document';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -26,6 +29,8 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   let ingest: BazisSawIngestService;
   let reads: PgBazisSawReadRepository;
   let admin: PgBazisAgentsAdminRepository;
+  let onec: PgBazisSawOnecRepository;
+  let matcher: BazisSawOnecMatchService;
   const q = <T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []) => client.query<T>(text, params);
   const scalar = async (text: string, params: unknown[] = []) => Number((await q<{ n: string }>(text, params)).rows[0]!.n);
   const failure = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: unknown) => (error instanceof ApiError ? error.code : String(error)));
@@ -69,7 +74,9 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     // Every table the intake touches lives in the test schema; nothing of a live schema is read or written.
     await q(`CREATE TABLE users(user_id bigint PRIMARY KEY, username text, full_name text);
       CREATE TABLE onec_documents(source_id bigint, doc_kind text, onec_ref_key uuid, number text, doc_date date, posted boolean,
-        deleted_in_onec boolean, counterparty_name text, amount numeric(14,2), currency char(3));
+        deleted_in_onec boolean, counterparty_name text, amount numeric(14,2), currency char(3),
+        missing_in_source_at timestamptz, load_conflict jsonb, onec_document_id bigserial);
+      CREATE TABLE onec_customer_orders(onec_document_id bigint PRIMARY KEY, state_name text, shipment_date date, payment_status text);
       CREATE TABLE audit_log(audit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event text NOT NULL,entity_type text,entity_id text,
         user_id bigint, username text,role_code text,role text,request_id text NOT NULL,source text,related_order_id bigint,
         related_client_id bigint,related_payment_id bigint,related_production_event_id bigint,related_deadline_id bigint,
@@ -119,9 +126,14 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     ingest = new BazisSawIngestService(orders);
     reads = new PgBazisSawReadRepository(database);
     admin = new PgBazisAgentsAdminRepository(database);
+    onec = new PgBazisSawOnecRepository(database);
+    matcher = new BazisSawOnecMatchService(database, orders, onec,
+      { get: () => ({ matchOwner: 'in_process', matchActorUserId: 9, onecConsumer: false, poolMax: 6 }) } as unknown as BazisSawRuntimeConfigService);
+    await q(`INSERT INTO users VALUES (9, 'bazis_saw_matcher', 'Сопоставление с 1С'), (7, 'admin', 'Администратор') ON CONFLICT DO NOTHING`);
   });
 
   beforeEach(async () => {
+    await q(`TRUNCATE onec_documents, onec_customer_orders`);
     await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_events,
       bazis_saw_source_states, bazis_saw_order_onec_links, bazis_saw_order_revisions, bazis_saw_order_materials,
       bazis_saw_order_cutting_choices,
@@ -629,6 +641,203 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       const stored = await put(intake, '1801', 1, F1);
       const card = (await reads.card(Number(stored.ack.erpOrderId), false))! as Record<string, unknown>;
       expect(card).toMatchObject({ materialCount: 1, activeTotals: null });
+    });
+  });
+
+  describe('matching with the 1C customer orders', () => {
+    const user = { userId: 7, username: 'admin', role: 'admin', requestId: 'req-user' };
+    const doc = async (number: string, date: string, options: { deleted?: boolean } = {}): Promise<string> => {
+      const ref = randomUUID();
+      await q(`INSERT INTO onec_documents VALUES (1, 'customer_order', $1, $2, $3, true, $4, 'ТОО Тест', 125000, 'KZT')`,
+        [ref, number, date, options.deleted ?? false]);
+      return ref;
+    };
+    const day = new Date().toISOString().slice(0, 10);
+    const links = async (orderId: string | number) => (await q<{ kind: string; origin: string; ref: string | null; removed: string | null }>(
+      `SELECT kind, origin, onec_ref_key::text AS ref, removed_reason AS removed FROM bazis_saw_order_onec_links
+        WHERE bazis_saw_order_id = $1 ORDER BY bazis_saw_order_onec_link_id`, [orderId])).rows;
+    const versionOf = async (orderId: string | number) => scalar(`SELECT version AS n FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [orderId]);
+
+    it('links an order to the only 1C order of its number and series, with audit and an event, and empties the queue', async () => {
+      const pc = await agent('bazis2');
+      const stored = await put(pc, '9799-Кашемир', 1, F1);
+      const id = stored.ack.erpOrderId as string;
+      const ref = await doc('Распил-9799', day);
+      await doc('МДФ-9799', day);
+      await doc('Распил-9798', day);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue`)).toBe(1);
+      const before = await versionOf(id);
+      const pass = await matcher.runPass('test');
+      expect(pass).toMatchObject({ checked: 1, changed: 1, skipped: false });
+      expect(await links(id)).toEqual([{ kind: 'linked', origin: 'auto', ref, removed: null }]);
+      expect(await versionOf(id)).toBe(before + 1);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue`)).toBe(0);
+      const audit = (await q<{ source: string; user_id: string; after_json: { onecNumber: string; amount?: unknown } }>(
+        `SELECT source, user_id, after_json FROM audit_log WHERE event = 'bazis_saw.onec_link_created'`)).rows;
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ source: 'bazis_saw_matcher', user_id: '9', after_json: { onecNumber: 'Распил-9799' } });
+      expect(audit[0]!.after_json.amount).toBeUndefined();
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_audit_links WHERE link_id IS NOT NULL AND onec_ref_key = $1`, [ref])).toBe(1);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.onec_linked'`)).toBe(1);
+      // A second pass finds nothing to do and writes nothing.
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event LIKE 'bazis_saw.onec_%'`)).toBe(1);
+    });
+
+    it('waits when 1C has no order yet or has several, and links when the data arrives', async () => {
+      const pc = await agent('bazis2');
+      const none = (await put(pc, '500', 1, F1)).ack.erpOrderId as string;
+      const two = (await put(pc, '9506', 1, F2)).ack.erpOrderId as string;
+      await doc('Рас-9506', day);
+      await doc('М Рас-9506', day);
+      // Outside the window of dates, deleted in 1C, another series: none of them is a candidate.
+      await doc('Распил-500', '2020-01-01');
+      await doc('Распил-500', day, { deleted: true });
+      await doc('Ф25-500', day);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      expect(await links(none)).toEqual([]);
+      expect(await links(two)).toEqual([]);
+      const late = await doc('распи 500', day);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 1 });
+      expect(await links(none)).toEqual([{ kind: 'linked', origin: 'auto', ref: late, removed: null }]);
+    });
+
+    it('follows 1C for its own link: another document, several, none', async () => {
+      const pc = await agent('bazis2');
+      const id = (await put(pc, '700', 1, F1)).ack.erpOrderId as string;
+      const first = await doc('Распил-700', day);
+      await matcher.runPass('test');
+      await q(`UPDATE onec_documents SET deleted_in_onec = true WHERE onec_ref_key = $1`, [first]);
+      const second = await doc('Рас-700', day);
+      await matcher.runPass('test');
+      expect(await links(id)).toEqual([
+        { kind: 'linked', origin: 'auto', ref: first, removed: 'changed_in_onec' },
+        { kind: 'linked', origin: 'auto', ref: second, removed: null }]);
+      await doc('М Рас-700', day);
+      await matcher.runPass('test');
+      expect((await links(id)).at(-1)).toMatchObject({ ref: second, removed: 'ambiguous' });
+      await q(`UPDATE onec_documents SET deleted_in_onec = true`);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_onec_links WHERE removed_at IS NULL`)).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.onec_unlinked'`)).toBe(2);
+    });
+
+    it('two orders may share one 1C order; a «БР» folder takes only the «БР» series', async () => {
+      const pc = await agent('bazis2');
+      const a = (await put(pc, '800', 1, F1)).ack.erpOrderId as string;
+      const b = (await put(pc, '800-1', 1, F2)).ack.erpOrderId as string;
+      const br = (await put(pc, 'БР-800', 1, '3'.repeat(64))).ack.erpOrderId as string;
+      const ref = await doc('Распил-800', day);
+      await matcher.runPass('test');
+      expect((await links(a))[0]).toMatchObject({ ref });
+      expect((await links(b))[0]).toMatchObject({ ref });
+      expect(await links(br)).toEqual([]);
+      const brRef = await doc('БР-800', day);
+      await matcher.runPass('test');
+      expect((await links(br))[0]).toMatchObject({ ref: brRef });
+    });
+
+    it('a person links, marks «не заказ 1С» and takes it back; the automatic part never overrides a person', async () => {
+      const pc = await agent('bazis2');
+      const id = Number((await put(pc, '900', 1, F1)).ack.erpOrderId);
+      const autoRef = await doc('Распил-900', day);
+      const other = await doc('МДФ-900', day);
+      await matcher.runPass('test');
+      let version = await versionOf(id);
+      expect(await failure(matcher.linkManually(id, { sourceId: 1, refKey: other, version: version - 1 }, user))).toBe('BAZIS_SAW_ORDER_STALE');
+      expect(await failure(matcher.linkManually(id, { sourceId: 1, refKey: randomUUID(), version }, user))).toBe('BAZIS_SAW_ONEC_DOCUMENT_UNKNOWN');
+      expect(await failure(matcher.unlink(id, { version }, user))).toBe('BAZIS_SAW_ONEC_LINK_AUTO');
+      const linked = await matcher.linkManually(id, { sourceId: 1, refKey: other, version }, user);
+      expect(linked).toMatchObject({ changed: true, version: version + 1 });
+      expect(await links(id)).toEqual([
+        { kind: 'linked', origin: 'auto', ref: autoRef, removed: 'replaced_manually' },
+        { kind: 'linked', origin: 'manual', ref: other, removed: null }]);
+      // The same request again changes nothing; the automatic pass leaves the manual link alone.
+      expect(await matcher.linkManually(id, { sourceId: 1, refKey: other, version: linked.version }, user)).toMatchObject({ changed: false });
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      const marked = await matcher.markNotInOnec(id, { version: linked.version, reason: 'образец' }, user);
+      expect((await links(id)).at(-1)).toEqual({ kind: 'not_in_onec', origin: 'manual', ref: null, removed: null });
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      // Taking the mark back returns the order to the automatic part, which links it at once.
+      const back = await matcher.unlink(id, { version: marked.version }, user);
+      expect(back).toMatchObject({ changed: true, version: marked.version + 1 });
+      expect((await links(id)).at(-1)).toEqual({ kind: 'linked', origin: 'auto', ref: autoRef, removed: null });
+      const events = (await q<{ event: string; user_id: string }>(
+        `SELECT event, user_id FROM audit_log WHERE event LIKE 'bazis_saw.%onec%' ORDER BY created_at`)).rows.map((row) => `${row.event}:${row.user_id}`);
+      expect(events).toEqual([
+        'bazis_saw.onec_link_created:9', 'bazis_saw.onec_link_removed:7', 'bazis_saw.onec_link_created:7',
+        'bazis_saw.onec_link_removed:7', 'bazis_saw.marked_not_in_onec:7', 'bazis_saw.onec_link_removed:7', 'bazis_saw.onec_link_created:9']);
+      version = await versionOf(id);
+      expect(version).toBe(back.version);
+    });
+
+    it('decides by the whole set of candidates, however many documents of other series share the number', async () => {
+      const pc = await agent('bazis2');
+      const id = (await put(pc, '600', 1, F1)).ack.erpOrderId as string;
+      const ref = await doc('Рас-600', day);
+      // Sixty newer documents of another series with the same number: the only fitting one is not cut off.
+      await q(`INSERT INTO onec_documents SELECT 1, 'customer_order', gen_random_uuid(), 'МДФ-600', $1::date, true, false, 'ТОО Тест', 1, 'KZT' FROM generate_series(1, 60)`, [day]);
+      await q(`UPDATE onec_documents SET doc_date = doc_date - 5 WHERE onec_ref_key = $1`, [ref]);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 1 });
+      expect(await links(id)).toEqual([{ kind: 'linked', origin: 'auto', ref, removed: null }]);
+      expect(await onec.candidatesOf(600, day)).toHaveLength(50);
+    });
+
+    it('a person cannot link a 1C order that is no longer alive', async () => {
+      const pc = await agent('bazis2');
+      const id = Number((await put(pc, '610', 1, F1)).ack.erpOrderId);
+      const version = await versionOf(id);
+      for (const state of [`deleted_in_onec = true`, `missing_in_source_at = now()`, `load_conflict = '{}'::jsonb`]) {
+        const ref = await doc('МДФ-610', day);
+        await q(`UPDATE onec_documents SET ${state} WHERE onec_ref_key = $1`, [ref]);
+        expect(await failure(matcher.linkManually(id, { sourceId: 1, refKey: ref, version }, user))).toBe('BAZIS_SAW_ONEC_DOCUMENT_UNKNOWN');
+      }
+      expect(await links(id)).toEqual([]);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event LIKE 'bazis_saw.%onec%'`)).toBe(0);
+      expect(await versionOf(id)).toBe(version);
+    });
+
+    it('a pass asked for while one is running is followed by one more', async () => {
+      const first = matcher.runPass('test');
+      const joined = matcher.runPass('test');
+      expect(joined).toBe(first);
+      await first;
+      expect((matcher as unknown as { followTimer: unknown }).followTimer).not.toBeNull();
+      matcher.onModuleDestroy();
+    });
+
+    it('a merge that closes the automatic link of the copy says so in the audit and the outbox', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const copy = (await put(workshop, '620', 1, F1)).ack.erpOrderId as string;
+      await doc('Распил-620', day);
+      await matcher.runPass('test');
+      expect((await links(copy))[0]).toMatchObject({ origin: 'auto', removed: null });
+      const original = await put(intake, '620', 1, F1);
+      if (String(original.ack.erpOrderId) !== copy) {
+        expect((await links(copy))[0]).toMatchObject({ removed: 'merged' });
+        expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.onec_unlinked' AND payload_json->>'reason' = 'merged'`)).toBe(1);
+        expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.onec_link_removed' AND metadata_json->>'reason' = 'merged'`)).toBe(1);
+      } else {
+        // The original joined the order of the copy: its link stays where it is.
+        expect((await links(copy))[0]).toMatchObject({ removed: null });
+      }
+    });
+
+    it('the card shows the linked 1C order, and the candidates of an order that waits', async () => {
+      const pc = await agent('bazis2');
+      const id = Number((await put(pc, '950', 1, F1)).ack.erpOrderId);
+      await doc('Рас-950', day);
+      await doc('М Рас-950', day);
+      await doc('МДФ-950', day);
+      const found = await onec.candidatesOf(950, day);
+      expect(found.map((item) => item.number).sort()).toEqual(['М Рас-950', 'МДФ-950', 'Рас-950']);
+      expect((await onec.search('рас-95')).map((item) => item.number).sort()).toEqual(['М Рас-950', 'Рас-950']);
+      await q(`UPDATE onec_documents SET deleted_in_onec = true WHERE number = 'М Рас-950'`);
+      await matcher.runPass('test');
+      const card = (await reads.card(id, true))! as { onec: Record<string, unknown> };
+      expect(card.onec).toMatchObject({ kind: 'linked', origin: 'auto', number: 'Рас-950', counterpartyName: 'ТОО Тест', numberChanged: false, linkedBy: 'Сопоставление с 1С' });
+      expect((await reads.card(id, false) as { onec: Record<string, unknown> }).onec.amount).toBeUndefined();
     });
   });
 });
