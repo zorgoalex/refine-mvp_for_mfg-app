@@ -1,5 +1,6 @@
 import { ApiError } from '../../api/apiError';
 import type { SawAgent, SawOrder, SawOrderCard, SawSource, SawEvent, SawRevision } from '../../api/bazisSawOrdersApi';
+import { formatDate, formatDateTime } from '../../utils/dateFormat';
 
 export const PAGE_SIZE = 50;
 export const EMPTY_TEXT = 'Заказов пока нет. Они появятся, когда утилита на рабочем месте менеджера отправит первую папку';
@@ -9,6 +10,7 @@ export interface SawRow {
   orderId: number;
   folderName: string;
   orderDate: string;
+  orderCreatedAt: string | null;
   materialCount: number;
   sheets: number | null;
   machine: string;
@@ -48,6 +50,7 @@ export function toRow(order: SawOrder): SawRow {
     orderId: order.orderId,
     folderName: order.folderName,
     orderDate: order.orderDate,
+    orderCreatedAt: order.orderCreatedAt ?? null,
     materialCount: order.materialCount,
     sheets: sheetsOf(order.activeTotals ?? order.totals),
     machine: primary?.machineName ?? '—',
@@ -115,4 +118,15 @@ export function classifyFailure(caught: unknown): LoadFailure {
 export function requestGate() {
   let latest = 0;
   return { start: () => ++latest, isLatest: (token: number) => token === latest };
+}
+
+/**
+ * The date of an order and, when known, the time it was created. With a creation time both come from it, in the
+ * time zone of the reader; an order received before the time was kept has only its date.
+ */
+export function orderDateParts(orderDate: string, orderCreatedAt: string | null | undefined): { date: string; time: string | null } {
+  if (!orderCreatedAt) return { date: formatDate(orderDate), time: null };
+  const whole = formatDateTime(orderCreatedAt);
+  const cut = whole.lastIndexOf(' ');
+  return cut > 0 ? { date: whole.slice(0, cut), time: whole.slice(cut + 1) } : { date: whole, time: null };
 }

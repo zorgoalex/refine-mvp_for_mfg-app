@@ -215,12 +215,12 @@ export class PgBazisSawRepository {
     const result = await tx.query<{ id: string }>(
       `INSERT INTO bazis_saw_orders (folder_name, bazis_order_number, order_number_base, order_number_suffix,
                                      number_prefix, number_value, part_fingerprint, totals, material_count,
-                                     order_date, order_date_source)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11)
+                                     order_date, order_date_source, order_created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::date, $11, COALESCE($12::timestamptz, now()))
        RETURNING bazis_saw_order_id AS id`,
       [order.orderKey, order.bazisOrderNumber, order.orderNumberBase, order.orderNumberSuffix, order.numberPrefix,
         order.numberValue, order.partFingerprint, JSON.stringify(order.totals), order.materials.length,
-        orderDate.date, orderDate.source]);
+        orderDate.date, orderDate.source, order.filesModifiedMin ? order.filesModifiedMin.toISOString() : null]);
     return Number(result.rows[0]!.id);
   }
 
@@ -287,11 +287,12 @@ export class PgBazisSawRepository {
          number_value = $6, part_fingerprint = $7, totals = $8::jsonb, material_count = $9,
          order_date = COALESCE($10::date, order_date),
          order_date_source = CASE WHEN $10::date IS NULL THEN order_date_source ELSE 'files' END,
+         order_created_at = COALESCE($12::timestamptz, order_created_at),
          primary_source_id = $11, last_seen_at = now(), version = version + 1
        WHERE bazis_saw_order_id = $1`,
       [orderId, order.bazisOrderNumber, order.orderNumberBase, order.orderNumberSuffix, order.numberPrefix,
         order.numberValue, order.partFingerprint, JSON.stringify(order.totals), order.materials.length, filesDate,
-        primarySourceId]);
+        primarySourceId, order.filesModifiedMin ? order.filesModifiedMin.toISOString() : null]);
     await tx.query(`DELETE FROM bazis_saw_order_materials WHERE bazis_saw_order_id = $1`, [orderId]);
     let position = 0;
     for (const material of order.materials) {
@@ -428,6 +429,7 @@ export class PgBazisSawRepository {
     const result = await tx.query(
       `SELECT o.bazis_order_number AS "bazisOrderNumber", o.number_prefix AS "numberPrefix",
               o.number_value AS "numberValue", to_char(o.order_date, 'YYYY-MM-DD') AS "orderDate",
+              to_char(o.order_created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "orderCreatedAt",
               o.material_count AS "materialCount", o.primary_source_id AS "primarySourceId", o.version,
               COALESCE((SELECT jsonb_agg(jsonb_build_object('name', m.name, 'sheetsUsed', m.sheets_used) ORDER BY m.position)
                           FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = o.bazis_saw_order_id), '[]'::jsonb) AS materials,

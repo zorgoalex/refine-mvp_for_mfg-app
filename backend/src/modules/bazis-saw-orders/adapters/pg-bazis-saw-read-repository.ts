@@ -12,6 +12,8 @@ export interface BazisSawListQuery {
   workshopCopy: boolean;
   dateFrom: string | null;
   dateTo: string | null;
+  /** Minutes the reader's clock is ahead of UTC: the days of the date filter are the reader's days. Default 0. */
+  tzOffsetMinutes?: number;
 }
 
 const USER_NAME = (column: string): string =>
@@ -64,7 +66,7 @@ const ACTIVE_TOTALS = `
 const orderColumns = (financials: boolean): string => `
   o.bazis_saw_order_id AS "orderId", o.folder_name AS "folderName", o.bazis_order_number AS "bazisOrderNumber",
   o.number_prefix AS "numberPrefix", o.number_value AS "numberValue", to_char(o.order_date, 'YYYY-MM-DD') AS "orderDate",
-  o.order_date_source AS "orderDateSource", o.material_count AS "materialCount", o.totals,
+  o.order_date_source AS "orderDateSource", o.order_created_at AS "orderCreatedAt", o.material_count AS "materialCount", o.totals,
   ${ACTIVE_TOTALS} AS "activeTotals",
   o.first_seen_at AS "firstSeenAt", o.last_seen_at AS "lastSeenAt", o.version,
   ${SOURCES_JSON} AS sources, ${onecLinkJson(financials)} AS onec`;
@@ -88,8 +90,19 @@ export class PgBazisSawReadRepository {
       where.push(`(o.folder_name ILIKE ${like} OR o.bazis_order_number ILIKE ${like} OR EXISTS (
         SELECT 1 FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = o.bazis_saw_order_id AND m.name ILIKE ${like}))`);
     }
-    if (query.dateFrom) where.push(`o.order_date >= ${add(query.dateFrom)}::date`);
-    if (query.dateTo) where.push(`o.order_date <= ${add(query.dateTo)}::date`);
+    // The screen shows the day of an order from its creation time in the reader's time zone, so the filter counts
+    // the same days. An order without a creation time (written before the field) has only its date.
+    const zone = query.dateFrom || query.dateTo ? add(query.tzOffsetMinutes ?? 0) : null;
+    if (query.dateFrom) {
+      const day = add(query.dateFrom);
+      where.push(`CASE WHEN o.order_created_at IS NULL THEN o.order_date >= ${day}::date
+        ELSE o.order_created_at >= (${day}::date::timestamp - make_interval(mins => ${zone}::int)) AT TIME ZONE 'UTC' END`);
+    }
+    if (query.dateTo) {
+      const day = add(query.dateTo);
+      where.push(`CASE WHEN o.order_created_at IS NULL THEN o.order_date <= ${day}::date
+        ELSE o.order_created_at < (${day}::date::timestamp + interval '1 day' - make_interval(mins => ${zone}::int)) AT TIME ZONE 'UTC' END`);
+    }
     if (query.onec) {
       where.push(`${query.onec === 'linked' ? '' : 'NOT '}EXISTS (SELECT 1 FROM bazis_saw_order_onec_links l
         WHERE l.bazis_saw_order_id = o.bazis_saw_order_id AND l.removed_at IS NULL)`);
@@ -105,7 +118,7 @@ export class PgBazisSawReadRepository {
     const offset = add((query.page - 1) * query.pageSize);
     const rows = await this.db.query(
       `SELECT ${orderColumns(financials)} FROM bazis_saw_orders o WHERE ${condition}
-        ORDER BY o.order_date DESC, o.bazis_saw_order_id DESC LIMIT ${limit} OFFSET ${offset}`, params);
+        ORDER BY COALESCE(o.order_created_at, o.order_date::timestamp AT TIME ZONE 'UTC') DESC, o.bazis_saw_order_id DESC LIMIT ${limit} OFFSET ${offset}`, params);
     return { items: rows.rows.map(mapOrder), total: Number(total.rows[0]?.total ?? 0) };
   }
 

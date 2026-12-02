@@ -263,7 +263,7 @@ function parseAgentId(value: string): string {
   return value.toLowerCase();
 }
 
-/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD). */
+/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
 export function parseListQuery(query: Record<string, unknown>): BazisSawListQuery {
   const int = (value: unknown, fallback: number, max: number): number => {
     const parsed = Number(value);
@@ -271,6 +271,11 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
   };
   const date = (value: unknown): string | null =>
     typeof value === 'string' && DATE.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) ? value : null;
+  // Minutes ahead of UTC, as a browser reports them; anything else counts as UTC.
+  const offset = (value: unknown): number => {
+    const parsed = typeof value === 'string' && /^-?\d{1,3}$/.test(value) ? Number(value) : 0;
+    return parsed >= -840 && parsed <= 840 ? parsed : 0;
+  };
   return {
     q: typeof query.q === 'string' && query.q.trim() ? query.q.trim().slice(0, 200) : null,
     page: int(query.page, 1, 100_000),
@@ -279,5 +284,6 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
     workshopCopy: query.workshopCopy === 'true',
     dateFrom: date(query.dateFrom),
     dateTo: date(query.dateTo),
+    tzOffsetMinutes: offset(query.tzOffset),
   };
 }

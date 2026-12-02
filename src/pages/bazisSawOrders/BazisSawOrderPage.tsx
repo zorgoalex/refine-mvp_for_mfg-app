@@ -14,7 +14,7 @@ import {
   type EdgeSide, type Loose, type PartRow, type SheetRow,
 } from './bazisSawOrderDocument';
 import {
-  DATE_SOURCE_LABELS, DISABLED_TEXT, ROLE_LABELS, buildHistory, classifyFailure, primarySource, requestGate, toRow,
+  DATE_SOURCE_LABELS, DISABLED_TEXT, ROLE_LABELS, buildHistory, classifyFailure, orderDateParts, primarySource, requestGate, toRow,
 } from './bazisSawOrdersModel';
 
 const DASH = '—';
@@ -297,6 +297,10 @@ export function BazisSawOrderPage() {
       setReloadTick((tick) => tick + 1);
     }
   };
+  const orderDateText = card ? orderDateParts(card.orderDate, card.orderCreatedAt) : null;
+  const orderDateNode = orderDateText ? (
+    <>{orderDateText.date}{orderDateText.time ? <Typography.Text type="secondary" style={{ marginLeft: 6, opacity: 0.7, fontWeight: 400 }}>{orderDateText.time}</Typography.Text> : null}</>
+  ) : DASH;
   const products = asObjects(header.products);
   const files = asObjects(document?.sourceFiles);
   const warnings = asObjects(document?.warnings);
@@ -334,7 +338,7 @@ export function BazisSawOrderPage() {
           <Descriptions size="small" bordered title="Заказ" column={{ xs: 1, md: 2, xl: 4 }}>
             <Descriptions.Item label="Папка">{card.folderName}</Descriptions.Item>
             <Descriptions.Item label="Номер в Базисе">{text(card.bazisOrderNumber)}</Descriptions.Item>
-            <Descriptions.Item label="Дата">{formatDate(card.orderDate)}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
+            <Descriptions.Item label="Дата">{orderDateNode}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
             <Descriptions.Item label="Рабочее место">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
             <Descriptions.Item label="Менеджер">{text(primary?.managerName)}</Descriptions.Item>
             <Descriptions.Item label="Модель">{modelFiles || DASH}</Descriptions.Item>
@@ -516,7 +520,7 @@ export function BazisSawOrderPage() {
         <>
           <div style={SUMMARY_STYLE} aria-label="Сводка заказа">
             <Fact main={text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : notInOnec ? 'не заказ 1С' : 'ещё не найден в 1С'} />
-            <Fact main={formatDate(card.orderDate)} sub={primary ? [primary.machineName, primary.managerName].filter(Boolean).join(' · ') : DASH} />
+            <Fact main={orderDateNode} sub={primary ? [primary.machineName, primary.managerName].filter(Boolean).join(' · ') : DASH} />
             <Fact main={`${formatNumber(card.materialCount)} матер. · ${total('sheetCount')} лист.`}
               sub={`${total('partCount')} поз. · ${total('pieceCount')} шт. · ${total('partsAreaM2', 2)} м²`} />
             {card.canViewFinancials ? <Fact right main={row?.amount ?? DASH} sub={`Оплачено ${DASH}`} /> : null}

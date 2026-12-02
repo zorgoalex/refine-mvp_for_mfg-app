@@ -72,3 +72,13 @@ describe('classifyFailure and query', () => {
     expect(sawOrdersSearch({ page: 1, pageSize: 50 })).toBe('page=1&pageSize=50');
   });
 });
+
+describe('orderDateParts', () => {
+  it('gives the date alone for an order without a creation time and splits the time off otherwise', async () => {
+    const { orderDateParts } = await import('./bazisSawOrdersModel');
+    expect(orderDateParts('2026-11-01', null)).toEqual({ date: '01.11.2026', time: null });
+    const parts = orderDateParts('2026-11-01', '2026-11-01T09:12:40Z');
+    expect(parts.date).toMatch(/^\d{2}\.\d{2}\.2026$/);
+    expect(parts.time).toMatch(/^\d{2}:12$/);
+  });
+});
