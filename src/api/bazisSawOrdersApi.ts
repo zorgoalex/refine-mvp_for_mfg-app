@@ -46,6 +46,8 @@ export interface SawOrder {
   numberValue: number | null;
   orderDate: string;
   orderDateSource: 'received' | 'files';
+  /** Creation time of the order; null for the orders received before the field appeared. */
+  orderCreatedAt?: string | null;
   materialCount: number;
   totals: Record<string, unknown> | null;
   /** Totals over the cuttings that count; set only when a material folder holds several cuttings. */
@@ -151,6 +153,8 @@ export interface SawListQuery {
   workshopCopy?: boolean;
   dateFrom?: string;
   dateTo?: string;
+  /** Minutes the reader is ahead of UTC; sent with a date filter so that its days are the reader's days. */
+  tzOffset?: number;
 }
 
 export function sawOrdersSearch(query: SawListQuery): string {
@@ -162,6 +166,7 @@ export function sawOrdersSearch(query: SawListQuery): string {
   if (query.workshopCopy) params.set('workshopCopy', 'true');
   if (query.dateFrom) params.set('dateFrom', query.dateFrom);
   if (query.dateTo) params.set('dateTo', query.dateTo);
+  if ((query.dateFrom || query.dateTo) && typeof query.tzOffset === 'number') params.set('tzOffset', String(query.tzOffset));
   return params.toString();
 }
 

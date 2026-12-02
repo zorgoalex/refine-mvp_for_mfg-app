@@ -5,11 +5,10 @@ import { ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { Table } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawListQuery, type SawOrdersPage } from '../../api/bazisSawOrdersApi';
-import { formatDate } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
 import { BazisSawOrdersAgents } from './BazisSawOrdersAgents';
-import { DISABLED_TEXT, EMPTY_TEXT, PAGE_SIZE, classifyFailure, requestGate, toRow, type SawRow } from './bazisSawOrdersModel';
+import { DISABLED_TEXT, EMPTY_TEXT, PAGE_SIZE, classifyFailure, orderDateParts, requestGate, toRow, type SawRow } from './bazisSawOrdersModel';
 
 /** «Заказы Базис-распила»: orders of the «Базис-Раскрой» folders collected by the utility on the managers' computers. */
 export function BazisSawOrdersPage() {
@@ -29,7 +28,7 @@ export function BazisSawOrdersPage() {
     const token = gate.start();
     setLoading(true);
     try {
-      const page = await bazisSawOrdersApi.list(query);
+      const page = await bazisSawOrdersApi.list({ ...query, tzOffset: dayjs().utcOffset() });
       if (!gate.isLatest(token)) return;
       setData(page);
       setError(null);
@@ -57,7 +56,12 @@ export function BazisSawOrdersPage() {
 
   const columns = [
     { title: 'Заказ', dataIndex: 'folderName', render: (value: string) => <Typography.Text strong>{value}</Typography.Text> },
-    { title: 'Дата', dataIndex: 'orderDate', width: 100, render: (value: string) => formatDate(value) },
+    {
+      title: 'Дата', dataIndex: 'orderDate', width: 140, render: (value: string, row: SawRow) => {
+        const { date, time } = orderDateParts(value, row.orderCreatedAt);
+        return <>{date}{time ? <Typography.Text type="secondary" style={{ marginLeft: 6, opacity: 0.7 }}>{time}</Typography.Text> : null}</>;
+      },
+    },
     { title: 'Материалы', dataIndex: 'materialCount', align: 'right' as const, width: 100, render: (value: number) => formatNumber(value) },
     { title: 'Листов', dataIndex: 'sheets', align: 'right' as const, width: 90, render: (value: number | null) => (value === null ? '—' : formatNumber(value, 0)) },
     {

@@ -90,6 +90,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     const migration = (await readFile(new URL('../../../db/migrations/300_bazis_saw_orders.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
     await q(migration);
     await q((await readFile(new URL('../../../db/migrations/301_bazis_saw_cutting_choices.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -388,6 +389,42 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   describe('the screen and the administration of agents', () => {
     const listAll = (financials: boolean) => reads.list(
       { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null }, financials);
+
+    it('keeps the creation time of an order and lists the newest first, whatever the order of arrival', async () => {
+      const pc = await agent('bazis2');
+      await put(pc, '2001', 1, F1, { header: { sourceFilesModifiedMinUtc: '2026-11-18T09:12:40+00:00' } });
+      await put(pc, '2002', 1, F2, { header: { sourceFilesModifiedMinUtc: '2026-11-18T15:00:00+00:00' } });
+      await put(pc, '2003', 1, '3'.repeat(64), { header: { sourceFilesModifiedMinUtc: '2026-11-17T23:59:00+00:00' } });
+      // A row an older backend wrote has no time: its date stands in, so it sorts as the start of that day.
+      await put(pc, '2004', 1, '4'.repeat(64), { header: { sourceFilesModifiedMinUtc: '2026-11-18T12:00:00+00:00' } });
+      await q(`UPDATE bazis_saw_orders SET order_created_at = NULL WHERE folder_name = '2004'`);
+      const items = (await listAll(false)).items as { folderName: string; orderCreatedAt: Date | null }[];
+      expect(items.map((item) => item.folderName)).toEqual(['2002', '2001', '2004', '2003']);
+      expect(new Date(items[1]!.orderCreatedAt!).toISOString()).toBe('2026-11-18T09:12:40.000Z');
+      expect(items[2]!.orderCreatedAt).toBeNull();
+      // A later revision without file times keeps the time; one with them moves it.
+      await put(pc, '2001', 2, F1, { salt: 'a' });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE folder_name = '2001' AND order_created_at = '2026-11-18T09:12:40Z'`)).toBe(1);
+      await put(pc, '2001', 3, F1, { header: { sourceFilesModifiedMinUtc: '2026-11-18T08:00:00+00:00' } });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE folder_name = '2001' AND order_created_at = '2026-11-18T08:00:00Z'`)).toBe(1);
+      // The audit of the revision shows the time before and after.
+      const moved = (await q<{ before: { orderCreatedAt: string }; after: { orderCreatedAt: string } }>(
+        `SELECT before_json AS before, after_json AS after FROM audit_log WHERE after_json->>'orderCreatedAt' = '2026-11-18T08:00:00Z'`)).rows;
+      expect(moved).toHaveLength(1);
+      expect(moved[0]!.before.orderCreatedAt).toBe('2026-11-18T09:12:40Z');
+      // The date filter counts the reader's days: 23:59 UTC of the 17th is the 18th at UTC+5 and the 17th in UTC.
+      const days = async (day: string, tzOffsetMinutes?: number) => ((await reads.list(
+        { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: day, dateTo: day, tzOffsetMinutes }, false))
+        .items as { folderName: string }[]).map((item) => item.folderName).sort();
+      expect(await days('2026-11-17')).toEqual(['2003']);
+      expect(await days('2026-11-17', 300)).toEqual([]);
+      // «2004» has no time: it is found by its date in any zone.
+      expect(await days('2026-11-18', 300)).toEqual(['2001', '2002', '2003', '2004']);
+      expect(await days('2026-11-18')).toEqual(['2001', '2002', '2004']);
+      // No file times at all: the moment of the first receipt.
+      await put(pc, '2005', 1, '5'.repeat(64));
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE folder_name = '2005' AND order_created_at > now() - interval '1 minute'`)).toBe(1);
+    });
 
     it('lists an order once with both its sources; the sum of the 1C order only with the financial right', async () => {
       const intake = await agent('bazis2');

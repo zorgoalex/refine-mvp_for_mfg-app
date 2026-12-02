@@ -1359,6 +1359,7 @@ paths:
         - {name: workshopCopy, in: query, schema: {type: string, enum: ['true']}}
         - {name: dateFrom, in: query, schema: {type: string, format: date}}
         - {name: dateTo, in: query, schema: {type: string, format: date}}
+        - {name: tzOffset, in: query, description: 'Минут впереди UTC у читателя (например 300): дни фильтра dateFrom/dateTo считаются в его поясе. По умолчанию 0.', schema: {type: integer, minimum: -840, maximum: 840, default: 0}}
       responses:
         '200': {description: 'A page of orders. A copy of a folder on the new-workshop computer is a second source of the same order, never a second row. The sum of the linked 1C order is present only with bazis_saw_orders.view_financials.', content: {application/json: {schema: {type: object, required: [items, total, page, pageSize, canViewFinancials, canManage, canManageAgents], properties: {items: {type: array, items: {$ref: '#/components/schemas/BazisSawOrder'}}, total: {type: integer}, page: {type: integer}, pageSize: {type: integer}, canViewFinancials: {type: boolean}, canManage: {type: boolean}, canManageAgents: {type: boolean}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
@@ -26166,6 +26167,7 @@ components:
         numberValue: {type: integer, nullable: true}
         orderDate: {type: string, format: date}
         orderDateSource: {type: string, enum: [received, files]}
+        orderCreatedAt: {type: string, format: date-time, nullable: true, description: 'Время создания заказа: самое раннее время файлов раскроя, иначе время первого приёма. null у заказов, принятых до появления поля.'}
         materialCount: {type: integer}
         totals: {type: object, additionalProperties: true}
         firstSeenAt: {type: string, format: date-time}
