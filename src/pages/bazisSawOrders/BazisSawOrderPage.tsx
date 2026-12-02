@@ -96,7 +96,6 @@ const partColumns: ColumnsType<PartRow> = [
   { title: 'Текстура', dataIndex: 'textureOrientation', width: 100, render: (value: string | null) => value ?? '' },
   { title: 'Повёрнута', dataIndex: 'rotated', width: 95, render: (value: boolean | null) => (value ? 'да' : '') },
   { title: 'Листы', dataIndex: 'sheets', width: 90 },
-  { title: 'Бирки', dataIndex: 'labels', width: 90 },
   { title: 'Изделие', dataIndex: 'product', width: 140, render: (value: string | null) => value ?? '' },
   { title: 'Модель', dataIndex: 'modelName', width: 140, render: (value: string | null) => value ?? '' },
   { title: 'Поз. в изделии', dataIndex: 'positionInProduct', width: 130, render: (value: string | null) => value ?? '' },
@@ -108,7 +107,7 @@ const partColumns: ColumnsType<PartRow> = [
   { title: 'ID детали', dataIndex: 'partId', width: 300, render: (value: string | null) => value ?? '' },
 ];
 
-const PART_SCROLL_X = 6200;
+const PART_SCROLL_X = 6110;
 
 /** Under a part: where it lies on the sheets and the row of the Bazis file as it was read. */
 function PartExpanded({ row }: { row: PartRow }) {
