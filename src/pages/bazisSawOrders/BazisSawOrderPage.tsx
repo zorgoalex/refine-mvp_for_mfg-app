@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Card, Col, Descriptions, Input, Row, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Descriptions, Input, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
@@ -134,8 +134,16 @@ function PartExpanded({ row }: { row: PartRow }) {
   );
 }
 
-function HeaderCard({ title, extra, children }: { title: string; extra?: ReactNode; children: ReactNode }) {
-  return <Card size="small" title={title} extra={extra} style={{ height: '100%' }}>{children}</Card>;
+const SUMMARY_STYLE = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 32px', padding: '8px 12px', border: '1px solid var(--ant-color-border-secondary, #f0f0f0)', borderRadius: 8 } as const;
+
+/** One fact of the order summary line: the value and a quiet line under it, as in the summary of an MDF order. */
+function Fact({ main, sub, right }: { main: ReactNode; sub: ReactNode; right?: boolean }) {
+  return (
+    <div style={{ display: 'grid', minWidth: 0, ...(right ? { marginLeft: 'auto', textAlign: 'right' as const } : {}) }}>
+      <strong>{main}</strong>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>{sub}</Typography.Text>
+    </div>
+  );
 }
 
 const simpleColumns = (columns: [string, string, ('right' | undefined)?][]): ColumnsType<Loose> =>
@@ -281,6 +289,53 @@ export function BazisSawOrderPage() {
       ),
     },
     {
+      key: 'info', label: 'Сведения',
+      children: card ? (
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <Descriptions size="small" bordered title="Заказ" column={{ xs: 1, md: 2, xl: 4 }}>
+            <Descriptions.Item label="Папка">{card.folderName}</Descriptions.Item>
+            <Descriptions.Item label="Номер в Базисе">{text(card.bazisOrderNumber)}</Descriptions.Item>
+            <Descriptions.Item label="Дата">{formatDate(card.orderDate)}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
+            <Descriptions.Item label="Рабочее место">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
+            <Descriptions.Item label="Менеджер">{text(primary?.managerName)}</Descriptions.Item>
+            <Descriptions.Item label="Модель">{modelFiles || DASH}</Descriptions.Item>
+            <Descriptions.Item label="Версия загрузки">{whole?.revisionNo ?? DASH}{whole?.receivedAt ? ` от ${formatDateTime(whole.receivedAt)}` : ''}</Descriptions.Item>
+            <Descriptions.Item label="Программа раскроя">{text(asText(header.optimizerVersion))}</Descriptions.Item>
+          </Descriptions>
+          <Descriptions size="small" bordered column={{ xs: 1, md: 2, xl: 4 }}
+            title={<Space>Заказ 1С {notInOnec ? <Tag>не заказ 1С</Tag> : onec ? <Tag color="green">{onec.origin === 'manual' ? 'привязан вручную' : 'привязан автоматически'}</Tag> : <Tag>ещё не найден в 1С</Tag>}</Space>}>
+            <Descriptions.Item label="Номер заказа 1С">{text(onec?.number)}</Descriptions.Item>
+            <Descriptions.Item label="Дата заказа 1С">{onec?.date ? formatDate(onec.date) : DASH}</Descriptions.Item>
+            <Descriptions.Item label="Клиент">{text(onec?.counterpartyName)}</Descriptions.Item>
+            <Descriptions.Item label="Состояние в 1С">
+              {!onec ? DASH : onec.deletedInOnec ? <Tag color="red">удалён в 1С</Tag> : onec.posted === false ? <Tag>не проведён</Tag> : onec.posted ? <Tag color="green">проведён</Tag> : DASH}
+            </Descriptions.Item>
+            <Descriptions.Item label="Привязан">{onec?.linkedAt ? formatDateTime(onec.linkedAt) : DASH}</Descriptions.Item>
+            {card.canViewFinancials ? (
+              <>
+                <Descriptions.Item label="Сумма заказа">{row?.amount ?? DASH}</Descriptions.Item>
+                <Descriptions.Item label="Оплачено">{DASH}</Descriptions.Item>
+                <Descriptions.Item label="Остаток">{DASH}</Descriptions.Item>
+                <Descriptions.Item label="Статус оплаты">{DASH}</Descriptions.Item>
+                <Descriptions.Item label="Последняя оплата">{DASH}</Descriptions.Item>
+              </>
+            ) : null}
+          </Descriptions>
+          {!onec && !notInOnec ? <Typography.Text type="secondary">{ONEC_HINT}</Typography.Text> : null}
+          <Descriptions size="small" bordered title="Итоги раскроя" column={{ xs: 2, md: 4, xl: 8 }}>
+            <Descriptions.Item label="Материалов">{formatNumber(card.materialCount)}</Descriptions.Item>
+            <Descriptions.Item label="Листов">{total('sheetCount')}</Descriptions.Item>
+            <Descriptions.Item label="Позиций">{total('partCount')}</Descriptions.Item>
+            <Descriptions.Item label="Кол-во">{total('pieceCount')}</Descriptions.Item>
+            <Descriptions.Item label="Детали, м²">{total('partsAreaM2', 2)}</Descriptions.Item>
+            <Descriptions.Item label="Кромка, м">{total('edgeLengthM', 1)}</Descriptions.Item>
+            <Descriptions.Item label="Отверстий">{total('holes')}</Descriptions.Item>
+            <Descriptions.Item label="Обрезков">{formatNumber(offcuts.length)}</Descriptions.Item>
+          </Descriptions>
+        </Space>
+      ) : null,
+    },
+    {
       key: 'materials', label: `Материалы (${shownMaterials.length})`,
       children: (
         <Table<SawMaterial>
@@ -420,64 +475,13 @@ export function BazisSawOrderPage() {
       ) : null}
       {card ? (
         <>
-          <Row gutter={[12, 12]}>
-            <Col xs={24} lg={12} xxl={6}>
-              <HeaderCard title="Заказ">
-                <Descriptions size="small" column={1}>
-                  <Descriptions.Item label="Папка">{card.folderName}</Descriptions.Item>
-                  <Descriptions.Item label="Номер в Базисе">{text(card.bazisOrderNumber)}</Descriptions.Item>
-                  <Descriptions.Item label="Дата">{formatDate(card.orderDate)}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
-                  <Descriptions.Item label="Рабочее место">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
-                  <Descriptions.Item label="Менеджер">{text(primary?.managerName)}</Descriptions.Item>
-                  <Descriptions.Item label="Модель">{modelFiles || DASH}</Descriptions.Item>
-                  <Descriptions.Item label="Версия загрузки">{whole?.revisionNo ?? DASH}{whole?.receivedAt ? ` от ${formatDateTime(whole.receivedAt)}` : ''}</Descriptions.Item>
-                  <Descriptions.Item label="Программа раскроя">{text(asText(header.optimizerVersion))}</Descriptions.Item>
-                </Descriptions>
-              </HeaderCard>
-            </Col>
-            <Col xs={24} lg={12} xxl={6}>
-              <HeaderCard title="Заказ 1С" extra={notInOnec ? <Tag>не заказ 1С</Tag> : onec ? <Tag color="green">{onec.origin === 'manual' ? 'привязан вручную' : 'привязан автоматически'}</Tag> : <Tag>ещё не найден в 1С</Tag>}>
-                <Descriptions size="small" column={1}>
-                  <Descriptions.Item label="Номер заказа 1С">{text(onec?.number)}</Descriptions.Item>
-                  <Descriptions.Item label="Дата заказа 1С">{onec?.date ? formatDate(onec.date) : DASH}</Descriptions.Item>
-                  <Descriptions.Item label="Клиент">{text(onec?.counterpartyName)}</Descriptions.Item>
-                  <Descriptions.Item label="Состояние в 1С">
-                    {!onec ? DASH : onec.deletedInOnec ? <Tag color="red">удалён в 1С</Tag> : onec.posted === false ? <Tag>не проведён</Tag> : onec.posted ? <Tag color="green">проведён</Tag> : DASH}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="Привязан">{onec?.linkedAt ? formatDateTime(onec.linkedAt) : DASH}</Descriptions.Item>
-                </Descriptions>
-                {!onec && !notInOnec ? <Typography.Text type="secondary">{ONEC_HINT}</Typography.Text> : null}
-              </HeaderCard>
-            </Col>
-            {card.canViewFinancials ? (
-              <Col xs={24} lg={12} xxl={6}>
-                <HeaderCard title="Оплата (из 1С)">
-                  <Descriptions size="small" column={1}>
-                    <Descriptions.Item label="Сумма заказа">{row?.amount ?? DASH}</Descriptions.Item>
-                    <Descriptions.Item label="Оплачено">{DASH}</Descriptions.Item>
-                    <Descriptions.Item label="Остаток">{DASH}</Descriptions.Item>
-                    <Descriptions.Item label="Статус оплаты">{DASH}</Descriptions.Item>
-                    <Descriptions.Item label="Последняя оплата">{DASH}</Descriptions.Item>
-                  </Descriptions>
-                  <Typography.Text type="secondary">{ONEC_HINT}</Typography.Text>
-                </HeaderCard>
-              </Col>
-            ) : null}
-            <Col xs={24} lg={12} xxl={6}>
-              <HeaderCard title="Итоги раскроя">
-                <Descriptions size="small" column={2}>
-                  <Descriptions.Item label="Материалов">{formatNumber(card.materialCount)}</Descriptions.Item>
-                  <Descriptions.Item label="Листов">{total('sheetCount')}</Descriptions.Item>
-                  <Descriptions.Item label="Позиций">{total('partCount')}</Descriptions.Item>
-                  <Descriptions.Item label="Кол-во">{total('pieceCount')}</Descriptions.Item>
-                  <Descriptions.Item label="Детали, м²">{total('partsAreaM2', 2)}</Descriptions.Item>
-                  <Descriptions.Item label="Кромка, м">{total('edgeLengthM', 1)}</Descriptions.Item>
-                  <Descriptions.Item label="Отверстий">{total('holes')}</Descriptions.Item>
-                  <Descriptions.Item label="Обрезков">{formatNumber(offcuts.length)}</Descriptions.Item>
-                </Descriptions>
-              </HeaderCard>
-            </Col>
-          </Row>
+          <div style={SUMMARY_STYLE} aria-label="Сводка заказа">
+            <Fact main={text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : notInOnec ? 'не заказ 1С' : 'ещё не найден в 1С'} />
+            <Fact main={formatDate(card.orderDate)} sub={primary ? [primary.machineName, primary.managerName].filter(Boolean).join(' · ') : DASH} />
+            <Fact main={`${formatNumber(card.materialCount)} матер. · ${total('sheetCount')} лист.`}
+              sub={`${total('partCount')} поз. · ${total('pieceCount')} шт. · ${total('partsAreaM2', 2)} м²`} />
+            {card.canViewFinancials ? <Fact right main={row?.amount ?? DASH} sub={`Оплачено ${DASH}`} /> : null}
+          </div>
           <Card size="small"><Tabs defaultActiveKey="parts" items={tabs} /></Card>
         </>
       ) : null}
