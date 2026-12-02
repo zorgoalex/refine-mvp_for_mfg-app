@@ -72,9 +72,9 @@ export function BazisSawOrdersPage() {
   const columns = [
     { title: 'Заказ', dataIndex: 'folderName', render: (value: string) => <Typography.Text strong>{value}</Typography.Text> },
     {
-      title: 'Дата', dataIndex: 'orderDate', width: 140, render: (value: string, row: SawRow) => {
+      title: 'Дата', dataIndex: 'orderDate', width: 100, render: (value: string, row: SawRow) => {
         const { date, time } = orderDateParts(value, row.orderCreatedAt);
-        return <>{date}{time ? <Typography.Text type="secondary" style={{ marginLeft: 6, opacity: 0.7 }}>{time}</Typography.Text> : null}</>;
+        return <>{date}{time ? <Typography.Text type="secondary" style={{ display: 'block', opacity: 0.7, fontSize: 12, lineHeight: 1.2 }}>{time}</Typography.Text> : null}</>;
       },
     },
     { title: 'Материалы', dataIndex: 'materialCount', align: 'right' as const, width: 100, render: (value: number) => formatNumber(value) },
