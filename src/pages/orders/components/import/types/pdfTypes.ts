@@ -36,6 +36,10 @@ export interface PdfOrderMetadata {
   company?: string;          // e.g., "Zhihaz Best"
   printDate?: string;        // e.g., "18.12.2025"
   totalCount?: number;       // e.g., 44 from "Общ. кол. 44" (обычно это сумма по колонке "Кол-во", а не количество позиций)
+  /** «Разработал: Тапен Ж.К» — конструктор Базис-проекта, как он подписан в шапке. */
+  designerName?: string;
+  /** Шапка каждой страницы («Заказ: № 1762 / моика»): в одном PDF бывает несколько изделий одного проекта. */
+  pageHeaders?: Array<{ projectNumber: string | null; productName: string | null }>;
 }
 
 // ============================================================================
@@ -55,6 +59,7 @@ export interface PdfDetailRaw {
   milling?: string;          // "Фрезировка" - e.g., "Модерн", "Средняя лапша"
   film?: string;             // "Пленка" - full value, e.g., "AL 17 Айвори софт Алер"
   note?: string;             // "Примечание" - e.g., "Присадка:"
+  pageNumber?: number;       // страница PDF (1…): шапка страницы — номер Базис-проекта и изделие
 }
 
 export interface PdfParseStats {
