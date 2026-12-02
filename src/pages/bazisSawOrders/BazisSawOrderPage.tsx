@@ -45,7 +45,8 @@ function edgeCell(edge: EdgeSide | null): ReactNode {
 type PartColumn = ColumnType<PartRow> & { sortBy?: (row: PartRow) => unknown; children?: PartColumn[] };
 
 const PART_COLUMNS: PartColumn[] = [
-  { title: '№', dataIndex: 'position', width: 50, fixed: 'left', render: text, defaultSortOrder: 'ascend' },
+  { title: '№', dataIndex: 'rowNo', width: 56, fixed: 'left', align: 'right', defaultSortOrder: 'ascend' },
+  { title: 'Позиция', dataIndex: 'position', width: 96, fixed: 'left', render: text },
   { title: 'Наименование', dataIndex: 'name', width: 180, fixed: 'left', render: text },
   { title: 'Длина', dataIndex: 'length', width: 80, align: 'right', render: size },
   { title: 'Ширина', dataIndex: 'width', width: 80, align: 'right', render: size },
@@ -257,7 +258,10 @@ export function BazisSawOrderPage() {
   [whole, card]);
   const hasChoice = inactiveKeys.size > 0;
   const hidden = allCuttings ? NO_KEYS : inactiveKeys;
-  const allParts = useMemo(() => toPartRows(document), [document]);
+  // Rows are numbered in the order of their positions («2» before «10»): the number stays with the row when the
+  // table is sorted by another column.
+  const allParts = useMemo(() => [...toPartRows(document)].sort((a, b) => compareValues(a.position, b.position))
+    .map((row, index) => ({ ...row, rowNo: index + 1 })), [document]);
   const parts = useMemo(() => allParts.filter((part) => !part.materialKey || !hidden.has(part.materialKey)), [allParts, hidden]);
   const sheets = useMemo(() => toSheetRows(document).filter((sheet) => !sheet.materialKey || !hidden.has(sheet.materialKey)), [document, hidden]);
   const partColumns = useMemo(() => sortable(PART_COLUMNS, nameColumnWidth(allParts)), [allParts]);
