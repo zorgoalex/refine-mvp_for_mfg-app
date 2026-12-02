@@ -250,6 +250,7 @@ export function mapGenericTableRows(
     }
     rows.push({
       sourceRowIndex: rowIndex,
+      sourcePageNumber: table.pageNumber,
       height,
       width,
       quantity,

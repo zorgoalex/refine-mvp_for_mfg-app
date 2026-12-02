@@ -99,6 +99,8 @@ export interface ImportRow {
   basisDesignation?: string | null;
   detailName?: string | null;
   doweling?: boolean;
+  /** PDF: страница строки (1…) — для изделия со своей страницы, когда в документе несколько изделий. */
+  sourcePageNumber?: number;
 }
 
 export interface ResolvedRow extends ImportRow {

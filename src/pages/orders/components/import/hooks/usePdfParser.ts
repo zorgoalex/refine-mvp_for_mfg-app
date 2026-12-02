@@ -455,12 +455,16 @@ export const usePdfParser = (): UsePdfParserReturn => {
   };
 };
 
-function withDocumentMetadata(rows: ImportRow[], result: PdfParsedResult): ImportRow[] {
+export function withDocumentMetadata(rows: ImportRow[], result: PdfParsedResult): ImportRow[] {
   const basisProject = result.metadata.orderNumber || null;
   const basisProduct = result.metadata.productName || result.metadata.orderName || null;
-  return rows.map(row => ({
-    ...row,
-    basisProject: row.basisProject || basisProject,
-    basisProduct: row.basisProduct || basisProduct,
-  }));
+  return rows.map(row => {
+    // В одном PDF бывает несколько изделий: изделие (и номер) — из шапки страницы строки, иначе общие.
+    const page = row.sourcePageNumber ? result.metadata.pageHeaders?.[row.sourcePageNumber - 1] : undefined;
+    return {
+      ...row,
+      basisProject: row.basisProject || page?.projectNumber || basisProject,
+      basisProduct: row.basisProduct || page?.productName || basisProduct,
+    };
+  });
 }
