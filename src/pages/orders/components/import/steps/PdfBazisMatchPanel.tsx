@@ -1,6 +1,7 @@
 // Импорт PDF Базиса, шаг «Проверка»: Базис-проект, конструктор и изделие сопоставляются до завершения импорта.
 import React from 'react';
-import { Alert, Card, Checkbox, Input, Select, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Checkbox, Input, Select, Space, Tag, Typography } from 'antd';
+import type { SelectProps } from 'antd';
 import type { BazisProjectResolution, EmployeeOption } from '../utils/bazisProjectMatch';
 
 const { Text } = Typography;
@@ -16,6 +17,9 @@ export interface PdfBazisMatchPanelProps {
   onSkippedChange: (number: string, skipped: boolean) => void;
   /** клиент заказа выбран (или заказ сохранён): без него Базис-проект не создать и не связать */
   hasClient: boolean;
+  /** список клиентов (как в шапке заказа) — выбрать клиента нового заказа прямо здесь */
+  clientSelectProps: SelectProps;
+  onClientChange: (clientId: number | null) => void;
   /** право создавать Базис-проекты (doweling.create) */
   canCreate: boolean;
   /** право привязывать Базис-проекты к заказу (doweling.update) */
@@ -47,6 +51,8 @@ export const PdfBazisMatchPanel: React.FC<PdfBazisMatchPanelProps> = ({
   skipped,
   onSkippedChange,
   hasClient,
+  clientSelectProps,
+  onClientChange,
   canCreate,
   canLink,
   newOrder,
@@ -64,6 +70,15 @@ export const PdfBazisMatchPanel: React.FC<PdfBazisMatchPanelProps> = ({
   productFill,
   onProductFillChange,
 }) => {
+  // клиент найденного Базис-проекта — его можно сразу поставить клиентом нового заказа
+  const suggestedClient = (() => {
+    const ids = [...new Set(resolutions
+      .filter((item) => item.action === 'link' && item.card?.clientId != null)
+      .map((item) => item.card!.clientId as number))];
+    if (ids.length !== 1) return null;
+    const option = (clientSelectProps.options ?? []).find((item) => Number(item.value) === ids[0]);
+    return option ? { id: ids[0], label: String(option.label ?? '') } : null;
+  })();
   const mayCreate = canCreate && (canLink || !newOrder);
   const creating = mayCreate && resolutions.some((item) => item.action === 'create' && !skipped.has(item.number));
 
@@ -106,7 +121,7 @@ export const PdfBazisMatchPanel: React.FC<PdfBazisMatchPanelProps> = ({
             return <Text key={key} type="secondary">Базис-проект «{item.number}» есть, но права привязывать Базис-проекты у вас нет — номер останется в деталях.</Text>;
           }
           const label = item.action === 'link'
-            ? <>Связать с Базис-проектом «{item.number}»{item.card?.designEngineer ? <Text type="secondary"> · конструктор {item.card.designEngineer}</Text> : null}</>
+            ? <>Связать с Базис-проектом «{item.number}»{item.card?.designEngineer ? <Text type="secondary"> (в нём конструктор {item.card.designEngineer})</Text> : null}</>
             : <>Создать Базис-проект «{item.number}» и связать с заказом</>;
           return (
             <Checkbox
@@ -131,11 +146,30 @@ export const PdfBazisMatchPanel: React.FC<PdfBazisMatchPanelProps> = ({
         {blockers.map((blocker) => <Alert key={blocker} type="warning" showIcon message={blocker} />)}
 
         {!hasClient && resolutions.some((item) => item.action === 'link' || item.action === 'create') ? (
-          <Alert
-            type="info"
-            showIcon
-            message="Выберите клиента заказа, чтобы связать или создать Базис-проект здесь. Номер в любом случае попадёт в детали, а Базис-проект можно будет создать в шапке заказа."
-          />
+          <Space direction="vertical" size={4} style={{ width: '100%' }}>
+            <Space wrap align="center">
+              <Text>Клиент заказа</Text>
+              <Select
+                {...clientSelectProps}
+                aria-label="Клиент заказа"
+                placeholder="Выберите клиента"
+                style={{ width: 300 }}
+                showSearch
+                filterOption={(input, option) =>
+                  String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())}
+                value={undefined}
+                onChange={(value) => onClientChange(value == null ? null : Number(value))}
+              />
+              {suggestedClient ? (
+                <Button size="small" onClick={() => onClientChange(suggestedClient.id)}>
+                  Взять клиента Базис-проекта: {suggestedClient.label}
+                </Button>
+              ) : null}
+            </Space>
+            <Text type="secondary">
+              Базис-проект привязывается только к заказам своего клиента, поэтому сначала нужен клиент заказа — он же появится в шапке заказа.
+            </Text>
+          </Space>
         ) : null}
 
         {creating ? (
