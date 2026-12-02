@@ -289,7 +289,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
   });
   const bazisCardsData = bazisCardsQuery.data;
   const bazisCardsLoading = projectNumbers.length > 0 && (bazisCardsQuery.isLoading || bazisCardsQuery.isFetching);
-  // поиск годится, только если завершён без ошибки и вернул все карточки с этими номерами
+  // поиск годится, только если завершён без ошибки и вернул все Базис-проекты с этими номерами
   const bazisLookupReady = projectNumbers.length === 0 || (
     !bazisCardsLoading && !bazisCardsQuery.isError && Boolean(bazisCardsData)
     && (bazisCardsData!.total ?? 0) <= (bazisCardsData!.data?.length ?? 0));
@@ -298,8 +298,8 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
     id: Number(employee.employee_id),
     name: String(employee.full_name ?? ''),
   })), [employeesData]);
-  // карточки, уже связанные в форме (в том числе только что созданные прошлым импортом и ещё не сохранённые),
-  // тоже кандидаты: иначе второй PDF того же проекта предложил бы создать карточку ещё раз
+  // Базис-проекты, уже связанные в форме (в том числе только что созданные прошлым импортом и ещё не сохранённые),
+  // тоже кандидаты: иначе второй PDF того же проекта предложил бы создать Базис-проект ещё раз
   const formLinkedCards = useMemo<BazisCardCandidate[]>(() => dowelingLinks
     .filter((link) => !link.delete_flag && link.doweling_order?.doweling_order_name)
     .map((link) => ({
@@ -475,7 +475,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
     onClose();
   }, [pdfParser, importValidation, onClose, workspaceKey]);
 
-  // закрыть, когда у создания Базис-проекта нет ответа, — только осознанно: карточка могла уже появиться
+  // закрыть, когда у создания Базис-проекта нет ответа, — только осознанно: Базис-проект мог уже появиться
   const requestClose = useCallback(() => {
     if (importing) return;
     const pending = Object.keys(bazisPendingRef.current);
@@ -508,9 +508,9 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
     updateHeaderField('design_engineer', card.designEngineer ?? undefined);
   }, [addDowelingLink, header.order_id, updateHeaderField]);
 
-  // Карточки — та же команда, что быстрое создание в шапке заказа (POST /bazis/cards): сохранённый заказ
+  // Базис-проекты — та же команда, что быстрое создание в шапке заказа (POST /bazis/cards): сохранённый заказ
   // связывается в той же команде, новый — сохранением заказа (dowelingLinks). Ключ повтора на номер живёт,
-  // пока окно открыто: повтор после потерянного ответа воспроизводит ту же команду, а не создаёт вторую карточку.
+  // пока окно открыто: повтор после потерянного ответа воспроизводит ту же команду, а не создаёт второй Базис-проект.
   const runBazisPlan = useCallback(async (items: BazisPlanItem[], owner: PageOwnedWorkspaceOperationContext) => runBazisActions(items, {
     orderClientId,
     canLink: canLinkBazis,
@@ -518,7 +518,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
     revalidate: async () => {
       const fresh = await bazisCardsQuery.refetch();
       if (fresh.isError || !fresh.data) return 'error';
-      // неполный ответ — как ошибка: среди непоказанных может быть эта карточка
+      // неполный ответ — как ошибка: среди непоказанных может быть этот Базис-проект
       if ((fresh.data.total ?? 0) > (fresh.data.data?.length ?? 0)) return 'error';
       return toBazisCards(fresh.data.data);
     },
@@ -604,7 +604,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
             ? `Базис-проект «${outcome.failed.number}»: исход создания неизвестен — детали ещё не импортированы`
             : `Базис-проект «${outcome.failed.number}» не создан — детали ещё не импортированы`,
           description: stuck
-            ? `${outcome.failed.message} Карточка могла быть создана первой попыткой: повторите позже или закройте импорт и проверьте Базис-проекты заказа.`
+            ? `${outcome.failed.message} Базис-проект мог быть создан первой попыткой: повторите позже или закройте импорт и проверьте поле «Базис-проекты» заказа.`
             : `${outcome.failed.message} Нажмите «Импортировать» ещё раз или снимите отметку.`,
         });
         return;
