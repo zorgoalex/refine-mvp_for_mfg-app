@@ -59,6 +59,8 @@ import {
   type EmployeeOption,
 } from './utils/bazisProjectMatch';
 import { can } from '../../../../utils/permissions';
+import { useSelect } from '@refinedev/antd';
+import { createBackendSelectProps, useOrderFormData } from '../../../../hooks/useOrderFormData';
 import { ApiError } from '../../../../api/apiError';
 
 /** карточек с номером больше не бывает (повторы — единицы); если больше — поиск считается неполным */
@@ -265,6 +267,19 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
   const filmNameIndex = useFilmNameIndex(open);
 
   const orderClientId = header.client_id ? Number(header.client_id) : null;
+  // клиента нового заказа можно выбрать прямо здесь — тот же список, что в шапке заказа
+  const orderFormData = useOrderFormData();
+  const { selectProps: hasuraClientSelectProps } = useSelect({
+    resource: 'clients',
+    optionLabel: 'client_name',
+    optionValue: 'client_id',
+    filters: [{ field: 'is_active', operator: 'eq', value: true }],
+    ...(header.client_id ? { defaultValue: header.client_id } : {}),
+    queryOptions: { enabled: open && !header.order_id && !orderFormData.enabled },
+  });
+  const clientSelectProps = orderFormData.enabled
+    ? createBackendSelectProps(orderFormData.references.clients, orderFormData.isLoading)
+    : hasuraClientSelectProps;
   const hasOrderClient = Boolean(header.order_id) || orderClientId != null;
   const validationOpen = open && currentStep === 'validation';
   // только строки, которые войдут в заказ: Базис-проект по номеру из отброшенных строк не создаётся
@@ -710,6 +725,8 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({ open, onClose })
               return next;
             })}
             hasClient={hasOrderClient}
+            clientSelectProps={clientSelectProps}
+            onClientChange={(clientId) => updateHeaderField('client_id', clientId ?? undefined)}
             canCreate={canCreateBazis}
             canLink={canLinkBazis}
             pendingNumbers={bazisPendingNumbers}
