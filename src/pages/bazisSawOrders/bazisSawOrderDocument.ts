@@ -65,6 +65,8 @@ const KNOWN_PART_KEYS = new Set<string>([
 
 export interface PartRow {
   key: string;
+  /** Number of the row in the table, by the order of positions; set by the page. */
+  rowNo?: number;
   partId: string | null;
   position: string | null;
   positionInProduct: string | null;
