@@ -62,6 +62,8 @@ export const ALLOWED_SCOPE_VALUES = {
 } as const satisfies Record<RolePolicyScopeKey, readonly Scope[]>;
 
 export const DANGEROUS_PERMISSIONS = new Set<PermissionName>([
+  // Issues registration codes and revokes agents: whoever holds it decides which computers may send orders.
+  'bazis_saw_orders.agents.manage',
   'cad.technology',
   'cad.approve',
   'system.superadmin',

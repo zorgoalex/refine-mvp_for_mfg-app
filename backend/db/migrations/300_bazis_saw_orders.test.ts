@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DANGEROUS_PERMISSIONS } from '../../src/permissions/permissions.service';
 
 const sql = readFileSync(resolve(__dirname, '300_bazis_saw_orders.sql'), 'utf8');
 const code = sql.replace(/--.*$/gm, '');
@@ -97,5 +98,11 @@ describe('migration 300: «Заказы Базис-распила»', () => {
     expect(runner).toContain('300_bazis_saw_orders*) probe_all');
     expect(runner).toMatch(/300_bazis_saw_orders\*\)\n\s+probe_file "\$f"/);
     for (const table of TABLES) expect(runner).toContain(`$(q_tbl ${table})`);
+  });
+
+  it('the right marked dangerous here stays dangerous when the backend reseeds the catalog', () => {
+    // The backend rewrites is_dangerous from its own list every time the matrix is opened.
+    expect(sql).toMatch(/'bazis_saw_orders\.agents\.manage'[^\n]*\n[^\n]*, true\)/);
+    expect(DANGEROUS_PERMISSIONS.has('bazis_saw_orders.agents.manage')).toBe(true);
   });
 });
