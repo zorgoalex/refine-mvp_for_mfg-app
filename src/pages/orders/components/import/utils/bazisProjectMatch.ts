@@ -1,5 +1,5 @@
 // Импорт PDF Базиса: сопоставление Базис-проекта, конструктора и изделия перед завершением импорта.
-// «Заказ: № 1762 / моика» в шапке PDF — номер Базис-проекта (карточка в ERP), «Разработал: Тапен Ж.К» — конструктор.
+// «Заказ: № 1762 / моика» в шапке PDF — номер Базис-проекта (запись в ERP), «Разработал: Тапен Ж.К» — конструктор.
 // Чистые функции: что найдено, что предложить; запись — в окне импорта через ту же команду, что быстрое создание.
 
 export interface BazisCardCandidate {
@@ -28,7 +28,7 @@ const normalize = (value: string): string => value.trim().replace(/\s+/g, ' ').t
 
 /**
  * Номер Базис-проекта из значения детали: «1762» и старый формат отчёта «№ 1762 / моика» → «1762».
- * Значение без номера в начале — не номер проекта (карточку по нему не ищем и не создаём).
+ * Значение без номера в начале — не номер проекта (Базис-проект по нему не ищем и не создаём).
  */
 export function projectNumberOf(value: string | null | undefined): string | null {
   const match = String(value ?? '').trim().match(/^(?:№\s*)?(\d+)(?=$|[\s/\\|:–—-])/);
@@ -73,15 +73,15 @@ export function matchEmployeeByShortName(text: string | null | undefined, employ
   return found.length === 1 ? found[0].id : null;
 }
 
-/** Карточка с таким номером: название совпадает с номером (без учёта пробелов и регистра). */
+/** Базис-проект с таким номером: название совпадает с номером (без учёта пробелов и регистра). */
 export function findCardByNumber(cards: readonly BazisCardCandidate[], number: string): BazisCardCandidate | null {
   const target = normalize(number);
   return cards.find((card) => normalize(card.name) === target) ?? null;
 }
 
 /**
- * Что делать с номером: уже связан с заказом — ничего; есть карточка того же клиента — связать; есть у другого
- * клиента — не связывать (карточка привязывается только к заказам своего клиента), предупредить; нет — создать.
+ * Что делать с номером: уже связан с заказом — ничего; есть Базис-проект того же клиента — связать; есть у другого
+ * клиента — не связывать (Базис-проект привязывается только к заказам своего клиента), предупредить; нет — создать.
  */
 export function resolveBazisProject(args: {
   number: string;
@@ -90,13 +90,13 @@ export function resolveBazisProject(args: {
   linkedCardIds: readonly number[];
 }): BazisProjectResolution {
   const target = normalize(args.number);
-  // номера карточек не уникальны (бывают повторы): сначала уже связанная, потом карточка клиента заказа
+  // номера Базис-проектов не уникальны (бывают повторы): сначала уже связанный, потом Базис-проект клиента заказа
   const matches = args.cards.filter((card) => normalize(card.name) === target);
   if (!matches.length) return { number: args.number, action: 'create', card: null };
   const compatible = (card: BazisCardCandidate) =>
     card.clientId == null || args.orderClientId == null || card.clientId === args.orderClientId;
   const linked = matches.find((card) => args.linkedCardIds.includes(card.id));
-  // уже связанная карточка, но клиент заказа с тех пор сменился — связь не годится, предупредить
+  // уже связанный Базис-проект, но клиент заказа с тех пор сменился — связь не годится, предупредить
   if (linked) return { number: args.number, action: compatible(linked) ? 'linked' : 'otherClient', card: linked };
   const sameClient = matches.find(compatible);
   if (sameClient) return { number: args.number, action: 'link', card: sameClient };
@@ -158,7 +158,7 @@ export interface CreatedBazisCard {
 }
 
 /**
- * Выполнить план до вставки деталей. Перед созданием карточка ищется заново (её могли создать за это время);
+ * Выполнить план до вставки деталей. Перед созданием Базис-проект ищется заново (её могли создать за это время);
  * при первой ошибке выполнение останавливается — окно остаётся открытым, повтор идёт с тем же ключом.
  */
 export async function runBazisActions(items: readonly BazisPlanItem[], deps: {
@@ -172,7 +172,7 @@ export async function runBazisActions(items: readonly BazisPlanItem[], deps: {
   linked: (card: CreatedBazisCard) => void;
   /** сессия сменилась (другой пользователь) — бросает; проверяется до каждой команды и после каждого ожидания */
   assertOwner: () => void;
-  /** право привязывать (doweling.update): карточка, появившаяся при повторном поиске, без него не привязывается */
+  /** право привязывать (doweling.update): Базис-проект, появившийся при повторном поиске, без него не привязывается */
   canLink: boolean;
 }): Promise<{ done: string[]; failed: { number: string; message: string } | null }> {
   const done: string[] = [];
@@ -180,7 +180,7 @@ export async function runBazisActions(items: readonly BazisPlanItem[], deps: {
   for (const item of items) {
     deps.assertOwner();
     // создание без ответа повторяется той же командой и тем же ключом, даже если поиск уже видит созданную
-    // карточку: только ответ команды несёт id связи, без него сохранение заказа вставило бы связь второй раз
+    // запись: только ответ команды несёт id связи, без него сохранение заказа вставило бы связь второй раз
     const replay = deps.hasPendingCreate(item.number);
     if (!replay && item.action === 'link' && item.card) {
       deps.link(item.card);

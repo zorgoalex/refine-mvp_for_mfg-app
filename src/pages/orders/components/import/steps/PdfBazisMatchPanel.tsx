@@ -124,7 +124,7 @@ export const PdfBazisMatchPanel: React.FC<PdfBazisMatchPanelProps> = ({
           <Alert
             type="warning"
             showIcon
-            message={`Базис-проект ${pendingNumbers.map((number) => `«${number}»`).join(', ')}: ответ сервера на создание не пришёл — «Импортировать» повторит ту же команду (второй карточки не будет).`}
+            message={`Базис-проект ${pendingNumbers.map((number) => `«${number}»`).join(', ')}: ответ сервера на создание не пришёл — «Импортировать» повторит ту же команду (второй Базис-проект с этим номером не появится).`}
           />
         ) : null}
         {lookupFailed ? <Alert type="error" showIcon message="Не удалось проверить Базис-проекты — обновите окно или снимите отметки." /> : null}
