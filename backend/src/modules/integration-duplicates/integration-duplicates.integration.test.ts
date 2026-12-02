@@ -400,7 +400,8 @@ describe.skipIf(!databaseUrl)('journal of duplicates of integrations (PostgreSQL
       expect((await q('SELECT 1 FROM integration_duplicate_case_sources WHERE case_id = $1', [found.case_id])).rows).toHaveLength(1);
       await journal.decide(user(ALL), Number(found.case_id), 'dismiss', found.version, null, 'req-d');
 
-      // A new identical snapshot: maintenance does not purge, it queues the members; the check keeps the decision.
+      // A new identical snapshot: maintenance does not purge, it queues one pass of the 1C rules (not each member of each
+      // case); the pass keeps the decision and replaces the dependency.
       const v2 = new Date().toISOString();
       await q('DELETE FROM integration_duplicate_check_requests');
       await setState('counterparty_phones', { snapshot: v2 });
@@ -409,8 +410,11 @@ describe.skipIf(!databaseUrl)('journal of duplicates of integrations (PostgreSQL
       const service = new IntegrationDuplicatesService(config as never, engine, { onEntitiesPublished: () => () => undefined } as unknown as OnecEtlEvents);
       await service.maintenance();
       expect((await cases('client.phone'))[0]).toMatchObject({ status: 'dismissed' });
-      expect((await requests()).map((r) => r.record_key).sort()).toEqual([String(a), String(b)].sort());
+      expect(await requests()).toEqual([{ entity_kind: 'onec_counterparty', record_key: '*', via: 'scan' }]);
+      await service.maintenance(); // still waiting: not queued twice
+      expect(await requests()).toHaveLength(1);
       await service.drain();
+      expect(await requests()).toEqual([]);
       expect((await cases('client.phone'))[0]).toMatchObject({ case_id: found.case_id, status: 'dismissed', key_mask: '+7 *** *** ** 33' });
       expect((await q<{ snapshot_version: Date }>('SELECT snapshot_version FROM integration_duplicate_case_sources WHERE case_id = $1', [found.case_id])).rows[0].snapshot_version.toISOString()).toBe(v2);
 

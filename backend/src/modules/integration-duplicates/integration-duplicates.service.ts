@@ -249,19 +249,26 @@ export class IntegrationDuplicatesService implements OnModuleInit, OnModuleDestr
     try {
       if (!(await this.engine.installed())) return;
       const worst = new Map<number, string>();
+      const standing = new Map<number, boolean>();
       const order = ['current', 'replaced', 'expired', 'missing', 'revoked'];
-      for (const { caseId, state } of await this.engine.sourceStates()) {
+      for (const { caseId, state, standing: stands } of await this.engine.sourceStates()) {
         if (order.indexOf(state) > order.indexOf(worst.get(caseId) ?? 'current')) worst.set(caseId, state);
+        standing.set(caseId, stands);
       }
       const check: CheckContext = { via: 'scan', requestId: correlationId, correlationId, authorUserId: null };
+      let refresh = false;
       for (const [caseId, state] of worst) {
+        // A new snapshot of a 1C set: one pass of the 1C rules brings the standing cases in step (it replaces their
+        // dependencies). A resolved or merged case keeps its old ones on purpose — requeueing its members every 15
+        // minutes changed nothing and kept the queue full (user request 03.12.2026).
+        if (state === 'replaced') { if (standing.get(caseId)) refresh = true; continue; }
         try {
-          if (state === 'replaced') await this.engine.requeueMembers(caseId, correlationId);
-          else await this.engine.purgeCase(caseId, check);
+          await this.engine.purgeCase(caseId, check);
         } catch (error) {
           this.logger.error(`duplicates: cleanup of case ${caseId} failed: ${errorCode(error)}`);
         }
       }
+      if (refresh && this.enabled()) await this.engine.enqueueOnecPass(correlationId);
       if (!this.enabled()) await this.engine.dropStaleRequests();
     } catch (error) {
       this.logger.error(`duplicates maintenance failed: ${errorCode(error)}`);
