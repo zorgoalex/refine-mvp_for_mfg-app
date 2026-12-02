@@ -470,11 +470,29 @@ export class DuplicateEngineRepository {
   }
 
   /** States of the 1C sets the keys of cases were read from. */
-  async sourceStates(): Promise<Array<{ caseId: number; state: SourceState }>> {
-    return (await this.database.query<{ case_id: string; state: SourceState }>(
-      `SELECT cs.case_id, onec_entity_snapshot_state(cs.source_id, cs.entity_code, cs.snapshot_version) AS state
+  /**
+   * The states of the 1C dependencies of the keyed cases. `standing` — the group can still stand (not resolved, not
+   * merged): only then does a check replace its dependencies; a resolved or merged case keeps the ones it had.
+   */
+  async sourceStates(): Promise<Array<{ caseId: number; state: SourceState; standing: boolean }>> {
+    return (await this.database.query<{ case_id: string; state: SourceState; standing: boolean }>(
+      `SELECT cs.case_id, onec_entity_snapshot_state(cs.source_id, cs.entity_code, cs.snapshot_version) AS state,
+              c.status NOT IN ('resolved', 'merged') AS standing
          FROM integration_duplicate_case_sources cs JOIN integration_duplicate_cases c ON c.case_id = cs.case_id
-        WHERE c.key_hash IS NOT NULL`)).rows.map((row) => ({ caseId: Number(row.case_id), state: row.state }));
+        WHERE c.key_hash IS NOT NULL`)).rows.map((row) => ({ caseId: Number(row.case_id), state: row.state, standing: row.standing }));
+  }
+
+  /**
+   * One request for a pass of the 1C rules, unless one is already waiting: the pass brings every standing case of
+   * those rules in step and replaces its 1C dependencies — instead of a check of each member of each case.
+   */
+  async enqueueOnecPass(correlationId: string): Promise<boolean> {
+    return ((await this.database.query(
+      `INSERT INTO integration_duplicate_check_requests (entity_kind, system, record_key, via, correlation_id)
+       SELECT 'onec_counterparty', 'onec', '*', 'scan', $1
+        WHERE NOT EXISTS (SELECT 1 FROM integration_duplicate_check_requests
+                           WHERE entity_kind = 'onec_counterparty' AND system = 'onec' AND record_key = '*' AND lease_id IS NULL)`,
+      [correlationId])).rowCount ?? 0) > 0;
   }
 
   /**
@@ -500,17 +518,6 @@ export class DuplicateEngineRepository {
       if (!bad.length) return false;
       return purgeInTx(tx, found, bad.every((state) => state === 'expired') ? 'source_expired' : 'source_revoked', check);
     });
-  }
-
-  /** A case whose 1C set got a new snapshot: its members are checked again (unless a check is already waiting). */
-  async requeueMembers(caseId: number, correlationId: string): Promise<number> {
-    return (await this.database.query(
-      `INSERT INTO integration_duplicate_check_requests (entity_kind, system, record_key, via, correlation_id)
-       SELECT m.entity_kind, m.system, m.record_key, 'onec_publication', $2 FROM integration_duplicate_members m
-        WHERE m.case_id = $1 AND m.left_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM integration_duplicate_check_requests r WHERE r.entity_kind = m.entity_kind AND r.system = m.system
-                                                                               AND r.record_key = m.record_key AND r.lease_id IS NULL)`,
-      [caseId, correlationId])).rowCount ?? 0;
   }
 
   async enqueue(entityKind: DuplicateEntityKind, system: DuplicateSystem, recordKey: string, via: CheckContext['via'], correlationId: string): Promise<void> {
@@ -563,11 +570,12 @@ export class DuplicateEngineRepository {
   /**
    * How long ago the newest request of a 1C publication was written — over all of them, the postponed ones too (a
    * publication writes its sets one after another; its pass waits for the quiet after the last one). Null — none.
+   * A request of the maintenance (via 'scan': a snapshot already published) does not wait for a quiet.
    */
   async publicationQuietMs(): Promise<number | null> {
     const row = (await this.database.query<{ quiet: string | null }>(
       `SELECT (extract(epoch FROM now() - max(created_at)) * 1000)::bigint AS quiet FROM integration_duplicate_check_requests
-        WHERE entity_kind = 'onec_counterparty' AND system = 'onec' AND record_key = '*'`)).rows[0];
+        WHERE entity_kind = 'onec_counterparty' AND system = 'onec' AND record_key = '*' AND via = 'onec_publication'`)).rows[0];
     return row?.quiet === null || row?.quiet === undefined ? null : Number(row.quiet);
   }
 

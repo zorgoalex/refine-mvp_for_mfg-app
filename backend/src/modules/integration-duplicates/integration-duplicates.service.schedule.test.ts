@@ -25,6 +25,11 @@ function service(records: ClaimedRecord[] = []) {
     postpone: vi.fn(async () => undefined),
     dbNow: vi.fn(async () => now),
     publicationQuietMs: vi.fn(async () => quiet),
+    installed: vi.fn(async () => true),
+    sourceStates: vi.fn(async () => [] as Array<{ caseId: number; state: string; standing: boolean }>),
+    purgeCase: vi.fn(async () => false),
+    enqueueOnecPass: vi.fn(async () => true),
+    dropStaleRequests: vi.fn(async () => 0),
   };
   const config = { get: () => true };
   const events = { onEntitiesPublished: vi.fn(() => () => undefined) };
@@ -139,6 +144,25 @@ describe('integration duplicates: background schedule', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(engine.fullPass).toHaveBeenCalledTimes(failed ? 3 : 2);
     }
+  });
+
+  it('a new 1C snapshot of standing cases queues one pass of the 1C rules; of resolved or merged ones, nothing', async () => {
+    const { engine, svc } = service();
+    engine.sourceStates.mockResolvedValueOnce([
+      { caseId: 1, state: 'replaced', standing: false }, { caseId: 2, state: 'replaced', standing: false },
+    ]);
+    await svc.maintenance();
+    expect(engine.enqueueOnecPass).not.toHaveBeenCalled();
+    expect(engine.purgeCase).not.toHaveBeenCalled();
+
+    engine.sourceStates.mockResolvedValueOnce([
+      { caseId: 1, state: 'replaced', standing: true }, { caseId: 2, state: 'replaced', standing: true },
+      { caseId: 3, state: 'current', standing: true }, { caseId: 4, state: 'revoked', standing: true },
+    ]);
+    await svc.maintenance();
+    expect(engine.enqueueOnecPass).toHaveBeenCalledTimes(1);
+    expect(engine.purgeCase).toHaveBeenCalledTimes(1);
+    expect(engine.purgeCase.mock.calls[0][0]).toBe(4);
   });
 
   it('the service asks the engine to rest after heavy reads', () => {
