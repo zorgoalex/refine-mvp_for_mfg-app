@@ -62,6 +62,7 @@ export const SIDER_RESOURCE_ICONS: Record<string, React.ReactNode> = {
   bazis: <FileSearchOutlined />,
   clients: <UserOutlined />,
   client_contacts: <ContactsOutlined />,
+  bazis_saw_orders: <ScissorOutlined />,
   bitrix24_incoming_requests: <InboxOutlined />,
   clients_analytics_view: <BarChartOutlined />,
   suppliers: <ShopOutlined />,

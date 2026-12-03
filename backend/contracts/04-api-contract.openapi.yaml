@@ -1335,6 +1335,232 @@ paths:
         '200': {description: Counterparties, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/SupplierCounterparty'}}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/bazis-saw-orders:
+    get:
+      tags: [Bazis saw orders]
+      operationId: listBazisSawOrders
+      summary: 'Orders from the Bazis cutting folders («Заказы Базис-распила»)'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.view]
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {name: onec, in: query, schema: {type: string, enum: [linked, unlinked]}}
+        - {name: workshopCopy, in: query, schema: {type: string, enum: ['true']}}
+        - {name: dateFrom, in: query, schema: {type: string, format: date}}
+        - {name: dateTo, in: query, schema: {type: string, format: date}}
+        - {name: tzOffset, in: query, description: 'Минут впереди UTC у читателя (например 300): дни фильтра dateFrom/dateTo считаются в его поясе. По умолчанию 0.', schema: {type: integer, minimum: -840, maximum: 840, default: 0}}
+      responses:
+        '200': {description: 'A page of orders. A copy of a folder on the new-workshop computer is a second source of the same order, never a second row. The sum of the linked 1C order is present only with bazis_saw_orders.view_financials.', content: {application/json: {schema: {type: object, required: [items, total, page, pageSize, canViewFinancials, canManage, canManageAgents], properties: {items: {type: array, items: {$ref: '#/components/schemas/BazisSawOrder'}}, total: {type: integer}, page: {type: integer}, pageSize: {type: integer}, canViewFinancials: {type: boolean}, canManage: {type: boolean}, canManageAgents: {type: boolean}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}:
+    get:
+      tags: [Bazis saw orders]
+      operationId: getBazisSawOrder
+      summary: 'One order: materials, sources, revisions, folder events'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.view]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'The card', content: {application/json: {schema: {$ref: '#/components/schemas/BazisSawOrder'}}}}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId: the order to open instead)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/document:
+    get:
+      tags: [Bazis saw orders]
+      operationId: getBazisSawOrderDocument
+      summary: 'The whole document of the order as the agent sent it: every part, sheet, offcut and service'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.view]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'The latest revision of the main source', content: {application/json: {schema: {type: object, required: [orderId, sourceId, document], properties: {orderId: {type: integer}, sourceId: {type: integer, nullable: true}, role: {type: string, enum: [intake, workshop_copy]}, machineName: {type: string}, revisionNo: {type: integer}, receivedAt: {type: string, format: date-time}, orderVersion: {type: integer, nullable: true}, inactiveMaterialKeys: {type: array, items: {type: string}, description: 'Cuttings that do not count, from the same snapshot as the document'}, document: {type: object, nullable: true, additionalProperties: true, description: 'bazis-order/v1 as received'}}}}}}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId: the order to open instead)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/cutting-choices:
+    put:
+      tags: [Bazis saw orders]
+      operationId: chooseBazisSawOrderCutting
+      summary: 'Choose which cutting of a material folder counts, or return to the automatic choice (the latest one)'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [folder, materialKey, version], properties: {folder: {type: string, minLength: 1, maxLength: 400}, materialKey: {type: string, minLength: 1, maxLength: 400, nullable: true, description: 'null = automatic: the latest cutting'}, version: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: 'The cutting that counts now', content: {application/json: {schema: {type: object, required: [orderId, version, folder, activeMaterialKey, basis, changed], properties: {orderId: {type: integer}, version: {type: integer}, folder: {type: string}, activeMaterialKey: {type: string, nullable: true}, basis: {type: string, enum: [auto, manual], nullable: true}, changed: {type: boolean}}}}}}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '422': {description: 'VALIDATION_ERROR or BAZIS_SAW_CUTTING_UNKNOWN'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/onec-candidates:
+    get:
+      tags: [Bazis saw orders]
+      operationId: searchBazisSawOrderOnecCandidates
+      summary: '1C customer orders found by a piece of the number, to link one by hand'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 50}}
+      responses:
+        '200': {description: 'Found 1C orders (up to 30)', content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {type: object, required: [sourceId, refKey, automatic], properties: {sourceId: {type: integer}, refKey: {type: string, format: uuid}, number: {type: string, nullable: true}, date: {type: string, format: date, nullable: true}, counterpartyName: {type: string, nullable: true}, posted: {type: boolean, nullable: true}, series: {type: string}, automatic: {type: boolean, description: 'Серия, которую автоматика привязывает сама'}, amount: {type: string, nullable: true, description: 'Только с bazis_saw_orders.view_financials'}, currency: {type: string, nullable: true}}}}}}}}}
+        '422': {description: 'VALIDATION_ERROR'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/onec-link:
+    post:
+      tags: [Bazis saw orders]
+      operationId: linkBazisSawOrderToOnec
+      summary: 'Link the order to a 1C customer order by hand (the automatic matching leaves it alone afterwards)'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [sourceId, refKey, version], properties: {sourceId: {type: integer, minimum: 1}, refKey: {type: string, format: uuid}, version: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: 'The order after the change', content: {application/json: {schema: {type: object, required: [orderId, version, changed], properties: {orderId: {type: integer}, version: {type: integer}, changed: {type: boolean}}}}}}
+        '422': {description: 'VALIDATION_ERROR or BAZIS_SAW_ONEC_DOCUMENT_UNKNOWN'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/onec-unlink:
+    post:
+      tags: [Bazis saw orders]
+      operationId: unlinkBazisSawOrderFromOnec
+      summary: 'Take back a manual link or the mark «не заказ 1С»; the automatic matching decides again'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [version], properties: {version: {type: integer, minimum: 0}}}}}
+      responses:
+        '200': {description: 'The order after the change', content: {application/json: {schema: {type: object, required: [orderId, version, changed], properties: {orderId: {type: integer}, version: {type: integer}, changed: {type: boolean}}}}}}
+        '422': {description: 'VALIDATION_ERROR or BAZIS_SAW_ONEC_LINK_AUTO (an automatic link is not removed by hand)'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/{orderId}/not-in-onec:
+    post:
+      tags: [Bazis saw orders]
+      operationId: markBazisSawOrderNotInOnec
+      summary: 'Mark the order as having no order in 1C: the automatic matching stops looking'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [version], properties: {version: {type: integer, minimum: 0}, reason: {type: string, maxLength: 300, nullable: true}}}}}
+      responses:
+        '200': {description: 'The order after the change', content: {application/json: {schema: {type: object, required: [orderId, version, changed], properties: {orderId: {type: integer}, version: {type: integer}, changed: {type: boolean}}}}}}
+        '422': {description: 'VALIDATION_ERROR'}
+        '404': {description: 'BAZIS_SAW_ORDER_NOT_FOUND'}
+        '409': {description: 'BAZIS_SAW_ORDER_STALE (details.version) or BAZIS_SAW_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-saw-orders/rematch:
+    post:
+      tags: [Bazis saw orders]
+      operationId: rematchBazisSawOrders
+      summary: 'Match every order with 1C again now'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.manage]
+      responses:
+        '200': {description: 'The pass', content: {application/json: {schema: {type: object, required: [passId, checked, changed, skipped], properties: {passId: {type: string}, checked: {type: integer}, changed: {type: integer}, skipped: {type: boolean, description: 'Another pass is running'}}}}}}
+        '409': {description: 'BAZIS_SAW_MATCHING_OFF'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-agents:
+    get:
+      tags: [Bazis saw orders]
+      operationId: listBazisAgents
+      summary: 'Agents on the computers and the registration codes not used yet'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.agents.manage]
+      responses:
+        '200': {description: 'Agents and pending codes', content: {application/json: {schema: {type: object, required: [agents, pendingCodes], properties: {agents: {type: array, items: {type: object, additionalProperties: true}}, pendingCodes: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-agents/registration-codes:
+    post:
+      tags: [Bazis saw orders]
+      operationId: issueBazisAgentRegistrationCode
+      summary: 'Issue a one-time registration code (valid 24 hours, shown once)'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.agents.manage]
+      requestBody:
+        required: false
+        content: {application/json: {schema: {type: object, additionalProperties: false, properties: {managerUserId: {type: integer, nullable: true}, isNewWorkshop: {type: boolean, description: 'The computer stands in the new workshop: its folders are copies of orders'}, note: {type: string, maxLength: 200, nullable: true}}}}}
+      responses:
+        '201': {description: 'The code', content: {application/json: {schema: {type: object, required: [codeId, registrationCode, expiresAt], properties: {codeId: {type: integer}, registrationCode: {type: string}, expiresAt: {type: string, format: date-time}}}}}}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-agents/{agentId}/revoke:
+    post:
+      tags: [Bazis saw orders]
+      operationId: revokeBazisAgent
+      summary: 'Switch an agent off for good'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.agents.manage]
+      parameters:
+        - {name: agentId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 'Revoked (a repeat changes nothing)'}
+        '404': {description: 'BAZIS_AGENT_NOT_FOUND'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/bazis-agents/{agentId}:
+    patch:
+      tags: [Bazis saw orders]
+      operationId: updateBazisAgent
+      summary: 'Change the mode of an agent, its «новый цех» mark or its manager'
+      security: [{bearerAuth: []}]
+      x-permissions: [bazis_saw_orders.agents.manage]
+      parameters:
+        - {name: agentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, minProperties: 1, properties: {mode: {type: string, enum: [normal, pause_delivery, disabled]}, isNewWorkshop: {type: boolean}, managerUserId: {type: integer, nullable: true}}}}}
+      responses:
+        '200': {description: 'The agent after the change'}
+        '404': {description: 'BAZIS_AGENT_NOT_FOUND'}
+        '409': {description: 'BAZIS_AGENT_REVOKED | BAZIS_AGENT_HAS_ORDERS (the «новый цех» mark cannot change once the computer has sent folders)'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
   /api/v1/client-contacts:
     get:
       tags: [Client contacts]
@@ -19181,6 +19407,209 @@ paths:
         '403': {description: Permission denied}
         '503': {description: 1C integration is disabled}
         '404': {description: Unresolved command alert not found}
+  /api/integration/bazis-agents/v1/register:
+    post:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentRegister
+      summary: 'Spend a one-time registration code and get the agent key (shown once)'
+      description: 'No agent key yet. The same computer registering again supersedes its previous agent. The code lives 24 hours.'
+      security: []
+      x-auth: bazis-agent-registration-code
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [registrationCode, machineName, agentVersion], properties: {registrationCode: {type: string}, machineName: {type: string, maxLength: 200}, agentVersion: {type: string}}}}}
+      responses:
+        '200': {description: 'Registered', content: {application/json: {schema: {type: object, required: [agentId, agentSecret], properties: {agentId: {type: string, format: uuid}, agentSecret: {type: string}, managerName: {type: string}}}}}}
+        '400': {description: 'REGISTRATION_CODE_INVALID'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/session/start:
+    post:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentSessionStart
+      summary: 'Start a session: bind the order catalogs to this agent'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [agentVersion, roots], properties: {agentVersion: {type: string}, roots: {type: array, items: {type: object, required: [rootId, displayPath], properties: {rootId: {type: string}, displayPath: {type: string}}}}}}}}
+      responses:
+        '200': {description: 'Session data; catalogs another working agent already reads come back in rejectedRoots', content: {application/json: {schema: {type: object, properties: {rejectedRoots: {type: array, items: {type: string}}}}}}}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/orders/{rootId}/{orderKey}/revisions/{revisionNo}:
+    put:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentPutRevision
+      summary: 'Store a revision of an order folder (gzip of the canonical bazis-order/v1 JSON)'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: rootId, in: path, required: true, schema: {type: string, maxLength: 64}}
+        - {name: orderKey, in: path, required: true, schema: {type: string, maxLength: 400}}
+        - {name: revisionNo, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: X-Revision-Hash, in: header, required: true, schema: {type: string}, description: 'SHA-256 of the unpacked JSON'}
+        - {name: X-Content-SHA256, in: header, required: true, schema: {type: string}, description: 'SHA-256 of the gzip body'}
+      requestBody:
+        required: true
+        content: {application/gzip: {schema: {type: string, format: binary}}}
+      responses:
+        '201': {description: 'Stored', content: {application/json: {schema: {$ref: '#/components/schemas/BazisRevisionAck'}}}}
+        '200': {description: 'The same revision was stored before (status duplicate)', content: {application/json: {schema: {$ref: '#/components/schemas/BazisRevisionAck'}}}}
+        '400': {description: 'CHECKSUM_MISMATCH'}
+        '409': {description: 'REVISION_HASH_CONFLICT | REVISION_STALE | ROOT_OWNED_BY_OTHER_AGENT'}
+        '413': {description: 'Body larger than 20 MB'}
+        '422': {description: 'ORDER_INVALID'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+    get:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentGetRevision
+      summary: 'What happened to a revision whose answer was lost'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: rootId, in: path, required: true, schema: {type: string, maxLength: 64}}
+        - {name: orderKey, in: path, required: true, schema: {type: string, maxLength: 400}}
+        - {name: revisionNo, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'The stored receipt', content: {application/json: {schema: {$ref: '#/components/schemas/BazisRevisionAck'}}}}
+        '404': {description: 'REVISION_NOT_FOUND'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/orders/{rootId}/{orderKey}/events:
+    post:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentOrderEvent
+      summary: 'A folder event: source_removed | source_restored | parse_failed (idempotent by Idempotency-Key)'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: rootId, in: path, required: true, schema: {type: string, maxLength: 64}}
+        - {name: orderKey, in: path, required: true, schema: {type: string, maxLength: 400}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [eventId, type, occurredAtUtc], properties: {eventId: {type: string, format: uuid}, type: {type: string, enum: [source_removed, source_restored, parse_failed]}, occurredAtUtc: {type: string, format: date-time}, errorCode: {type: string, nullable: true}}}}}
+      responses:
+        '200': {description: 'Recorded (or recorded before)'}
+        '409': {description: 'IDEMPOTENCY_KEY_CONFLICT | ROOT_OWNED_BY_OTHER_AGENT'}
+        '422': {description: 'EVENT_INVALID'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/heartbeat:
+    post:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentHeartbeat
+      summary: 'Agent state: versions, queue sizes, last errors'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: true}}}
+      responses:
+        '200': {description: 'OK'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/configuration:
+    get:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentConfiguration
+      summary: 'Remote configuration newer than currentVersion'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: currentVersion, in: query, required: false, schema: {type: integer, minimum: 0}}
+      responses:
+        '200': {description: 'The configuration (mode normal | pause_delivery | disabled)'}
+        '304': {description: 'Nothing newer'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/commands/lease:
+    post:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentLeaseCommand
+      summary: 'Long poll for a command (up to 25 seconds; no commands in this version)'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+      responses:
+        '204': {description: 'No command'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/commands/{commandId}/received:
+    post:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentCommandReceived
+      summary: 'Acknowledge a leased command'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: commandId, in: path, required: true, schema: {type: string}}
+      responses:
+        '404': {description: 'COMMAND_NOT_FOUND'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/bazis-agents/v1/commands/{commandId}/result:
+    put:
+      tags: [Bazis agent protocol]
+      operationId: bazisAgentCommandResult
+      summary: 'Report the result of a command'
+      description: 'Served only on the dedicated listener behind the Tailscale-only ingress (contract bazis-agents/v1). Errors are a flat body {code, message, latestRevisionNo?, fields?}. While the feature is off every route answers 503 NOT_STORED_RETRYABLE.'
+      security: []
+      x-auth: bazis-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: commandId, in: path, required: true, schema: {type: string}}
+      responses:
+        '404': {description: 'COMMAND_NOT_FOUND'}
+        '401': {description: 'AGENT_KEY_INVALID'}
+        '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
   /api/integration/1c-agents/v1/session/start:
     post:
       tags:
@@ -24560,6 +24989,42 @@ components:
         - viewer
         - onec_operator
 
+    BazisRevisionAck:
+      type: object
+      required: [orderKey, rootId, revisionNo, contentHash, status, erpOrderId, erpOrderNumber, changesRequireReview, possibleDuplicates, storedAtUtc]
+      properties:
+        orderKey: {type: string}
+        rootId: {type: string}
+        revisionNo: {type: integer}
+        contentHash: {type: string}
+        status: {type: string, enum: [stored, duplicate]}
+        erpOrderId: {type: string}
+        erpOrderNumber: {type: string}
+        changesRequireReview: {type: boolean}
+        possibleDuplicates: {type: array, items: {type: string}}
+        storedAtUtc: {type: string, format: date-time}
+    BazisSawOrder:
+      type: object
+      required: [orderId, folderName, orderDate, materialCount, sources, version]
+      properties:
+        orderId: {type: integer}
+        folderName: {type: string}
+        bazisOrderNumber: {type: string, nullable: true}
+        numberPrefix: {type: string}
+        numberValue: {type: integer, nullable: true}
+        orderDate: {type: string, format: date}
+        orderDateSource: {type: string, enum: [received, files]}
+        orderCreatedAt: {type: string, format: date-time, nullable: true, description: 'Время создания заказа: самое раннее время файлов раскроя, иначе время первого приёма. null у заказов, принятых до появления поля.'}
+        materialCount: {type: integer}
+        totals: {type: object, additionalProperties: true}
+        firstSeenAt: {type: string, format: date-time}
+        lastSeenAt: {type: string, format: date-time}
+        version: {type: integer}
+        sources: {type: array, description: 'Computers the folder lives on: the intake computer and, when copied, the new-workshop one', items: {type: object, additionalProperties: true}}
+        onec: {type: object, nullable: true, additionalProperties: true, description: 'The linked 1C customer order; amount and currency only with bazis_saw_orders.view_financials'}
+        materials: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
+        revisions: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
+        events: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
     PermissionName:
       type: string
       enum:
@@ -24628,6 +25093,10 @@ components:
         - integrations.duplicates.view
         - integrations.duplicates.resolve
         - clients.merge
+        - bazis_saw_orders.view
+        - bazis_saw_orders.view_financials
+        - bazis_saw_orders.manage
+        - bazis_saw_orders.agents.manage
         - bitrix24.requests.view_all
         - bitrix24.requests.view_assigned
         - groups.view_history

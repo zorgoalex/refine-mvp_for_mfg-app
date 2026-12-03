@@ -1,0 +1,843 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
+import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ApiError } from '../../common/errors/api-error';
+import type { DatabaseService } from '../../database/database.service';
+import { newRegistrationCode, PgBazisAgentsAdminRepository } from './adapters/pg-bazis-agents-admin-repository';
+import { PgBazisAgentsRepository, sha256 } from './adapters/pg-bazis-agents-repository';
+import { BazisSawOrdersController } from './http/bazis-saw-orders.controller';
+import { PgBazisSawReadRepository } from './adapters/pg-bazis-saw-read-repository';
+import { PgBazisSawRepository, type BazisAgentContext } from './adapters/pg-bazis-saw-repository';
+import { PgBazisSawOnecRepository } from './adapters/pg-bazis-saw-onec-repository';
+import { BazisSawIngestService } from './application/bazis-saw-ingest.service';
+import { BazisSawOnecMatchService } from './application/bazis-saw-onec-match.service';
+import type { BazisSawRuntimeConfigService } from './bazis-saw-runtime-config.service';
+import { sha256Hex } from './domain/bazis-order-document';
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+const F1 = '1'.repeat(64);
+const F2 = '2'.repeat(64);
+
+describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intake of revisions, sources and agent events (PostgreSQL, isolated schema)', () => {
+  const schema = `e2e_bazis_saw_${randomUUID().replaceAll('-', '')}`;
+  let pool: Pool;
+  let client: PoolClient;
+  let orders: PgBazisSawRepository;
+  let agents: PgBazisAgentsRepository;
+  let ingest: BazisSawIngestService;
+  let reads: PgBazisSawReadRepository;
+  let admin: PgBazisAgentsAdminRepository;
+  let onec: PgBazisSawOnecRepository;
+  let matcher: BazisSawOnecMatchService;
+  const q = <T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []) => client.query<T>(text, params);
+  const scalar = async (text: string, params: unknown[] = []) => Number((await q<{ n: string }>(text, params)).rows[0]!.n);
+  const failure = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: unknown) => (error instanceof ApiError ? error.code : String(error)));
+
+  const agent = async (machineName: string, options: { newWorkshop?: boolean } = {}): Promise<BazisAgentContext> => {
+    const agentId = randomUUID();
+    await q(`INSERT INTO bazis_agents (agent_id, machine_name, secret_sha256, is_new_workshop) VALUES ($1, $2, $3, $4)`,
+      [agentId, machineName, sha256(agentId), options.newWorkshop ?? false]);
+    return { agentId, machineName, isNewWorkshop: options.newWorkshop ?? false, managerUserId: null, mode: 'normal', requestId: `req-${machineName}` };
+  };
+  /** The same computer registered again: the previous agent is superseded by a new one. */
+  const supersede = async (previous: BazisAgentContext): Promise<BazisAgentContext> => {
+    await q(`UPDATE bazis_agents SET revoked_at = now(), revoked_reason = 'superseded' WHERE agent_id = $1`, [previous.agentId]);
+    const next = await agent(previous.machineName, { newWorkshop: previous.isNewWorkshop });
+    await q(`UPDATE bazis_agents SET superseded_by = $2 WHERE agent_id = $1`, [previous.agentId, next.agentId]);
+    return next;
+  };
+  const put = (who: BazisAgentContext, orderKey: string, revisionNo: number, fingerprint: string, extra: Record<string, unknown> = {}) => {
+    const json = Buffer.from(JSON.stringify({
+      schema: 'bazis-order/v1', orderKey,
+      header: { bazisOrderNumber: orderKey.replaceAll('-', ' '), partFingerprint: fingerprint, ...(extra.header as object ?? {}) },
+      materials: (extra.materials as unknown[]) ?? [{ materialKey: 'ЛДСП-16-Белый-3', name: 'ЛДСП 16 Белый', thickness: 16, sheetsUsed: 2 }],
+      totals: { materialCount: 1 }, salt: extra.salt ?? null,
+    }));
+    const body = gzipSync(json);
+    return ingest.storeRevision(who, { rootId: 'main', orderKey, revisionNo, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
+  };
+  const liveOrders = () => scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE merged_into_order_id IS NULL`);
+  const sourcesOf = async (orderId: string) => (await q<{ role: string; basis: string; pairing: string | null; state: string | null; copy: string | null; replaced: boolean }>(
+    `SELECT role, attach_basis AS basis, pairing_basis AS pairing, pairing_state AS state, copy_state AS copy,
+            replaced_by_source_id IS NOT NULL AS replaced
+       FROM bazis_saw_order_sources WHERE bazis_saw_order_id = $1 ORDER BY bazis_saw_order_source_id`, [orderId])).rows;
+
+  beforeAll(async () => {
+    pool = new Pool({ connectionString: databaseUrl, max: 6 });
+    pool.on('connect', (connection) => { void connection.query(`SET search_path="${schema}",public`); });
+    client = await pool.connect();
+    await q(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+    await q(`SET search_path="${schema}",public`);
+    await q(`CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public`);
+    // Every table the intake touches lives in the test schema; nothing of a live schema is read or written.
+    await q(`CREATE TABLE users(user_id bigint PRIMARY KEY, username text, full_name text);
+      CREATE TABLE onec_documents(source_id bigint, doc_kind text, onec_ref_key uuid, number text, doc_date date, posted boolean,
+        deleted_in_onec boolean, counterparty_name text, amount numeric(14,2), currency char(3),
+        missing_in_source_at timestamptz, load_conflict jsonb, onec_document_id bigserial);
+      CREATE TABLE onec_customer_orders(onec_document_id bigint PRIMARY KEY, state_name text, shipment_date date, payment_status text);
+      CREATE TABLE audit_log(audit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event text NOT NULL,entity_type text,entity_id text,
+        user_id bigint, username text,role_code text,role text,request_id text NOT NULL,source text,related_order_id bigint,
+        related_client_id bigint,related_payment_id bigint,related_production_event_id bigint,related_deadline_id bigint,
+        related_user_id bigint,status_field text,status_id bigint,status_name text,status_code text,stage_code text,
+        before_json jsonb,after_json jsonb,diff_json jsonb,metadata_json jsonb,created_at timestamptz DEFAULT clock_timestamp());
+      CREATE TABLE audit_log_related_entity(audit_id uuid NOT NULL,entity_type text NOT NULL,entity_id bigint NOT NULL,PRIMARY KEY(audit_id,entity_type,entity_id));
+      CREATE TABLE outbox_events(outbox_event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), event_type text NOT NULL, aggregate_type text NOT NULL,
+        aggregate_id text NOT NULL, payload_json jsonb NOT NULL, idempotency_key text UNIQUE);
+      CREATE TABLE onec_sources(source_id bigint PRIMARY KEY);
+      INSERT INTO onec_sources VALUES (1);
+      CREATE TABLE roles(role_id integer PRIMARY KEY, role_code text UNIQUE);
+      INSERT INTO roles VALUES (1,'superadmin'),(2,'admin'),(3,'top_manager'),(4,'manager'),(5,'viewer');
+      CREATE TABLE permissions_state(id boolean PRIMARY KEY, version integer NOT NULL, updated_at timestamptz);
+      INSERT INTO permissions_state VALUES (true, 1, now());
+      CREATE TABLE permissions_catalog(permission_name text PRIMARY KEY, domain text, label text, description text, sort_order integer,
+        is_dangerous boolean, is_active boolean, updated_at timestamptz DEFAULT now());
+      CREATE TABLE role_permissions(role_id integer, permission_name text, is_enabled boolean, PRIMARY KEY(role_id, permission_name));`);
+    const migration = (await readFile(new URL('../../../db/migrations/300_bazis_saw_orders.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
+    await q(migration);
+    await q((await readFile(new URL('../../../db/migrations/301_bazis_saw_cutting_choices.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q(`SET search_path="${schema}",public`);
+
+    const database = {
+      isConfigured: true,
+      query: <T extends QueryResultRow = QueryResultRow>(text: string, params: readonly unknown[] = []) => pool.query<T>(text, [...params]),
+      transaction: async <T>(handler: (tx: unknown) => Promise<T>) => {
+        const connection = await pool.connect();
+        try {
+          await connection.query(`SET search_path="${schema}",public`);
+          await connection.query('BEGIN');
+          try {
+            const value = await handler({ query: <R extends QueryResultRow = QueryResultRow>(text: string, params: readonly unknown[] = []) => connection.query<R>(text, [...params]) });
+            await connection.query('COMMIT');
+            return value;
+          } catch (error) {
+            await connection.query('ROLLBACK');
+            throw error;
+          }
+        } finally {
+          connection.release();
+        }
+      },
+    } as unknown as DatabaseService;
+    orders = new PgBazisSawRepository(database);
+    agents = new PgBazisAgentsRepository(database);
+    ingest = new BazisSawIngestService(orders);
+    reads = new PgBazisSawReadRepository(database);
+    admin = new PgBazisAgentsAdminRepository(database);
+    onec = new PgBazisSawOnecRepository(database);
+    matcher = new BazisSawOnecMatchService(database, orders, onec,
+      { get: () => ({ matchOwner: 'in_process', matchActorUserId: 9, onecConsumer: false, poolMax: 6 }) } as unknown as BazisSawRuntimeConfigService);
+    await q(`INSERT INTO users VALUES (9, 'bazis_saw_matcher', 'Сопоставление с 1С'), (7, 'admin', 'Администратор') ON CONFLICT DO NOTHING`);
+  });
+
+  beforeEach(async () => {
+    await q(`TRUNCATE onec_documents, onec_customer_orders`);
+    await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_events,
+      bazis_saw_source_states, bazis_saw_order_onec_links, bazis_saw_order_revisions, bazis_saw_order_materials,
+      bazis_saw_order_cutting_choices,
+      bazis_saw_order_sources, bazis_saw_orders, bazis_agent_roots, bazis_agent_registration_codes, bazis_agents CASCADE`);
+  });
+
+  afterAll(async () => {
+    await q(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    client?.release();
+    await pool?.end();
+  });
+
+  it('the migration grants the screen rights by role', async () => {
+    const rows = (await q<{ role_code: string; n: string }>(
+      `SELECT r.role_code, count(*) AS n FROM role_permissions rp JOIN roles r USING (role_id) GROUP BY 1 ORDER BY 1`)).rows;
+    expect(rows.map((row) => [row.role_code, Number(row.n)])).toEqual([['admin', 4], ['manager', 2], ['superadmin', 4], ['top_manager', 3]]);
+  });
+
+  it('stores the first revision as an order at once, with materials, audit, an event and a match request', async () => {
+    const pc = await agent('bazis2');
+    const first = await put(pc, '9799-Кашемир', 3, F1);
+    // The first revision of a key may carry any number: the agent keeps counting after a move to another ERP.
+    expect(first).toMatchObject({ created: true, ack: { status: 'stored', revisionNo: 3, erpOrderNumber: '9799 Кашемир', changesRequireReview: false } });
+    const order = (await q(`SELECT number_prefix, number_value, material_count, version, primary_source_id IS NOT NULL AS has_primary FROM bazis_saw_orders`)).rows[0];
+    expect(order).toMatchObject({ number_prefix: '', number_value: '9799', material_count: 1, has_primary: true });
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_materials`)).toBe(1);
+    expect((await q(`SELECT event FROM audit_log ORDER BY created_at`)).rows.map((row) => row.event)).toEqual(['bazis_saw.order_created']);
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_audit_links WHERE bazis_saw_order_id IS NOT NULL AND agent_id = $1`, [pc.agentId])).toBe(1);
+    expect((await q(`SELECT event_type, idempotency_key FROM outbox_events`)).rows).toEqual([
+      { event_type: 'bazis_saw.order_created', idempotency_key: `bazis_saw_order:${first.ack.erpOrderId}:created` }]);
+    expect((await q(`SELECT kind, key FROM bazis_saw_match_queue`)).rows).toEqual([{ kind: 'order', key: first.ack.erpOrderId }]);
+    // The envelope names who caused the event and carries one correlation id through audit and outbox.
+    const envelope = (await q<{ payload: Record<string, unknown> }>(`SELECT payload_json AS payload FROM outbox_events LIMIT 1`)).rows[0]!.payload;
+    expect(envelope).toMatchObject({ actor: 'agent', actorUserId: null, requestId: expect.any(String) });
+    expect(envelope.actorAgentId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(envelope.correlationId).toBe(envelope.requestId);
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_audit_links WHERE correlation_id IS NULL`)).toBe(0);
+  });
+
+  it('answers a repeat with the same receipt and writes nothing; refuses another content and an older number', async () => {
+    const pc = await agent('bazis2');
+    const first = await put(pc, '1774', 2, F1);
+    const again = await put(pc, '1774', 2, F1);
+    expect(again).toMatchObject({ created: false, ack: { status: 'duplicate', erpOrderId: first.ack.erpOrderId, storedAtUtc: first.ack.storedAtUtc } });
+    expect(await scalar(`SELECT count(*) AS n FROM outbox_events`)).toBe(1);
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_revisions`)).toBe(1);
+    expect(await failure(put(pc, '1774', 2, F2))).toBe('REVISION_HASH_CONFLICT');
+    expect(await failure(put(pc, '1774', 1, F1))).toBe('REVISION_STALE');
+    // Numbers grow, gaps are allowed.
+    expect((await put(pc, '1774', 7, F2)).created).toBe(true);
+    expect(await ingest.findRevision(pc, 'main', '1774', 7)).toMatchObject({ revisionNo: 7, erpOrderId: first.ack.erpOrderId });
+    expect(await ingest.findRevision(pc, 'main', '1774', 5)).toBeNull();
+  });
+
+  it('refuses a damaged body as a checksum mismatch and a foreign document as invalid, storing nothing', async () => {
+    const pc = await agent('bazis2');
+    const body = gzipSync(Buffer.from('{}'));
+    expect(await failure(ingest.storeRevision(pc, { rootId: 'main', orderKey: '1', revisionNo: 1, body, contentSha256: 'f'.repeat(64), revisionHash: 'f'.repeat(64) }))).toBe('CHECKSUM_MISMATCH');
+    expect(await failure(ingest.storeRevision(pc, { rootId: 'main', orderKey: '1', revisionNo: 1, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(Buffer.from('{}')) }))).toBe('ORDER_INVALID');
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders`)).toBe(0);
+  });
+
+  it('a copy in the new workshop is a second source of the same order, not a second order', async () => {
+    const intake = await agent('bazis2');
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const original = await put(intake, '9799-Кашемир', 1, F1);
+    const copy = await put(workshop, '9799-Кашемир', 1, F1);
+    expect(copy.ack.erpOrderId).toBe(original.ack.erpOrderId);
+    expect(await liveOrders()).toBe(1);
+    expect(await sourcesOf(original.ack.erpOrderId)).toEqual([
+      { role: 'intake', basis: 'own', pairing: null, state: null, copy: null, replaced: false },
+      { role: 'workshop_copy', basis: 'fingerprint', pairing: 'auto', state: 'confirmed', copy: 'same', replaced: false }]);
+    // A revision of the copy changes neither the order fields nor the 1C match queue.
+    await q(`DELETE FROM bazis_saw_match_queue`);
+    const before = (await q(`SELECT material_count, part_fingerprint FROM bazis_saw_orders`)).rows[0];
+    await put(workshop, '9799-Кашемир', 2, F2, { materials: [] });
+    expect((await q(`SELECT material_count, part_fingerprint FROM bazis_saw_orders`)).rows[0]).toEqual(before);
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue`)).toBe(0);
+    expect((await sourcesOf(original.ack.erpOrderId))[1]).toMatchObject({ copy: 'differs' });
+    // The same revision number of the two sources gives two events, a repeat gives none.
+    await put(intake, '9799-Кашемир', 2, F1, { salt: 'x' });
+    await put(workshop, '9799-Кашемир', 2, F2, { materials: [] });
+    expect((await q(`SELECT idempotency_key FROM outbox_events WHERE idempotency_key LIKE '%:rev:2' ORDER BY 1`)).rows).toHaveLength(2);
+  });
+
+  it('a copy that arrives before its original still ends as one order, the original owning the order fields', async () => {
+    const intake = await agent('bazis2');
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const copy = await put(workshop, '1782', 1, F1);
+    const original = await put(intake, '1782', 4, F1);
+    expect(original.ack.erpOrderId).toBe(copy.ack.erpOrderId);
+    expect(await liveOrders()).toBe(1);
+    expect(await sourcesOf(copy.ack.erpOrderId)).toEqual([
+      { role: 'workshop_copy', basis: 'own', pairing: 'auto', state: 'confirmed', copy: 'same', replaced: false },
+      { role: 'intake', basis: 'fingerprint', pairing: null, state: null, copy: null, replaced: false }]);
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders o JOIN bazis_saw_order_sources s
+      ON s.bazis_saw_order_source_id = o.primary_source_id WHERE s.role = 'intake'`)).toBe(1);
+    expect((await q(`SELECT event FROM audit_log WHERE event IN ('bazis_saw.source_attached','bazis_saw.primary_source_changed') ORDER BY event`)).rows)
+      .toEqual([{ event: 'bazis_saw.primary_source_changed' }, { event: 'bazis_saw.source_attached' }]);
+  });
+
+  it('two managers with the same folder name stay two orders; the copy goes to the one whose parts match, in any order', async () => {
+    for (const sequence of [['a', 'b', 'copy'], ['b', 'copy', 'a'], ['copy', 'b', 'a'], ['copy', 'a', 'b'], ['a', 'copy', 'b'], ['b', 'a', 'copy']]) {
+      await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_onec_links,
+        bazis_saw_order_revisions, bazis_saw_order_materials, bazis_saw_order_sources, bazis_saw_orders, bazis_agents CASCADE`);
+      const who = { a: await agent('bazis2'), b: await agent('bazis7'), copy: await agent('bazis6-muka4', { newWorkshop: true }) };
+      const acks: Record<string, string> = {};
+      for (const step of sequence) {
+        acks[step] = (await put(who[step as 'a'], '1771', 1, step === 'b' ? F2 : F1)).ack.erpOrderId;
+      }
+      expect(await liveOrders(), sequence.join('→')).toBe(2);
+      // Wherever the copy was first put, it ends with the original A and never with B.
+      const copyOrder = (await q<{ id: string }>(`SELECT bazis_saw_order_id AS id FROM bazis_saw_order_sources WHERE agent_id = $1`, [who.copy.agentId])).rows[0]!.id;
+      const aOrder = (await q<{ id: string }>(`SELECT bazis_saw_order_id AS id FROM bazis_saw_order_sources WHERE agent_id = $1`, [who.a.agentId])).rows[0]!.id;
+      expect(copyOrder, sequence.join('→')).toBe(aOrder);
+      expect((await ingest.findRevision(who.copy, 'main', '1771', 1))!.erpOrderId).toBe(String(aOrder));
+    }
+  }, 60_000);
+
+  it('a copy whose parts the server never saw at the original stays apart, and joins once the original shows them', async () => {
+    const intake = await agent('bazis2');
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const original = await put(intake, '1774', 1, F2);
+    const copy = await put(workshop, '1774', 1, F1);
+    expect(copy.ack.erpOrderId).not.toBe(original.ack.erpOrderId);
+    expect(await liveOrders()).toBe(2);
+    // The original is saved back to the set of parts the copy was made from.
+    await put(intake, '1774', 2, F1);
+    expect(await liveOrders()).toBe(1);
+    const merged = (await q(`SELECT merged_into_order_id, primary_source_id FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [copy.ack.erpOrderId])).rows[0];
+    expect(merged).toEqual({ merged_into_order_id: original.ack.erpOrderId, primary_source_id: null });
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue WHERE key = $1`, [copy.ack.erpOrderId])).toBe(0);
+    expect((await ingest.findRevision(workshop, 'main', '1774', 1))!.erpOrderId).toBe(original.ack.erpOrderId);
+    expect((await q(`SELECT event FROM audit_log WHERE event IN ('bazis_saw.source_moved','bazis_saw.order_merged') ORDER BY event`)).rows)
+      .toEqual([{ event: 'bazis_saw.order_merged' }, { event: 'bazis_saw.source_moved' }]);
+  });
+
+  it('a standalone copy with a manual 1C decision is never merged away automatically', async () => {
+    const intake = await agent('bazis2');
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const original = await put(intake, '1774', 1, F2);
+    const copy = await put(workshop, '1774', 1, F1);
+    await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin) VALUES ($1, 'not_in_onec', 'manual')`, [copy.ack.erpOrderId]);
+    await put(intake, '1774', 2, F1);
+    expect(await liveOrders()).toBe(2);
+    expect(original.ack.erpOrderId).not.toBe(copy.ack.erpOrderId);
+  });
+
+  it('a pairing ERP made itself turns «не подтверждено» when a second original with the same parts arrives', async () => {
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const a = await agent('bazis2');
+    const b = await agent('bazis7');
+    // The copy came first and made the order; A became its primary source — the pairing is automatic all the same.
+    const copy = await put(workshop, '1771', 1, F1);
+    await put(a, '1771', 1, F1);
+    await put(b, '1771', 1, F1);
+    expect(await liveOrders()).toBe(2);
+    expect((await sourcesOf(copy.ack.erpOrderId))[0]).toMatchObject({ role: 'workshop_copy', pairing: 'auto', state: 'ambiguous' });
+    expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.source_pairing_ambiguous'`)).toBe(1);
+    // Nothing was moved or detached.
+    expect((await ingest.findRevision(workshop, 'main', '1771', 1))!.erpOrderId).toBe(copy.ack.erpOrderId);
+  });
+
+  it('a reinstalled agent continues the same orders as a successor, for the intake and for the workshop computer', async () => {
+    const intake = await agent('bazis2');
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const original = await put(intake, '9776-ХДФ', 5, F1);
+    await put(workshop, '9776-ХДФ', 2, F1);
+    const intake2 = await supersede(intake);
+    const workshop2 = await supersede(workshop);
+    // After a reinstall with its data kept the agent goes on counting; the first revision of the new key is not 1.
+    expect((await put(intake2, '9776-ХДФ', 6, F1)).ack.erpOrderId).toBe(original.ack.erpOrderId);
+    expect((await put(workshop2, '9776-ХДФ', 3, F1)).ack.erpOrderId).toBe(original.ack.erpOrderId);
+    expect(await liveOrders()).toBe(1);
+    expect(await sourcesOf(original.ack.erpOrderId)).toEqual([
+      { role: 'intake', basis: 'own', pairing: null, state: null, copy: null, replaced: true },
+      { role: 'workshop_copy', basis: 'fingerprint', pairing: 'auto', state: 'confirmed', copy: 'same', replaced: true },
+      { role: 'intake', basis: 'successor', pairing: null, state: null, copy: null, replaced: false },
+      { role: 'workshop_copy', basis: 'successor', pairing: 'auto', state: 'confirmed', copy: 'same', replaced: false }]);
+    expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders o JOIN bazis_saw_order_sources s
+      ON s.bazis_saw_order_source_id = o.primary_source_id WHERE s.agent_id = $1`, [intake2.agentId])).toBe(1);
+  });
+
+  it('two first uploads of one folder name at the same moment make one order', async () => {
+    const intake = await agent('bazis2');
+    const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+    const [original, copy] = await Promise.all([put(intake, '1782', 1, F1), put(workshop, '1782', 1, F1)]);
+    expect(await liveOrders()).toBe(1);
+    expect((await ingest.findRevision(intake, 'main', '1782', 1))!.erpOrderId)
+      .toBe((await ingest.findRevision(workshop, 'main', '1782', 1))!.erpOrderId);
+    expect([original.created, copy.created]).toEqual([true, true]);
+  });
+
+  describe('registration and agent events', () => {
+    const issue = async (code: string) => {
+      await q(`INSERT INTO users VALUES (7, 'admin') ON CONFLICT DO NOTHING`);
+      await q(`INSERT INTO bazis_agent_registration_codes (code_sha256, created_by, expires_at) VALUES ($1, 7, now() + interval '1 day')`, [sha256(code)]);
+    };
+    const register = (code: string, machineName: string) =>
+      agents.transaction((tx) => agents.register(tx, { code, machineName, agentVersion: '1.0.0' }));
+
+    it('spends a code once; registering the same computer again supersedes its agent and frees its catalogs', async () => {
+      await issue('code-one-12345');
+      const first = (await register('code-one-12345', 'BAZIS2'))!;
+      expect(await register('code-one-12345', 'BAZIS2')).toBeNull();
+      expect(await agents.findBySecret(first.secret)).toMatchObject({ agentId: first.agent.agentId, revokedAt: null });
+      expect(await agents.transaction((tx) => agents.bindRoots(tx, first.agent.agentId, [{ rootId: 'main', displayPath: 'D:\\Заказы', machineName: 'BAZIS2' }]))).toEqual([]);
+      await q(`UPDATE bazis_agents SET is_new_workshop = true WHERE agent_id = $1`, [first.agent.agentId]);
+
+      await issue('code-two-12345');
+      const second = (await register('code-two-12345', 'bazis2'))!;
+      expect(second.supersededAgentIds).toEqual([first.agent.agentId]);
+      expect(second.agent.isNewWorkshop).toBe(true);
+      expect((await agents.findBySecret(first.secret))!.revokedAt).not.toBeNull();
+      // The catalog of the superseded agent is free: the new agent of the same computer is not refused its folder.
+      expect(await agents.transaction((tx) => agents.bindRoots(tx, second.agent.agentId, [{ rootId: 'main', displayPath: 'd:\\заказы\\', machineName: 'bazis2' }]))).toEqual([]);
+      expect(await agents.hasRoot(pool, second.agent.agentId, 'main')).toBe(true);
+    });
+
+    it('binds a network catalog to one agent whatever the computer, a local one per computer', async () => {
+      const one = await agent('bazis2'); const two = await agent('bazis7');
+      const bind = (who: BazisAgentContext, displayPath: string) =>
+        agents.transaction((tx) => agents.bindRoots(tx, who.agentId, [{ rootId: 'main', displayPath, machineName: who.machineName }]));
+      expect(await bind(one, 'D:\\Orders')).toEqual([]);
+      expect(await bind(two, 'D:\\Orders')).toEqual([]);
+      const three = await agent('comp1'); const four = await agent('comp9');
+      expect(await bind(three, '\\\\srv\\share\\Orders')).toEqual([]);
+      expect(await bind(four, '\\\\SRV\\share\\orders\\')).toEqual(['main']);
+    });
+
+    const event = (who: BazisAgentContext, orderKey: string, type: 'source_removed' | 'source_restored', occurredAt: string, idempotencyKey = randomUUID()) =>
+      agents.transaction((tx) => agents.recordEvent(tx, {
+        agentId: who.agentId, rootId: 'main', orderKey, idempotencyKey, eventId: idempotencyKey, type,
+        occurredAt: new Date(occurredAt), errorCode: null, payloadSha256: `${type}:${occurredAt}`, requestId: randomUUID(),
+      }));
+    const state = async (who: BazisAgentContext, orderKey: string) =>
+      (await q<{ state: string }>(`SELECT state FROM bazis_saw_source_states WHERE agent_id = $1 AND order_key = $2`, [who.agentId, orderKey])).rows[0]?.state;
+
+    it('keeps the folder state by key before the order exists, and a repeat with a new request id changes nothing', async () => {
+      const pc = await agent('bazis2');
+      const key = randomUUID();
+      expect(await event(pc, '1739', 'source_removed', '2026-11-25T10:00:00Z', key)).toMatchObject({ outcome: 'recorded', applied: true, sourceOrderId: null });
+      expect(await event(pc, '1739', 'source_removed', '2026-11-25T10:00:00Z', key)).toEqual({ outcome: 'repeat' });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_events`)).toBe(1);
+      // The first revision arrives later: the mark is already there for it.
+      await put(pc, '1739', 1, F1);
+      expect(await state(pc, '1739')).toBe('removed');
+      // The same key with another content is a conflict.
+      expect(await agents.transaction((tx) => agents.recordEvent(tx, {
+        agentId: pc.agentId, rootId: 'main', orderKey: '1739', idempotencyKey: key, eventId: key, type: 'source_restored',
+        occurredAt: new Date('2026-11-26T10:00:00Z'), errorCode: null, payloadSha256: 'other', requestId: 'r',
+      }))).toEqual({ outcome: 'conflict' });
+    });
+
+    it('a late older event is kept but does not roll the folder state back', async () => {
+      const pc = await agent('bazis2');
+      await put(pc, '1740', 1, F1);
+      expect(await event(pc, '1740', 'source_restored', '2026-11-25T12:00:00Z')).toMatchObject({ applied: true });
+      expect(await event(pc, '1740', 'source_removed', '2026-11-25T11:00:00Z')).toMatchObject({ outcome: 'recorded', applied: false });
+      expect(await state(pc, '1740')).toBe('present');
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_events WHERE NOT applied`)).toBe(1);
+    });
+  });
+
+  describe('the screen and the administration of agents', () => {
+    const listAll = (financials: boolean) => reads.list(
+      { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null }, financials);
+
+    it('keeps the creation time of an order and lists the newest first, whatever the order of arrival', async () => {
+      const pc = await agent('bazis2');
+      await put(pc, '2001', 1, F1, { header: { sourceFilesModifiedMinUtc: '2026-11-18T09:12:40+00:00' } });
+      await put(pc, '2002', 1, F2, { header: { sourceFilesModifiedMinUtc: '2026-11-18T15:00:00+00:00' } });
+      await put(pc, '2003', 1, '3'.repeat(64), { header: { sourceFilesModifiedMinUtc: '2026-11-17T23:59:00+00:00' } });
+      // A row an older backend wrote has no time: its date stands in, so it sorts as the start of that day.
+      await put(pc, '2004', 1, '4'.repeat(64), { header: { sourceFilesModifiedMinUtc: '2026-11-18T12:00:00+00:00' } });
+      await q(`UPDATE bazis_saw_orders SET order_created_at = NULL WHERE folder_name = '2004'`);
+      const items = (await listAll(false)).items as { folderName: string; orderCreatedAt: Date | null }[];
+      expect(items.map((item) => item.folderName)).toEqual(['2002', '2001', '2004', '2003']);
+      expect(new Date(items[1]!.orderCreatedAt!).toISOString()).toBe('2026-11-18T09:12:40.000Z');
+      expect(items[2]!.orderCreatedAt).toBeNull();
+      // A later revision without file times keeps the time; one with them moves it.
+      await put(pc, '2001', 2, F1, { salt: 'a' });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE folder_name = '2001' AND order_created_at = '2026-11-18T09:12:40Z'`)).toBe(1);
+      await put(pc, '2001', 3, F1, { header: { sourceFilesModifiedMinUtc: '2026-11-18T08:00:00+00:00' } });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE folder_name = '2001' AND order_created_at = '2026-11-18T08:00:00Z'`)).toBe(1);
+      // The audit of the revision shows the time before and after.
+      const moved = (await q<{ before: { orderCreatedAt: string }; after: { orderCreatedAt: string } }>(
+        `SELECT before_json AS before, after_json AS after FROM audit_log WHERE after_json->>'orderCreatedAt' = '2026-11-18T08:00:00Z'`)).rows;
+      expect(moved).toHaveLength(1);
+      expect(moved[0]!.before.orderCreatedAt).toBe('2026-11-18T09:12:40Z');
+      // The date filter counts the reader's days: 23:59 UTC of the 17th is the 18th at UTC+5 and the 17th in UTC.
+      const days = async (day: string, tzOffsetMinutes?: number) => ((await reads.list(
+        { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: day, dateTo: day, tzOffsetMinutes }, false))
+        .items as { folderName: string }[]).map((item) => item.folderName).sort();
+      expect(await days('2026-11-17')).toEqual(['2003']);
+      expect(await days('2026-11-17', 300)).toEqual([]);
+      // «2004» has no time: it is found by its date in any zone.
+      expect(await days('2026-11-18', 300)).toEqual(['2001', '2002', '2003', '2004']);
+      expect(await days('2026-11-18')).toEqual(['2001', '2002', '2004']);
+      // No file times at all: the moment of the first receipt.
+      await put(pc, '2005', 1, '5'.repeat(64));
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE folder_name = '2005' AND order_created_at > now() - interval '1 minute'`)).toBe(1);
+    });
+
+    it('lists an order once with both its sources; the sum of the 1C order only with the financial right', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const stored = await put(intake, 'М Рас-9799', 1, F1);
+      await put(workshop, 'М Рас-9799', 1, F1);
+      await put(intake, '1771', 1, F2);
+      const ref = randomUUID();
+      await q(`INSERT INTO onec_documents VALUES (1, 'customer_order', $1, 'М Рас-00009799', '2026-11-20', true, false, 'ТОО Тест', 125000, 'KZT')`, [ref]);
+      await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin, source_id, onec_ref_key) VALUES ($1, 'linked', 'auto', 1, $2)`,
+        [stored.ack.erpOrderId, ref]);
+
+      const page = await listAll(true);
+      expect(page.total).toBe(2);
+      const row = page.items.find((item) => item.orderId === Number(stored.ack.erpOrderId))!;
+      expect((row.sources as { role: string; primary: boolean; machineName: string }[]).map((source) => [source.role, source.primary, source.machineName]))
+        .toEqual([['intake', true, 'bazis2'], ['workshop_copy', false, 'bazis6-muka4']]);
+      expect(row.onec).toMatchObject({ kind: 'linked', number: 'М Рас-00009799', counterpartyName: 'ТОО Тест', amount: 125000 });
+
+      const withoutSums = (await listAll(false)).items.find((item) => item.orderId === row.orderId)!;
+      expect(withoutSums.onec).toMatchObject({ number: 'М Рас-00009799' });
+      expect(withoutSums.onec).not.toHaveProperty('amount');
+      expect(JSON.stringify(await reads.card(Number(row.orderId), false))).not.toContain('125000');
+
+      const filter = { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null };
+      expect((await reads.list({ ...filter, workshopCopy: true }, false)).total).toBe(1);
+      expect((await reads.list({ ...filter, onec: 'unlinked' }, false)).items.map((item) => item.folderName)).toEqual(['1771']);
+      expect((await reads.list({ ...filter, q: 'рас-97' }, false)).total).toBe(1);
+      expect((await reads.list({ ...filter, q: '100%' }, false)).total).toBe(0);
+    });
+
+    it('the card carries materials, revisions and folder events; a merged copy answers with its original', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const copy = await put(workshop, '1774', 1, F1);
+      const original = await put(intake, '1774', 1, F1);
+      await put(intake, '1774', 2, F1, { salt: 'second' });
+      await agents.transaction((tx) => agents.recordEvent(tx, {
+        agentId: intake.agentId, rootId: 'main', orderKey: '1774', idempotencyKey: randomUUID(), eventId: randomUUID(),
+        type: 'source_removed', occurredAt: new Date(), errorCode: null, payloadSha256: 'x', requestId: 'r',
+      }));
+      const card = (await reads.card(Number(original.ack.erpOrderId), false))! as Record<string, unknown>;
+      expect((card.materials as unknown[]).length).toBe(1);
+      expect((card.revisions as unknown[]).length).toBe(3);
+      expect(card.events).toMatchObject([{ eventType: 'source_removed', applied: true, machineName: 'bazis2' }]);
+      expect((card.sources as { role: string; folderState: string }[]).map((source) => [source.role, source.folderState]))
+        .toEqual(expect.arrayContaining([['intake', 'removed'], ['workshop_copy', 'present']]));
+      if (copy.ack.erpOrderId !== original.ack.erpOrderId) {
+        expect(await reads.card(Number(copy.ack.erpOrderId), false)).toEqual({ mergedIntoOrderId: Number(original.ack.erpOrderId) });
+      }
+      expect(await reads.card(999_999, false)).toBeNull();
+      // The whole document: the latest revision of the original, not of the copy.
+      const whole = (await reads.document(Number(original.ack.erpOrderId)))! as Record<string, unknown>;
+      expect(whole).toMatchObject({ role: 'intake', machineName: 'bazis2', revisionNo: 2 });
+      expect((whole.document as { schema: string; orderKey: string })).toMatchObject({ schema: 'bazis-order/v1', orderKey: '1774' });
+      expect(await reads.document(999_999)).toBeNull();
+    });
+
+    it('an order with a part without a GUID is never paired with a same-name folder by the set of parts', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const warned = { warnings: [{ code: 'PART_WITHOUT_GUID', materialKey: 'ЛДСП-16-Белый-3', label: '7' }] };
+      const put2 = (who: BazisAgentContext) => {
+        const json = Buffer.from(JSON.stringify({ schema: 'bazis-order/v1', orderKey: '1790', header: { partFingerprint: F1 },
+          materials: [{ materialKey: 'm' }], ...warned }));
+        const body = gzipSync(json);
+        return ingest.storeRevision(who, { rootId: 'main', orderKey: '1790', revisionNo: 1, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
+      };
+      await put2(intake);
+      await put2(workshop);
+      expect(await liveOrders()).toBe(2);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_revisions WHERE part_fingerprint IS NOT NULL`)).toBe(0);
+    });
+
+    it('a code issued by an administrator registers one computer; the agent can be marked, paused and revoked', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const code = newRegistrationCode();
+      expect(code).toMatch(/^([A-HJKMNP-Z2-9]{5}-){3}[A-HJKMNP-Z2-9]{5}$/);
+      const issued = await admin.transaction((tx) => admin.insertCode(tx, { code, managerUserId: 7, isNewWorkshop: true, note: 'пробная установка', createdBy: 7 }));
+      expect(Date.parse(issued.expiresAt) - Date.now()).toBeGreaterThan(23 * 3600_000);
+      expect(await admin.pendingCodes()).toMatchObject([{ codeId: issued.codeId, note: 'пробная установка' }]);
+      expect(JSON.stringify(await admin.pendingCodes())).not.toContain(code);
+
+      const registered = (await agents.transaction((tx) => agents.register(tx, { code, machineName: 'COMP1', agentVersion: '1.0.0' })))!;
+      expect(await admin.pendingCodes()).toEqual([]);
+      const id = registered.agent.agentId;
+      // The «новый цех» mark came with the code, before any folder could be sent.
+      expect(registered.agent.isNewWorkshop).toBe(true);
+      expect(await admin.transaction((tx) => admin.hasSources(tx, id))).toBe(false);
+      const updated = await admin.transaction(async (tx) => {
+        await admin.lockAgent(tx, id);
+        return admin.update(tx, id, { mode: 'pause_delivery' });
+      });
+      expect(updated).toMatchObject({ mode: 'pause_delivery', isNewWorkshop: true, configVersion: 2, managerUserId: 7 });
+      expect((await admin.transaction((tx) => admin.update(tx, id, { mode: 'pause_delivery' }))).configVersion).toBe(2);
+      expect(await admin.list()).toMatchObject([{ agentId: id, machineName: 'COMP1', managerName: 'Администратор', revokedAt: null }]);
+
+      await agents.transaction((tx) => agents.bindRoots(tx, id, [{ rootId: 'main', displayPath: 'D:\\Заказы', machineName: 'COMP1' }]));
+      await admin.transaction((tx) => admin.revoke(tx, id, 7));
+      expect(await agents.findBySecret(registered.secret)).toMatchObject({ revokedAt: expect.anything() });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_agent_roots WHERE released_at IS NULL`)).toBe(0);
+    });
+  });
+  describe('several cuttings in one material folder', () => {
+    const cutting = (key: string, modifiedUtc: string, sheetsUsed: number) => ({
+      materialKey: `Дуб/${key}`, name: 'Дуб', thickness: 16, sheetsUsed, partCount: 36, pieceCount: 40, partsAreaM2: 10,
+      cuttingVariant: { folder: 'Дуб', sourceFile: `${key}.xbir`, modifiedUtc, guidPartCount: 36, overlaps: [] },
+    });
+    const plainMaterial = { materialKey: 'ХДФ', name: 'ХДФ', thickness: 3, sheetsUsed: 1, partCount: 5, pieceCount: 5, partsAreaM2: 2 };
+    const two = [plainMaterial, cutting('old', '2026-11-09T14:14:00Z', 4), cutting('new', '2026-11-09T14:47:00Z', 3)];
+    const marks = async (orderId: number) => Object.fromEntries((await q<{ key: string; active: boolean; basis: string | null }>(
+      `SELECT material_key AS key, is_active AS active, active_basis AS basis FROM bazis_saw_order_materials
+        WHERE bazis_saw_order_id = $1`, [orderId])).rows.map((row) => [row.key, `${row.active}:${row.basis}`]));
+    const screen = () => new BazisSawOrdersController(reads, admin, orders, { get: () => ({ enabled: true }) } as never);
+    const request = { requestId: 'req-screen', user: { id: '7', username: 'admin', role: 'admin', roleId: 1,
+      permissions: ['bazis_saw_orders.view', 'bazis_saw_orders.manage'] } } as never;
+
+    it('the latest cutting counts; a person can choose another one and take the choice back', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const intake = await agent('bazis2');
+      const stored = await put(intake, '1800', 1, F1, { materials: two });
+      const orderId = Number(stored.ack.erpOrderId);
+      expect(await marks(orderId)).toEqual({ 'ХДФ': 'true:null', 'Дуб/old': 'false:auto', 'Дуб/new': 'true:auto' });
+      let card = (await reads.card(orderId, false))! as Record<string, unknown>;
+      expect(card).toMatchObject({ materialCount: 2, activeTotals: { materialCount: 2, sheetCount: 4, partCount: 41, pieceCount: 45, partsAreaM2: 12 } });
+      expect(await reads.document(orderId)).toMatchObject({ orderVersion: Number(card.version), inactiveMaterialKeys: ['Дуб/old'] });
+      expect((card.materials as { materialKey: string; isActive: boolean; cuttingFolder: string | null }[])
+        .map((material) => [material.materialKey, material.isActive, material.cuttingFolder]))
+        .toEqual([['ХДФ', true, null], ['Дуб/old', false, 'Дуб'], ['Дуб/new', true, 'Дуб']]);
+
+      const version = Number(card.version);
+      const chosen = await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/old', version }, request);
+      expect(chosen).toMatchObject({ activeMaterialKey: 'Дуб/old', basis: 'manual', changed: true, version: version + 1 });
+      expect(await marks(orderId)).toEqual({ 'ХДФ': 'true:null', 'Дуб/old': 'true:manual', 'Дуб/new': 'false:manual' });
+      card = (await reads.card(orderId, false))! as Record<string, unknown>;
+      expect(card.activeTotals).toMatchObject({ sheetCount: 5 });
+      const audit = (await q<{ before_json: Record<string, unknown>; after_json: Record<string, unknown>; user_id: string; source: string; request_id: string }>(
+        `SELECT before_json, after_json, user_id, source, request_id FROM audit_log WHERE event = 'bazis_saw_order.cutting_chosen'`)).rows;
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ before_json: { folder: 'Дуб', activeMaterialKey: 'Дуб/new', basis: 'auto' },
+        after_json: { folder: 'Дуб', activeMaterialKey: 'Дуб/old', basis: 'manual' }, source: 'bazis_saw_orders_screen', request_id: 'req-screen' });
+      expect(Number(audit[0]!.user_id)).toBe(7);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_audit_links WHERE bazis_saw_order_id = $1 AND actor_kind = 'user'`, [orderId])).toBe(1);
+      const event = (await q<{ payload_json: Record<string, unknown> }>(
+        `SELECT payload_json FROM outbox_events WHERE event_type = 'bazis_saw_order.cutting_changed'`)).rows;
+      expect(event).toHaveLength(1);
+      expect(event[0]!.payload_json).toMatchObject({ folder: 'Дуб', activeMaterialKey: 'Дуб/old', previousMaterialKey: 'Дуб/new', basis: 'manual',
+        actor: 'user', actorUserId: 7, requestId: 'req-screen', source: 'bazis_saw_orders_screen' });
+
+      // A repeated request changes nothing and writes nothing; a stale version is refused.
+      expect(await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/old', version: version + 1 }, request))
+        .toMatchObject({ changed: false, version: version + 1 });
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw_order.cutting_changed'`)).toBe(1);
+      expect(await failure(screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/new', version }, request))).toBe('BAZIS_SAW_ORDER_STALE');
+      expect(await failure(screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/нет', version: version + 1 }, request))).toBe('BAZIS_SAW_CUTTING_UNKNOWN');
+      expect(await failure(screen().chooseCutting(String(orderId), { folder: 'ХДФ', materialKey: 'ХДФ', version: version + 1 }, request))).toBe('BAZIS_SAW_CUTTING_UNKNOWN');
+      // Asking for the automatic choice where nothing is chosen is already true: nothing happens.
+      expect(await screen().chooseCutting(String(orderId), { folder: 'ХДФ', materialKey: null, version: version + 1 }, request)).toMatchObject({ changed: false });
+
+      // The choice survives a new revision that still has the cutting.
+      await put(intake, '1800', 2, F1, { materials: two, salt: 'r2' });
+      expect(await marks(orderId)).toMatchObject({ 'Дуб/old': 'true:manual', 'Дуб/new': 'false:manual' });
+      // The chosen cutting is gone: the choice is removed with it, and the revision audit shows that.
+      await put(intake, '1800', 3, F1, { materials: [plainMaterial, cutting('new', '2026-11-09T14:47:00Z', 3), cutting('newest', '2026-11-10T09:00:00Z', 2)], salt: 'r3' });
+      expect(await marks(orderId)).toEqual({ 'ХДФ': 'true:null', 'Дуб/new': 'false:auto', 'Дуб/newest': 'true:auto' });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices`)).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log
+        WHERE before_json->'cuttingChoices' = '[{"folder": "Дуб", "materialKey": "Дуб/old"}]'::jsonb AND after_json->'cuttingChoices' = '[]'::jsonb`)).toBe(1);
+      // It does not come back by itself when the old cutting returns.
+      await put(intake, '1800', 4, F1, { materials: two, salt: 'r4' });
+      expect(await marks(orderId)).toMatchObject({ 'Дуб/old': 'false:auto', 'Дуб/new': 'true:auto' });
+
+      // A manual choice of the latest cutting changes the basis only, and is taken back to automatic.
+      let current = Number(((await reads.card(orderId, false))! as Record<string, unknown>).version);
+      expect(await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: 'Дуб/new', version: current }, request))
+        .toMatchObject({ activeMaterialKey: 'Дуб/new', basis: 'manual', changed: true });
+      current += 1;
+      expect(await screen().chooseCutting(String(orderId), { folder: 'Дуб', materialKey: null, version: current }, request))
+        .toMatchObject({ activeMaterialKey: 'Дуб/new', basis: 'auto', changed: true, version: current + 1 });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices`)).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw_order.cutting_chosen'`)).toBe(3);
+    });
+
+    it('a choice made on the copy goes with it when the copy joins its original', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const intake = await agent('bazis2');
+      const copy = await put(workshop, '1802', 1, F1, { materials: two });
+      const copyId = Number(copy.ack.erpOrderId);
+      const version = Number(((await reads.card(copyId, false))! as Record<string, unknown>).version);
+      await screen().chooseCutting(String(copyId), { folder: 'Дуб', materialKey: 'Дуб/old', version }, request);
+      const original = await put(intake, '1802', 1, F1, { materials: two });
+      const orderId = Number(original.ack.erpOrderId);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_orders WHERE merged_into_order_id IS NULL`)).toBe(1);
+      expect(await marks(orderId)).toMatchObject({ 'Дуб/old': 'true:manual', 'Дуб/new': 'false:manual' });
+      expect((await q<{ id: string; key: string }>(`SELECT bazis_saw_order_id AS id, material_key AS key FROM bazis_saw_order_cutting_choices`)).rows)
+        .toEqual([{ id: String(orderId), key: 'Дуб/old' }]);
+    });
+
+    it('an order without several cuttings keeps the totals of the document', async () => {
+      const intake = await agent('bazis2');
+      const stored = await put(intake, '1801', 1, F1);
+      const card = (await reads.card(Number(stored.ack.erpOrderId), false))! as Record<string, unknown>;
+      expect(card).toMatchObject({ materialCount: 1, activeTotals: null });
+    });
+  });
+
+  describe('matching with the 1C customer orders', () => {
+    const user = { userId: 7, username: 'admin', role: 'admin', requestId: 'req-user' };
+    const doc = async (number: string, date: string, options: { deleted?: boolean } = {}): Promise<string> => {
+      const ref = randomUUID();
+      await q(`INSERT INTO onec_documents VALUES (1, 'customer_order', $1, $2, $3, true, $4, 'ТОО Тест', 125000, 'KZT')`,
+        [ref, number, date, options.deleted ?? false]);
+      return ref;
+    };
+    const day = new Date().toISOString().slice(0, 10);
+    const links = async (orderId: string | number) => (await q<{ kind: string; origin: string; ref: string | null; removed: string | null }>(
+      `SELECT kind, origin, onec_ref_key::text AS ref, removed_reason AS removed FROM bazis_saw_order_onec_links
+        WHERE bazis_saw_order_id = $1 ORDER BY bazis_saw_order_onec_link_id`, [orderId])).rows;
+    const versionOf = async (orderId: string | number) => scalar(`SELECT version AS n FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [orderId]);
+
+    it('links an order to the only 1C order of its number and series, with audit and an event, and empties the queue', async () => {
+      const pc = await agent('bazis2');
+      const stored = await put(pc, '9799-Кашемир', 1, F1);
+      const id = stored.ack.erpOrderId as string;
+      const ref = await doc('Распил-9799', day);
+      await doc('МДФ-9799', day);
+      await doc('Распил-9798', day);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue`)).toBe(1);
+      const before = await versionOf(id);
+      const pass = await matcher.runPass('test');
+      expect(pass).toMatchObject({ checked: 1, changed: 1, skipped: false });
+      expect(await links(id)).toEqual([{ kind: 'linked', origin: 'auto', ref, removed: null }]);
+      expect(await versionOf(id)).toBe(before + 1);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue`)).toBe(0);
+      const audit = (await q<{ source: string; user_id: string; after_json: { onecNumber: string; amount?: unknown } }>(
+        `SELECT source, user_id, after_json FROM audit_log WHERE event = 'bazis_saw.onec_link_created'`)).rows;
+      expect(audit).toHaveLength(1);
+      expect(audit[0]).toMatchObject({ source: 'bazis_saw_matcher', user_id: '9', after_json: { onecNumber: 'Распил-9799' } });
+      expect(audit[0]!.after_json.amount).toBeUndefined();
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_audit_links WHERE link_id IS NOT NULL AND onec_ref_key = $1`, [ref])).toBe(1);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.onec_linked'`)).toBe(1);
+      // A second pass finds nothing to do and writes nothing.
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event LIKE 'bazis_saw.onec_%'`)).toBe(1);
+    });
+
+    it('waits when 1C has no order yet or has several, and links when the data arrives', async () => {
+      const pc = await agent('bazis2');
+      const none = (await put(pc, '500', 1, F1)).ack.erpOrderId as string;
+      const two = (await put(pc, '9506', 1, F2)).ack.erpOrderId as string;
+      await doc('Рас-9506', day);
+      await doc('М Рас-9506', day);
+      // Outside the window of dates, deleted in 1C, another series: none of them is a candidate.
+      await doc('Распил-500', '2020-01-01');
+      await doc('Распил-500', day, { deleted: true });
+      await doc('Ф25-500', day);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      expect(await links(none)).toEqual([]);
+      expect(await links(two)).toEqual([]);
+      const late = await doc('распи 500', day);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 1 });
+      expect(await links(none)).toEqual([{ kind: 'linked', origin: 'auto', ref: late, removed: null }]);
+    });
+
+    it('follows 1C for its own link: another document, several, none', async () => {
+      const pc = await agent('bazis2');
+      const id = (await put(pc, '700', 1, F1)).ack.erpOrderId as string;
+      const first = await doc('Распил-700', day);
+      await matcher.runPass('test');
+      await q(`UPDATE onec_documents SET deleted_in_onec = true WHERE onec_ref_key = $1`, [first]);
+      const second = await doc('Рас-700', day);
+      await matcher.runPass('test');
+      expect(await links(id)).toEqual([
+        { kind: 'linked', origin: 'auto', ref: first, removed: 'changed_in_onec' },
+        { kind: 'linked', origin: 'auto', ref: second, removed: null }]);
+      await doc('М Рас-700', day);
+      await matcher.runPass('test');
+      expect((await links(id)).at(-1)).toMatchObject({ ref: second, removed: 'ambiguous' });
+      await q(`UPDATE onec_documents SET deleted_in_onec = true`);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_onec_links WHERE removed_at IS NULL`)).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.onec_unlinked'`)).toBe(2);
+    });
+
+    it('two orders may share one 1C order; a «БР» folder takes only the «БР» series', async () => {
+      const pc = await agent('bazis2');
+      const a = (await put(pc, '800', 1, F1)).ack.erpOrderId as string;
+      const b = (await put(pc, '800-1', 1, F2)).ack.erpOrderId as string;
+      const br = (await put(pc, 'БР-800', 1, '3'.repeat(64))).ack.erpOrderId as string;
+      const ref = await doc('Распил-800', day);
+      await matcher.runPass('test');
+      expect((await links(a))[0]).toMatchObject({ ref });
+      expect((await links(b))[0]).toMatchObject({ ref });
+      expect(await links(br)).toEqual([]);
+      const brRef = await doc('БР-800', day);
+      await matcher.runPass('test');
+      expect((await links(br))[0]).toMatchObject({ ref: brRef });
+    });
+
+    it('a person links, marks «не заказ 1С» and takes it back; the automatic part never overrides a person', async () => {
+      const pc = await agent('bazis2');
+      const id = Number((await put(pc, '900', 1, F1)).ack.erpOrderId);
+      const autoRef = await doc('Распил-900', day);
+      const other = await doc('МДФ-900', day);
+      await matcher.runPass('test');
+      let version = await versionOf(id);
+      expect(await failure(matcher.linkManually(id, { sourceId: 1, refKey: other, version: version - 1 }, user))).toBe('BAZIS_SAW_ORDER_STALE');
+      expect(await failure(matcher.linkManually(id, { sourceId: 1, refKey: randomUUID(), version }, user))).toBe('BAZIS_SAW_ONEC_DOCUMENT_UNKNOWN');
+      expect(await failure(matcher.unlink(id, { version }, user))).toBe('BAZIS_SAW_ONEC_LINK_AUTO');
+      const linked = await matcher.linkManually(id, { sourceId: 1, refKey: other, version }, user);
+      expect(linked).toMatchObject({ changed: true, version: version + 1 });
+      expect(await links(id)).toEqual([
+        { kind: 'linked', origin: 'auto', ref: autoRef, removed: 'replaced_manually' },
+        { kind: 'linked', origin: 'manual', ref: other, removed: null }]);
+      // The same request again changes nothing; the automatic pass leaves the manual link alone.
+      expect(await matcher.linkManually(id, { sourceId: 1, refKey: other, version: linked.version }, user)).toMatchObject({ changed: false });
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      const marked = await matcher.markNotInOnec(id, { version: linked.version, reason: 'образец' }, user);
+      expect((await links(id)).at(-1)).toEqual({ kind: 'not_in_onec', origin: 'manual', ref: null, removed: null });
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 0 });
+      // Taking the mark back returns the order to the automatic part, which links it at once.
+      const back = await matcher.unlink(id, { version: marked.version }, user);
+      expect(back).toMatchObject({ changed: true, version: marked.version + 1 });
+      expect((await links(id)).at(-1)).toEqual({ kind: 'linked', origin: 'auto', ref: autoRef, removed: null });
+      const events = (await q<{ event: string; user_id: string }>(
+        `SELECT event, user_id FROM audit_log WHERE event LIKE 'bazis_saw.%onec%' ORDER BY created_at`)).rows.map((row) => `${row.event}:${row.user_id}`);
+      expect(events).toEqual([
+        'bazis_saw.onec_link_created:9', 'bazis_saw.onec_link_removed:7', 'bazis_saw.onec_link_created:7',
+        'bazis_saw.onec_link_removed:7', 'bazis_saw.marked_not_in_onec:7', 'bazis_saw.onec_link_removed:7', 'bazis_saw.onec_link_created:9']);
+      version = await versionOf(id);
+      expect(version).toBe(back.version);
+    });
+
+    it('decides by the whole set of candidates, however many documents of other series share the number', async () => {
+      const pc = await agent('bazis2');
+      const id = (await put(pc, '600', 1, F1)).ack.erpOrderId as string;
+      const ref = await doc('Рас-600', day);
+      // Sixty newer documents of another series with the same number: the only fitting one is not cut off.
+      await q(`INSERT INTO onec_documents SELECT 1, 'customer_order', gen_random_uuid(), 'МДФ-600', $1::date, true, false, 'ТОО Тест', 1, 'KZT' FROM generate_series(1, 60)`, [day]);
+      await q(`UPDATE onec_documents SET doc_date = doc_date - 5 WHERE onec_ref_key = $1`, [ref]);
+      expect(await matcher.runPass('test')).toMatchObject({ changed: 1 });
+      expect(await links(id)).toEqual([{ kind: 'linked', origin: 'auto', ref, removed: null }]);
+      expect(await onec.candidatesOf(600, day)).toHaveLength(50);
+    });
+
+    it('a person cannot link a 1C order that is no longer alive', async () => {
+      const pc = await agent('bazis2');
+      const id = Number((await put(pc, '610', 1, F1)).ack.erpOrderId);
+      const version = await versionOf(id);
+      for (const state of [`deleted_in_onec = true`, `missing_in_source_at = now()`, `load_conflict = '{}'::jsonb`]) {
+        const ref = await doc('МДФ-610', day);
+        await q(`UPDATE onec_documents SET ${state} WHERE onec_ref_key = $1`, [ref]);
+        expect(await failure(matcher.linkManually(id, { sourceId: 1, refKey: ref, version }, user))).toBe('BAZIS_SAW_ONEC_DOCUMENT_UNKNOWN');
+      }
+      expect(await links(id)).toEqual([]);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event LIKE 'bazis_saw.%onec%'`)).toBe(0);
+      expect(await versionOf(id)).toBe(version);
+    });
+
+    it('a pass asked for while one is running is followed by one more', async () => {
+      const first = matcher.runPass('test');
+      const joined = matcher.runPass('test');
+      expect(joined).toBe(first);
+      await first;
+      expect((matcher as unknown as { followTimer: unknown }).followTimer).not.toBeNull();
+      matcher.onModuleDestroy();
+    });
+
+    it('a merge that closes the automatic link of the copy says so in the audit and the outbox', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const copy = (await put(workshop, '620', 1, F1)).ack.erpOrderId as string;
+      await doc('Распил-620', day);
+      await matcher.runPass('test');
+      expect((await links(copy))[0]).toMatchObject({ origin: 'auto', removed: null });
+      const original = await put(intake, '620', 1, F1);
+      if (String(original.ack.erpOrderId) !== copy) {
+        expect((await links(copy))[0]).toMatchObject({ removed: 'merged' });
+        expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.onec_unlinked' AND payload_json->>'reason' = 'merged'`)).toBe(1);
+        expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.onec_link_removed' AND metadata_json->>'reason' = 'merged'`)).toBe(1);
+      } else {
+        // The original joined the order of the copy: its link stays where it is.
+        expect((await links(copy))[0]).toMatchObject({ removed: null });
+      }
+    });
+
+    it('the card shows the linked 1C order, and the candidates of an order that waits', async () => {
+      const pc = await agent('bazis2');
+      const id = Number((await put(pc, '950', 1, F1)).ack.erpOrderId);
+      await doc('Рас-950', day);
+      await doc('М Рас-950', day);
+      await doc('МДФ-950', day);
+      const found = await onec.candidatesOf(950, day);
+      expect(found.map((item) => item.number).sort()).toEqual(['М Рас-950', 'МДФ-950', 'Рас-950']);
+      expect((await onec.search('рас-95')).map((item) => item.number).sort()).toEqual(['М Рас-950', 'Рас-950']);
+      await q(`UPDATE onec_documents SET deleted_in_onec = true WHERE number = 'М Рас-950'`);
+      await matcher.runPass('test');
+      const card = (await reads.card(id, true))! as { onec: Record<string, unknown> };
+      expect(card.onec).toMatchObject({ kind: 'linked', origin: 'auto', number: 'Рас-950', counterpartyName: 'ТОО Тест', numberChanged: false, linkedBy: 'Сопоставление с 1С' });
+      expect((await reads.card(id, false) as { onec: Record<string, unknown> }).onec.amount).toBeUndefined();
+    });
+  });
+});

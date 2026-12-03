@@ -3037,6 +3037,44 @@ probe_file() {
       "$(q_fun_hash 'public.trg_orders_close_rework_round()' b5591f65ae646e55dd5232ad77f8cac7)" ;;
     # «Переделка» 1.1: срок готовности круга и отметка сверки итогового дедлайна (аддитивно).
     # Incoming signals: several occurrences of one signal per message (one per order); 173's probe accepts both keys.
+    # 300: «Заказы Базис-распила» — agent, order, source, revision, event, 1C link and queue tables with the screen permissions.
+    300_bazis_saw_orders*) probe_all \
+      "$(q_tbl bazis_agents)" \
+      "$(q_tbl bazis_agent_registration_codes)" \
+      "$(q_tbl bazis_agent_roots)" \
+      "$(q_tbl bazis_saw_orders)" \
+      "$(q_tbl bazis_saw_order_sources)" \
+      "$(q_tbl bazis_saw_order_materials)" \
+      "$(q_tbl bazis_saw_order_revisions)" \
+      "$(q_tbl bazis_saw_order_events)" \
+      "$(q_tbl bazis_saw_source_states)" \
+      "$(q_tbl bazis_saw_order_onec_links)" \
+      "$(q_tbl bazis_saw_onec_doc_seen_tails)" \
+      "$(q_tbl bazis_saw_match_queue)" \
+      "$(q_tbl bazis_saw_audit_links)" \
+      "$(q_con_on bazis_saw_order_sources uq_bazis_saw_order_sources_key)" \
+      "$(q_con_on bazis_saw_order_revisions uq_bazis_saw_order_revisions_no)" \
+      "$(q_con_on bazis_saw_order_events uq_bazis_saw_order_events_idem)" \
+      "$(q_con_on bazis_saw_order_onec_links ck_bazis_saw_order_onec_links_target)" \
+      "$(q_idx uq_bazis_saw_order_onec_links_active)" \
+      "$(q_idx uq_bazis_agent_roots_binding)" \
+      "$(q_idx uq_bazis_agents_secret)" \
+      "$(q_idx uq_bazis_agents_machine_active)" \
+      "SELECT (SELECT count(*) FROM permissions_catalog WHERE permission_name IN ('bazis_saw_orders.view', 'bazis_saw_orders.view_financials', 'bazis_saw_orders.manage', 'bazis_saw_orders.agents.manage') AND is_active) = 4;" \
+      "SELECT (SELECT count(*) FROM role_permissions rp JOIN roles r USING (role_id) WHERE r.role_code = 'admin' AND rp.permission_name IN ('bazis_saw_orders.view', 'bazis_saw_orders.view_financials', 'bazis_saw_orders.manage', 'bazis_saw_orders.agents.manage')) = 4;" \
+      "SELECT NOT EXISTS (SELECT 1 FROM role_permissions rp JOIN roles r USING (role_id) WHERE r.role_code = 'manager' AND rp.permission_name IN ('bazis_saw_orders.manage', 'bazis_saw_orders.agents.manage') AND rp.is_enabled);" ;;
+    # 301: several cuttings in one material folder — cutting marks on materials, the manual choice, active totals.
+    301_bazis_saw_cutting_choices*) probe_all \
+      "$(q_col bazis_saw_order_materials cutting_folder)" \
+      "$(q_col bazis_saw_order_materials cutting_source_file)" \
+      "$(q_col bazis_saw_order_materials cutting_modified_at)" \
+      "$(q_col bazis_saw_order_materials is_active)" \
+      "$(q_col bazis_saw_order_materials active_basis)" \
+      "$(q_con_on bazis_saw_order_materials ck_bazis_saw_order_materials_active_basis)" \
+      "$(q_tbl bazis_saw_order_cutting_choices)" ;;
+    # 302: creation time of a Bazis saw order (one nullable column).
+    302_bazis_saw_order_created_at*) probe_all \
+      "$(q_col bazis_saw_orders order_created_at)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3231,6 +3269,15 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     299_bazis_product_name_b3d*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    300_bazis_saw_orders*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    301_bazis_saw_cutting_choices*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    302_bazis_saw_order_created_at*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     298_bazis_milling_mappings*)

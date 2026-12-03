@@ -14,6 +14,7 @@ import { normalizeApiPrefix, toNestGlobalPrefix } from './config/api-prefix';
 import { createCorsRuntimeOptions, isOriginAllowed } from './config/cors';
 import type { BackendEnv } from './config/env.validation';
 import { setupSwagger } from './config/swagger';
+import { BAZIS_AGENT_PREFIX_EXCLUDE, listenBazisAgent, mountBazisAgentHttp } from './modules/bazis-saw-orders/bazis-agent-http';
 import { assertFontAvailable } from './modules/cut/render/sheet-png';
 import { listenOnecAgent, mountOnecAgentHttp, ONEC_AGENT_PREFIX_EXCLUDE } from './modules/onec-agent/onec-agent-http';
 import {
@@ -65,6 +66,15 @@ async function bootstrap(): Promise<void> {
   const onecAgentEnabled = config.get('BACKEND_ENABLE_ONEC_AGENT', { infer: true });
   const onecAgentPort = config.get('ONEC_AGENT_PORT', { infer: true });
   mountOnecAgentHttp(app, { enabled: onecAgentEnabled, agentPort: onecAgentPort });
+  // Bazis agent API: its own listener behind the Tailscale-only Traefik router. Mounted even when the feature is
+  // off — then every agent request gets a retryable 503 (a 404 would make the agents drop their events).
+  const bazisAgentEnabled = config.get('BACKEND_ENABLE_BAZIS_SAW_ORDERS', { infer: true });
+  const bazisAgentPort = config.get('BAZIS_AGENT_PORT', { infer: true });
+  mountBazisAgentHttp(app, {
+    enabled: bazisAgentEnabled, agentPort: bazisAgentPort,
+    ingressSecrets: [config.get('BAZIS_AGENT_INGRESS_SECRET', { infer: true }), config.get('BAZIS_AGENT_INGRESS_SECRET_PREVIOUS', { infer: true })]
+      .filter((value): value is string => typeof value === 'string' && value.length > 0),
+  });
   app.use(json({ limit: '50mb' }));
   app.use(urlencoded({ limit: '50mb', extended: true }));
   app.use(createRequestIdMiddleware(config.get('REQUEST_ID_HEADER', { infer: true })));
@@ -75,6 +85,7 @@ async function bootstrap(): Promise<void> {
       { path: 'health/live', method: RequestMethod.GET },
       { path: 'health/ready', method: RequestMethod.GET },
       ONEC_AGENT_PREFIX_EXCLUDE,
+      BAZIS_AGENT_PREFIX_EXCLUDE,
     ],
   });
   app.enableCors({
@@ -112,6 +123,12 @@ async function bootstrap(): Promise<void> {
   if (onecAgentEnabled) {
     const agentServer = listenOnecAgent(app, onecAgentPort);
     const close = () => agentServer.close();
+    process.once('SIGTERM', close);
+    process.once('SIGINT', close);
+  }
+  if (bazisAgentEnabled) {
+    const bazisServer = listenBazisAgent(app, bazisAgentPort);
+    const close = () => bazisServer.close();
     process.once('SIGTERM', close);
     process.once('SIGINT', close);
   }

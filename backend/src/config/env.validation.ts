@@ -459,6 +459,24 @@ export const envSchema = z
       .max(3600000)
       .default(600000),
     BACKEND_WHATSAPP_CLEANUP_OWNER: z.enum(['none', 'in_process', 'external']).default('none'),
+    /**
+     * «Заказы Базис-распила»: orders from the Bazis cutting folders sent by the agent on the managers' computers.
+     * Off — the screen API is 404 and the agent API answers a retryable 503 (the agents keep their queue).
+     */
+    BACKEND_ENABLE_BAZIS_SAW_ORDERS: booleanFromEnv.default(false),
+    /** Dedicated listener of the Bazis agent API; nothing else is served there. */
+    BAZIS_AGENT_PORT: z.coerce.number().int().min(1).max(65535).default(3002),
+    /** Shared secret Traefik adds on the Tailscale-only router; proves the request came through it. */
+    BAZIS_AGENT_INGRESS_SECRET: optionalTrimmedStringFromEnv,
+    BAZIS_AGENT_INGRESS_SECRET_PREVIOUS: optionalTrimmedStringFromEnv,
+    /** Matching of Bazis orders to 1C customer orders: the queue worker and the hourly pass. */
+    BACKEND_BAZIS_SAW_ONEC_MATCH_OWNER: z.enum(['none', 'in_process']).default('none'),
+    /** The 1C loader consumer that queues a re-match when a customer order changes. */
+    BACKEND_BAZIS_SAW_ONEC_CONSUMER: booleanFromEnv.default(false),
+    /** Non-login user the automatic matcher acts as (required with the in_process owner). */
+    BACKEND_BAZIS_SAW_MATCH_ACTOR_USER_ID: z
+      .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
+      .optional(),
     /** 1C agent integration (E1): mTLS agent API on a dedicated listener + admin API. */
     BACKEND_ENABLE_ONEC_AGENT: booleanFromEnv.default(false),
     // Импорт каталога плёнок из 1С (миграции 202, 212); до включения применить миграции.
@@ -916,6 +934,29 @@ export const envSchema = z
         message: 'required when BACKEND_INVENTORY_ONEC_CONSUMPTION=true',
       });
     }
+    if (env.BACKEND_ENABLE_BAZIS_SAW_ORDERS) {
+      for (const key of ['DATABASE_URL', 'BAZIS_AGENT_INGRESS_SECRET'] as const) {
+        if (!env[key]) {
+          ctx.addIssue({ code: 'custom', message: `${key} is required when BACKEND_ENABLE_BAZIS_SAW_ORDERS is true`, path: [key] });
+        }
+      }
+      if (env.BAZIS_AGENT_INGRESS_SECRET && env.BAZIS_AGENT_INGRESS_SECRET.length < 32) {
+        ctx.addIssue({ code: 'custom', message: 'BAZIS_AGENT_INGRESS_SECRET must be at least 32 characters', path: ['BAZIS_AGENT_INGRESS_SECRET'] });
+      }
+      if (env.BAZIS_AGENT_PORT === env.PORT || (env.BACKEND_ENABLE_ONEC_AGENT && env.BAZIS_AGENT_PORT === env.ONEC_AGENT_PORT)) {
+        ctx.addIssue({ code: 'custom', message: 'BAZIS_AGENT_PORT must differ from PORT and ONEC_AGENT_PORT', path: ['BAZIS_AGENT_PORT'] });
+      }
+      if (env.BACKEND_BAZIS_SAW_ONEC_MATCH_OWNER === 'in_process' && !env.BACKEND_BAZIS_SAW_MATCH_ACTOR_USER_ID) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_BAZIS_SAW_MATCH_ACTOR_USER_ID is required when BACKEND_BAZIS_SAW_ONEC_MATCH_OWNER is in_process',
+          path: ['BACKEND_BAZIS_SAW_MATCH_ACTOR_USER_ID'],
+        });
+      }
+    }
+    // The matcher owner and the 1C consumer are ignored while BACKEND_ENABLE_BAZIS_SAW_ORDERS=false,
+    // so a one-flag rollback never blocks backend startup.
+
     if (env.BACKEND_ENABLE_ONEC_AGENT) {
       for (const key of ['DATABASE_URL', 'ONEC_INGRESS_SECRET'] as const) {
         if (!env[key]) {
