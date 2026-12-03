@@ -49,6 +49,8 @@ export interface ClaimedRecord {
   via: CheckContext['via'];
   authorUserId: number | null;
   correlationId: string | null;
+  /** When the newest of its requests was written (a publication of 1C waits for the quiet after its sets). */
+  lastRequestedAt: Date;
 }
 
 export interface Claim {
@@ -58,8 +60,20 @@ export interface Claim {
 
 export type SourceState = 'current' | 'replaced' | 'revoked' | 'expired' | 'missing';
 
+/** One key of a rule to bring in step: its hash, and the key itself when known (null — found through the members). */
+export interface SyncItem {
+  hash: Buffer;
+  key: string | null;
+}
+
 const LEASE_MINUTES = 5;
 const CLAIM_LIMIT = 500;
+/** Groups of one rule brought in step in one transaction of a full pass: one read of the rule instead of one per group. */
+export const SYNC_CHUNK = 25;
+/** The longest rest after one heavy read of the background. */
+const MAX_REST_MS = 60_000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { const timer = setTimeout(resolve, ms); timer.unref?.(); });
 const VIAS = new Set(['erp_manual', 'bitrix_inbound', 'onec_publication', 'catalog_import', 'order_import', 'scan']);
 
 const ref = (row: { system: DuplicateSystem; entity_kind: DuplicateEntityKind; record_key: string }): RecordRef =>
@@ -76,10 +90,28 @@ const head = (row: CaseRow): CaseHead => ({ caseId: Number(row.case_id), ruleCod
  */
 @Injectable()
 export class DuplicateEngineRepository {
+  /**
+   * Rest after each heavy read of a check or a pass, as a share of the time it took (1 — the database works at most
+   * half the time for the journal). 0 — no rest. Set by the background service; the rest is never taken inside a
+   * transaction.
+   */
+  private restFactor = 0;
+
   constructor(
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Inject(ConfigService) private readonly config: ConfigService<BackendEnv, true>,
   ) {}
+
+  setRestFactor(factor: number): void {
+    this.restFactor = Number.isFinite(factor) && factor > 0 ? factor : 0;
+  }
+
+  /** Rests after a heavy step that started at `startedAt` (outside any transaction). */
+  private async rest(startedAt: number): Promise<void> {
+    if (this.restFactor <= 0) return;
+    const ms = Math.min(MAX_REST_MS, Math.round((Date.now() - startedAt) * this.restFactor));
+    if (ms > 0) await sleep(ms);
+  }
 
   private secret(): string {
     const secret = this.config.get('BACKEND_INTEGRATION_DUPLICATES_KEY', { infer: true });
@@ -131,18 +163,28 @@ export class DuplicateEngineRepository {
     return (await client.query<RuleRow>(`SELECT * FROM (${sql}) r WHERE r.key IS NOT NULL`)).rows;
   }
 
+  /** Runs a heavy step and rests after it — after a failure too (outside any transaction: steps own their transactions). */
+  private async paced<T>(step: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now();
+    try {
+      return await step();
+    } finally {
+      await this.rest(startedAt);
+    }
+  }
+
   /** Re-evaluates every rule a record takes part in: its current keys and the cases it is a member of. */
   async checkRecord(record: RecordRef, check: CheckContext): Promise<number> {
     const env = await this.ruleEnv();
     let changed = 0;
     for (const rule of DUPLICATE_RULES) {
       if (!rule.kinds.includes(record.entityKind) || !this.runnable(rule, env)) continue;
-      const keys = [...new Set((await this.runRule(rule, env, { record })).map((row) => row.key))];
+      const keys = [...new Set((await this.paced(() => this.runRule(rule, env, { record }))).map((row) => row.key))];
       const hashes = new Set<string>();
       for (const key of keys) {
         const hash = this.hash(rule, key);
         hashes.add(hash.toString('hex'));
-        if (await this.syncGroup(rule, env, hash, key, check, record)) changed += 1;
+        if (await this.paced(() => this.syncGroup(rule, env, hash, key, check, record))) changed += 1;
       }
       // Cases this record is in whose key it no longer has: the case is re-evaluated by its other members.
       const stale = (await this.database.query<{ case_id: string; key_hash: Buffer }>(
@@ -151,7 +193,7 @@ export class DuplicateEngineRepository {
             AND c.key_version = $5 AND c.key_hash IS NOT NULL`,
         [record.system, record.entityKind, record.recordKey, rule.code, KEY_VERSION])).rows.filter((row) => !hashes.has(row.key_hash.toString('hex')));
       for (const row of stale) {
-        if (await this.syncGroup(rule, env, row.key_hash, null, check, null)) changed += 1;
+        if (await this.paced(() => this.syncGroup(rule, env, row.key_hash, null, check, null))) changed += 1;
       }
     }
     return changed;
@@ -163,32 +205,119 @@ export class DuplicateEngineRepository {
     let changed = 0;
     let failed = 0;
     let lastError: string | null = null;
+    const one = async (rule: DuplicateRule, item: SyncItem) => {
+      try {
+        if (await this.paced(() => this.syncGroup(rule, env, item.hash, item.key, check, null))) changed += 1;
+      } catch (error) {
+        failed += 1;
+        lastError = errorCode(error);
+      }
+    };
     for (const rule of rules) {
       if (!this.runnable(rule, env)) continue;
       const byHash = new Map<string, { key: string; rows: RuleRow[] }>();
-      for (const row of await this.runRule(rule, env)) {
+      for (const row of await this.paced(() => this.runRule(rule, env))) {
         const hash = this.hash(rule, row.key).toString('hex');
         const group = byHash.get(hash) ?? { key: row.key, rows: [] };
         group.rows.push(row);
         byHash.set(hash, group);
       }
-      const keep = async (task: () => Promise<boolean>) => {
-        try { if (await task()) changed += 1; } catch (error) { failed += 1; lastError = errorCode(error); }
-      };
+      // The groups to bring in step: every group of two or more, and every live case without such a group.
+      const items = new Map<string, SyncItem>();
       for (const [hash, group] of byHash) {
-        if (distinctMembers(group.rows) < 2) continue;
-        await keep(() => this.syncGroup(rule, env, Buffer.from(hash, 'hex'), group.key, check, null));
+        if (distinctMembers(group.rows) >= 2) items.set(hash, { hash: Buffer.from(hash, 'hex'), key: group.key });
       }
       const live = (await this.database.query<{ key_hash: Buffer }>(
         `SELECT key_hash FROM integration_duplicate_cases WHERE rule_code = $1 AND key_version = $2 AND key_hash IS NOT NULL AND status <> 'resolved'`,
         [rule.code, KEY_VERSION])).rows;
       for (const row of live) {
-        const group = byHash.get(row.key_hash.toString('hex'));
-        if (group && distinctMembers(group.rows) >= 2) continue;
-        await keep(() => this.syncGroup(rule, env, row.key_hash, group?.key ?? null, check, null));
+        const hash = row.key_hash.toString('hex');
+        if (!items.has(hash)) items.set(hash, { hash: row.key_hash, key: byHash.get(hash)?.key ?? null });
+      }
+      // A key known only by its hash is found again through each member (a whole-rule read per member): such cases go
+      // one per transaction, paced, as before — a chunk would make those reads back to back under its locks.
+      const all = [...items.values()].filter((item) => item.key !== null);
+      for (const item of items.values()) if (item.key === null) await one(rule, item);
+      for (let at = 0; at < all.length; at += SYNC_CHUNK) {
+        const chunk = all.slice(at, at + SYNC_CHUNK);
+        let deferred: readonly SyncItem[];
+        try {
+          const result = await this.paced(() => this.syncGroups(rule, env, chunk, check));
+          changed += result.changed;
+          deferred = result.deferred;
+        } catch {
+          // One bad group must not stop the others: the chunk goes again one group per transaction.
+          deferred = chunk;
+        }
+        // Keys held by another checker or a merge: one group per transaction, waiting for them as `syncGroup` does.
+        for (const item of deferred) await one(rule, item);
       }
     }
     return { changed, failed, lastError };
+  }
+
+  /**
+   * `syncGroup` for several keys of one rule in one transaction, with one read of the rule for all of them. It never
+   * waits for a lock while holding others: the advisory lock of a key and the row of its case are only tried, and a key
+   * that is busy (another checker, a decision, a merge that locks several cases) is returned as deferred — the caller
+   * brings it in step on its own with `syncGroup`. So a chunk cannot take part in a deadlock. The states of the 1C sets
+   * are share-locked last, as in `syncGroup` (the 1C module locks a state row and holds nothing of ours).
+   */
+  async syncGroups(rule: DuplicateRule, env: RuleEnv, items: readonly SyncItem[], check: CheckContext): Promise<{ changed: number; deferred: SyncItem[] }> {
+    const sorted = [...new Map(items.map((item) => [item.hash.toString('hex'), item])).entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, item]) => item);
+    if (sorted.length === 0) return { changed: 0, deferred: [] };
+    return this.database.transaction(async (tx) => {
+      const deferred: SyncItem[] = [];
+      const taken: Array<{ item: SyncItem; found: CaseRow | undefined }> = [];
+      for (const item of sorted) {
+        const lock = (await tx.query<{ ok: boolean }>('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok',
+          [`integration-duplicate:${rule.code}:${item.hash.toString('hex')}`])).rows[0];
+        if (!lock?.ok) { deferred.push(item); continue; }
+        const found = (await tx.query<CaseRow>(
+          `SELECT case_id, rule_code, entity_kind, status, key_mask, decision_status, decision_by, decision_reason FROM integration_duplicate_cases
+            WHERE rule_code = $1 AND key_version = $2 AND key_hash = $3 FOR UPDATE SKIP LOCKED`, [rule.code, KEY_VERSION, item.hash])).rows[0];
+        if (!found) {
+          // No row taken: either there is no case, or its row is locked by someone else — then it waits for later.
+          const exists = (await tx.query('SELECT 1 FROM integration_duplicate_cases WHERE rule_code = $1 AND key_version = $2 AND key_hash = $3',
+            [rule.code, KEY_VERSION, item.hash])).rowCount ?? 0;
+          if (exists > 0) { deferred.push(item); continue; }
+        }
+        taken.push({ item, found });
+      }
+      if (taken.length === 0) return { changed: 0, deferred };
+      if (env.onec && rule.readsOnec) await lockOnecStates(tx);
+      let changed = 0;
+      const pending: Array<{ item: SyncItem; key: string | null; found: CaseRow | undefined }> = [];
+      for (const { item, found: locked } of taken) {
+        if (locked) {
+          const bad = (await tx.query<{ state: SourceState }>(
+            `SELECT onec_entity_snapshot_state(source_id, entity_code, snapshot_version) AS state FROM integration_duplicate_case_sources WHERE case_id = $1`,
+            [locked.case_id])).rows.map((row) => row.state).filter((state) => state === 'revoked' || state === 'expired' || state === 'missing');
+          if (bad.length) {
+            if (await purgeInTx(tx, locked, bad.every((state) => state === 'expired') ? 'source_expired' : 'source_revoked', check)) changed += 1;
+            continue;
+          }
+        }
+        // `fullPass` gives a chunk only keys it knows; an unknown one (a direct caller) goes back to the single path.
+        if (item.key === null) { deferred.push(item); continue; }
+        pending.push({ item, key: item.key, found: locked });
+      }
+      const keys = [...new Set(pending.map((entry) => entry.key).filter((key): key is string => key !== null))];
+      const byKey = new Map<string, RuleRow[]>();
+      if (keys.length > 0) {
+        for (const row of await this.runRule(rule, env, { keys }, tx)) {
+          const rows = byKey.get(row.key) ?? [];
+          rows.push(row);
+          byKey.set(row.key, rows);
+        }
+      }
+      for (const entry of pending) {
+        const rows = entry.key === null ? [] : byKey.get(entry.key) ?? [];
+        if (await this.applyGroup(tx, rule, entry.item.hash, entry.key, rows, check, null, entry.found)) changed += 1;
+      }
+      return { changed, deferred };
+    });
   }
 
   /**
@@ -341,11 +470,29 @@ export class DuplicateEngineRepository {
   }
 
   /** States of the 1C sets the keys of cases were read from. */
-  async sourceStates(): Promise<Array<{ caseId: number; state: SourceState }>> {
-    return (await this.database.query<{ case_id: string; state: SourceState }>(
-      `SELECT cs.case_id, onec_entity_snapshot_state(cs.source_id, cs.entity_code, cs.snapshot_version) AS state
+  /**
+   * The states of the 1C dependencies of the keyed cases. `standing` — the group can still stand (not resolved, not
+   * merged): only then does a check replace its dependencies; a resolved or merged case keeps the ones it had.
+   */
+  async sourceStates(): Promise<Array<{ caseId: number; state: SourceState; standing: boolean }>> {
+    return (await this.database.query<{ case_id: string; state: SourceState; standing: boolean }>(
+      `SELECT cs.case_id, onec_entity_snapshot_state(cs.source_id, cs.entity_code, cs.snapshot_version) AS state,
+              c.status NOT IN ('resolved', 'merged') AS standing
          FROM integration_duplicate_case_sources cs JOIN integration_duplicate_cases c ON c.case_id = cs.case_id
-        WHERE c.key_hash IS NOT NULL`)).rows.map((row) => ({ caseId: Number(row.case_id), state: row.state }));
+        WHERE c.key_hash IS NOT NULL`)).rows.map((row) => ({ caseId: Number(row.case_id), state: row.state, standing: row.standing }));
+  }
+
+  /**
+   * One request for a pass of the 1C rules, unless one is already waiting: the pass brings every standing case of
+   * those rules in step and replaces its 1C dependencies — instead of a check of each member of each case.
+   */
+  async enqueueOnecPass(correlationId: string): Promise<boolean> {
+    return ((await this.database.query(
+      `INSERT INTO integration_duplicate_check_requests (entity_kind, system, record_key, via, correlation_id)
+       SELECT 'onec_counterparty', 'onec', '*', 'scan', $1
+        WHERE NOT EXISTS (SELECT 1 FROM integration_duplicate_check_requests
+                           WHERE entity_kind = 'onec_counterparty' AND system = 'onec' AND record_key = '*' AND lease_id IS NULL)`,
+      [correlationId])).rowCount ?? 0) > 0;
   }
 
   /**
@@ -373,17 +520,6 @@ export class DuplicateEngineRepository {
     });
   }
 
-  /** A case whose 1C set got a new snapshot: its members are checked again (unless a check is already waiting). */
-  async requeueMembers(caseId: number, correlationId: string): Promise<number> {
-    return (await this.database.query(
-      `INSERT INTO integration_duplicate_check_requests (entity_kind, system, record_key, via, correlation_id)
-       SELECT m.entity_kind, m.system, m.record_key, 'onec_publication', $2 FROM integration_duplicate_members m
-        WHERE m.case_id = $1 AND m.left_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM integration_duplicate_check_requests r WHERE r.entity_kind = m.entity_kind AND r.system = m.system
-                                                                               AND r.record_key = m.record_key AND r.lease_id IS NULL)`,
-      [caseId, correlationId])).rowCount ?? 0;
-  }
-
   async enqueue(entityKind: DuplicateEntityKind, system: DuplicateSystem, recordKey: string, via: CheckContext['via'], correlationId: string): Promise<void> {
     await this.database.query(
       `INSERT INTO integration_duplicate_check_requests (entity_kind, system, record_key, via, correlation_id) VALUES ($1, $2, $3, $4, $5)`,
@@ -397,18 +533,19 @@ export class DuplicateEngineRepository {
   async claim(): Promise<Claim> {
     const leaseId = randomUUID();
     const rows = (await this.database.query<{ request_id: string; entity_kind: DuplicateEntityKind; system: DuplicateSystem; record_key: string; via: string;
-      author_user_id: string | null; correlation_id: string | null }>(
+      author_user_id: string | null; correlation_id: string | null; created_at: Date }>(
       `UPDATE integration_duplicate_check_requests r SET lease_id = $1, leased_until = now() + make_interval(mins => $2)
         WHERE r.request_id IN (SELECT request_id FROM integration_duplicate_check_requests
                                 WHERE leased_until IS NULL OR leased_until < now() ORDER BY request_id LIMIT $3 FOR UPDATE SKIP LOCKED)
-        RETURNING r.request_id, r.entity_kind, r.system, r.record_key, r.via, r.author_user_id, r.correlation_id`,
+        RETURNING r.request_id, r.entity_kind, r.system, r.record_key, r.via, r.author_user_id, r.correlation_id, r.created_at`,
       [leaseId, LEASE_MINUTES, CLAIM_LIMIT])).rows.sort((a, b) => Number(a.request_id) - Number(b.request_id));
     const records = new Map<string, ClaimedRecord>();
     for (const row of rows) {
       const record = ref(row);
       const id = recordId(record);
-      const entry = records.get(id) ?? { ref: record, requestIds: [], via: 'scan', authorUserId: null, correlationId: null };
+      const entry = records.get(id) ?? { ref: record, requestIds: [], via: 'scan', authorUserId: null, correlationId: null, lastRequestedAt: row.created_at };
       entry.requestIds.push(Number(row.request_id));
+      if (row.created_at > entry.lastRequestedAt) entry.lastRequestedAt = row.created_at;
       // The latest write names how the record came and who touched it.
       if (VIAS.has(row.via)) entry.via = row.via as CheckContext['via'];
       if (row.author_user_id !== null) entry.authorUserId = Number(row.author_user_id);
@@ -423,6 +560,30 @@ export class DuplicateEngineRepository {
     await this.database.query('DELETE FROM integration_duplicate_check_requests WHERE request_id = ANY($1::bigint[]) AND lease_id = $2', [requestIds, leaseId]);
     await this.database.query('DELETE FROM integration_duplicate_check_failures WHERE entity_kind = $1 AND system = $2 AND record_key = $3',
       [record.entityKind, record.system, record.recordKey]);
+  }
+
+  /** The database clock: the pass of 1C rules compares its start with request times written by the database. */
+  async dbNow(): Promise<Date> {
+    return (await this.database.query<{ now: Date }>('SELECT now() AS now')).rows[0].now;
+  }
+
+  /**
+   * How long ago the newest request of a 1C publication was written — over all of them, the postponed ones too (a
+   * publication writes its sets one after another; its pass waits for the quiet after the last one). Null — none.
+   * A request of the maintenance (via 'scan': a snapshot already published) does not wait for a quiet.
+   */
+  async publicationQuietMs(): Promise<number | null> {
+    const row = (await this.database.query<{ quiet: string | null }>(
+      `SELECT (extract(epoch FROM now() - max(created_at)) * 1000)::bigint AS quiet FROM integration_duplicate_check_requests
+        WHERE entity_kind = 'onec_counterparty' AND system = 'onec' AND record_key = '*' AND via = 'onec_publication'`)).rows[0];
+    return row?.quiet === null || row?.quiet === undefined ? null : Number(row.quiet);
+  }
+
+  /** Not now and not failed: the requests come back after `seconds` (the attempts of the record stay as they are). */
+  async postpone(leaseId: string, requestIds: readonly number[], seconds: number): Promise<void> {
+    await this.database.query(
+      `UPDATE integration_duplicate_check_requests SET lease_id = NULL, leased_until = now() + make_interval(secs => $3)
+        WHERE request_id = ANY($1::bigint[]) AND lease_id = $2`, [requestIds, leaseId, seconds]);
   }
 
   /** Failed: the requests come back later (attempts × 1 minute, at most an hour); the error is kept as a code. */
