@@ -8,7 +8,7 @@ import type { DatabaseService } from '../../database/database.service';
 import type { CurrentUser } from '../../permissions/current-user';
 import { scopeSetsFromRecord } from '../../permissions/policies/scope-sets';
 import type { OnecEtlEvents } from '../onec-agent/application/onec-etl-events';
-import { DuplicateEngineRepository } from './duplicate-engine.repository';
+import { DuplicateEngineRepository, SYNC_CHUNK } from './duplicate-engine.repository';
 import { DuplicateJournalRepository } from './duplicate-journal.repository';
 import { DUPLICATE_RULES, RULES_BY_CODE } from './duplicate-rules';
 import type { CheckContext } from './integration-duplicates';
@@ -219,6 +219,55 @@ describe.skipIf(!databaseUrl)('journal of duplicates of integrations (PostgreSQL
     expect(await history(found.case_id)).toEqual(['detected', 'member_left', 'resolved', 'member_joined', 'reopened']);
   });
 
+  it('a full pass brings more groups than one chunk in step: one case per group, a left group resolves, a second pass writes nothing', async () => {
+    const pairs: Array<[number, number]> = [];
+    for (let n = 0; n < SYNC_CHUNK + 5; n += 1) {
+      const phone = `8701${String(1000000 + n).slice(1)}`;
+      const a = Number((await q<{ client_id: string }>(`INSERT INTO clients (client_name) VALUES ($1) RETURNING client_id`, [`Тест пачка A${n}`])).rows[0].client_id);
+      const b = Number((await q<{ client_id: string }>(`INSERT INTO clients (client_name) VALUES ($1) RETURNING client_id`, [`Тест пачка B${n}`])).rows[0].client_id);
+      await clientPhone(a, phone);
+      await clientPhone(b, phone);
+      pairs.push([a, b]);
+    }
+    const first = await pass(['client.phone']);
+    expect(first).toEqual({ changed: SYNC_CHUNK + 5, failed: 0, lastError: null });
+    const opened = await cases('client.phone');
+    expect(opened).toHaveLength(SYNC_CHUNK + 5);
+    expect(opened.every((row) => row.status === 'open')).toBe(true);
+
+    // One pair loses its shared phone: its case (found only as a live case, without a group) resolves.
+    await q('UPDATE client_phones SET phone_number = $1 WHERE client_id = $2', ['+77019999999', pairs[0][1]]);
+    const second = await pass(['client.phone']);
+    expect(second).toEqual({ changed: 1, failed: 0, lastError: null });
+    expect((await cases('client.phone')).filter((row) => row.status === 'resolved')).toHaveLength(1);
+
+    const events = (await q<{ n: string }>('SELECT count(*) AS n FROM integration_duplicate_events')).rows[0].n;
+    expect(await pass(['client.phone'])).toEqual({ changed: 0, failed: 0, lastError: null });
+    expect((await q<{ n: string }>('SELECT count(*) AS n FROM integration_duplicate_events')).rows[0].n).toBe(events);
+
+    // A case whose row another transaction holds (a decision, a merge) is deferred by the chunk, not waited for; a key
+    // known only by its hash is not read by the chunk either (it goes back to the single path).
+    const rule = RULES_BY_CODE.get('client.phone')!;
+    const env = await engine.ruleEnv();
+    const busy = { hash: engine.hash(rule, '8701000001'), key: '8701000001' };
+    const free = { hash: engine.hash(rule, '8701000002'), key: '8701000002' };
+    const unknown = { hash: engine.hash(rule, '8701000003'), key: null };
+    const holder = await pool.connect();
+    try {
+      await holder.query(`SET search_path="${schema}",public`);
+      await holder.query('BEGIN');
+      const held = await holder.query('SELECT 1 FROM integration_duplicate_cases WHERE key_hash = $1 FOR UPDATE', [busy.hash]);
+      expect(held.rowCount).toBe(1);
+      const result = await engine.syncGroups(rule, env, [busy, free, unknown], check());
+      expect(result.deferred.map((item) => item.hash.toString('hex')).sort())
+        .toEqual([busy.hash.toString('hex'), unknown.hash.toString('hex')].sort());
+      expect(result.changed).toBe(0);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+  }, 60_000);
+
   it('«Не дубль» stays while the members are the same and opens again for a record the case never had; versions guard the decision', async () => {
     const ids: number[] = [];
     for (const name of ['Тест 1', 'Тест 2', 'Тест 3']) ids.push(Number((await q<{ client_id: string }>('INSERT INTO clients (client_name) VALUES ($1) RETURNING client_id', [name])).rows[0].client_id));
@@ -351,7 +400,8 @@ describe.skipIf(!databaseUrl)('journal of duplicates of integrations (PostgreSQL
       expect((await q('SELECT 1 FROM integration_duplicate_case_sources WHERE case_id = $1', [found.case_id])).rows).toHaveLength(1);
       await journal.decide(user(ALL), Number(found.case_id), 'dismiss', found.version, null, 'req-d');
 
-      // A new identical snapshot: maintenance does not purge, it queues the members; the check keeps the decision.
+      // A new identical snapshot: maintenance does not purge, it queues one pass of the 1C rules (not each member of each
+      // case); the pass keeps the decision and replaces the dependency.
       const v2 = new Date().toISOString();
       await q('DELETE FROM integration_duplicate_check_requests');
       await setState('counterparty_phones', { snapshot: v2 });
@@ -360,8 +410,11 @@ describe.skipIf(!databaseUrl)('journal of duplicates of integrations (PostgreSQL
       const service = new IntegrationDuplicatesService(config as never, engine, { onEntitiesPublished: () => () => undefined } as unknown as OnecEtlEvents);
       await service.maintenance();
       expect((await cases('client.phone'))[0]).toMatchObject({ status: 'dismissed' });
-      expect((await requests()).map((r) => r.record_key).sort()).toEqual([String(a), String(b)].sort());
+      expect(await requests()).toEqual([{ entity_kind: 'onec_counterparty', record_key: '*', via: 'scan' }]);
+      await service.maintenance(); // still waiting: not queued twice
+      expect(await requests()).toHaveLength(1);
       await service.drain();
+      expect(await requests()).toEqual([]);
       expect((await cases('client.phone'))[0]).toMatchObject({ case_id: found.case_id, status: 'dismissed', key_mask: '+7 *** *** ** 33' });
       expect((await q<{ snapshot_version: Date }>('SELECT snapshot_version FROM integration_duplicate_case_sources WHERE case_id = $1', [found.case_id])).rows[0].snapshot_version.toISOString()).toBe(v2);
 
