@@ -156,6 +156,13 @@ export function extractMetadata(allLines: PdfTextLine[]): PdfOrderMetadata {
       }
     }
 
+    // «Разработал: Тапен Ж.К» (в той же строке справа — «Дата печати: …»)
+    const designerMatch = text.match(/Разработал:\s*(.+?)(?=\s+Дата печати:|$)/i);
+    if (designerMatch && !metadata.designerName) {
+      const designer = normalizeWhitespace(designerMatch[1]);
+      if (designer) metadata.designerName = designer;
+    }
+
     // Extract print date
     if (text.includes('Дата печати:')) {
       const dateMatch = text.match(/(\d{2}\.\d{2}\.\d{4})/);
@@ -170,6 +177,16 @@ export function extractMetadata(allLines: PdfTextLine[]): PdfOrderMetadata {
   }
 
   return metadata;
+}
+
+/** Шапка одной страницы: «Заказ: № 1762 / моика» → номер Базис-проекта и изделие этой страницы. */
+export function extractPageHeader(lines: PdfTextLine[]): { projectNumber: string | null; productName: string | null } {
+  for (const line of lines) {
+    if (!line.text.includes('Заказ:')) continue;
+    const match = line.text.match(ORDER_HEADER_PATTERN);
+    if (match) return { projectNumber: match[1], productName: normalizeWhitespace(match[2]) || null };
+  }
+  return { projectNumber: null, productName: null };
 }
 
 // ============================================================================
@@ -543,13 +560,14 @@ function parseDetailsFromTableGeometry(pageLines: PdfTextLine[][]): PdfDetailRaw
   let inheritedColumns: PdfTableColumn[] = BASIS_TABLE_COLUMNS;
   let inheritedProjectReferenceSource: PdfDetailRaw['projectReferenceSource'];
 
-  for (const lines of pageLines) {
+  for (const [pageIndex, lines] of pageLines.entries()) {
+    const onPage = (rows: PdfDetailRaw[]) => rows.map((detail) => ({ ...detail, pageNumber: pageIndex + 1 }));
     const headerLines = lines.filter(isTableHeaderLine).sort((a, b) => b.y - a.y);
     if (headerLines.length > 0) {
       const lastHeaderLine = headerLines[headerLines.length - 1];
       inheritedColumns = getTableColumns(lastHeaderLine);
       inheritedProjectReferenceSource = getProjectReferenceSource(lastHeaderLine);
-      const pageDetails = extractTableRowsFromPage(lines);
+      const pageDetails = onPage(extractTableRowsFromPage(lines));
       details.push(...pageDetails);
       const lastMaterial = [...pageDetails].reverse().find(detail => detail.material)?.material;
       if (lastMaterial) {
@@ -558,12 +576,12 @@ function parseDetailsFromTableGeometry(pageLines: PdfTextLine[][]): PdfDetailRaw
       continue;
     }
 
-    const continuationDetails = extractContinuationTableRowsFromPage(
+    const continuationDetails = onPage(extractContinuationTableRowsFromPage(
       lines,
       inheritedMaterial,
       inheritedColumns,
       inheritedProjectReferenceSource
-    );
+    ));
     details.push(...continuationDetails);
   }
 
@@ -819,6 +837,7 @@ export function parsePdfContent(allPageItems: PdfTextItem[][]): PdfParsedResult 
 
   // Extract metadata
   const metadata = extractMetadata(allLines);
+  metadata.pageHeaders = pageLines.map(extractPageHeader);
 
   // Prefer table geometry: Basis PDFs contain stable column/row coordinates and multi-line cells.
   // Keep the older block parser as a fallback for PDFs without a recognizable table header.
@@ -877,11 +896,17 @@ export function convertToImportRows(result: PdfParsedResult): import('../types/i
 
   return result.details.map((detail, index) => {
     const splitReference = splitBasisProjectReference(detail.projectReference);
+    // в одном PDF бывает несколько изделий: старый формат «№ <номер> / <изделие>» — по шапке страницы детали
+    const page = detail.pageNumber ? result.metadata.pageHeaders?.[detail.pageNumber - 1] : undefined;
+    const pageBasisProject = page?.projectNumber
+      ? [`№ ${page.projectNumber}`, page.productName ?? result.metadata.orderName].filter(Boolean).join(' / ')
+      : null;
     const basisProduct = detail.projectReferenceSource === 'order_number'
       ? null
       : splitReference.basisProduct;
     return ({
     sourceRowIndex: index,
+    ...(detail.pageNumber ? { sourcePageNumber: detail.pageNumber } : {}),
     height: detail.length,
     width: detail.width,
     quantity: detail.quantity,
@@ -891,8 +916,9 @@ export function convertToImportRows(result: PdfParsedResult): import('../types/i
     note: detail.note || null,
     // Old reports have no per-row project column. Preserve their exact
     // "№ <order> / <name>" contract; only new layouts use the split fields.
-    basisProject: splitReference.basisProject ?? legacyBasisProject,
-    basisProduct,
+    basisProject: splitReference.basisProject ?? pageBasisProject ?? legacyBasisProject,
+    // изделие — из шапки страницы детали, если строка его не несёт
+    basisProduct: basisProduct ?? page?.productName ?? null,
     basisData: `${detail.position}/${detail.designation}/${detail.name}`,
     // PDF "Обозн." → dedicated Basis designation field.
     basisDesignation: detail.designation || null,
