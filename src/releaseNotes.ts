@@ -29,7 +29,7 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-11-30", title: "Заказы Базис-распила",
+    version: APP_VERSION, date: "2026-12-02", title: "Заказы Базис-распила",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [
       "Новый экран «Заказы Базис-распила» (меню «Производство»): заказы появляются сами из папок «Базис-Раскрой» на рабочих местах менеджеров — с материалами, листами и историей изменений.",
