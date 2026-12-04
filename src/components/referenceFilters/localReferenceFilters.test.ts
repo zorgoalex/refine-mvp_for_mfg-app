@@ -29,3 +29,19 @@ describe('local «Фильтры» (lists loaded whole)', () => {
     expect(presentOptions(rows, (row) => row.workshop)).toEqual([{ value: 'Цех 1', label: 'Цех 1' }, { value: 'Цех 2', label: 'Цех 2' }]);
   });
 });
+
+import { readFileSync } from 'node:fs';
+
+describe('screens with the shared «Фильтры» bar render it', () => {
+  it.each([
+    'src/pages/groups/GroupsPage.tsx',
+    'src/pages/inventory/WarehousesPage.tsx',
+    'src/pages/projects/ProjectsList.tsx',
+    'src/pages/order_workshops/list.tsx',
+    'src/pages/film_vendors/list.tsx',
+    'src/pages/configuration/components/broadcasts/BroadcastList.tsx',
+    'src/pages/doweling_orders/list.tsx',
+  ])('%s', (file) => {
+    expect(readFileSync(file, 'utf8')).toMatch(/<ReferenceFilterBar[\s\S]*?storageKey=/);
+  });
+});

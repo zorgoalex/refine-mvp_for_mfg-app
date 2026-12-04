@@ -447,6 +447,13 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
           </Button>
         </Form.Item>
       </Form>
+      <ReferenceFilterBar
+        storageKey="groups"
+        config={GROUP_FILTERS}
+        filters={groupFilters}
+        setFilters={setGroupFilters}
+        setCurrent={setGroupPage}
+      />
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Table
           rowKey="id"
