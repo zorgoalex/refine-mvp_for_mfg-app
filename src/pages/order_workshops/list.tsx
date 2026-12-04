@@ -4,9 +4,19 @@ import { IResourceComponentsProps, useMany, useNavigation } from "@refinedev/cor
 import { ShowButton, EditButton, DateField } from "@refinedev/antd";
 import { usePersistentTable as useTable } from "../../hooks/usePersistentTable";
 import { useReferenceHeaderFilters } from "../../components/referenceFilters/useReferenceHeaderFilters";
+import { ReferenceFilterBar } from "../../components/referenceFilters/ReferenceFilterBar";
+import type { ReferenceFilterConfig } from "../../components/referenceFilters/referenceFilterModel";
 import { Space } from "antd";
 import { LocalizedList } from "../../components/LocalizedList";
 import { DISPLAY_DATE_FORMAT, DISPLAY_DATE_TIME_FORMAT } from "../../utils/dateFormat";
+
+const ORDER_WORKSHOPS_FILTERS: ReferenceFilterConfig = {
+  fields: [
+    { kind: "select", field: "workshop_id", label: "Цех", resource: "workshops", optionLabel: "workshop_name", optionValue: "workshop_id" },
+    { kind: "select", field: "production_status_id", label: "Статус производства", resource: "production_statuses", optionLabel: "production_status_name", optionValue: "production_status_id" },
+    { kind: "range", field: "sequence_order", label: "Номер этапа" },
+  ],
+};
 
 const ORDER_WORKSHOPS_HEADER_FILTERS = {
   resource: "order_workshops",
@@ -24,6 +34,7 @@ export const OrderWorkshopList: React.FC<IResourceComponentsProps> = () => {
       initial: [{ field: "order_workshop_id", order: "desc" }],
     },
   });
+  const { filters, setFilters, setCurrent } = table;
   const { tableProps, columnFilter } = useReferenceHeaderFilters(table, ORDER_WORKSHOPS_HEADER_FILTERS);
   const { show } = useNavigation();
 
@@ -41,6 +52,7 @@ export const OrderWorkshopList: React.FC<IResourceComponentsProps> = () => {
 
   return (
     <LocalizedList title="Заказы по цехам">
+      <ReferenceFilterBar storageKey="order_workshops" config={ORDER_WORKSHOPS_FILTERS} filters={filters} setFilters={setFilters} setCurrent={setCurrent} />
       <Table
         {...tableProps}
         rowKey="order_workshop_id"
