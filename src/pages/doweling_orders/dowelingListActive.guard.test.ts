@@ -18,7 +18,7 @@ describe('doweling orders list active filter', () => {
     expect(listSource).toContain('<ReferenceFilterBar');
     expect(listSource).toContain('applyDowelingFilters(allRows, filters)');
     expect(filters).toContain('activeField: true');
-    expect(filters).toContain("(showInactive || row.delete_flag !== true)");
+    expect(filters).toContain("isActive: (row) => row.delete_flag !== true");
   });
 
   it('keeps delete_flag selectable and filterable on doweling_orders_view', () => {

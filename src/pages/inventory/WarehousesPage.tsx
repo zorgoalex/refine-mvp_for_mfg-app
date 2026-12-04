@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useList } from '@refinedev/core';
-import { Alert, Button, Card, Checkbox, DatePicker, Form, Input, Modal, Select, Space, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, DatePicker, Form, Input, Modal, Select, Space, Tag, Typography, message } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
@@ -9,6 +9,16 @@ import type { InventoryApiError, WarehouseDto } from '../../api/types/inventoryA
 import { can } from '../../utils/permissions';
 import { isOnecKey, onecStatusText, onecWarehouseOptions, syncSummary, warehouseDeactivationBlock, warehousePatch, type WarehouseFormValues } from './warehouses';
 import { formatMoment, supportsOnecConsumption } from './onecConsumption';
+import { ReferenceFilterBar } from '../../components/referenceFilters/ReferenceFilterBar';
+import type { ReferenceFilterConfig } from '../../components/referenceFilters/referenceFilterModel';
+import { applyLocalFilters, presentOptions, showsInactiveLocal, useLocalFilters } from '../../components/referenceFilters/localReferenceFilters';
+
+const ONEC_STATUS_OPTIONS = [
+  { value: 'linked', label: 'Привязан' },
+  { value: 'missing', label: 'Нет в 1С' },
+  { value: 'unlinked', label: 'Не привязан' },
+  { value: 'unknown', label: 'Данные 1С недоступны' },
+];
 
 const { Text } = Typography;
 
@@ -20,7 +30,9 @@ export const WarehousesPage: React.FC = () => {
   const queryClient = useQueryClient();
   const viewAllowed = can('inventory.view');
   const manageAllowed = can('inventory.manage');
-  const [includeInactive, setIncludeInactive] = useState(false);
+  // «Фильтры» как в остальных справочниках; «Показывать неактивные» по-прежнему запрашивает неактивные у backend
+  const { filters, setFilters } = useLocalFilters();
+  const includeInactive = showsInactiveLocal(filters);
   const [editing, setEditing] = useState<WarehouseDto | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [form] = Form.useForm<Omit<WarehouseFormValues, 'onecConsumptionSince'> & { onecSince?: Dayjs | null }>();
@@ -139,6 +151,21 @@ export const WarehousesPage: React.FC = () => {
   };
 
   const consumptionSupported = (warehousesQuery.data?.items ?? []).some(supportsOnecConsumption);
+  const allWarehouses = warehousesQuery.data?.items ?? [];
+  const filterConfig = useMemo<ReferenceFilterConfig>(() => ({
+    search: { field: 'q', placeholder: 'Поиск: склад, цех, ответственный' },
+    activeField: true,
+    fields: [
+      { kind: 'select', field: 'workshopName', label: 'Цех', options: presentOptions(allWarehouses, (row) => row.workshopName) },
+      { kind: 'select', field: 'responsibleEmployeeName', label: 'Ответственный', options: presentOptions(allWarehouses, (row) => row.responsibleEmployeeName) },
+      { kind: 'select', field: 'onecStatus', label: 'Склад 1С', options: ONEC_STATUS_OPTIONS },
+      { kind: 'range', field: 'totalQuantity', label: 'Остаток, пог. м' },
+    ],
+  }), [allWarehouses]);
+  const warehouses = useMemo(() => applyLocalFilters(allWarehouses, filters, {
+    search: { field: 'q', columns: ['name', 'workshopName', 'responsibleEmployeeName', 'onecName'] },
+    isActive: (row) => row.isActive,
+  }), [allWarehouses, filters]);
 
   if (!viewAllowed) return <Card title="Справочник складов"><Text type="secondary">Нет права просмотра склада.</Text></Card>;
 
@@ -184,7 +211,6 @@ export const WarehousesPage: React.FC = () => {
       className="warehouses-page wb-list"
       title="Справочник складов"
       extra={<Space>
-        <Checkbox checked={includeInactive} onChange={(event) => setIncludeInactive(event.target.checked)}>Показывать неактивные</Checkbox>
         {manageAllowed && onecAvailable && <Button disabled={busy} onClick={syncWithOnec}>Синхронизировать с 1С</Button>}
         {manageAllowed && <Button type="primary" onClick={() => openEditor('new')}>Добавить склад</Button>}
       </Space>}
@@ -192,9 +218,10 @@ export const WarehousesPage: React.FC = () => {
       {(warehousesQuery.data?.items ?? []).some((row) => row.onecStatus === 'unlinked') && (
         <Alert style={{ marginBottom: 12 }} type="error" showIcon message="Есть склады без привязки к складу 1С — документы 1С не смогут на них сослаться. Откройте «Изменить» и выберите склад 1С." />
       )}
+      <ReferenceFilterBar storageKey="warehouses" config={filterConfig} filters={filters} setFilters={setFilters} />
       <Table
         rowKey="warehouseId"
-        dataSource={warehousesQuery.data?.items ?? []}
+        dataSource={warehouses}
         columns={columns}
         loading={warehousesQuery.isLoading}
         pagination={{ defaultPageSize: 20, showSizeChanger: true, pageSizeOptions: [10, 20, 50, 100] }}

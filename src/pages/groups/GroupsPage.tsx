@@ -26,6 +26,9 @@ import { GroupDetailOverview } from './GroupDetailOverview';
 import { GroupEntityLinksPanel } from './GroupEntityLinksPanel';
 import { GroupParticipantsPanel } from './GroupParticipantsPanel';
 import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../hooks/usePageSizePreference';
+import { ReferenceFilterBar } from '../../components/referenceFilters/ReferenceFilterBar';
+import { filterValue, type ReferenceFilterConfig } from '../../components/referenceFilters/referenceFilterModel';
+import { useLocalFilters } from '../../components/referenceFilters/localReferenceFilters';
 
 const { Title } = Typography;
 
@@ -35,6 +38,18 @@ const GROUP_STATUS_LABELS: Record<GroupStatus, string> = {
   paused: 'Пауза',
   completed: 'Завершен',
   archived: 'Архив',
+};
+
+const GROUP_FILTERS: ReferenceFilterConfig = {
+  search: { field: 'q', placeholder: 'Поиск: код или название группы' },
+  fields: [
+    {
+      kind: 'select',
+      field: 'status',
+      label: 'Статус',
+      options: (Object.keys(GROUP_STATUS_LABELS) as GroupStatus[]).map((value) => ({ value, label: GROUP_STATUS_LABELS[value] })),
+    },
+  ],
 };
 
 const MUTABLE_STATUS_OPTIONS: Array<{ label: string; value: GroupStatus }> = [
@@ -128,6 +143,10 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
 }) => {
   const { pageSize, setPageSize } = usePageSizePreference('groups:list', 25);
   const [groupPage, setGroupPage] = useState(1);
+  // «Фильтры» как в остальных списках: поиск и статус уходят в запрос backend (поиск — с паузой, её держит панель)
+  const { filters: groupFilters, setFilters: setGroupFilters } = useLocalFilters();
+  const groupSearch = String(filterValue(groupFilters, 'q', 'contains') ?? '').trim();
+  const groupStatus = (filterValue(groupFilters, 'status', 'eq') as GroupStatus | undefined) || undefined;
   const [groupTotal, setGroupTotal] = useState(initialGroups?.length ?? 0);
   const [form] = Form.useForm<GroupFormValues>();
   const { data: identity } = useGetIdentity<UserIdentity>();
@@ -167,7 +186,13 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
 
     setLoading(true);
     try {
-      const response = await groupsApi.listGroups({ page: groupPage, pageSize, includeArchived: true });
+      const response = await groupsApi.listGroups({
+        page: groupPage,
+        pageSize,
+        includeArchived: true,
+        ...(groupSearch ? { search: groupSearch } : {}),
+        ...(groupStatus ? { status: groupStatus } : {}),
+      });
       setGroups(response.data);
       setGroupTotal(response.pagination.total);
     } catch (error) {
@@ -175,7 +200,7 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [canView, groupPage, pageSize]);
+  }, [canView, groupPage, pageSize, groupSearch, groupStatus]);
 
   useEffect(() => {
     void loadGroups();

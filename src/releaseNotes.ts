@@ -29,6 +29,13 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-04", title: "«Фильтры» на остальных списках",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "Блок «Фильтры» с поиском — как в справочниках и «Базис-проектах» — теперь и в «Складах», «Группах», «Проектах», «Заказах по цехам», «Поставщиках плёнок» и в списке рассылок WhatsApp. «Показывать неактивные» в «Складах» перенесён в этот блок.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-02", title: "Импорт PDF Базиса: Базис-проект, конструктор и изделие",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

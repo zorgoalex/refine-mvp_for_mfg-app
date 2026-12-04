@@ -10,9 +10,19 @@ import type { ProjectDto } from '../../api/projectsApi';
 import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../hooks/usePageSizePreference';
 import { formatProjectRow, type ProjectRow } from './projectHelpers';
 import { filterOrderFinancialItems } from '../../utils/orderFinancialVisibility';
+import { ReferenceFilterBar } from '../../components/referenceFilters/ReferenceFilterBar';
+import { filterValue, type ReferenceFilterConfig } from '../../components/referenceFilters/referenceFilterModel';
+import { useLocalFilters } from '../../components/referenceFilters/localReferenceFilters';
 import { useOrderFinancialVisibility } from '../../hooks/useOrderFinancialVisibility';
 
 const { Title } = Typography;
+
+const PROJECTS_FILTERS: ReferenceFilterConfig = {
+  search: { field: 'q', placeholder: 'Поиск по коду или имени' },
+  fields: [
+    { kind: 'select', field: 'client_id', label: 'Клиент', resource: 'clients', optionLabel: 'client_name', optionValue: 'client_id' },
+  ],
+};
 
 export const ProjectsList: React.FC = () => {
   const navigate = useNavigate();
@@ -21,9 +31,11 @@ export const ProjectsList: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [rows, setRows] = useState<ProjectRow[]>([]);
   const [loading, setLoading] = useState(false);
-  const [searchInput, setSearchInput] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [selectedClientId, setSelectedClientId] = useState<number | undefined>(undefined);
+  // «Фильтры» как в остальных списках; поиск и клиент уходят в запрос backend (поиск — с паузой, её держит панель)
+  const { filters, setFilters } = useLocalFilters();
+  const debouncedSearch = String(filterValue(filters, 'q', 'contains') ?? '').trim();
+  const clientFilter = filterValue(filters, 'client_id', 'eq');
+  const selectedClientId = clientFilter === undefined || clientFilter === null || clientFilter === '' ? undefined : Number(clientFilter);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createForm] = Form.useForm<{ clientId: number; name: string; code?: string; notes?: string }>();
@@ -34,14 +46,6 @@ export const ProjectsList: React.FC = () => {
     optionValue: 'client_id',
     filters: [{ field: 'is_active', operator: 'eq', value: true }],
   });
-
-  useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-    }, 300);
-
-    return () => clearTimeout(timeoutId);
-  }, [searchInput]);
 
   const loadProjects = useCallback(async () => {
     setLoading(true);
@@ -135,23 +139,8 @@ export const ProjectsList: React.FC = () => {
           <Button type="primary" onClick={() => setCreateOpen(true)}>
             Создать проект
           </Button>
-          <Input
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-            placeholder="Поиск по коду или имени"
-            allowClear
-            style={{ width: 280 }}
-          />
-          <Select
-            {...clientSelectProps}
-            value={selectedClientId}
-            onChange={(value) => setSelectedClientId(value)}
-            placeholder="Клиент"
-            allowClear
-            showSearch
-            style={{ width: 280 }}
-          />
         </Space>
+        <ReferenceFilterBar storageKey="projects" config={PROJECTS_FILTERS} filters={filters} setFilters={setFilters} setCurrent={setCurrentPage} />
 
         <Table<ProjectRow>
           rowKey="projectId"

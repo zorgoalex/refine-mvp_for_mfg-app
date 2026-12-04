@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Tag, Typography } from 'antd';
 import type { BroadcastSummary } from '../../../../api/broadcastsApiTypes';
 import { Table } from '../../../../ui/tooltipDelay';
@@ -11,6 +11,14 @@ import {
   weekdaysLabel,
 } from './broadcastModel';
 import { WhatsAppGroupLabel } from '../WhatsAppGroupLabel';
+import { ReferenceFilterBar } from '../../../../components/referenceFilters/ReferenceFilterBar';
+import type { ReferenceFilterConfig } from '../../../../components/referenceFilters/referenceFilterModel';
+import { applyLocalFilters, useLocalFilters } from '../../../../components/referenceFilters/localReferenceFilters';
+
+const BROADCAST_FILTERS: ReferenceFilterConfig = {
+  search: { field: 'name', placeholder: 'Поиск по названию' },
+  fields: [{ kind: 'boolean', field: 'enabled', label: 'Рассылка', yes: 'включена', no: 'выключена' }],
+};
 
 const { Text } = Typography;
 
@@ -22,6 +30,8 @@ export interface BroadcastListProps {
 }
 
 export const BroadcastList: React.FC<BroadcastListProps> = ({ broadcasts, selectedId, loading, onSelect }) => {
+  const { filters, setFilters } = useLocalFilters();
+  const rows = useMemo(() => applyLocalFilters(broadcasts, filters, { search: { field: 'name', columns: ['name'] } }), [broadcasts, filters]);
   const columns = [
     { title: 'Название', dataIndex: 'name', ellipsis: true, render: (name: string, row: BroadcastSummary) => <Text strong={row.id === selectedId}>{name}</Text> },
     { title: 'Группа', dataIndex: 'groupChatId', width: 220, ellipsis: true, render: (id: string | null) => <WhatsAppGroupLabel id={id} /> },
@@ -37,15 +47,18 @@ export const BroadcastList: React.FC<BroadcastListProps> = ({ broadcasts, select
         : '—',
     },
   ];
-  return <Table<BroadcastSummary>
+  return <>
+  <ReferenceFilterBar storageKey="broadcasts" config={BROADCAST_FILTERS} filters={filters} setFilters={setFilters} />
+  <Table<BroadcastSummary>
     rowKey="id"
     loading={loading}
-    dataSource={broadcasts}
+    dataSource={rows}
     columns={columns}
     pagination={false}
     scroll={{ x: 900 }}
     locale={{ emptyText: 'Рассылок пока нет. Создайте первую.' }}
     rowClassName={() => 'broadcast-row-clickable'}
     onRow={(row) => ({ onClick: () => onSelect(row.id) })}
-  />;
+  />
+  </>;
 };
