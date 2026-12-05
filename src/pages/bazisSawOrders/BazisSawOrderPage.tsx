@@ -6,6 +6,7 @@ import type { ColumnType, ColumnsType } from 'antd/es/table';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawMaterial, type SawOrderCard, type SawOrderDocument, type SawSource } from '../../api/bazisSawOrdersApi';
 import { BazisSawOrderOnec } from './BazisSawOrderOnec';
+import { ClientLinks, CutSetBlock, CutSetLink } from './BazisSawOrderRefs';
 import { useTabStore } from '../../stores/tabStore';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
@@ -350,6 +351,7 @@ export function BazisSawOrderPage() {
             <Descriptions.Item label="Программа раскроя">{text(asText(header.optimizerVersion))}</Descriptions.Item>
           </Descriptions>
           <BazisSawOrderOnec card={card} onChanged={() => setReloadTick((tick) => tick + 1)} />
+          {card.cutSet ? <CutSetBlock cutSet={card.cutSet} /> : null}
           <Descriptions size="small" bordered title="Итоги раскроя" column={{ xs: 2, md: 4, xl: 8 }}>
             <Descriptions.Item label="Материалов">{formatNumber(card.materialCount)}</Descriptions.Item>
             <Descriptions.Item label="Листов">{total('sheetCount')}</Descriptions.Item>
@@ -504,7 +506,8 @@ export function BazisSawOrderPage() {
       {card ? (
         <>
           <div style={SUMMARY_STYLE} aria-label="Сводка заказа">
-            <Fact main={text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : onecStateText(card.onecState ?? (notInOnec ? 'not_in_onec' : 'not_found'))} />
+            <Fact main={row?.clients.length ? <ClientLinks clients={row.clients} /> : text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : onecStateText(card.onecState ?? (notInOnec ? 'not_in_onec' : 'not_found'))} />
+            {row?.cutSet || row?.cutSetTwins ? <Fact main={<CutSetLink cutSet={row.cutSet} twins={row.cutSetTwins} />} sub="Базис-раскрой" /> : null}
             <Fact main={orderDateNode} sub={primary ? [primary.machineName, primary.managerName].filter(Boolean).join(' · ') : DASH} />
             <Fact main={`${formatNumber(card.materialCount)} матер. · ${total('sheetCount')} лист.`}
               sub={`${total('partCount')} поз. · ${total('pieceCount')} шт. · ${total('partsAreaM2', 2)} м²`} />

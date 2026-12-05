@@ -24,6 +24,21 @@ export interface SawRow {
   onecText: string;
   onecState: 'linked' | 'not_in_onec' | 'unknown';
   amount: string | null;
+  cutSet: { cutSetId: number; name: string } | null;
+  /** How many «Базис-раскрой» sets bear the name of the folder when there are several; null otherwise. */
+  cutSetTwins: number | null;
+  clients: SawClientRef[];
+}
+
+/** An ERP client of a saw order. */
+export interface SawClientRef { clientId: number; name: string }
+
+/**
+ * The ERP client of a saw order: the one linked to the counterparty of its 1C order. The clients of the orders of a
+ * «Базис-раскрой» set are not the clients of the folder (a set mixes orders of several clients) and stay in its block.
+ */
+export function orderClients(order: Pick<SawOrder, 'onec'>): SawClientRef[] {
+  return order.onec?.kind === 'linked' ? (order.onec.clients ?? []).map((client) => ({ clientId: client.clientId, name: client.name })) : [];
 }
 
 export function primarySource(order: Pick<SawOrder, 'sources'>): SawSource | null {
@@ -61,6 +76,9 @@ export function toRow(order: SawOrder): SawRow {
     folderRemoved: primary?.folderState === 'removed',
     multipleCuttings: Boolean(order.activeTotals),
     onecText, onecState, amount,
+    cutSet: order.cutSet && 'cutSetId' in order.cutSet ? { cutSetId: order.cutSet.cutSetId, name: order.cutSet.name } : null,
+    cutSetTwins: order.cutSet && 'count' in order.cutSet ? order.cutSet.count : null,
+    clients: orderClients(order),
   };
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import type { SawOrder, SawSource } from '../../api/bazisSawOrdersApi';
 import { sawOrdersSearch } from '../../api/bazisSawOrdersApi';
-import { agentState, buildHistory, classifyFailure, toRow } from './bazisSawOrdersModel';
+import { agentState, buildHistory, classifyFailure, orderClients, toRow } from './bazisSawOrdersModel';
 
 const source = (patch: Partial<SawSource>): SawSource => ({
   sourceId: 1, role: 'intake', primary: true, machineName: 'PC-1', managerName: 'Айгуль', rootId: 1, folderName: 'Ф', rootPath: null,
@@ -80,5 +80,30 @@ describe('orderDateParts', () => {
     const parts = orderDateParts('2026-11-01', '2026-11-01T09:12:40Z');
     expect(parts.date).toMatch(/^\d{2}\.\d{2}\.2026$/);
     expect(parts.time).toMatch(/^\d{2}:12$/);
+  });
+});
+
+describe('orderClients and the «Базис-раскрой» set of a row', () => {
+  const onec = { linkId: 1, kind: 'linked' as const, origin: 'auto' as const, linkedAt: null, number: '77', date: null, counterpartyName: 'ТОО',
+    posted: true, deletedInOnec: false };
+  const cutSet = { cutSetId: 128, name: 'БР-128', orders: [
+    { orderId: 1, name: '2744', clientId: 7, clientName: 'Иванов' }, { orderId: 2, name: '2747', clientId: 9, clientName: 'Петров' }] };
+
+  it('takes the client from the 1C counterparty only: the clients of a mixed set are not the clients of the folder', () => {
+    expect(orderClients(order({ onec: { ...onec, clients: [{ clientId: 9, name: 'Петров П.' }] }, cutSet }))).toEqual([{ clientId: 9, name: 'Петров П.' }]);
+    expect(toRow(order({ cutSet })).clients).toEqual([]);
+  });
+
+  it('is empty without a link, without the right to see clients and for a «не заказ 1С» mark', () => {
+    expect(orderClients(order())).toEqual([]);
+    expect(orderClients(order({ onec }))).toEqual([]);
+    expect(orderClients(order({ onec: { ...onec, kind: 'not_in_onec', clients: [{ clientId: 1, name: 'x' }] } }))).toEqual([]);
+  });
+
+  it('carries a single set into the row, reports twins instead of picking one, and sends the filter', () => {
+    expect(toRow(order({ cutSet }))).toMatchObject({ cutSet: { cutSetId: 128, name: 'БР-128' }, cutSetTwins: null });
+    expect(toRow(order({ cutSet: { ambiguous: true, count: 2 } }))).toMatchObject({ cutSet: null, cutSetTwins: 2 });
+    expect(toRow(order())).toMatchObject({ cutSet: null, cutSetTwins: null });
+    expect(sawOrdersSearch({ page: 1, pageSize: 50, cutSet: 'unlinked' })).toContain('cutSet=unlinked');
   });
 });
