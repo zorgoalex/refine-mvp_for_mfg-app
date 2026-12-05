@@ -153,7 +153,8 @@ function TechnicalJournal({ journal }: { journal: OnecDailyJournal }) {
           size="small"
           rowKey="runId"
           pagination={false}
-          dataSource={journal.runs}
+          // Newest first: the window covers 24 hours, the latest run is what people look for.
+          dataSource={[...journal.runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))}
           columns={[
             { title: 'Run', dataIndex: 'runId', render: (value: string) => <Text code copyable={{ text: value }}>{value.slice(0, 8)}</Text> },
             { title: 'Режим', dataIndex: 'mode', render: (value: string | null) => onecEtlRunModeLabel(value) },
