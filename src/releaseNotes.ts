@@ -29,7 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-04", title: "Сигналы «Распилено» из чата станка (👍)",
+    version: APP_VERSION, date: "2026-12-05", title: "Журнал 1С: свежие выгрузки сверху",
+    services: ["ERP"], repositories: ["repo_erp"],
+    changed: [
+      "Интеграция 1С → технический журнал: в таблице «Выгрузки» самая свежая выгрузка теперь первой строкой, а не последней.",
+    ],
+  },
+  {
+    version: "0.5.73", date: "2026-12-04", title: "Сигналы «Распилено» из чата станка (👍)",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [
       "Журналы → Telegram → «Сигналы „Распилено“»: журнал 👍, которые ставят на файлах и комментариях в чате станка, — кто, когда и к какому раскрою; видно, перенесён ли файл в «Распилено».",
