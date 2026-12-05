@@ -5,6 +5,7 @@ import { bazisSawOrdersApi, type SawOnecCandidate, type SawOrderCard } from '../
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import { DISABLED_TEXT, classifyFailure, onecStateText } from './bazisSawOrdersModel';
+import { ClientLinks } from './BazisSawOrderRefs';
 
 const DASH = '—';
 const money = (value: string | number | null | undefined, currency?: string | null): string => {
@@ -72,7 +73,11 @@ export function BazisSawOrderOnec({ card, onChanged }: { card: SawOrderCard; onC
         )}>
         <Descriptions.Item label="Номер заказа 1С">{onec?.number ?? DASH}</Descriptions.Item>
         <Descriptions.Item label="Дата заказа 1С">{onec?.date ? formatDate(onec.date) : DASH}</Descriptions.Item>
-        <Descriptions.Item label="Клиент">{onec?.counterpartyName ?? DASH}</Descriptions.Item>
+        <Descriptions.Item label="Контрагент 1С">{onec?.counterpartyName ?? DASH}</Descriptions.Item>
+        <Descriptions.Item label="Клиент ERP">
+          {onec?.clients?.length ? <ClientLinks clients={onec.clients} />
+            : onec?.clients ? <Typography.Text type="secondary">контрагент не связан с клиентом ERP</Typography.Text> : DASH}
+        </Descriptions.Item>
         <Descriptions.Item label="Состояние в 1С">
           {!onec ? DASH : onec.deletedInOnec ? <Tag color="red">удалён в 1С</Tag> : onec.posted === false ? <Tag>не проведён</Tag>
             : <Space size={4}>{onec.posted ? <Tag color="green">проведён</Tag> : null}{onec.stateName ?? ''}</Space>}

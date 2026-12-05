@@ -47,7 +47,19 @@ export interface SawOnec {
   /** The folder number changed after a person made the link. */
   numberChanged?: boolean;
   paymentStatus?: string | null;
+  /** The ERP client linked to the 1C counterparty of the order; absent for a reader without the right to see clients. */
+  clients?: { clientId: number; name: string }[];
 }
+
+/** An ERP order of a «Базис-раскрой» set; the client only for a reader with the right to see clients. */
+export interface SawCutSetOrder { orderId: number; name: string | null; clientId?: number | null; clientName?: string | null }
+/**
+ * The «Базис-раскрой» set of the same name («БР-N»). `ambiguous` with `count` when several sets bear the name: none
+ * of them is taken. `orders` — the ERP orders the reader may see; absent without the right to see orders.
+ */
+export type SawCutSet =
+  | { ambiguous?: false; cutSetId: number; name: string; orders?: SawCutSetOrder[] }
+  | { ambiguous: true; count: number };
 
 /** A 1C customer order that may be the order of the folder. */
 export interface SawOnecCandidate {
@@ -86,6 +98,7 @@ export interface SawOrder {
   version: number;
   sources: SawSource[];
   onec: SawOnec | null;
+  cutSet?: SawCutSet | null;
 }
 
 export interface SawRights { canViewFinancials: boolean; canManage: boolean; canManageAgents: boolean }
@@ -185,6 +198,7 @@ export interface SawListQuery {
   page: number;
   pageSize: number;
   onec?: 'linked' | 'unlinked';
+  cutSet?: 'linked' | 'unlinked';
   workshopCopy?: boolean;
   dateFrom?: string;
   dateTo?: string;
@@ -198,6 +212,7 @@ export function sawOrdersSearch(query: SawListQuery): string {
   params.set('page', String(query.page));
   params.set('pageSize', String(query.pageSize));
   if (query.onec) params.set('onec', query.onec);
+  if (query.cutSet) params.set('cutSet', query.cutSet);
   if (query.workshopCopy) params.set('workshopCopy', 'true');
   if (query.dateFrom) params.set('dateFrom', query.dateFrom);
   if (query.dateTo) params.set('dateTo', query.dateTo);

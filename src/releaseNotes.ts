@@ -29,6 +29,15 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-05", title: "Заказы Базис-распила: набор «Базис-раскрой» и клиент",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "В списке и в карточке заказа распила появилась колонка «Базис-раскрой»: для папок «БР-N» показывается набор с тем же именем, по нему можно перейти в набор и в его заказы.",
+      "Колонка «Клиент»: клиент ERP, связанный с контрагентом заказа 1С, а для папок «БР-N» — клиенты заказов набора; по имени открывается карточка клиента.",
+      "Фильтр «Базис-раскрой: найден / не найден».",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-04", title: "«Фильтры» на остальных списках",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

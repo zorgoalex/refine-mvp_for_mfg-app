@@ -1356,6 +1356,7 @@ paths:
         - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
         - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
         - {name: onec, in: query, schema: {type: string, enum: [linked, unlinked]}}
+        - {name: cutSet, in: query, description: 'Exactly one «Базис-раскрой» set of the same name («БР-N») exists, or not; ignored without cut.view', schema: {type: string, enum: [linked, unlinked]}}
         - {name: workshopCopy, in: query, schema: {type: string, enum: ['true']}}
         - {name: dateFrom, in: query, schema: {type: string, format: date}}
         - {name: dateTo, in: query, schema: {type: string, format: date}}
@@ -26264,7 +26265,8 @@ components:
         lastSeenAt: {type: string, format: date-time}
         version: {type: integer}
         sources: {type: array, description: 'Computers the folder lives on: the intake computer and, when copied, the new-workshop one', items: {type: object, additionalProperties: true}}
-        onec: {type: object, nullable: true, additionalProperties: true, description: 'The linked 1C customer order; amount and currency only with bazis_saw_orders.view_financials'}
+        onec: {type: object, nullable: true, additionalProperties: true, description: 'The linked 1C customer order; `clients` — the ERP client linked to its counterparty (clients.ref_key_1c), only with clients.view; amount and currency only with bazis_saw_orders.view_financials'}
+        cutSet: {type: object, nullable: true, additionalProperties: true, description: 'For a folder of the series «БР» and a reader with cut.view: the only «Базис-раскрой» set of the same name (cutSetId, name; orders[] — orderId, name — with orders.view and within the order visibility; clientId, clientName with clients.view), or {ambiguous: true, count} when several sets bear the name'}
         materials: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
         revisions: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
         events: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}

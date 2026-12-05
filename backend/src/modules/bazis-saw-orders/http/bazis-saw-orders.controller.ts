@@ -4,11 +4,12 @@ import { z } from 'zod';
 import { ApiError } from '../../../common/errors/api-error';
 import type { CurrentUser, RequestWithCurrentUser } from '../../../permissions/current-user';
 import { PermissionsGuard } from '../../../permissions/permissions.guard';
+import { appendOrderReadVisibilitySql } from '../../../permissions/policies/order-read-scope-sql';
 import { RequirePermissions } from '../../../permissions/require-permissions.decorator';
 import { newRegistrationCode, PgBazisAgentsAdminRepository } from '../adapters/pg-bazis-agents-admin-repository';
 import { OnecCustomerDocumentsReadService } from '../../onec-sync/application/onec-customer-documents-read.service';
 import { PgBazisSawOnecRepository, type OnecOrderDocument } from '../adapters/pg-bazis-saw-onec-repository';
-import { PgBazisSawReadRepository, type BazisSawListQuery } from '../adapters/pg-bazis-saw-read-repository';
+import { PgBazisSawReadRepository, type BazisSawListQuery, type BazisSawReadScope } from '../adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository } from '../adapters/pg-bazis-saw-repository';
 import { BazisSawOnecMatchService, type MatchUser } from '../application/bazis-saw-onec-match.service';
 import { BazisSawRuntimeConfigService } from '../bazis-saw-runtime-config.service';
@@ -75,7 +76,7 @@ export class BazisSawOrdersController {
     this.requireEnabled();
     const user = actor(request).user;
     const parsed = parseListQuery(query);
-    const { items, total } = await this.reads.list(parsed, canSeeFinancials(user));
+    const { items, total } = await this.reads.list(parsed, readScope(user));
     return { items, total, page: parsed.page, pageSize: parsed.pageSize, ...rights(user) };
   }
 
@@ -84,7 +85,7 @@ export class BazisSawOrdersController {
   async one(@Param('orderId') orderId: string, @Req() request: RequestWithCurrentUser) {
     this.requireEnabled();
     const user = actor(request).user;
-    const card = await this.reads.card(parseId(orderId), canSeeFinancials(user));
+    const card = await this.reads.card(parseId(orderId), readScope(user));
     if (!card) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
     if ('mergedIntoOrderId' in card && Object.keys(card).length === 1) {
       // A copy that was joined to its original: the client opens the original.
@@ -330,6 +331,15 @@ export class BazisSawOrdersController {
 
 const canSeeFinancials = (user: CurrentUser): boolean => user.permissions.includes('bazis_saw_orders.view_financials');
 
+/** Data of other screens goes out only with the right of that screen (and within the reader's order visibility). */
+const readScope = (user: CurrentUser): BazisSawReadScope => ({
+  financials: canSeeFinancials(user),
+  clients: user.permissions.includes('clients.view'),
+  cutSets: user.permissions.includes('cut.view'),
+  orderVisibility: user.permissions.includes('orders.view')
+    ? (params, alias) => appendOrderReadVisibilitySql(params, user, alias) : null,
+});
+
 const rights = (user: CurrentUser) => ({
   canViewFinancials: canSeeFinancials(user),
   canManage: user.permissions.includes('bazis_saw_orders.manage'),
@@ -369,7 +379,7 @@ function parseAgentId(value: string): string {
   return value.toLowerCase();
 }
 
-/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
+/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `cutSet` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
 export function parseListQuery(query: Record<string, unknown>): BazisSawListQuery {
   const int = (value: unknown, fallback: number, max: number): number => {
     const parsed = Number(value);
@@ -387,6 +397,7 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
     page: int(query.page, 1, 100_000),
     pageSize: int(query.pageSize, 50, BAZIS_SAW_PAGE_MAX),
     onec: query.onec === 'linked' || query.onec === 'unlinked' ? query.onec : null,
+    cutSet: query.cutSet === 'linked' || query.cutSet === 'unlinked' ? query.cutSet : null,
     workshopCopy: query.workshopCopy === 'true',
     dateFrom: date(query.dateFrom),
     dateTo: date(query.dateTo),

@@ -8,7 +8,7 @@ import type { DatabaseService } from '../../database/database.service';
 import { newRegistrationCode, PgBazisAgentsAdminRepository } from './adapters/pg-bazis-agents-admin-repository';
 import { PgBazisAgentsRepository, sha256 } from './adapters/pg-bazis-agents-repository';
 import { BazisSawOrdersController } from './http/bazis-saw-orders.controller';
-import { PgBazisSawReadRepository } from './adapters/pg-bazis-saw-read-repository';
+import { PgBazisSawReadRepository, type BazisSawReadScope } from './adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository, type BazisAgentContext } from './adapters/pg-bazis-saw-repository';
 import { PgBazisSawOnecRepository } from './adapters/pg-bazis-saw-onec-repository';
 import { BazisSawIngestService } from './application/bazis-saw-ingest.service';
@@ -75,7 +75,11 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q(`CREATE TABLE users(user_id bigint PRIMARY KEY, username text, full_name text);
       CREATE TABLE onec_documents(source_id bigint, doc_kind text, onec_ref_key uuid, number text, doc_date date, posted boolean,
         deleted_in_onec boolean, counterparty_name text, amount numeric(14,2), currency char(3),
-        missing_in_source_at timestamptz, load_conflict jsonb, onec_document_id bigserial);
+        missing_in_source_at timestamptz, load_conflict jsonb, onec_document_id bigserial, counterparty_ref_key uuid);
+      CREATE TABLE clients(client_id bigint PRIMARY KEY, client_name text, ref_key_1c uuid UNIQUE);
+      CREATE TABLE orders(order_id bigint PRIMARY KEY, order_name text, client_id bigint, deleted_at timestamptz, created_by bigint, manager_id bigint);
+      CREATE TABLE bazis_cut_sets(bazis_cut_set_id bigint PRIMARY KEY, name text);
+      CREATE TABLE bazis_cut_set_details(bazis_cut_set_id bigint, source_order_id bigint);
       CREATE TABLE onec_customer_orders(onec_document_id bigint PRIMARY KEY, state_name text, shipment_date date, payment_status text);
       CREATE TABLE audit_log(audit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event text NOT NULL,entity_type text,entity_id text,
         user_id bigint, username text,role_code text,role text,request_id text NOT NULL,source text,related_order_id bigint,
@@ -133,7 +137,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   });
 
   beforeEach(async () => {
-    await q(`TRUNCATE onec_documents, onec_customer_orders`);
+    await q(`TRUNCATE onec_documents, onec_customer_orders, clients, orders, bazis_cut_sets, bazis_cut_set_details`);
     await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_events,
       bazis_saw_source_states, bazis_saw_order_onec_links, bazis_saw_order_revisions, bazis_saw_order_materials,
       bazis_saw_order_cutting_choices,
@@ -466,6 +470,61 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       expect((await reads.list({ ...filter, onec: 'unlinked' }, false)).items.map((item) => item.folderName)).toEqual(['1771']);
       expect((await reads.list({ ...filter, q: 'рас-97' }, false)).total).toBe(1);
       expect((await reads.list({ ...filter, q: '100%' }, false)).total).toBe(0);
+    });
+
+    it('a folder «БР-N» carries the «Базис-раскрой» set of the same name; the 1C counterparty brings its ERP client', async () => {
+      const pc = await agent('bazis2');
+      const mdf = await put(pc, 'БР-128-МДФ', 1, F1);
+      const other = await put(pc, 'БР-129-МДФ', 1, F2);
+      const plain = await put(pc, '128', 1, '3'.repeat(64));
+      const counterparty = randomUUID();
+      await q(`INSERT INTO clients VALUES (7, 'Иванов', NULL), (9, 'Петров', $1), (11, 'Сидоров', NULL)`, [counterparty]);
+      await q(`INSERT INTO orders VALUES (1, '2744', 7, NULL, 50, NULL), (2, '2747', 9, NULL, 60, 61), (3, '2749', 11, now(), 50, NULL)`);
+      await q(`INSERT INTO bazis_cut_sets VALUES (128, ' бр-128 '), (500, 'БР-1280')`);
+      await q(`INSERT INTO bazis_cut_set_details VALUES (128, 2), (128, 1), (128, 1), (128, 3), (128, NULL)`);
+      const ref = randomUUID();
+      await q(`INSERT INTO onec_documents (source_id, doc_kind, onec_ref_key, number, doc_date, posted, deleted_in_onec, counterparty_name, counterparty_ref_key)
+               VALUES (1, 'customer_order', $1, 'Рас-128', '2026-11-20', true, false, 'ТОО Тест', $2)`, [ref, counterparty]);
+      await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin, source_id, onec_ref_key) VALUES ($1, 'linked', 'manual', 1, $2)`,
+        [mdf.ack.erpOrderId, ref]);
+      const filter = { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null };
+      const all = { financials: false, clients: true, cutSets: true, orderVisibility: () => 'TRUE' };
+      const find = async (scope: BazisSawReadScope, orderId: unknown) =>
+        (await reads.list(filter, scope)).items.find((item) => item.orderId === Number(orderId))!;
+
+      const row = await find(all, mdf.ack.erpOrderId);
+      // The trashed ERP order 3 and the detail without an order are left out; an order is listed once.
+      expect(row.cutSet).toEqual({ cutSetId: 128, name: ' бр-128 ', orders: [
+        { orderId: 1, name: '2744', clientId: 7, clientName: 'Иванов' }, { orderId: 2, name: '2747', clientId: 9, clientName: 'Петров' }] });
+      // The client comes from the link itself (clients.ref_key_1c): no copy of the contacts sync is needed.
+      expect((row.onec as { clients: unknown }).clients).toEqual([{ clientId: 9, name: 'Петров' }]);
+      // No set «БР-129»; a folder without the series is not a «Базис-раскрой» order even with the same number.
+      expect((await find(all, other.ack.erpOrderId)).cutSet).toBeNull();
+      expect((await find(all, plain.ack.erpOrderId)).cutSet).toBeNull();
+      expect(((await reads.card(Number(mdf.ack.erpOrderId), all)) as { cutSet: { cutSetId: number } }).cutSet.cutSetId).toBe(128);
+      expect((await reads.list({ ...filter, cutSet: 'linked' }, all)).items.map((item) => item.folderName)).toEqual(['БР-128-МДФ']);
+      expect((await reads.list({ ...filter, cutSet: 'unlinked' }, all)).total).toBe(2);
+
+      // Only the rights of the saw orders: nothing of the other screens goes out, and the filter tells nothing.
+      const bare = await find({ financials: false, clients: false, cutSets: false, orderVisibility: null }, mdf.ack.erpOrderId);
+      expect(bare.cutSet).toBeNull();
+      expect(bare.onec).not.toHaveProperty('clients');
+      expect(JSON.stringify(bare)).not.toMatch(/Иванов|Петров|2744/);
+      expect((await reads.list({ ...filter, cutSet: 'linked' }, false)).total).toBe(3);
+      expect(JSON.stringify(await reads.card(Number(mdf.ack.erpOrderId), false))).not.toMatch(/Иванов|Петров|2744/);
+      // The set without the right to see orders or clients: the set alone; orders without their clients.
+      expect((await find({ ...all, orderVisibility: null }, mdf.ack.erpOrderId)).cutSet).toEqual({ cutSetId: 128, name: ' бр-128 ' });
+      expect((await find({ ...all, clients: false }, mdf.ack.erpOrderId)).cutSet).toMatchObject({ orders: [{ orderId: 1, name: '2744' }, { orderId: 2, name: '2747' }] });
+      expect(JSON.stringify(await find({ ...all, clients: false }, mdf.ack.erpOrderId))).not.toMatch(/Иванов|Петров/);
+      // A reader of own orders only sees the order they manage; the parameter of the visibility reaches the query.
+      const own = { ...all, orderVisibility: (params: unknown[], alias: string) => { const n = params.push(61); return `(${alias}.created_by = $${n} OR ${alias}.manager_id = $${n})`; } };
+      expect(((await find(own, mdf.ack.erpOrderId)).cutSet as { orders: { orderId: number }[] }).orders.map((item) => item.orderId)).toEqual([2]);
+      expect((((await reads.card(Number(mdf.ack.erpOrderId), own)) as { cutSet: { orders: { orderId: number }[] } }).cutSet.orders).map((item) => item.orderId)).toEqual([2]);
+
+      // A second set renamed into the same name: neither is taken, and the folder is not «linked».
+      await q(`UPDATE bazis_cut_sets SET name = 'БР-128' WHERE bazis_cut_set_id = 500`);
+      expect((await find(all, mdf.ack.erpOrderId)).cutSet).toEqual({ ambiguous: true, count: 2 });
+      expect((await reads.list({ ...filter, cutSet: 'linked' }, all)).total).toBe(0);
     });
 
     it('the card carries materials, revisions and folder events; a merged copy answers with its original', async () => {
