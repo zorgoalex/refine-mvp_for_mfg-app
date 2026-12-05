@@ -1,0 +1,29 @@
+#!/bin/sh
+# Показывает, в каких группах systemd находятся процессы SSH-соединений агента, и счётчики
+# группы его учётной записи. Запускает владелец сервера: sudo erp-prod-sessions
+# Нужна при приёмке предела соединений: пока агент держит тестовые соединения открытыми,
+# все их процессы должны быть в группе user-<uid>.slice, вне её — ни одного. Только читает.
+U="erp-prod-deploy"
+uid="$(id -u "$U" 2>/dev/null)" || { echo "нет учётной записи $U" >&2; exit 1; }
+slice="user-$uid.slice"
+inside=0; outside=0; unknown=0
+# Заголовок процесса соединения — «sshd: имя …», в OpenSSH 9.8 и новее — «sshd-session: имя …».
+for pid in $(pgrep -f "^sshd(-session)?: $U" 2>/dev/null); do
+  cg="$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null)"
+  if [ -z "$cg" ]; then
+    [ -d "/proc/$pid" ] && unknown=$((unknown + 1))      # процесс жив, а группу узнать не удалось
+    continue
+  fi
+  case "$cg/" in
+    */"$slice"/*) inside=$((inside + 1)) ;;
+    *) outside=$((outside + 1)); echo "вне группы: процесс $pid в $cg" ;;
+  esac
+done
+echo "процессов SSH-соединений агента в группе $slice: $inside; вне группы: $outside; группа не определена: $unknown"
+base="/sys/fs/cgroup/user.slice/$slice"
+if [ -r "$base/pids.max" ]; then
+  echo "группа $slice: предел $(cat "$base/pids.max"), занято $(cat "$base/pids.current"), отказов по пределу $(sed -n 's/^max //p' "$base/pids.events")"
+else
+  echo "группы $slice сейчас нет: у агента нет открытых соединений"
+fi
+[ "$outside" -eq 0 ] && [ "$unknown" -eq 0 ]

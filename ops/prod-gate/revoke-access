@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Немедленный отзыв доступа агента к серверу продукта. Запускает владелец сервера:
+#   sudo erp-prod-revoke-access
+# Закрывает допуск в самом ограничителе, удаляет ключ выкладки и право запускать
+# ограничитель, завершает уже открытые соединения агента и ждёт окончания команд,
+# которые ограничитель успел принять (каждая держит общую блокировку допуска весь
+# срок работы; здесь берётся исключительная). Об успехе сообщает, только если всё это
+# подтверждено. Службы продукта не трогает. Вернуть доступ: повторный запуск bootstrap.sh.
+# Коды возврата: 0 — доступ отозван; 2 — доступ НЕ отозван; 3 — доступ отозван, но последняя
+# операция Docker не завершилась вовремя, и состояние служб с тех пор не сверено.
+set -uo pipefail
+export LC_ALL=C
+DEPLOY_USER="erp-prod-deploy"
+DEPLOY_HOME="/var/lib/erp-prod-deploy"
+KEY_FILE="$DEPLOY_HOME/.ssh/authorized_keys"
+SUDO_FILE="/etc/sudoers.d/erp-prod-gate"
+CLOSED="/etc/erp-prod/access-closed"
+STATE="/var/lib/erp-prod"
+WAIT_SECONDS="${WAIT_SECONDS:-1800}"
+
+[[ $EUID -eq 0 ]] || { echo "запустите через sudo" >&2; exit 1; }
+stop() { echo "ВНИМАНИЕ: $* Доступ агента НЕ считается отозванным." >&2; exit 2; }
+alive() { pgrep -U "$DEPLOY_USER" >/dev/null 2>&1 || pgrep -u "$DEPLOY_USER" >/dev/null 2>&1; }
+gone() { [[ ! -e "$1" && ! -L "$1" ]]; }
+
+# 1. Ограничитель перестаёт принимать команды, даже если остальные шаги не пройдут.
+if [[ -d /etc/erp-prod && ! -L /etc/erp-prod ]]; then
+  rm -f "$CLOSED"
+  ( umask 022; : > "$CLOSED" ) || stop "не удалось закрыть допуск в ограничителе ($CLOSED)."
+  [[ -f "$CLOSED" && ! -L "$CLOSED" ]] || stop "не удалось закрыть допуск в ограничителе ($CLOSED)."
+fi
+# 2. Новые входы и новые запуски ограничителя закрыты.
+rm -f "$KEY_FILE" "$SUDO_FILE"
+gone "$KEY_FILE" || stop "не удалось удалить ключ $KEY_FILE."
+gone "$SUDO_FILE" || stop "не удалось удалить правило $SUDO_FILE."
+# 3. Открытое соединение осталось бы действующим и без ключа: завершаем его процессы.
+if id "$DEPLOY_USER" >/dev/null 2>&1; then
+  for _ in 1 2 3 4 5; do
+    alive || break
+    pkill -KILL -U "$DEPLOY_USER" 2>/dev/null
+    pkill -KILL -u "$DEPLOY_USER" 2>/dev/null
+    sleep 1
+  done
+  alive && stop "процессы пользователя $DEPLOY_USER не завершились (ps -U $DEPLOY_USER)."
+fi
+echo "допуск закрыт: ключ и право запуска ограничителя удалены, соединения агента завершены"
+
+# 4. Команды, которые ограничитель уже принял, выполняются от root и доводятся до конца.
+# Каждая с самого начала и до конца держит общую блокировку допуска, а допуск закрыт на
+# шаге 1 — поэтому исключительная блокировка означает: принятых команд нет и не будет.
+ACCESS_LOCK="$STATE/access.lock"
+if [[ -e "$ACCESS_LOCK" || -L "$ACCESS_LOCK" ]]; then
+  [[ -f "$ACCESS_LOCK" && ! -L "$ACCESS_LOCK" ]] || stop "$ACCESS_LOCK — не обычный файл."
+  if ! flock -n "$ACCESS_LOCK" true; then
+    echo "выполняется команда, принятая до отзыва; жду её окончания (до $WAIT_SECONDS с)…"
+    flock -w "$WAIT_SECONDS" "$ACCESS_LOCK" true \
+      || stop "принятая ранее команда не завершилась — см. sudo tail /var/lib/erp-prod/log/gate.log."
+  fi
+fi
+echo "команд агента не выполняется; доступ отозван"
+# 5. Если клиент Docker не дождался конца операции, движок мог продолжить её сам — уже после
+# этого сообщения. Ограничитель оставляет об этом отметку и снимает её при ближайшей сверке
+# служб; пока она есть, результат не подтверждён.
+UNSETTLED="$STATE/docker-unsettled"
+if [[ -e "$UNSETTLED" || -L "$UNSETTLED" ]]; then
+  WHAT=""
+  if [[ -f "$UNSETTLED" && ! -L "$UNSETTLED" ]]; then WHAT="$(head -c 200 "$UNSETTLED" | tr -cd '[:print:]')"; fi
+  echo "ВНИМАНИЕ: операция Docker не завершилась вовремя (${WHAT:-подробностей нет}); движок мог довести её до конца" >&2
+  echo "уже после отзыва. Состояние служб не подтверждено: его сверит erp-prod-boot, посмотреть сейчас — sudo docker ps -a" >&2
+  exit 3
+fi
