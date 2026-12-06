@@ -1657,7 +1657,7 @@ paths:
       parameters:
         - {name: orderIds, in: query, required: true, description: 'Comma list of saw order ids, 100 at most', schema: {type: string}}
       responses:
-        '200': {description: 'Marks', content: {application/json: {schema: {type: object, required: [marks], properties: {marks: {type: array, items: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, lastPrintedAt], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer, description: 'Pieces of the materials in force'}, printedCount: {type: integer, description: 'Different labels printed, the number of pieces at most'}, lastPrintedAt: {type: string, format: date-time, nullable: true}}}}}}}}}
+        '200': {description: 'Marks', content: {application/json: {schema: {type: object, required: [marks], properties: {marks: {type: array, items: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, exact, lastPrintedAt], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer, description: 'Pieces of the materials in force'}, printedCount: {type: integer, description: 'Different labels of parts printed, the number of pieces at most'}, exact: {type: boolean, description: 'False when a printed cutting file has no label numbers of its parts, so offcut labels may be counted in'}, lastPrintedAt: {type: string, format: date-time, nullable: true}}}}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '422': {description: 'VALIDATION_ERROR'}
@@ -1673,7 +1673,7 @@ paths:
       parameters:
         - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
       responses:
-        '200': {description: 'Prints of the order', content: {application/json: {schema: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, lastPrintedAt, truncated, prints], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer}, printedCount: {type: integer}, lastPrintedAt: {type: string, format: date-time, nullable: true}, truncated: {type: boolean}, prints: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '200': {description: 'Prints of the order', content: {application/json: {schema: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, exact, lastPrintedAt, truncated, prints], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer}, printedCount: {type: integer}, exact: {type: boolean, description: 'As in the marks: false when offcut labels may be counted in printedCount'}, lastPrintedAt: {type: string, format: date-time, nullable: true}, truncated: {type: boolean}, prints: {type: array, items: {type: object, additionalProperties: true}}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'NOT_FOUND'}

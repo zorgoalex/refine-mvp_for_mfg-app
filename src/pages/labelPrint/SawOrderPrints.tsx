@@ -11,18 +11,20 @@ import type { SawOrderPrintsState } from './useSawOrderPrints';
 
 const time = (at: string): string => dayjs(at).format('HH:mm:ss');
 
-/** The number of the list counts labels, and offcuts have labels too. */
-const LIST_HINT = 'Считаются напечатанные бирки. Бирки остатков листа идут в том же ряду номеров, поэтому число может быть больше точного; точный счёт — в карточке заказа.';
+/** The list counts labels of parts; where the numbers of the parts are not known, offcut labels may be counted in. */
+const LIST_HINT_EXACT = 'Считаются напечатанные бирки деталей; бирки остатков листа не учитываются.';
+const LIST_HINT_APPROXIMATE = 'Число приблизительное: у этого заказа ещё нет номеров бирок деталей, поэтому бирки остатков листа могли попасть в счёт. Точный счёт — в карточке заказа.';
 
 /** «12 из 40» of a saw order: green when every piece is sawn, quiet when none is. */
 export function SawnMark({ mark }: { mark: SawOrderPrintMark | undefined }) {
   if (!mark) return null;
   const state = sawnState(mark);
-  const label = sawnText(mark);
+  const exact = mark.exact === true || mark.printedCount === 0;
+  const label = `${exact ? '' : '≈ '}${sawnText(mark)}`;
   const node = state === 'all' ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{label}</Tag>
     : state === 'part' ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>{label}</Tag>
       : <Typography.Text type="secondary">{label}</Typography.Text>;
-  return mark.lastPrintedAt ? <Tooltip title={<>Последняя бирка: {formatDateTime(mark.lastPrintedAt)}<br />{LIST_HINT}</>}><span>{node}</span></Tooltip> : node;
+  return mark.lastPrintedAt ? <Tooltip title={<>Последняя бирка: {formatDateTime(mark.lastPrintedAt)}<br />{exact ? LIST_HINT_EXACT : LIST_HINT_APPROXIMATE}</>}><span>{node}</span></Tooltip> : node;
 }
 
 /**
