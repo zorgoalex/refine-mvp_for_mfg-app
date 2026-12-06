@@ -4,7 +4,7 @@ import { auditService } from '../../../common/audit/audit.service';
 import { DatabaseService } from '../../../database/database.service';
 import type { DatabaseClient, TransactionClient } from '../../../database/database.types';
 import { decideCuttings } from '../domain/bazis-cutting-choice';
-import type { BazisOrderMaterial, ParsedBazisOrder } from '../domain/bazis-order-document';
+import type { BazisOrderMaterial, BazisXbirFile, ParsedBazisOrder } from '../domain/bazis-order-document';
 import type { PairingOrder, SourceRole } from '../domain/bazis-source-pairing';
 
 export const BAZIS_AGENT_AUDIT_SOURCE = 'bazis_agent';
@@ -272,6 +272,58 @@ export class PgBazisSawRepository {
     await tx.query(
       `UPDATE bazis_saw_order_sources SET latest_revision_no = $2, part_fingerprint = $3, last_seen_at = now()
         WHERE bazis_saw_order_source_id = $1`, [input.sourceId, input.revisionNo, input.partFingerprint]);
+  }
+
+  /**
+   * The cutting files of a source as of its revision: the whole set is replaced, and the source remembers the
+   * revision the set was taken from (a source whose mark lags behind its latest revision is filled in later).
+   */
+  async replaceSourceFiles(tx: DatabaseClient, sourceId: number, revisionNo: number, files: readonly BazisXbirFile[]): Promise<void> {
+    await tx.query(`DELETE FROM bazis_saw_order_source_files WHERE bazis_saw_order_source_id = $1`, [sourceId]);
+    if (files.length > 0) {
+      await tx.query(
+        `INSERT INTO bazis_saw_order_source_files (bazis_saw_order_source_id, relative_path, sha256, material_key)
+         SELECT $1, f.path, f.sha256, f.material_key
+           FROM unnest($2::text[], $3::text[], $4::text[]) AS f(path, sha256, material_key)`,
+        [sourceId, files.map((file) => file.relativePath), files.map((file) => file.sha256), files.map((file) => file.materialKey)]);
+    }
+    await tx.query(`UPDATE bazis_saw_order_sources SET files_revision_no = $2 WHERE bazis_saw_order_source_id = $1`, [sourceId, revisionNo]);
+  }
+
+  /** Sources whose cutting files were not taken from their latest revision yet (received before the files were kept). */
+  async sourcesWithoutFiles(limit: number): Promise<number[]> {
+    const result = await this.db.query<{ id: string }>(
+      `SELECT bazis_saw_order_source_id AS id FROM bazis_saw_order_sources
+        WHERE latest_revision_no > 0 AND files_revision_no IS DISTINCT FROM latest_revision_no
+        ORDER BY bazis_saw_order_source_id LIMIT $1`, [limit]);
+    return result.rows.map((row) => Number(row.id));
+  }
+
+  /** The latest revision of a lagging source with its stored document, read without any lock. */
+  async laggingSourceDocument(sourceId: number): Promise<{ revisionNo: number; bodyGzip: Buffer | null } | null> {
+    const result = await this.db.query<{ revisionNo: number; bodyGzip: Buffer | null }>(
+      `SELECT s.latest_revision_no AS "revisionNo", r.body_gzip AS "bodyGzip"
+         FROM bazis_saw_order_sources s
+         LEFT JOIN bazis_saw_order_revisions r ON r.bazis_saw_order_source_id = s.bazis_saw_order_source_id
+                                              AND r.revision_no = s.latest_revision_no
+        WHERE s.bazis_saw_order_source_id = $1 AND s.latest_revision_no > 0
+          AND s.files_revision_no IS DISTINCT FROM s.latest_revision_no`, [sourceId]);
+    return result.rows[0] ?? null;
+  }
+
+  /**
+   * Writes the files taken from `revisionNo` only if that is still the latest revision of the source and its files
+   * still lag behind: a revision that arrived meanwhile has already written its own. The lock is held for the
+   * write alone, the document was unpacked before it.
+   */
+  async writeLaggingSourceFiles(tx: DatabaseClient, sourceId: number, revisionNo: number, files: readonly BazisXbirFile[]): Promise<boolean> {
+    const source = await tx.query<{ latest: number; files: number | null }>(
+      `SELECT latest_revision_no AS latest, files_revision_no AS files FROM bazis_saw_order_sources
+        WHERE bazis_saw_order_source_id = $1 FOR UPDATE`, [sourceId]);
+    const row = source.rows[0];
+    if (!row || row.latest !== revisionNo || row.files === row.latest) return false;
+    await this.replaceSourceFiles(tx, sourceId, revisionNo, files);
+    return true;
   }
 
   /** Order fields and materials from a document of its primary source. Returns what changed for the audit diff. */

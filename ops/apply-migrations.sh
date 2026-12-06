@@ -3078,6 +3078,11 @@ probe_file() {
     # 305: own name of a Bazis agent workplace (one nullable column).
     305_bazis_agent_display_name*) probe_all \
       "$(q_col bazis_agents display_name)" ;;
+    # 306: cutting files (.xbir hashes) of a Bazis saw order source (one table, one nullable column).
+    306_bazis_saw_order_source_files*) probe_all \
+      "$(q_tbl bazis_saw_order_source_files)" \
+      "$(q_col bazis_saw_order_sources files_revision_no)" \
+      "$(q_tbl bazis_saw_order_cutting_files)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3299,6 +3304,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     305_bazis_agent_display_name*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    306_bazis_saw_order_source_files*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     298_bazis_milling_mappings*)
