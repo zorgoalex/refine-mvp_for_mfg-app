@@ -7,6 +7,8 @@ export interface FrontendRuntimeConfigResponse {
   ui: {
     evolutionEnabled: boolean;
     forceLegacy: boolean;
+    /** «Доска задач» in the side menu opens this address in a new tab (RUNTIME_CONFIG_TASK_BOARD_URL). */
+    taskBoardUrl: string;
   };
   features: {
     backendAuth: boolean;
@@ -53,6 +55,23 @@ export interface FrontendRuntimeConfigResponse {
 
 type EnvSource = Record<string, string | undefined>;
 
+export const DEFAULT_TASK_BOARD_URL = 'https://tasks.mebelkz.app';
+
+/** An absolute http(s) address without credentials; anything else falls back to the production board. */
+export function normalizeTaskBoardUrl(value: string | undefined): string {
+  const raw = value?.trim();
+  if (!raw) return DEFAULT_TASK_BOARD_URL;
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) {
+      return DEFAULT_TASK_BOARD_URL;
+    }
+    return url.toString();
+  } catch {
+    return DEFAULT_TASK_BOARD_URL;
+  }
+}
+
 const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
 const FALSE_VALUES = new Set(['false', '0', 'no', 'off']);
 
@@ -77,6 +96,7 @@ export function buildFrontendRuntimeConfig(
     ui: {
       evolutionEnabled: readBooleanEnv(env.RUNTIME_CONFIG_UI_EVOLUTION, false),
       forceLegacy: readBooleanEnv(env.RUNTIME_CONFIG_UI_FORCE_LEGACY, false),
+      taskBoardUrl: normalizeTaskBoardUrl(env.RUNTIME_CONFIG_TASK_BOARD_URL),
     },
     features: {
       backendAuth: readBooleanEnv(env.RUNTIME_CONFIG_BACKEND_AUTH, false),

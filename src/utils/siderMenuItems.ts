@@ -2,6 +2,7 @@ import type { IResourceItem } from '@refinedev/core';
 import type { MenuProps } from 'antd';
 import { useMemo } from 'react';
 import type { SidebarMenuOrderPreference } from '../api/types/profileApi.types';
+import { openTaskBoard, TASK_BOARD_ROUTE } from '../pages/taskBoard/taskBoardLink';
 
 export type SiderResource = IResourceItem;
 
@@ -499,6 +500,11 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
   );
 
   const handleNavigate = (route: string) => {
+    // «Доска задач» is another application: a new tab, the ERP tab stays where it is.
+    if (route === TASK_BOARD_ROUTE) {
+      openTaskBoard();
+      return;
+    }
     requestMdfBoardPrefetch(route);
     push(route);
   };

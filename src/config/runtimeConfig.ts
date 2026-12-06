@@ -36,6 +36,25 @@ export interface FrontendRolloutsRuntimeConfig {
 export interface FrontendUiRuntimeConfig {
   evolutionEnabled?: boolean;
   forceLegacy?: boolean;
+  /** «Доска задач» address (new tab); validated by getTaskBoardUrl. */
+  taskBoardUrl?: string | null;
+}
+
+export const DEFAULT_TASK_BOARD_URL = 'https://tasks.mebelkz.app';
+
+/** The task board address from the runtime config: an absolute http(s) URL without credentials, else the default. */
+export function getTaskBoardUrl(config: FrontendRuntimeConfig | null = loadedRuntimeConfig): string {
+  const raw = typeof config?.ui?.taskBoardUrl === 'string' ? config.ui.taskBoardUrl.trim() : '';
+  if (!raw) return DEFAULT_TASK_BOARD_URL;
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) {
+      return DEFAULT_TASK_BOARD_URL;
+    }
+    return url.toString();
+  } catch {
+    return DEFAULT_TASK_BOARD_URL;
+  }
 }
 
 export interface InitializeRuntimeConfigOptions {

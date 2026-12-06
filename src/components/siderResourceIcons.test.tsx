@@ -14,6 +14,7 @@ const NAVIGATION_RESOURCES = [
   'bazis_saw_orders',
   'ldsp_board',
   'label_print',
+  'task_board',
   'clients',
   'clients_analytics_view',
   'suppliers',
