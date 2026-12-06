@@ -7,7 +7,10 @@ export interface SawSource {
   sourceId: number;
   role: SawSourceRole;
   primary: boolean;
+  /** The name of the workplace as shown: the one a person gave it, else the technical name of the computer. */
   machineName: string;
+  /** The technical name of the computer, as the utility reports it. */
+  technicalName?: string;
   managerName: string | null;
   rootId: number;
   folderName: string;
@@ -177,7 +180,10 @@ export type AgentMode = 'normal' | 'pause_delivery' | 'disabled';
 
 export interface SawAgent {
   agentId: number;
+  /** Technical name of the computer, as the utility reports it. */
   machineName: string;
+  /** The name a person gave the workplace; null — the technical name is shown. */
+  displayName?: string | null;
   managerUserId: number | null;
   managerName: string | null;
   mode: AgentMode;
@@ -248,6 +254,6 @@ export const bazisSawOrdersApi = {
     httpClient.post<{ codeId: number; registrationCode: string; expiresAt: string }>(
       apiRoutes.bazisSawOrders.registrationCodes, { note, isNewWorkshop }),
   revoke: (agentId: number) => httpClient.post<unknown>(apiRoutes.bazisSawOrders.agentRevoke(agentId), {}),
-  patchAgent: (agentId: number, body: { mode?: AgentMode; isNewWorkshop?: boolean }) =>
+  patchAgent: (agentId: number, body: { mode?: AgentMode; isNewWorkshop?: boolean; displayName?: string | null }) =>
     httpClient.patch<unknown>(apiRoutes.bazisSawOrders.agent(agentId), body),
 };

@@ -102,6 +102,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q(migration);
     await q((await readFile(new URL('../../../db/migrations/301_bazis_saw_cutting_choices.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/305_bazis_agent_display_name.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -611,6 +612,52 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       await admin.transaction((tx) => admin.revoke(tx, id, 7));
       expect(await agents.findBySecret(registered.secret)).toMatchObject({ revokedAt: expect.anything() });
       expect(await scalar(`SELECT count(*) AS n FROM bazis_agent_roots WHERE released_at IS NULL`)).toBe(0);
+    });
+  });
+  describe('own names of workplaces', () => {
+    const screen = () => new BazisSawOrdersController(reads, admin, orders, { get: () => ({ enabled: true }) } as never);
+    const request = { requestId: 'req-name', user: { id: '7', username: 'admin', role: 'admin', roleId: 1,
+      permissions: ['bazis_saw_orders.view', 'bazis_saw_orders.agents.manage'] } } as never;
+    const filter = { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null };
+
+    it('a name given on the screen is shown instead of the technical one; blank takes it back; it survives a new registration', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const pc = await agent('BAZIS6MUKA4');
+      const stored = await put(pc, '1900', 1, F1);
+      const orderId = Number(stored.ack.erpOrderId);
+      const source = async () => ((await reads.list(filter, false)).items[0]!.sources as { machineName: string; technicalName: string }[])[0]!;
+      expect(await source()).toMatchObject({ machineName: 'BAZIS6MUKA4', technicalName: 'BAZIS6MUKA4' });
+
+      expect(await screen().update(pc.agentId, { displayName: '  Новый цех, пила  ' }, request)).toMatchObject({ machineName: 'BAZIS6MUKA4', displayName: 'Новый цех, пила' });
+      expect(await source()).toMatchObject({ machineName: 'Новый цех, пила', technicalName: 'BAZIS6MUKA4' });
+      const card = (await reads.card(orderId, false)) as { revisions: { machineName: string }[] };
+      expect(card.revisions[0]!.machineName).toBe('Новый цех, пила');
+      expect(await reads.document(orderId)).toMatchObject({ machineName: 'Новый цех, пила' });
+      expect(await admin.list()).toMatchObject([{ machineName: 'BAZIS6MUKA4', displayName: 'Новый цех, пила' }]);
+      const audit = await q<{ before_json: unknown; after_json: unknown }>(
+        `SELECT before_json, after_json FROM audit_log WHERE event = 'bazis_saw.agent_updated' ORDER BY created_at DESC LIMIT 1`);
+      expect(audit.rows[0]).toMatchObject({ before_json: { displayName: null }, after_json: { displayName: 'Новый цех, пила' } });
+      // The same name again changes nothing and writes no audit row.
+      await screen().update(pc.agentId, { displayName: 'Новый цех, пила' }, request);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.agent_updated'`)).toBe(1);
+      // Another field leaves the name alone; the mode of the agent does not get a new configuration version for a name.
+      expect(await screen().update(pc.agentId, { managerUserId: 7 }, request)).toMatchObject({ displayName: 'Новый цех, пила', configVersion: 1 });
+      expect(await failure(screen().update(pc.agentId, { displayName: 'x'.repeat(101) }, request))).toBe('VALIDATION_ERROR');
+
+      // The utility is installed again on the same computer: the new agent keeps the name.
+      const code = newRegistrationCode();
+      await admin.transaction((tx) => admin.insertCode(tx, { code, managerUserId: null, isNewWorkshop: false, note: null, createdBy: 7 }));
+      const again = (await agents.transaction((tx) => agents.register(tx, { code, machineName: 'bazis6muka4', agentVersion: '0.1.3' })))!;
+      expect((await admin.list()).find((row) => row.agentId === again.agent.agentId)).toMatchObject({ machineName: 'bazis6muka4', displayName: 'Новый цех, пила' });
+
+      // The name is taken back on the new agent; a third registration must not bring the old name back.
+      expect(await screen().update(again.agent.agentId, { displayName: '   ' }, request)).toMatchObject({ displayName: null });
+      // The folders the first registration sent follow the computer: no name now, the technical one is shown.
+      expect(await source()).toMatchObject({ machineName: 'BAZIS6MUKA4', technicalName: 'BAZIS6MUKA4' });
+      const third = newRegistrationCode();
+      await admin.transaction((tx) => admin.insertCode(tx, { code: third, managerUserId: null, isNewWorkshop: false, note: null, createdBy: 7 }));
+      const last = (await agents.transaction((tx) => agents.register(tx, { code: third, machineName: 'BAZIS6MUKA4', agentVersion: '0.1.3' })))!;
+      expect((await admin.list()).find((row) => row.agentId === last.agent.agentId)).toMatchObject({ displayName: null });
     });
   });
   describe('several cuttings in one material folder', () => {

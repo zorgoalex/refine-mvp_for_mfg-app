@@ -3075,6 +3075,9 @@ probe_file() {
     # 302: creation time of a Bazis saw order (one nullable column).
     302_bazis_saw_order_created_at*) probe_all \
       "$(q_col bazis_saw_orders order_created_at)" ;;
+    # 305: own name of a Bazis agent workplace (one nullable column).
+    305_bazis_agent_display_name*) probe_all \
+      "$(q_col bazis_agents display_name)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3293,6 +3296,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     302_bazis_saw_order_created_at*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    305_bazis_agent_display_name*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     298_bazis_milling_mappings*)

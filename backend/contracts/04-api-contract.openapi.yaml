@@ -1554,7 +1554,7 @@ paths:
         - {name: agentId, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, additionalProperties: false, minProperties: 1, properties: {mode: {type: string, enum: [normal, pause_delivery, disabled]}, isNewWorkshop: {type: boolean}, managerUserId: {type: integer, nullable: true}}}}}
+        content: {application/json: {schema: {type: object, additionalProperties: false, minProperties: 1, properties: {mode: {type: string, enum: [normal, pause_delivery, disabled]}, isNewWorkshop: {type: boolean}, displayName: {type: string, nullable: true, maxLength: 100, description: 'Own name of the workplace shown instead of the technical computer name; null or blank takes it back'}, managerUserId: {type: integer, nullable: true}}}}}
       responses:
         '200': {description: 'The agent after the change'}
         '404': {description: 'BAZIS_AGENT_NOT_FOUND'}
