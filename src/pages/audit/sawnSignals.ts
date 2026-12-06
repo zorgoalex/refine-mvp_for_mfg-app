@@ -131,7 +131,7 @@ export const SAWN_CANDIDATE_STATES: readonly CncSawnApplyState[] = [
   'held_engine', 'held_return_barrier',
 ];
 
-/** Packets previewed in one request: each preview replays the whole apply, so a request stays short. */
+/** Selected packets previewed per request: each preview replays the whole apply, so a request stays short. */
 export const SAWN_PREVIEW_BATCH = 5;
 
 export interface SawnCandidate {
@@ -165,4 +165,14 @@ export function sawnChunks<T>(values: readonly T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size));
   return chunks;
+}
+
+/** Selected ids that still need a preview (not previewed yet), in candidate order. */
+export function sawnIdsToPreview(
+  candidates: readonly SawnCandidate[],
+  selectedIds: readonly number[],
+  previewedIds: ReadonlySet<number>,
+): number[] {
+  const selected = new Set(selectedIds);
+  return candidates.map((c) => c.packetSignalId).filter((id) => selected.has(id) && !previewedIds.has(id));
 }
