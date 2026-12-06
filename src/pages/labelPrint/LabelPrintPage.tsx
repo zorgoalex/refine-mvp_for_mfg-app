@@ -218,7 +218,7 @@ function Daily({ period, filters, stations }: { period: Period; filters: React.R
   const time = (value: string | null) => (value ? formatDateTime(value).split(' ').pop() : '—');
   const columns = [
     { title: 'День', dataIndex: 'day', width: 110, render: (value: string) => formatDate(value) },
-    { title: 'Станок', dataIndex: 'stationId', render: (value: number) => titles.get(value) ?? `№ ${value}` },
+    { title: 'Станок', dataIndex: 'stationId', render: (value: number) => titles.get(value) ?? '—' },
     { title: 'Бирок напечатано', dataIndex: 'labelsPrinted', align: 'right' as const, render: count },
     { title: 'из них повторно', dataIndex: 'reprints', align: 'right' as const, render: count },
     { title: 'Заказов', dataIndex: 'orderFolders', align: 'right' as const, render: count },
