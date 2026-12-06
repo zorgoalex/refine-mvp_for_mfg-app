@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import { Descriptions, Tag, Tooltip, Typography } from 'antd';
+import { Descriptions, Tag, Typography } from 'antd';
+import { Tooltip } from '../../ui/tooltipDelay';
 import type { SawCutSet } from '../../api/bazisSawOrdersApi';
 import type { SawClientRef } from './bazisSawOrdersModel';
 
