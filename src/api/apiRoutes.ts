@@ -429,6 +429,11 @@ export const apiRoutes = {
     contacts: (employeeId: number) => backendApiPath(`/employees/${employeeId}/contacts`),
     contactsList: backendApiPath('/employee-contacts'),
   },
+  ldspBoard: {
+    board: backendApiPath('/ldsp-board'),
+    stage: (orderId: number) => backendApiPath(`/ldsp-board/cards/${orderId}/stage`),
+    moves: (orderId: number) => backendApiPath(`/ldsp-board/cards/${orderId}/moves`),
+  },
   bazisSawOrders: {
     list: backendApiPath('/bazis-saw-orders'),
     row: (orderId: number) => backendApiPath(`/bazis-saw-orders/${orderId}`),

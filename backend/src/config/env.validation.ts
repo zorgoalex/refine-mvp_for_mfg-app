@@ -464,6 +464,11 @@ export const envSchema = z
      * Off — the screen API is 404 and the agent API answers a retryable 503 (the agents keep their queue).
      */
     BACKEND_ENABLE_BAZIS_SAW_ORDERS: booleanFromEnv.default(false),
+    /**
+     * «ЛДСП-работы»: the board of saw orders by production stage. It shows the orders of «Заказы Базис-распила»,
+     * so it works only together with BACKEND_ENABLE_BAZIS_SAW_ORDERS. Off — its API answers 503.
+     */
+    BACKEND_ENABLE_LDSP_BOARD: booleanFromEnv.default(false),
     /** Dedicated listener of the Bazis agent API; nothing else is served there. */
     BAZIS_AGENT_PORT: z.coerce.number().int().min(1).max(65535).default(3002),
     /** Shared secret Traefik adds on the Tailscale-only router; proves the request came through it. */

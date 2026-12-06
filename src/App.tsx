@@ -70,6 +70,7 @@ const Bitrix24IncomingRequestsPage = lazy(async () => ({
   default: (await import("./pages/bitrix24/IncomingRequestsPage")).Bitrix24IncomingRequestsPage,
 }));
 const IntegrationsPage = lazy(async () => ({ default: (await import("./pages/integrations/IntegrationsPage")).IntegrationsPage }));
+const LdspBoardPage = lazy(async () => ({ default: (await import("./pages/ldspBoard/LdspBoardPage")).LdspBoardPage }));
 const BazisSawOrdersPage = lazy(async () => ({ default: (await import("./pages/bazisSawOrders/BazisSawOrdersPage")).BazisSawOrdersPage }));
 const BazisSawOrderPage = lazy(async () => ({ default: (await import("./pages/bazisSawOrders/BazisSawOrderPage")).BazisSawOrderPage }));
 const ClientContactsPage = lazy(async () => ({ default: (await import("./pages/clientContacts/ClientContactsPage")).ClientContactsPage }));
@@ -578,6 +579,11 @@ const ThemedApp = () => {
                   meta: { idColumnName: "client_id", label: "Клиенты" },
                 },
                 {
+                  name: "ldsp_board",
+                  list: "/ldsp-work-board",
+                  meta: { idColumnName: "orderId", label: "ЛДСП-работы" },
+                },
+                {
                   name: "bazis_saw_orders",
                   list: "/bazis-saw-orders",
                   show: "/bazis-saw-orders/show/:id",
@@ -1013,6 +1019,7 @@ const ThemedApp = () => {
                     <Route path="edit/:id" element={<ClientEdit />} />
                     <Route path="show/:id" element={<ClientShow />} />
                   </Route>
+                  <Route path="/ldsp-work-board" element={<PermissionRoute permission="ldsp_board.view"><LdspBoardPage /></PermissionRoute>} />
                   <Route path="/bazis-saw-orders" element={<PermissionRoute permission="bazis_saw_orders.view"><BazisSawOrdersPage /></PermissionRoute>} />
                   <Route path="/bazis-saw-orders/show/:id" element={<PermissionRoute permission="bazis_saw_orders.view"><BazisSawOrderPage /></PermissionRoute>} />
                   <Route path="/client-contacts" element={<PermissionRoute permission="clients.contacts.view"><ClientContactsPage /></PermissionRoute>} />

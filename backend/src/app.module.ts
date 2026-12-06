@@ -16,6 +16,7 @@ import { EmployeesModule } from './modules/employees/employees.module';
 import { PartyContactsModule } from './modules/party-contacts/party-contacts.module';
 import { MaterialSuppliersModule } from './modules/material-suppliers/material-suppliers.module';
 import { BazisSawOrdersModule } from './modules/bazis-saw-orders/bazis-saw-orders.module';
+import { LdspBoardModule } from './modules/ldsp-board/ldsp-board.module';
 import { IntegrationDuplicatesModule } from './modules/integration-duplicates/integration-duplicates.module';
 import { ClientMergeModule } from './modules/client-merge/client-merge.module';
 import { ClientContactsModule } from './modules/client-contacts/client-contacts.module';
@@ -70,6 +71,7 @@ import { MdfBoardModule } from './modules/mdf-board/mdf-board.module';
     PartyContactsModule,
     MaterialSuppliersModule,
     BazisSawOrdersModule,
+    LdspBoardModule,
     IntegrationDuplicatesModule,
     ClientMergeModule,
     ClientContactsModule,
