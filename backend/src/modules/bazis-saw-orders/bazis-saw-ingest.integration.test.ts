@@ -54,6 +54,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       header: { bazisOrderNumber: orderKey.replaceAll('-', ' '), partFingerprint: fingerprint, ...(extra.header as object ?? {}) },
       materials: (extra.materials as unknown[]) ?? [{ materialKey: 'ЛДСП-16-Белый-3', name: 'ЛДСП 16 Белый', thickness: 16, sheetsUsed: 2 }],
       totals: { materialCount: 1 }, salt: extra.salt ?? null,
+      ...(extra.sourceFiles ? { sourceFiles: extra.sourceFiles } : {}),
     }));
     const body = gzipSync(json);
     return ingest.storeRevision(who, { rootId: 'main', orderKey, revisionNo, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
@@ -103,6 +104,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q((await readFile(new URL('../../../db/migrations/301_bazis_saw_cutting_choices.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/305_bazis_agent_display_name.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -614,6 +616,85 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       expect(await scalar(`SELECT count(*) AS n FROM bazis_agent_roots WHERE released_at IS NULL`)).toBe(0);
     });
   });
+  describe('cutting files of a source (hashes of .xbir for the label print agent)', () => {
+    const H = (digit: string) => digit.repeat(64);
+    const files = (hash: string) => [
+      { relativePath: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', size: 10, sha256: hash },
+      { relativePath: 'ЛДСП-16-Белый-3/2000-ЛДСП.xml', size: 10, sha256: H('9') }];
+    const stored = async () => (await q<{ role: string; path: string; sha: string; key: string | null; mark: number | null }>(
+      `SELECT s.role, f.relative_path AS path, f.sha256 AS sha, f.material_key AS key, s.files_revision_no AS mark
+         FROM bazis_saw_order_sources s LEFT JOIN bazis_saw_order_source_files f USING (bazis_saw_order_source_id)
+        ORDER BY s.bazis_saw_order_source_id, f.relative_path`)).rows;
+
+    it('keeps the files of every source, the copy included, and replaces them with a new revision', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      await put(intake, '2000', 1, F1, { sourceFiles: files(H('a')) });
+      await put(workshop, '2000', 1, F1, { sourceFiles: files(H('b')) });
+      expect(await liveOrders()).toBe(1);
+      expect(await stored()).toEqual([
+        { role: 'intake', path: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', sha: H('a'), key: 'ЛДСП-16-Белый-3', mark: 1 },
+        { role: 'workshop_copy', path: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', sha: H('b'), key: 'ЛДСП-16-Белый-3', mark: 1 }]);
+      // A new revision of the copy without the list: its files go, the original keeps its own.
+      await put(workshop, '2000', 2, F1, { salt: 'r2' });
+      expect(await stored()).toEqual([
+        { role: 'intake', path: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', sha: H('a'), key: 'ЛДСП-16-Белый-3', mark: 1 },
+        { role: 'workshop_copy', path: null, sha: null, key: null, mark: 2 }]);
+    });
+
+    it('fills in the sources received before the files were kept, once', async () => {
+      const intake = await agent('bazis2');
+      await put(intake, '2001', 1, F1, { sourceFiles: files(H('c')) });
+      await put(intake, '2002', 1, F2);
+      await q(`DELETE FROM bazis_saw_order_source_files`);
+      await q(`UPDATE bazis_saw_order_sources SET files_revision_no = NULL`);
+      expect(await ingest.backfillSourceFiles(1)).toEqual({ seen: 1, failed: 0 });
+      expect(await ingest.backfillSourceFiles()).toEqual({ seen: 1, failed: 0 });
+      expect(await ingest.backfillSourceFiles()).toEqual({ seen: 0, failed: 0 });
+      expect((await stored()).map((row) => [row.sha, row.mark])).toEqual([[H('c'), 1], [null, 1]]);
+    });
+
+    it('a revision that arrives while a stored document is unpacked is not overwritten by the older one', async () => {
+      const intake = await agent('bazis2');
+      const first = await put(intake, '2003', 1, F1, { sourceFiles: files(H('a')) });
+      await q(`UPDATE bazis_saw_order_sources SET files_revision_no = NULL`);
+      const sourceId = Number((await q<{ id: string }>(`SELECT bazis_saw_order_source_id AS id FROM bazis_saw_order_sources`)).rows[0]!.id);
+      const lagging = (await orders.laggingSourceDocument(sourceId))!;
+      expect(lagging.revisionNo).toBe(1);
+      // The folder is sent again before the write of the old revision.
+      await put(intake, '2003', 2, F1, { sourceFiles: files(H('d')), salt: 'r2' });
+      expect(await orders.transaction((tx) => orders.writeLaggingSourceFiles(tx, sourceId, lagging.revisionNo, [
+        { relativePath: 'x/old.xbir', sha256: H('a'), materialKey: null }]))).toBe(false);
+      expect((await stored()).map((row) => [row.sha, row.mark])).toEqual([[H('d'), 2]]);
+      expect(first.ack.erpOrderId).toBeTruthy();
+    });
+
+    it('the view gives the material of the ORDER for a hash, through the original when the copy names it otherwise', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const oak = { materialKey: 'Дуб', name: 'Дуб', thickness: 16, sheetsUsed: 4, partCount: 3, pieceCount: 5 };
+      const one = [{ relativePath: 'Дуб/old.xbir', sha256: H('a') }];
+      const stored1 = await put(intake, '2004', 1, F1, { materials: [oak], sourceFiles: one });
+      await put(workshop, '2004', 1, F1, { materials: [oak], sourceFiles: one });
+      const orderId = Number(stored1.ack.erpOrderId);
+      const view = async () => (await q<{ sha: string; key: string; active: boolean; pieces: number }>(
+        `SELECT sha256 AS sha, material_key AS key, is_active AS active, piece_count AS pieces
+           FROM bazis_saw_order_cutting_files WHERE bazis_saw_order_id = $1 ORDER BY material_key`, [orderId])).rows;
+      expect(await view()).toEqual([{ sha: H('a'), key: 'Дуб', active: true, pieces: 5 }]);
+      // The original gets a second cutting: its keys change, the copy still names the folder «Дуб».
+      const cutting = (key: string, at: string) => ({ ...oak, materialKey: `Дуб/${key}`,
+        cuttingVariant: { folder: 'Дуб', sourceFile: `Дуб/${key}.xbir`, modifiedUtc: at } });
+      await put(intake, '2004', 2, F1, {
+        materials: [cutting('old', '2026-11-09T14:14:00Z'), cutting('new', '2026-11-09T14:47:00Z')], salt: 'r2',
+        sourceFiles: [...one, { relativePath: 'Дуб/new.xbir', sha256: H('b') }] });
+      // The file printed from the copy (hash a) is the earlier cutting of the order, which no longer counts.
+      expect(await view()).toEqual([
+        { sha: H('b'), key: 'Дуб/new', active: true, pieces: 5 }, { sha: H('a'), key: 'Дуб/old', active: false, pieces: 5 }]);
+      // A file no source of the order holds is not in the view at all.
+      expect((await q(`SELECT 1 FROM bazis_saw_order_cutting_files WHERE sha256 = $1`, [H('f')])).rows).toEqual([]);
+    });
+  });
+
   describe('own names of workplaces', () => {
     const screen = () => new BazisSawOrdersController(reads, admin, orders, { get: () => ({ enabled: true }) } as never);
     const request = { requestId: 'req-name', user: { id: '7', username: 'admin', role: 'admin', roleId: 1,

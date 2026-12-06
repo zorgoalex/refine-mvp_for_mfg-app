@@ -1,13 +1,13 @@
 import { gunzipSync } from 'node:zlib';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { ApiError } from '../../../common/errors/api-error';
 import type { TransactionClient } from '../../../database/database.types';
 import {
   agentEnvelope, BAZIS_AGENT_AUDIT_SOURCE, dayNumber, PgBazisSawRepository, type BazisAgentContext, type OrderRow, type SourceRow,
 } from '../adapters/pg-bazis-saw-repository';
-import { BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES } from '../bazis-saw-runtime-config.service';
+import { BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES, BazisSawRuntimeConfigService } from '../bazis-saw-runtime-config.service';
 import {
-  BazisChecksumMismatch, BazisOrderInvalid, parseBazisOrder, unpackRevisionBody, type ParsedBazisOrder,
+  BazisChecksumMismatch, BazisOrderInvalid, parseBazisOrder, unpackRevisionBody, xbirFilesOfStoredBody, type ParsedBazisOrder,
 } from '../domain/bazis-order-document';
 import { choosePrimary, planPairing, resolveNewSource, type SourceRole } from '../domain/bazis-source-pairing';
 
@@ -43,11 +43,89 @@ const ROOT_ID = /^[A-Za-z0-9_.-]{1,64}$/;
  * candidates are searched, so a first upload of an original and of its copy cannot both create an order. The 1C
  * matcher and the manual link commands lock one order row only and never a name, so no cycle is possible.
  */
-@Injectable()
-export class BazisSawIngestService {
-  private readonly logger = new Logger(BazisSawIngestService.name);
+const SOURCE_FILES_BACKFILL_DELAY_MS = 30_000;
+const SOURCE_FILES_BACKFILL_PAUSE_MS = 500;
+const SOURCE_FILES_BACKFILL_INTERVAL_MS = 60 * 60_000;
+/** 20 sources a batch: enough for 100 000 sources in one start, and a bound for a loop that would not end. */
+const SOURCE_FILES_BACKFILL_MAX_BATCHES = 5000;
 
-  constructor(@Inject(PgBazisSawRepository) private readonly repository: PgBazisSawRepository) {}
+@Injectable()
+export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(BazisSawIngestService.name);
+  private backfillTimers: NodeJS.Timeout[] = [];
+  private backfilling = false;
+  private stopped = false;
+
+  constructor(
+    @Inject(PgBazisSawRepository) private readonly repository: PgBazisSawRepository,
+    @Optional() @Inject(BazisSawRuntimeConfigService) private readonly config?: BazisSawRuntimeConfigService,
+  ) {}
+
+  /** After a start the sources received before the cutting files were kept are filled in, in the background. */
+  onModuleInit(): void {
+    if (!this.config?.get().enabled) return;
+    // Once after the start and then hourly: a source skipped on a failure, or left behind by a backend rolled
+    // back for a while, is picked up without a restart.
+    this.backfillTimers = [
+      setTimeout(() => { void this.backfillAllSourceFiles(); }, SOURCE_FILES_BACKFILL_DELAY_MS),
+      setInterval(() => { void this.backfillAllSourceFiles(); }, SOURCE_FILES_BACKFILL_INTERVAL_MS),
+    ];
+    for (const timer of this.backfillTimers) timer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    this.stopped = true;
+    for (const timer of this.backfillTimers) { clearTimeout(timer); clearInterval(timer); }
+    this.backfillTimers = [];
+  }
+
+  /**
+   * Batch after batch with a pause between them. A batch whose every source failed ends the pass (a database that
+   * is away, a source that cannot be read): the next pass, in an hour, starts over.
+   */
+  private async backfillAllSourceFiles(): Promise<void> {
+    if (this.backfilling) return;
+    this.backfilling = true;
+    try {
+      let total = 0;
+      for (let batch = 0; batch < SOURCE_FILES_BACKFILL_MAX_BATCHES && !this.stopped; batch += 1) {
+        const { seen, failed } = await this.backfillSourceFiles();
+        total += seen - failed;
+        if (seen === 0 || failed === seen) break;
+        await new Promise((resolve) => { setTimeout(resolve, SOURCE_FILES_BACKFILL_PAUSE_MS).unref?.(); });
+      }
+      if (total > 0) this.logger.log(`cutting files filled in for ${total} sources`);
+    } catch (error) {
+      this.logger.warn(`cutting files backfill failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.backfilling = false;
+    }
+  }
+
+  /**
+   * Fills in the cutting files of the sources received before the files were kept (or left behind by an older
+   * backend): one small batch. A stored document is read and unpacked outside any transaction (the unpacking is
+   * asynchronous, so requests are served meanwhile); the lock of the source row is held only for the write, after
+   * a recheck that no newer revision arrived. A source that fails is skipped and tried again on the next pass.
+   * Returns how many sources were looked at and how many of them failed; `seen` 0 — nothing is left.
+   */
+  async backfillSourceFiles(limit = 20): Promise<{ seen: number; failed: number }> {
+    const ids = await this.repository.sourcesWithoutFiles(limit);
+    let failed = 0;
+    for (const sourceId of ids) {
+      try {
+        const lagging = await this.repository.laggingSourceDocument(sourceId);
+        if (!lagging) continue;
+        // An unreadable stored body gives no files; the mark still moves, or the source would be retried forever.
+        const files = lagging.bodyGzip ? await xbirFilesOfStoredBody(lagging.bodyGzip) : [];
+        await this.repository.transaction((tx) => this.repository.writeLaggingSourceFiles(tx, sourceId, lagging.revisionNo, files));
+      } catch (error) {
+        failed += 1;
+        this.logger.warn(`cutting files of source ${sourceId} not filled in: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return { seen: ids.length, failed };
+  }
 
   async storeRevision(agent: BazisAgentContext, input: StoreRevisionInput): Promise<{ created: boolean; ack: RevisionAck }> {
     if (!ROOT_ID.test(input.rootId) || !Number.isInteger(input.revisionNo) || input.revisionNo < 1) {
@@ -97,6 +175,9 @@ export class BazisSawIngestService {
           contentSha256: unpacked.contentSha256, partFingerprint: order.partFingerprint, body: input.body,
           uncompressedSize: unpacked.json.length, receipt: ack as unknown as Record<string, unknown>, requestId: agent.requestId,
         });
+
+        // Of every source, a copy included: a label is printed from the files of the computer at the saw.
+        await this.repository.replaceSourceFiles(tx, source.sourceId, input.revisionNo, order.xbirFiles);
 
         const current = (await this.repository.lockOrder(tx, source.orderId))!;
         const isPrimary = current.primarySourceId === source.sourceId || located.becamePrimary;
