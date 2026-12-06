@@ -117,11 +117,32 @@ describe('cutting files of a folder', () => {
       { relativePath: '/дуб-2/новый16.XBIR', sha256: H('d') },
       { relativePath: 'Чужая/файл.xbir', sha256: H('e') },
     ], materials)).toEqual([
-      { relativePath: 'ЛДСП-Белый-3/1772-ЛДСП.xbir', sha256: H('a'), materialKey: 'ЛДСП-Белый-3' },
-      { relativePath: 'Дуб-2/Новый$16.xbir', sha256: H('c'), materialKey: 'Дуб-2/Новый$16' },
-      { relativePath: 'дуб-2/новый16.XBIR', sha256: H('d'), materialKey: 'Дуб-2/Новый16' },
-      { relativePath: 'Чужая/файл.xbir', sha256: H('e'), materialKey: null },
+      { relativePath: 'ЛДСП-Белый-3/1772-ЛДСП.xbir', sha256: H('a'), materialKey: 'ЛДСП-Белый-3', partLabels: [] },
+      { relativePath: 'Дуб-2/Новый$16.xbir', sha256: H('c'), materialKey: 'Дуб-2/Новый$16', partLabels: [] },
+      { relativePath: 'дуб-2/новый16.XBIR', sha256: H('d'), materialKey: 'Дуб-2/Новый16', partLabels: [] },
+      { relativePath: 'Чужая/файл.xbir', sha256: H('e'), materialKey: null, partLabels: [] },
     ]);
+  });
+
+  it('gives every file the label numbers of the parts of its material, without the offcuts', async () => {
+    const parts = [
+      { materialKey: 'ЛДСП-Белый-3', placements: [{ label: 3 }, { label: 1 }, { label: 3 }] },
+      { materialKey: 'ЛДСП-Белый-3', placements: [{ label: 5 }, { label: '6' }, { label: 0 }, { label: 2.5 }, null, {}] },
+      { materialKey: 'Дуб-2/Новый$16', placements: [{ label: 1 }] },
+      { materialKey: 'Чужая', placements: [{ label: 9 }] },
+      { materialKey: 7, placements: [{ label: 9 }] }, { materialKey: 'ЛДСП-Белый-3', placements: 'нет' }, null,
+    ];
+    const files = [
+      { relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a') }, { relativePath: 'Дуб-2/Новый$16.xbir', sha256: H('c') },
+      { relativePath: 'Дуб-2/Новый16.xbir', sha256: H('d') }, { relativePath: 'Чужая/файл.xbir', sha256: H('e') }];
+    expect(xbirFilesOf(files, materials, parts).map((file) => file.partLabels)).toEqual([[1, 3, 5], [1], [], []]);
+    expect(xbirFilesOf(files, materials, 'нет').map((file) => file.partLabels)).toEqual([[], [], [], []]);
+    expect((await xbirFilesOfStoredBody(gzipSync(Buffer.from(JSON.stringify({ sourceFiles: files, materials, parts })))))[0]!.partLabels)
+      .toEqual([1, 3, 5]);
+    // The limit: 20 000 numbers are kept whole, one more — none at all (never a cut list).
+    const many = (count: number) => [{ materialKey: 'ЛДСП-Белый-3', placements: Array.from({ length: count }, (_, index) => ({ label: index + 1 })) }];
+    expect(xbirFilesOf(files, materials, many(20_000))[0]!.partLabels).toHaveLength(20_000);
+    expect(xbirFilesOf(files, materials, many(20_001))[0]!.partLabels).toEqual([]);
   });
 
   it('skips what cannot be read and never fails on a document of another shape', async () => {
@@ -129,10 +150,10 @@ describe('cutting files of a folder', () => {
     expect(xbirFilesOf([null, 5, { relativePath: 'a.xbir' }, { relativePath: 'a.xbir', sha256: 'short' }, { relativePath: 7, sha256: H('a') }], null)).toEqual([]);
     // A folder with several cuttings is not the folder of any one of them: only the named file belongs to a cutting.
     expect(xbirFilesOf([{ relativePath: 'Дуб-2/Старый.xbir', sha256: H('f') }], materials)).toEqual([
-      { relativePath: 'Дуб-2/Старый.xbir', sha256: H('f'), materialKey: null }]);
+      { relativePath: 'Дуб-2/Старый.xbir', sha256: H('f'), materialKey: null, partLabels: [] }]);
     expect(await xbirFilesOfStoredBody(Buffer.from('not gzip'))).toEqual([]);
     expect(await xbirFilesOfStoredBody(gzipSync(Buffer.from(JSON.stringify({
       sourceFiles: [{ relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a') }], materials })))))
-      .toEqual([{ relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a'), materialKey: 'ЛДСП-Белый-3' }]);
+      .toEqual([{ relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a'), materialKey: 'ЛДСП-Белый-3', partLabels: [] }]);
   });
 });

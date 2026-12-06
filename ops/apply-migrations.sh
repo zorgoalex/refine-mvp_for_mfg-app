@@ -3270,6 +3270,10 @@ probe_file() {
       "$(q_idx idx_ldsp_board_cards_stage)" \
       "$(q_idx idx_ldsp_board_moves_order)" \
       "SELECT (SELECT count(*) FROM permissions_catalog WHERE permission_name IN ('ldsp_board.view', 'ldsp_board.manage') AND is_active) = 2;" ;;
+    # 309: label numbers of the parts of a cutting file (one nullable column, one more column of the view).
+    309_bazis_saw_part_labels*) probe_all \
+      "$(q_col bazis_saw_order_source_files part_labels)" \
+      "$(q_col bazis_saw_order_cutting_files part_labels)" ;;
     # 310: the service role and account of the automatic client ↔ 1C counterparty links (clients.view/update/onec_data.view).
     310_client_autolink_service*) probe_all \
       "SELECT EXISTS (SELECT 1 FROM roles WHERE role_id = 33 AND role_code = 'client_autolink_service');" \
@@ -3633,6 +3637,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     308_ldsp_board*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    309_bazis_saw_part_labels*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     310_client_autolink_service*)
