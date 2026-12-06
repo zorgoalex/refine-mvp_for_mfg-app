@@ -1,0 +1,97 @@
+name: Backend Image
+
+# Builds the backend image the production gate (ops/prod-gate) is allowed to run.
+# The package name is chosen from the branch here, never from an input:
+#   main           -> ghcr.io/<owner>/erp-prod/backend   (the only prefix production accepts)
+#   feat/prod-gate -> ghcr.io/<owner>/erp-proto/backend  (prototype stand only)
+# There is deliberately no workflow_dispatch: a manual run could build any ref.
+#
+# The branch -> package mapping is routing, not a permission boundary: GitHub grants
+# package write access to the repository, so a workflow edited on another branch could
+# push under erp-prod/. What proves where an image came from is its build provenance
+# attestation: ops/prod-gate/backend/make-backend-release.sh refuses an image that was
+# not attested by THIS workflow file on refs/heads/main for the release commit, and the
+# server owner approves a concrete image digest. Actions are pinned by commit.
+
+on:
+  push:
+    branches:
+      - main
+      - feat/prod-gate
+    paths:
+      - backend/**
+      - .github/workflows/backend-image.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build and publish backend image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Choose the package by branch
+        id: target
+        env:
+          REF: ${{ github.ref }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          case "$REF" in
+            refs/heads/main) package="erp-prod/backend" ;;
+            refs/heads/feat/prod-gate) package="erp-proto/backend" ;;
+            *) echo "::error::branch $REF must not build a backend image"; exit 1 ;;
+          esac
+          echo "image=ghcr.io/${owner}/${package}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: true
+          provenance: false
+          build-args: |
+            BACKEND_BUILD_SHA=${{ github.sha }}
+          tags: ${{ steps.target.outputs.image }}:sha-${{ github.sha }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ steps.target.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Report the image
+        env:
+          IMAGE: ${{ steps.target.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          {
+            echo "### Backend image"
+            echo ""
+            echo "- Image: \`${IMAGE}@${DIGEST}\`"
+            echo "- Commit: \`${COMMIT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
