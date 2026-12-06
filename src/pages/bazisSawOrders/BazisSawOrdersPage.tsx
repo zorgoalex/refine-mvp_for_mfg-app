@@ -145,7 +145,7 @@ export function BazisSawOrdersPage() {
           />
         </>
       )}
-      {canAgents ? <BazisSawOrdersAgents open={agentsOpen} onClose={() => setAgentsOpen(false)} /> : null}
+      {canAgents ? <BazisSawOrdersAgents open={agentsOpen} onClose={() => setAgentsOpen(false)} onRenamed={() => { void load(); }} /> : null}
     </Space>
   );
 }

@@ -28,6 +28,8 @@ const agentPatchSchema = z.object({
   mode: z.enum(['normal', 'pause_delivery', 'disabled']).optional(),
   isNewWorkshop: z.boolean().optional(),
   managerUserId: z.number().int().positive().nullable().optional(),
+  /** The name shown instead of the technical name of the computer; null or blank takes it back. */
+  displayName: z.string().max(100).nullable().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0);
 
 const cuttingChoiceSchema = z.object({
@@ -287,7 +289,7 @@ export class BazisSawOrdersController {
     return { agentId: id, revoked: true };
   }
 
-  @ApiOperation({ summary: 'Change the mode of an agent, its «новый цех» mark or its manager' })
+  @ApiOperation({ summary: 'Change the mode of an agent, its «новый цех» mark, its manager or its own name' })
   @Patch('bazis-agents/:agentId') @RequirePermissions(['bazis_saw_orders.agents.manage'])
   async update(@Param('agentId') agentId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
     this.requireEnabled();
@@ -311,8 +313,9 @@ export class BazisSawOrdersController {
         throw new ApiError(409, 'BAZIS_AGENT_HAS_ORDERS',
           'Компьютер уже прислал заказы: отметку «новый цех» менять нельзя. Отключите его и зарегистрируйте заново с нужной отметкой');
       }
-      const after = await this.agents.update(tx, id, parsed.data);
-      const pick = (row: typeof before) => ({ mode: row.mode, isNewWorkshop: row.isNewWorkshop, managerUserId: row.managerUserId });
+      const displayName = typeof parsed.data.displayName === 'string' ? parsed.data.displayName.trim() || null : parsed.data.displayName;
+      const after = await this.agents.update(tx, id, { ...parsed.data, displayName });
+      const pick = (row: typeof before) => ({ mode: row.mode, isNewWorkshop: row.isNewWorkshop, managerUserId: row.managerUserId, displayName: row.displayName });
       if (JSON.stringify(pick(before)) !== JSON.stringify(pick(after))) {
         await this.orders.audit(tx, {
           event: 'bazis_saw.agent_updated', entityType: 'bazis_agent', entityId: id,

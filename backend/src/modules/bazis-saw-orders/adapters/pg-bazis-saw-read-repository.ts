@@ -44,6 +44,14 @@ const USER_NAME = (column: string): string =>
   `(SELECT COALESCE(NULLIF(btrim(u.full_name), ''), u.username::text) FROM users u WHERE u.user_id = ${column})`;
 
 /**
+ * The name of a workplace on the screen: the one a person gave the computer, else its technical name. The name
+ * belongs to the computer, not to one registration of the utility: it is read from the latest agent of that computer,
+ * so the folders an earlier registration sent are shown under the current name (or without one, once it is taken back).
+ */
+const SHOWN_NAME = `COALESCE((SELECT p.display_name FROM bazis_agents p WHERE lower(p.machine_name) = lower(a.machine_name)
+    ORDER BY p.registered_at DESC, p.agent_id DESC LIMIT 1), a.machine_name)`;
+
+/**
  * The 1C order a saw order is linked to. The sum is read only for a user with the financial right: the column is
  * not selected at all otherwise, so it cannot leak through a careless mapper.
  */
@@ -99,7 +107,7 @@ const cutSetJson = (scope: BazisSawReadScope, params: unknown[]): string => {
 const SOURCES_JSON = `
   COALESCE((SELECT jsonb_agg(jsonb_build_object(
       'sourceId', s.bazis_saw_order_source_id, 'role', s.role, 'primary', s.bazis_saw_order_source_id = o.primary_source_id,
-      'machineName', a.machine_name, 'managerName', ${USER_NAME('a.manager_user_id')},
+      'machineName', ${SHOWN_NAME}, 'technicalName', a.machine_name, 'managerName', ${USER_NAME('a.manager_user_id')},
       'rootId', s.root_id, 'folderName', s.order_key,
       'rootPath', (SELECT r.display_path FROM bazis_agent_roots r WHERE r.agent_id = s.agent_id AND r.root_id = s.root_id),
       'copyState', s.copy_state, 'attachBasis', s.attach_basis, 'pairingBasis', s.pairing_basis,
@@ -225,14 +233,14 @@ export class PgBazisSawReadRepository {
     // Every source the order ever had, replaced ones too: the history of a reinstalled computer stays readable.
     const revisions = await this.db.query(
       `SELECT r.bazis_saw_order_source_id AS "sourceId", r.revision_no AS "revisionNo", r.received_at AS "receivedAt",
-              r.uncompressed_size AS "sizeBytes", a.machine_name AS "machineName", s.role
+              r.uncompressed_size AS "sizeBytes", ${SHOWN_NAME} AS "machineName", s.role
          FROM bazis_saw_order_revisions r
          JOIN bazis_saw_order_sources s USING (bazis_saw_order_source_id)
          JOIN bazis_agents a USING (agent_id)
         WHERE s.bazis_saw_order_id = $1 ORDER BY r.received_at DESC, r.bazis_saw_order_revision_id DESC LIMIT 200`, [orderId]);
     const events = await this.db.query(
       `SELECT e.event_type AS "eventType", e.occurred_at AS "occurredAt", e.received_at AS "receivedAt",
-              e.error_code AS "errorCode", e.applied, a.machine_name AS "machineName", s.bazis_saw_order_source_id AS "sourceId"
+              e.error_code AS "errorCode", e.applied, ${SHOWN_NAME} AS "machineName", s.bazis_saw_order_source_id AS "sourceId"
          FROM bazis_saw_order_sources s
          JOIN bazis_saw_order_events e ON e.agent_id = s.agent_id AND e.root_id = s.root_id AND e.order_key = s.order_key
          JOIN bazis_agents a ON a.agent_id = s.agent_id
@@ -255,7 +263,7 @@ export class PgBazisSawReadRepository {
     const result = await this.db.query<{ body: Buffer; sourceId: string; revisionNo: number; receivedAt: Date; machineName: string; role: string;
       orderVersion: string; inactiveMaterialKeys: string[] }>(
       `SELECT r.body_gzip AS body, s.bazis_saw_order_source_id AS "sourceId", r.revision_no AS "revisionNo",
-              r.received_at AS "receivedAt", a.machine_name AS "machineName", s.role, o.version AS "orderVersion",
+              r.received_at AS "receivedAt", ${SHOWN_NAME} AS "machineName", s.role, o.version AS "orderVersion",
               COALESCE((SELECT jsonb_agg(m.material_key) FROM bazis_saw_order_materials m
                          WHERE m.bazis_saw_order_id = o.bazis_saw_order_id AND NOT m.is_active), '[]'::jsonb) AS "inactiveMaterialKeys"
          FROM bazis_saw_orders o

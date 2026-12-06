@@ -24,6 +24,8 @@ export function newRegistrationCode(): string {
 export interface AgentAdminRow {
   agentId: string;
   machineName: string;
+  /** The name a person gave the workplace; null — the technical name of the computer is shown. */
+  displayName: string | null;
   managerUserId: number | null;
   mode: 'normal' | 'pause_delivery' | 'disabled';
   isNewWorkshop: boolean;
@@ -31,8 +33,8 @@ export interface AgentAdminRow {
   revokedAt: string | null;
 }
 
-const ADMIN_COLUMNS = `a.agent_id AS "agentId", a.machine_name AS "machineName", a.manager_user_id AS "managerUserId",
-  a.mode, a.is_new_workshop AS "isNewWorkshop", a.config_version AS "configVersion", a.revoked_at AS "revokedAt"`;
+const ADMIN_COLUMNS = `a.agent_id AS "agentId", a.machine_name AS "machineName", a.display_name AS "displayName",
+  a.manager_user_id AS "managerUserId", a.mode, a.is_new_workshop AS "isNewWorkshop", a.config_version AS "configVersion", a.revoked_at AS "revokedAt"`;
 
 const mapAdmin = (row: Record<string, unknown>): AgentAdminRow => ({
   ...(row as unknown as AgentAdminRow),
@@ -74,7 +76,7 @@ export class PgBazisAgentsAdminRepository {
                           FROM bazis_agent_roots r WHERE r.agent_id = a.agent_id AND r.released_at IS NULL), '[]'::jsonb) AS roots,
               (SELECT count(*) FROM bazis_saw_order_sources s
                 WHERE s.agent_id = a.agent_id AND s.replaced_by_source_id IS NULL)::int AS "sourceCount"
-         FROM bazis_agents a ORDER BY (a.revoked_at IS NOT NULL), lower(a.machine_name), a.registered_at DESC`);
+         FROM bazis_agents a ORDER BY (a.revoked_at IS NOT NULL), lower(COALESCE(a.display_name, a.machine_name)), a.registered_at DESC`);
     return result.rows.map((row) => ({ ...row, managerUserId: row.managerUserId === null ? null : Number(row.managerUserId),
       problems: normalizeProblems(row.problems), queue: normalizeQueue(row.queue) }));
   }
@@ -127,16 +129,18 @@ export class PgBazisAgentsAdminRepository {
 
   /** A changed mode is a new configuration version: the agent picks it up on its next poll. */
   async update(
-    tx: DatabaseClient, agentId: string, patch: { mode?: AgentAdminRow['mode']; isNewWorkshop?: boolean; managerUserId?: number | null },
+    tx: DatabaseClient, agentId: string, patch: { mode?: AgentAdminRow['mode']; isNewWorkshop?: boolean; managerUserId?: number | null; displayName?: string | null },
   ): Promise<AgentAdminRow> {
     const result = await tx.query(
       `UPDATE bazis_agents a SET
          mode = COALESCE($2, a.mode),
          config_version = a.config_version + CASE WHEN $2 IS NOT NULL AND $2 <> a.mode THEN 1 ELSE 0 END,
          is_new_workshop = COALESCE($3, a.is_new_workshop),
-         manager_user_id = CASE WHEN $4::boolean THEN $5 ELSE a.manager_user_id END
+         manager_user_id = CASE WHEN $4::boolean THEN $5 ELSE a.manager_user_id END,
+         display_name = CASE WHEN $6::boolean THEN $7 ELSE a.display_name END
        WHERE a.agent_id = $1 RETURNING ${ADMIN_COLUMNS}`,
-      [agentId, patch.mode ?? null, patch.isNewWorkshop ?? null, patch.managerUserId !== undefined, patch.managerUserId ?? null]);
+      [agentId, patch.mode ?? null, patch.isNewWorkshop ?? null, patch.managerUserId !== undefined, patch.managerUserId ?? null,
+        patch.displayName !== undefined, patch.displayName ?? null]);
     return mapAdmin(result.rows[0]!);
   }
 }

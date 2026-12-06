@@ -445,7 +445,13 @@ export function BazisSawOrderPage() {
           <Table<SawSource>
             size="small" pagination={false} rowKey="sourceId" dataSource={card?.sources ?? []} scroll={{ x: 800 }}
             columns={[
-              { title: 'Рабочее место', render: (_: unknown, source) => `${source.machineName}${source.managerName ? ` (${source.managerName})` : ''}` },
+              {
+                title: 'Рабочее место', render: (_: unknown, source) => (
+                  <span title={source.technicalName && source.technicalName !== source.machineName ? `Техническое имя: ${source.technicalName}` : undefined}>
+                    {source.machineName}{source.managerName ? ` (${source.managerName})` : ''}
+                  </span>
+                ),
+              },
               { title: 'Роль', render: (_: unknown, source) => ROLE_LABELS[source.role] ?? source.role },
               { title: 'Папка', render: (_: unknown, source) => [source.rootPath, source.folderName].filter(Boolean).join(' / ') },
               { title: 'Версия', dataIndex: 'latestRevisionNo', align: 'right', render: (value: number | null) => value ?? DASH },
