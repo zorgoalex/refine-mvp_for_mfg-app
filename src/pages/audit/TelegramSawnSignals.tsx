@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, DatePicker, Empty, Form, InputNumber, Modal, Select, Space, Switch, Tag, Typography } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Checkbox, DatePicker, Empty, Form, InputNumber, Modal, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { Table } from '../../ui/tooltipDelay';
@@ -16,6 +16,11 @@ import { can } from '../../utils/permissions';
 import {
   buildSawnConfirmItems,
   buildSawnSignalsQuery,
+  collectSawnCandidates,
+  sawnChunks,
+  SAWN_CANDIDATE_STATES,
+  SAWN_PREVIEW_BATCH,
+  type SawnCandidate,
   sawnEligibleIds,
   sawnReactorText,
   SAWN_APPLY_RESULT_COLORS,
@@ -60,31 +65,78 @@ function PreviewEffect({ item }: { item: CncSawnApplyPreviewItem }) {
   );
 }
 
+type ApplyRow = SawnCandidate & { preview: CncSawnApplyPreviewItem | null };
+
+async function loadSawnCandidates(): Promise<SawnCandidate[]> {
+  const items: CncSawnSignalItem[] = [];
+  for (const applyState of SAWN_CANDIDATE_STATES) {
+    for (let page = 1; ; page += 1) {
+      const response = await cncSawnSignalsApi.list({ applyState, page, pageSize: 200 });
+      items.push(...response.items);
+      if (response.items.length === 0 || page * 200 >= response.total) break;
+    }
+  }
+  return collectSawnCandidates(items);
+}
+
+/**
+ * «Применить накопленные»: the list of accumulated packets comes first, then the preview is fetched in small
+ * batches (each preview replays the whole apply and rolls it back), so the rows fill in with a progress line and
+ * one packet can be applied without waiting for the rest. Nothing is selected by default.
+ */
 function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClose: () => void; onApplied: () => void }) {
-  const [items, setItems] = useState<CncSawnApplyPreviewItem[]>([]);
+  const [candidates, setCandidates] = useState<SawnCandidate[]>([]);
+  const [previews, setPreviews] = useState<Record<number, CncSawnApplyPreviewItem>>({});
   const [selected, setSelected] = useState<number[]>([]);
   const [results, setResults] = useState<CncSawnApplyConfirmResult[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const run = useRef(0);
 
   const loadPreview = useCallback(async () => {
-    setLoading(true); setError(null); setResults(null);
+    const generation = ++run.current;
+    setLoading(true); setPreviewing(false); setError(null); setResults(null);
+    setCandidates([]); setPreviews({}); setSelected([]);
+    let list: SawnCandidate[];
     try {
-      const response = await cncSawnSignalsApi.applyPreview();
-      setItems(response.items);
-      setSelected(sawnEligibleIds(response.items));
+      list = await loadSawnCandidates();
     } catch (caught) {
-      setItems([]); setSelected([]);
-      setError(errorText(caught, 'Не удалось получить предпросмотр.'));
-    } finally { setLoading(false); }
+      if (generation === run.current) { setError(errorText(caught, 'Не удалось получить накопленные сигналы.')); setLoading(false); }
+      return;
+    }
+    if (generation !== run.current) return;
+    setCandidates(list); setLoading(false); setPreviewing(true);
+    try {
+      for (const ids of sawnChunks(list.map((c) => c.packetSignalId), SAWN_PREVIEW_BATCH)) {
+        const response = await cncSawnSignalsApi.applyPreview(ids);
+        if (generation !== run.current) return;
+        setPreviews((current) => {
+          const next = { ...current };
+          for (const item of response.items) next[item.packetSignalId] = item;
+          return next;
+        });
+      }
+    } catch (caught) {
+      if (generation === run.current) setError(errorText(caught, 'Не удалось получить предпросмотр.'));
+    } finally {
+      if (generation === run.current) setPreviewing(false);
+    }
   }, []);
 
-  useEffect(() => { if (open) void loadPreview(); }, [open, loadPreview]);
+  useEffect(() => {
+    if (open) void loadPreview();
+    else run.current += 1;
+  }, [open, loadPreview]);
 
-  const confirmItems = buildSawnConfirmItems(items, selected);
+  const previewItems = candidates.map((c) => previews[c.packetSignalId]).filter((p): p is CncSawnApplyPreviewItem => Boolean(p));
+  const confirmItems = buildSawnConfirmItems(previewItems, selected);
+  const eligibleIds = sawnEligibleIds(previewItems);
+  const rows: ApplyRow[] = candidates.map((c) => ({ ...c, preview: previews[c.packetSignalId] ?? null }));
   const apply = async () => {
     if (confirmItems.length === 0) return;
+    run.current += 1; setPreviewing(false);
     setApplying(true); setError(null);
     try {
       const response = await cncSawnSignalsApi.applyConfirm(confirmItems);
@@ -104,6 +156,9 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
       width={900}
       destroyOnClose
       footer={[
+        <Button key="all" onClick={() => setSelected(eligibleIds)} disabled={eligibleIds.length === 0 || applying || results !== null}>
+          Отметить все доступные{eligibleIds.length > 0 ? ` (${eligibleIds.length})` : ''}
+        </Button>,
         <Button key="refresh" icon={<ReloadOutlined />} onClick={() => void loadPreview()} disabled={loading || applying}>Обновить предпросмотр</Button>,
         <Button key="close" onClick={onClose}>Закрыть</Button>,
         <Button key="apply" type="primary" loading={applying} disabled={confirmItems.length === 0 || results !== null} onClick={() => void apply()}>
@@ -112,40 +167,59 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
       ]}
     >
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
-      <Table<CncSawnApplyPreviewItem>
+      {(loading || previewing || candidates.length > 0) && (
+        <Space style={{ marginBottom: 8 }}>
+          {(loading || previewing) && <Spin size="small" />}
+          <Text type="secondary">
+            {loading
+              ? 'Загружаем накопленные сигналы…'
+              : `Предпросмотр: ${previewItems.length} из ${candidates.length}${previewing ? '' : ' — готово'}. Отмечено: ${confirmItems.length}`}
+          </Text>
+        </Space>
+      )}
+      <Table<ApplyRow>
         rowKey="packetSignalId"
         size="small"
         loading={loading}
-        dataSource={items}
+        dataSource={rows}
         pagination={false}
         scroll={{ y: 420 }}
-        locale={{ emptyText: <Empty description="Накопленных сигналов нет" /> }}
+        locale={{ emptyText: <Empty description={loading ? 'Загрузка…' : 'Накопленных сигналов нет'} /> }}
         columns={[
           {
             title: '', key: 'select', width: 44,
-            render: (_, item) => (
+            render: (_, row) => (
               <Checkbox
-                disabled={!item.eligible || results !== null}
-                checked={selected.includes(item.packetSignalId)}
+                disabled={!row.preview?.eligible || results !== null}
+                checked={selected.includes(row.packetSignalId)}
                 onChange={(event) => setSelected((current) => event.target.checked
-                  ? [...current, item.packetSignalId]
-                  : current.filter((id) => id !== item.packetSignalId))}
-                aria-label={`Применить сигнал раскроя ${item.cuttingSequenceNo ?? item.packetSignalId}`}
+                  ? [...current, row.packetSignalId]
+                  : current.filter((id) => id !== row.packetSignalId))}
+                aria-label={`Применить сигнал раскроя ${row.cuttingSequenceNo ?? row.packetSignalId}`}
               />
             ),
           },
-          { title: '№ раскроя', key: 'seq', width: 100, render: (_, item) => <Text className="tg-audit-num">{item.cuttingSequenceNo ?? '—'}</Text> },
-          { title: 'Состояние', key: 'state', width: 210, render: (_, item) => <Tag color={SAWN_APPLY_STATE_COLORS[item.applyState]}>{SAWN_APPLY_STATE_LABELS[item.applyState] ?? item.applyState}</Tag> },
+          { title: '№ раскроя', key: 'seq', width: 100, render: (_, row) => <Text className="tg-audit-num">{row.cuttingSequenceNo ?? '—'}</Text> },
+          {
+            title: 'Состояние', key: 'state', width: 210,
+            render: (_, row) => {
+              const state = row.preview?.applyState ?? row.applyState;
+              return <Tag color={SAWN_APPLY_STATE_COLORS[state]}>{SAWN_APPLY_STATE_LABELS[state] ?? state}</Tag>;
+            },
+          },
           {
             title: 'Что изменится', key: 'effect',
-            render: (_, item) => item.eligible
-              ? <PreviewEffect item={item} />
-              : <Text type="danger">{item.blockedReason ? SAWN_BLOCKED_REASON_LABELS[item.blockedReason] ?? item.blockedReason : 'Нельзя применить'}</Text>,
+            render: (_, row) => {
+              if (!row.preview) return <Text type="secondary">{previewing ? 'Ожидает предпросмотра…' : 'Предпросмотр не получен'}</Text>;
+              return row.preview.eligible
+                ? <PreviewEffect item={row.preview} />
+                : <Text type="danger">{row.preview.blockedReason ? SAWN_BLOCKED_REASON_LABELS[row.preview.blockedReason] ?? row.preview.blockedReason : 'Нельзя применить'}</Text>;
+            },
           },
           {
             title: 'Результат', key: 'result', width: 200,
-            render: (_, item) => {
-              const result = resultById.get(item.packetSignalId);
+            render: (_, row) => {
+              const result = resultById.get(row.packetSignalId);
               if (!result) return null;
               return (
                 <Space direction="vertical" size={0}>
