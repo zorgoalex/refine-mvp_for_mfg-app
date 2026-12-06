@@ -99,6 +99,7 @@ describe.skipIf(!databaseUrl)('«ЛДСП-работы»: the stage of a saw ord
     await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/305_bazis_agent_display_name.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/308_ldsp_board.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 

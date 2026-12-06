@@ -3112,6 +3112,10 @@ probe_file() {
     # 307: label print events found by the hash of their cutting file (one partial index).
     307_label_print_events_xbir_index*) probe_all \
       "$(q_idx idx_label_print_events_xbir)" ;;
+    # 309: label numbers of the parts of a cutting file (one nullable column, one more column of the view).
+    309_bazis_saw_part_labels*) probe_all \
+      "$(q_col bazis_saw_order_source_files part_labels)" \
+      "$(q_col bazis_saw_order_cutting_files part_labels)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3342,6 +3346,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     308_ldsp_board*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    309_bazis_saw_part_labels*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     310_client_autolink_service*)
