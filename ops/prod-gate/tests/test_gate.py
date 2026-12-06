@@ -890,6 +890,73 @@ class Deploy(GateCase):
         self.assertEqual(self.st(), ("1.0", "1.0", "2.0", "ok"))
         self.assertEqual(self.docker.version_of(), "1.0")
 
+    def op(self) -> str:
+        return self.gate.state()["op"]
+
+    def test_дано_deploy_тогда_печатается_идентификатор_операции(self) -> None:
+        self.deployed("1.0")
+        self.assertRegex(self.op(), r"^op-[0-9a-f]{12}$")
+        self.assertIn(f"операция {self.op()}", self.out.getvalue())
+        self.assertNotIn("повторная выкладка", self.out.getvalue())
+        first = self.op()
+        self.gate.dispatch("deploy 1.0")
+        self.assertNotEqual(self.op(), first)
+        self.assertIn("повторная выкладка рабочей версии", self.out.getvalue())
+
+    def test_дано_rollback_своей_операции_тогда_возвращается_предыдущая(self) -> None:
+        self.deployed("1.0")
+        self.deployed("2.0")
+        op = self.op()
+        self.gate.dispatch(f"rollback {op}")
+        self.assertEqual(self.st(), ("1.0", "1.0", "2.0", "ok"))
+        self.assertEqual(self.docker.version_of(), "1.0")
+        self.assertNotEqual(self.op(), op)        # возврат — тоже выкладка со своим идентификатором
+
+    def test_дано_после_выкладки_была_чужая_другой_версии_тогда_rollback_отклонён(self) -> None:
+        self.deployed("1.0")
+        self.deployed("2.0")
+        op = self.op()
+        self.deployed("3.0")
+        calls = len(self.docker.calls)
+        with self.assertRaises(g.GateError) as ctx:
+            self.gate.dispatch(f"rollback {op}")
+        self.assertIn("3.0", str(ctx.exception))
+        self.assertEqual(self.st(), ("3.0", "3.0", "2.0", "ok"))
+        self.assertEqual(len(self.docker.calls), calls)
+
+    def test_дано_после_выкладки_ту_же_версию_выложили_заново_тогда_запоздалый_rollback_отклонён(self) -> None:
+        # сеанс A выложил 2.0; сеанс B выложил 2.0 заново с исправленными настройками;
+        # запоздалый rollback сеанса A не должен вернуть 1.0 поверх результата B
+        self.deployed("1.0")
+        self.deployed("2.0")
+        op = self.op()
+        self.gate.dispatch("deploy 2.0")
+        calls = len(self.docker.calls)
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch(f"rollback {op}")
+        self.assertEqual(self.st(), ("2.0", "2.0", "1.0", "ok"))
+        self.assertEqual(self.docker.version_of(), "2.0")
+        self.assertEqual(len(self.docker.calls), calls)
+
+    def test_дано_повторная_выкладка_рабочей_версии_тогда_rollback_её_операции_отклонён(self) -> None:
+        self.deployed("1.0")
+        self.deployed("2.0")
+        self.gate.dispatch("deploy 2.0")
+        calls = len(self.docker.calls)
+        with self.assertRaises(g.GateError) as ctx:
+            self.gate.dispatch(f"rollback {self.op()}")
+        self.assertIn("повторная выкладка", str(ctx.exception))
+        self.assertEqual(self.st(), ("2.0", "2.0", "1.0", "ok"))
+        self.assertEqual(len(self.docker.calls), calls)
+
+    def test_дано_rollback_с_недопустимым_идентификатором_тогда_отказ(self) -> None:
+        self.deployed("1.0")
+        self.deployed("2.0")
+        for command in ("rollback 2.0", "rollback ../x", f"rollback {self.op()} extra"):
+            with self.assertRaises(g.GateError):
+                self.gate.dispatch(command)
+        self.assertEqual(self.st(), ("2.0", "2.0", "1.0", "ok"))
+
     def test_дано_рабочая_версия_одна_тогда_rollback_сообщает_что_возвращаться_некуда(self) -> None:
         self.deployed("1.0")
         with self.assertRaises(g.GateError):

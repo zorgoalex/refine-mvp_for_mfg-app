@@ -9,6 +9,9 @@ CNC_TELEGRAM_OVERLAY="$REPO_DIR/ops/templates/docker-compose.cnc-telegram-worker
 ONEC_AGENT_OVERLAY="$REPO_DIR/ops/templates/docker-compose.onec-agent.yml"
 TRAEFIK_DYNAMIC_SRC="$REPO_DIR/ops/traefik/dynamic"
 BACKEND_IDENTITY_OVERLAY="$REPO_DIR/ops/templates/docker-compose.backend-build-identity.yml"
+BACKEND_OWNER_GATE_OVERLAY="$REPO_DIR/ops/templates/docker-compose.backend-owner-gate.yml"
+BACKEND_OWNER=""
+PRINT_BACKEND_CONFIG=0
 STACK_ENV_OVERLAY=""
 COMPOSE_FILE_ARGS=()
 PULL=1
@@ -59,6 +62,15 @@ Deploy or update the ERP VPS Docker stack.
 Usage:
   ops/deploy-stack.sh [--project-dir PATH] [--env-file PATH] [--compose-file PATH] [--no-pull]
                       [--no-build] [--build-only] [--force-recreate] [--skip-check]
+  ops/deploy-stack.sh --print-backend-config-json [--project-dir PATH] [--env-file PATH]
+                      [--compose-file PATH]
+
+--print-backend-config-json changes nothing: it prints the merged Compose
+configuration (JSON, with secrets) that includes the backend service, for
+ops/prod-gate/backend/render-backend-env.sh. Do not show its output.
+
+With ERP_BACKEND_OWNER=gate in the env file the backend belongs to the
+production gate (ops/prod-gate): this script neither builds nor starts it.
 EOF
 }
 
@@ -143,6 +155,24 @@ prepare_compose_file_args() {
   [[ -f "$BACKEND_IDENTITY_OVERLAY" ]] \
     || fail "Backend build identity overlay not found: $BACKEND_IDENTITY_OVERLAY"
   COMPOSE_FILE_ARGS+=(-f "$BACKEND_IDENTITY_OVERLAY")
+  if [[ "$BACKEND_OWNER" == "gate" ]]; then
+    require_compose_override_support
+    [[ -f "$BACKEND_OWNER_GATE_OVERLAY" ]] \
+      || fail "Backend owner overlay not found: $BACKEND_OWNER_GATE_OVERLAY"
+    COMPOSE_FILE_ARGS+=(-f "$BACKEND_OWNER_GATE_OVERLAY")
+    log "Backend is owned by the production gate: this run does not build or start it"
+  fi
+}
+
+# The gate is the only starter of the backend: a second backend next to the
+# gate's one would process the same queues and timers.
+assert_backend_not_in_this_run() {
+  local services
+  services="$(docker_compose config --services)" \
+    || fail "failed to render merged Compose config"
+  if grep -qx 'backend' <<<"$services"; then
+    fail "ERP_BACKEND_OWNER=gate, but this run would start the backend (check COMPOSE_PROFILES for legacy-backend)"
+  fi
 }
 
 docker_compose() {
@@ -208,6 +238,7 @@ while [[ $# -gt 0 ]]; do
     --build-only) BUILD_ONLY=1; shift ;;
     --force-recreate) FORCE_RECREATE=1; shift ;;
     --skip-check) SKIP_CHECK=1; shift ;;
+    --print-backend-config-json) PRINT_BACKEND_CONFIG=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
   esac
@@ -221,7 +252,33 @@ REPO_DIR="$(cd "$REPO_DIR" && pwd)"
 [[ "$COMPOSE_FILE" = /* ]] || COMPOSE_FILE="$PROJECT_DIR/$COMPOSE_FILE"
 [[ -f "$ENV_FILE" ]] || fail "Env file not found: $ENV_FILE"
 load_compose_profiles
+BACKEND_OWNER="$(env_file_value ERP_BACKEND_OWNER)"
+case "$BACKEND_OWNER" in
+  ""|gate) ;;
+  *) fail "ERP_BACKEND_OWNER must be empty or 'gate'" ;;
+esac
 resolve_backend_build_sha
+
+if [[ "$PRINT_BACKEND_CONFIG" == "1" ]]; then
+  [[ -f "$COMPOSE_FILE" ]] || fail "Compose file not found: $COMPOSE_FILE"
+  prepare_compose_file_args >&2
+  # Compose interpolates every service, the worker included, even when its profile is off.
+  ensure_worker_build_identity
+  cd "$PROJECT_DIR"
+  # The env file must be the only source of product settings: a variable left in the
+  # caller's shell would silently win over it. Only Docker client variables and the
+  # build identity computed above pass through.
+  clean_env=(PATH="$PATH" HOME="${HOME:-/}")
+  for name in DOCKER_HOST DOCKER_CONFIG DOCKER_CONTEXT XDG_RUNTIME_DIR \
+              BACKEND_BUILD_SHA BACKEND_BUILD_CONTEXT BACKEND_BUILD_IMAGE \
+              CNC_TELEGRAM_WORKER_IMAGE_REVISION CNC_TELEGRAM_WORKER_BUILD_CONTEXT; do
+    [[ -n "${!name:-}" ]] && clean_env+=("$name=${!name}")
+  done
+  # legacy-backend: under ERP_BACKEND_OWNER=gate the backend is kept behind this profile.
+  env -i "${clean_env[@]}" docker compose --env-file "$ENV_FILE" "${COMPOSE_FILE_ARGS[@]}" \
+    --profile legacy-backend config --format json
+  exit $?
+fi
 
 if [[ ! -f "$COMPOSE_FILE" ]]; then
   cp "$REPO_DIR/ops/templates/docker-compose.vps.yml" "$COMPOSE_FILE"
@@ -231,6 +288,9 @@ prepare_compose_file_args
 if compose_profile_enabled cnc-telegram; then
   ensure_worker_build_identity
   assert_rendered_worker_serve_command
+fi
+if [[ "$BACKEND_OWNER" == "gate" ]]; then
+  assert_backend_not_in_this_run
 fi
 
 mkdir -p \
@@ -265,7 +325,7 @@ if [[ "$BUILD_ONLY" == "1" ]]; then
   [[ "$BUILD" == "1" ]] || fail "--build-only cannot be combined with --no-build"
   log "Building source images"
   docker_compose build
-  assert_backend_image_revision
+  [[ "$BACKEND_OWNER" == "gate" ]] || assert_backend_image_revision
   exit 0
 fi
 
@@ -273,7 +333,7 @@ if [[ "$BUILD" == "1" ]]; then
   log "Building source images"
   docker_compose build
 fi
-assert_backend_image_revision
+[[ "$BACKEND_OWNER" == "gate" ]] || assert_backend_image_revision
 
 up_args=(up -d)
 [[ "$FORCE_RECREATE" == "1" ]] && up_args+=(--force-recreate)

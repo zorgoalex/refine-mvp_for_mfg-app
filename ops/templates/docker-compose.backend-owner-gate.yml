@@ -1,0 +1,12 @@
+# Backend is started only by the production gate (ops/prod-gate). Applied by
+# ops/deploy-stack.sh when the stack .env carries ERP_BACKEND_OWNER=gate.
+# The backend service stays in the file as the single source of its settings
+# (ops/prod-gate/backend/render-backend-env.sh reads it through the
+# legacy-backend profile) but no ordinary run starts it.
+# `!override` needs Docker Compose >= 2.24.4.
+services:
+  backend:
+    profiles: ["legacy-backend"]
+  cnc-telegram-worker:
+    # The worker's only dependency was the backend of this project.
+    depends_on: !override {}
