@@ -103,7 +103,11 @@ export interface SawOrder {
 
 export interface SawRights { canViewFinancials: boolean; canManage: boolean; canManageAgents: boolean }
 
-export interface SawOrdersPage extends SawRights { items: SawOrder[]; total: number; page: number; pageSize: number }
+export interface SawOrdersPage extends SawRights {
+  items: SawOrder[]; total: number; page: number; pageSize: number;
+  /** The client filter the backend applied; absent when none was applied (or the backend has no such filter). */
+  clientId?: number;
+}
 
 export interface SawMaterial {
   position: number | null;
@@ -204,6 +208,8 @@ export interface SawListQuery {
   dateTo?: string;
   /** Minutes the reader is ahead of UTC; sent with a date filter so that its days are the reader's days. */
   tzOffset?: number;
+  /** Only orders of this ERP client (the client of the 1C counterparty of the linked 1C order). */
+  clientId?: number;
 }
 
 export function sawOrdersSearch(query: SawListQuery): string {
@@ -217,6 +223,7 @@ export function sawOrdersSearch(query: SawListQuery): string {
   if (query.dateFrom) params.set('dateFrom', query.dateFrom);
   if (query.dateTo) params.set('dateTo', query.dateTo);
   if ((query.dateFrom || query.dateTo) && typeof query.tzOffset === 'number') params.set('tzOffset', String(query.tzOffset));
+  if (typeof query.clientId === 'number') params.set('clientId', String(query.clientId));
   return params.toString();
 }
 
