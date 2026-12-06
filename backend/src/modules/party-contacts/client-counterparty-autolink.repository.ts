@@ -3,11 +3,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import { auditService } from '../../common/audit/audit.service';
 import { DatabaseService } from '../../database/database.service';
 import type { TransactionClient } from '../../database/database.types';
-import type { CurrentUser } from '../../permissions/current-user';
-import { currentUserFromAuthorization } from '../../permissions/current-user-from-authorization';
 import { PermissionsService } from '../../permissions/permissions.service';
+import type { UserAuthorizationSnapshot } from '../../permissions/user-authorization-snapshot';
 import { autolinkCandidatesSql, eligible, type AutolinkCandidateRow } from './client-counterparty-autolink.sql';
-import { dropClientOnecCopy } from './supplier-onec-contacts.repository';
+import { dropClientOnecCopy, type ContactsActor } from './supplier-onec-contacts.repository';
 
 const SOURCE = 'erp_party_contacts';
 export const AUTOLINK_PERMISSIONS = ['clients.update', 'clients.onec_data.view'] as const;
@@ -15,6 +14,17 @@ export const AUTOLINK_PERMISSIONS = ['clients.update', 'clients.onec_data.view']
 const CANDIDATES_TIMEOUT_MS = 60_000;
 /** The inputs of the decision: frozen against writers (SHARE) while one pair is decided and written. */
 const FROZEN_TABLES = 'clients, client_phones, orders, order_onec_order_links, onec_documents, onec_document_lines, onec_etl_mirror_rows, onec_etl_entity_state';
+
+/**
+ * The service account may act now: it exists, is active, is a service account, its role is active, and it has both
+ * rights. Its role is a service role (migration 310) that the backend does not map to a login role, so the actor is
+ * built from the effective snapshot itself, not as a request user.
+ */
+export function autolinkActor(snapshot: UserAuthorizationSnapshot | null): ContactsActor | null {
+  if (!snapshot || !snapshot.isActive || !snapshot.isServiceAccount || !snapshot.roleIsActive) return null;
+  if (!AUTOLINK_PERMISSIONS.every((permission) => snapshot.permissions.includes(permission))) return null;
+  return { id: String(snapshot.userId), username: snapshot.username, role: snapshot.roleCode };
+}
 
 export interface AutolinkCandidate {
   clientId: number;
@@ -100,13 +110,8 @@ export class ClientCounterpartyAutolinkRepository {
     const state = (await tx.query<{ version: string | number }>('SELECT version FROM permissions_state WHERE id = true FOR SHARE NOWAIT')).rows[0];
     if (!state || !(Number(state.version) >= 1)) return 'stale';
     await tx.query('SELECT 1 FROM users WHERE user_id = $1 FOR SHARE NOWAIT', [actorUserId]);
-    let actor: CurrentUser;
-    try {
-      actor = currentUserFromAuthorization(await this.permissions.loadUserAuthorization(actorUserId, tx), {});
-    } catch {
-      return 'forbidden';
-    }
-    if (!AUTOLINK_PERMISSIONS.every((permission) => actor.permissions.includes(permission))) return 'forbidden';
+    const actor = autolinkActor(await this.permissions.loadUserAuthorization(actorUserId, tx));
+    if (!actor) return 'forbidden';
     const keyFree = (await tx.query<{ ok: boolean }>('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok', [`client-counterparty:${refKey1c}`])).rows[0]?.ok;
     if (!keyFree) return 'stale';
     const client = (await tx.query<{ ref: string | null; active: boolean }>(

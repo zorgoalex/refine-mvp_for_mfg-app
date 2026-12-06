@@ -25,12 +25,18 @@ const OWNERS: Record<OnecOwner, { table: string; id: string; ownerTable: string 
   client: { table: 'client_contacts', id: 'client_id', ownerTable: 'clients' },
 };
 
+/**
+ * Who acted, as far as the audit of a contacts copy needs it: a request user, or a service account whose role the
+ * backend does not map to a login role (the automatic client links).
+ */
+export type ContactsActor = Pick<CurrentUser, 'id' | 'username'> & { role: string | null };
+
 /** Who and what started a sync: a user (the button, a link change) or the system (a 1C publication, the hourly pass). */
 export interface SyncContext {
   trigger: SyncTrigger;
   requestId: string;
   correlationId: string;
-  actor: CurrentUser | null;
+  actor: ContactsActor | null;
 }
 
 export type OnecSyncOutcome =
@@ -299,7 +305,7 @@ export async function dropSupplierOnecCopy(tx: TransactionClient, supplierId: nu
 
 /** The link command of a client that removed its copy of 1C: who, why, and the way of the command. */
 export interface ClientCopyDrop {
-  actor: CurrentUser;
+  actor: ContactsActor;
   requestId: string;
   reason: 'unlinked' | 'relinked' | 'merge_transfer';
   /** The way of the link command (`card`, `bulk_confirm`, `merge`, `merge_undo`). */
@@ -382,7 +388,7 @@ async function bumpVersion(tx: TransactionClient, party: OnecOwner, ownerId: num
     ON CONFLICT (party_kind, party_id) DO UPDATE SET version = party_contact_versions.version + 1, updated_at = now()`, [party, ownerId]);
 }
 
-function auditOnec(tx: TransactionClient, event: string, party: OnecOwner, ownerId: number, actor: CurrentUser | null, requestId: string,
+function auditOnec(tx: TransactionClient, event: string, party: OnecOwner, ownerId: number, actor: ContactsActor | null, requestId: string,
   metadata: Record<string, unknown>): Promise<string> {
   return auditService.record(tx, {
     event, entityType: party, entityId: ownerId,

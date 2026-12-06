@@ -8,9 +8,12 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 const ROBOT = 50;
 let robotPermissions: string[] = ['clients.update', 'clients.onec_data.view'];
 let robotActive = true;
+let robotService = true;
+// The snapshot of the service account on its service role (migration 310): the backend maps no login role to it.
 const permissionsService = {
   loadUserAuthorization: async () => ({
-    userId: String(ROBOT), username: 'autolink-service', isActive: robotActive, role: 'admin', roleId: 1, permissions: robotPermissions,
+    userId: String(ROBOT), username: 'client_autolink_service', isActive: robotActive, isServiceAccount: robotService,
+    role: null, roleId: 33, roleCode: 'client_autolink_service', roleIsActive: true, permissions: robotPermissions,
     scopes: {}, scopeSets: {}, version: 1,
   }),
 };
@@ -123,6 +126,7 @@ describe.skipIf(!databaseUrl)('automatic client ↔ 1C counterparty links (Postg
   beforeEach(async () => {
     robotPermissions = ['clients.update', 'clients.onec_data.view'];
     robotActive = true;
+    robotService = true;
     await q(`DELETE FROM onec_etl_entity_state; INSERT INTO onec_etl_entity_state VALUES (1, 'counterparties', NULL, now()), (1, 'counterparty_phones', NULL, now());
       DELETE FROM audit_log_related_entity; DELETE FROM audit_log; DELETE FROM outbox_events; DELETE FROM onec_etl_mirror_rows;
       DELETE FROM onec_document_lines; DELETE FROM onec_documents; DELETE FROM order_onec_order_links; DELETE FROM orders;
@@ -318,7 +322,7 @@ describe.skipIf(!databaseUrl)('automatic client ↔ 1C counterparty links (Postg
     }
   }, 30_000);
 
-  it('the rights are read inside the command: an inactive account or a lost right writes nothing', async () => {
+  it('the rights are read inside the command: an inactive account, a lost right or a person\'s account writes nothing', async () => {
     await erpClient(1, 'Тест Права', '87015550101');
     await counterparty(REF(1), 'Тест Права');
     await cpPhone(REF(1), '87015550101');
@@ -327,6 +331,9 @@ describe.skipIf(!databaseUrl)('automatic client ↔ 1C counterparty links (Postg
     expect(await repo.autoLink(pair, SERIES, ROBOT, 'p')).toBe('forbidden');
     robotPermissions = ['clients.update', 'clients.onec_data.view'];
     robotActive = false;
+    expect(await repo.autoLink(pair, SERIES, ROBOT, 'p')).toBe('forbidden');
+    robotActive = true;
+    robotService = false;
     expect(await repo.autoLink(pair, SERIES, ROBOT, 'p')).toBe('forbidden');
     expect((await q('SELECT 1 FROM clients WHERE ref_key_1c IS NOT NULL')).rows).toHaveLength(0);
   });

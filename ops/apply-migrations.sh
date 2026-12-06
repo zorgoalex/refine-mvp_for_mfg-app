@@ -3270,6 +3270,11 @@ probe_file() {
       "$(q_idx idx_ldsp_board_cards_stage)" \
       "$(q_idx idx_ldsp_board_moves_order)" \
       "SELECT (SELECT count(*) FROM permissions_catalog WHERE permission_name IN ('ldsp_board.view', 'ldsp_board.manage') AND is_active) = 2;" ;;
+    # 310: the service role and account of the automatic client ↔ 1C counterparty links (clients.view/update/onec_data.view).
+    310_client_autolink_service*) probe_all \
+      "SELECT EXISTS (SELECT 1 FROM roles WHERE role_id = 33 AND role_code = 'client_autolink_service');" \
+      "SELECT (SELECT count(*) FROM role_permissions WHERE role_id = 33 AND is_enabled AND permission_name IN ('clients.view','clients.update','clients.onec_data.view')) = 3;" \
+      "SELECT EXISTS (SELECT 1 FROM users WHERE username = 'client_autolink_service' AND role_id = 33 AND is_service_account);" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3628,6 +3633,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     308_ldsp_board*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    310_client_autolink_service*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     298_bazis_milling_mappings*)

@@ -6,7 +6,7 @@ import { ApiError } from '../../common/errors/api-error';
 import type { CurrentUser } from '../../permissions/current-user';
 import { OnecEtlEvents, type EntitiesPublished } from '../onec-agent/application/onec-etl-events';
 import {
-  SupplierOnecContactsRepository, type OnecOwner, type OnecSyncOutcome, type SupplierSyncOutcome, type SyncContext, type SyncTrigger,
+  SupplierOnecContactsRepository, type ContactsActor, type OnecOwner, type OnecSyncOutcome, type SupplierSyncOutcome, type SyncContext, type SyncTrigger,
 } from './supplier-onec-contacts.repository';
 
 const HOURLY_MS = 60 * 60_000;
@@ -134,7 +134,7 @@ export class SupplierOnecContactsService implements OnModuleInit, OnModuleDestro
    * After a committed link change of clients (the card, the bulk confirmation, a merge or its undo): their copies follow
    * the new link now, in the background. A failure is only logged — the hourly pass repeats it.
    */
-  syncClientsSoon(clientIds: readonly number[], actor: CurrentUser, requestId: string): void {
+  syncClientsSoon(clientIds: readonly number[], actor: ContactsActor, requestId: string): void {
     if (!this.clientsEnabled() || !clientIds.length) return;
     void (async () => {
       for (const clientId of [...new Set(clientIds)]) {
