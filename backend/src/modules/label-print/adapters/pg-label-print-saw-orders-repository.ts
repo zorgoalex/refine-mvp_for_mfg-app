@@ -14,9 +14,14 @@ export const LABEL_PRINT_SAW_ORDER_PRINTS_MAX = 5000;
  * - `unconfirmed` — the folder is the order's, the event carries no hash of the cutting file.
  * Only `counted` goes to «распилено».
  *
- * The labels of a cutting file are numbered in one row for parts and offcuts, and the saw orders do not keep which
- * numbers are parts. So the number of sawn pieces counted here can be too high by the offcut labels printed; it is
- * never shown above the number of pieces. The card of an order has the document and tells offcuts apart itself.
+ * The labels of a cutting file are numbered in one row for parts and offcuts. The contract view carries the label
+ * numbers of the parts of a file (`part_labels`, migration 309): with them a printed label outside the numbers is an
+ * offcut and is not counted. The saw orders give a material its numbers only when every part of it has as many
+ * numbers as pieces (a partial list would make real parts look like offcuts) — otherwise the view answers NULL. As a
+ * second guard a list shorter than the number of pieces of the material is not trusted here either. A
+ * file whose numbers are not known (NULL: stored before the migration and not refilled yet, or the document has none)
+ * or not all known is counted as before — every label, the number of pieces at most — and the mark says the number
+ * is not exact. The card of an order has the document and tells offcuts apart itself.
  */
 export type SawOrderPrintKind = 'counted' | 'other_cutting' | 'other_version' | 'unconfirmed';
 
@@ -26,8 +31,10 @@ export interface SawOrderMark {
   orderVersion: number;
   /** Pieces of the materials in force. */
   pieceCount: number;
-  /** Different labels (material, label number) printed, the number of pieces at most: see the note on offcuts. */
+  /** Different labels (material, label number) of parts printed, the number of pieces at most: see the note on offcuts. */
   printedCount: number;
+  /** False when a printed file of the order has no label numbers of its parts: offcut labels may be counted in. */
+  exact: boolean;
   lastPrintedAt: string | null;
 }
 
@@ -57,19 +64,24 @@ export class PgLabelPrintSawOrdersRepository {
            FROM bazis_saw_order_materials m JOIN o USING (bazis_saw_order_id)
           WHERE m.is_active GROUP BY m.bazis_saw_order_id
        ), x AS (
-         SELECT v.bazis_saw_order_id, count(DISTINCT (v.material_key, e.label_no))::int AS labels, max(e.occurred_at) AS last_at
+         SELECT v.bazis_saw_order_id,
+                count(DISTINCT (v.material_key, e.label_no))
+                  FILTER (WHERE NOT k.known OR e.label_no = ANY (v.part_labels))::int AS labels,
+                bool_or(NOT k.known) AS approximate, max(e.occurred_at) AS last_at
            FROM bazis_saw_order_cutting_files v JOIN o USING (bazis_saw_order_id)
+          CROSS JOIN LATERAL (SELECT COALESCE(cardinality(v.part_labels) >= v.piece_count AND v.piece_count > 0, false) AS known) k
            JOIN label_print_events e ON e.xbir_sha256 = v.sha256 AND e.event_type = 'label_printed'
           WHERE v.is_active AND e.label_no IS NOT NULL
           GROUP BY v.bazis_saw_order_id
        )
        SELECT o.bazis_saw_order_id AS "orderId", o.version AS "orderVersion", COALESCE(y.total, 0) AS "pieceCount",
-              LEAST(COALESCE(x.labels, 0), COALESCE(y.total, 0)) AS "printedCount", x.last_at AS "lastPrintedAt"
+              LEAST(COALESCE(x.labels, 0), COALESCE(y.total, 0)) AS "printedCount",
+              NOT COALESCE(x.approximate, false) AS "exact", x.last_at AS "lastPrintedAt"
          FROM o LEFT JOIN y USING (bazis_saw_order_id) LEFT JOIN x USING (bazis_saw_order_id)
         ORDER BY o.bazis_saw_order_id`, [orderIds]);
     return result.rows.map((row) => ({
       orderId: Number(row.orderId), orderVersion: Number(row.orderVersion), pieceCount: Number(row.pieceCount),
-      printedCount: Number(row.printedCount), lastPrintedAt: row.lastPrintedAt === null ? null : new Date(row.lastPrintedAt as string).toISOString(),
+      printedCount: Number(row.printedCount), exact: row.exact === true, lastPrintedAt: row.lastPrintedAt === null ? null : new Date(row.lastPrintedAt as string).toISOString(),
     }));
   }
 

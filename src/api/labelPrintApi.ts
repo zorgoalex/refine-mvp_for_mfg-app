@@ -127,6 +127,8 @@ export interface SawOrderPrintMark {
   orderVersion: number;
   pieceCount: number;
   printedCount: number;
+  /** False (or absent on an older backend) when offcut labels could not be left out of `printedCount`. */
+  exact?: boolean;
   lastPrintedAt: string | null;
 }
 

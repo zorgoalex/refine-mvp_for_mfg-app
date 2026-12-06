@@ -21,7 +21,7 @@ describe('parseSawOrderIds', () => {
   });
 });
 
-describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label prints (PostgreSQL, isolated schema, the view of migration 306)', () => {
+describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label prints (PostgreSQL, isolated schema, the view of migration 309)', () => {
   const schema = `e2e_label_saw_${randomUUID().replaceAll('-', '')}`;
   let pool: Pool;
   let client: PoolClient;
@@ -53,15 +53,15 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
       CREATE TABLE bazis_saw_order_materials(bazis_saw_order_id bigint NOT NULL, material_key text NOT NULL, name text, piece_count integer,
         is_active boolean NOT NULL DEFAULT true, UNIQUE(bazis_saw_order_id, material_key));
       CREATE TABLE bazis_saw_order_source_files(bazis_saw_order_source_id bigint NOT NULL, relative_path text NOT NULL, sha256 text NOT NULL,
-        material_key text NULL, PRIMARY KEY(bazis_saw_order_source_id, relative_path));
+        material_key text NULL, part_labels integer[] NULL, PRIMARY KEY(bazis_saw_order_source_id, relative_path));
       CREATE TABLE label_print_stations(station_id bigint PRIMARY KEY, code text NOT NULL, title text NOT NULL);
       CREATE TABLE label_print_events(station_id bigint NOT NULL, event_id uuid NOT NULL, event_type text NOT NULL, occurred_at timestamptz NOT NULL,
         payload jsonb NOT NULL, order_folder text, map_folder text, label_no integer, part_guid uuid, reprint_no integer, xbir_sha256 text,
         PRIMARY KEY(station_id, event_id));
       INSERT INTO label_print_stations VALUES (1, 'KS828D-01', 'Пильный центр');`);
-    // The contract view exactly as migration 306 creates it, and the index of migration 307 (rerun-safe).
-    const migration306 = (await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
-    const view = /CREATE OR REPLACE VIEW bazis_saw_order_cutting_files AS[\s\S]*?;/.exec(migration306.replace(/--.*$/gm, ''));
+    // The contract view exactly as migration 309 creates it, and the index of migration 307 (rerun-safe).
+    const migration309 = (await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
+    const view = /CREATE OR REPLACE VIEW bazis_saw_order_cutting_files AS[\s\S]*?;/.exec(migration309.replace(/--.*$/gm, ''));
     expect(view).not.toBeNull();
     await q(view![0]);
     const migration307 = (await readFile(new URL('../../../db/migrations/307_label_print_events_xbir_index.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
@@ -114,8 +114,8 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
   it('answers 0 of Y before anything is printed; merged and unknown orders are left out', async () => {
     const { marks } = await api.marks('10,11,12,999');
     expect(marks).toEqual([
-      { orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 0, lastPrintedAt: null },
-      { orderId: 11, orderVersion: 2, pieceCount: 4, printedCount: 0, lastPrintedAt: null },
+      { orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 0, exact: true, lastPrintedAt: null },
+      { orderId: 11, orderVersion: 2, pieceCount: 4, printedCount: 0, exact: true, lastPrintedAt: null },
     ]);
     const card = await api.prints('10');
     expect(card).toMatchObject({ orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 0, truncated: false, prints: [] });
@@ -138,9 +138,30 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
 
     const { marks } = await api.marks('10,11');
     expect(marks).toEqual([
-      { orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 4, lastPrintedAt: '2026-12-06T05:04:00.000Z' },
-      { orderId: 11, orderVersion: 2, pieceCount: 4, printedCount: 1, lastPrintedAt: '2026-12-06T05:10:00.000Z' },
+      { orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 4, exact: false, lastPrintedAt: '2026-12-06T05:04:00.000Z' },
+      { orderId: 11, orderVersion: 2, pieceCount: 4, printedCount: 1, exact: false, lastPrintedAt: '2026-12-06T05:10:00.000Z' },
     ]);
+
+    // The label numbers of the parts arrive (migration 309): label 4 of «ЛДСП-3» is an offcut and is not counted. The
+    // copy of the file has no numbers yet — the view takes them from the source that has. «ХДФ» is still unknown.
+    await q(`UPDATE bazis_saw_order_source_files SET part_labels = '{1,2,3}' WHERE bazis_saw_order_source_id = 100 AND sha256 = $1`, [sha('a')]);
+    expect((await api.marks('10')).marks).toEqual([
+      { orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 3, exact: false, lastPrintedAt: '2026-12-06T05:04:00.000Z' },
+    ]);
+    // Every printed file of the order has its numbers: the number is exact. An empty list means «unknown».
+    await q(`UPDATE bazis_saw_order_source_files SET part_labels = '{1,2}' WHERE sha256 = $1`, [sha('c')]);
+    expect((await api.marks('10')).marks[0]).toMatchObject({ printedCount: 3, exact: true });
+    // Fewer numbers than pieces («ЛДСП-3» has 3): the list is not all of the parts, a label outside it may be a part —
+    // nothing is filtered by it and the number is not exact.
+    await q(`UPDATE bazis_saw_order_source_files SET part_labels = '{1,2}' WHERE bazis_saw_order_source_id = 100 AND sha256 = $1`, [sha('a')]);
+    expect((await api.marks('10')).marks[0]).toMatchObject({ printedCount: 4, exact: false });
+    await q(`UPDATE bazis_saw_order_source_files SET part_labels = '{1,2,3}' WHERE bazis_saw_order_source_id = 100 AND sha256 = $1`, [sha('a')]);
+    expect((await api.marks('10')).marks[0]).toMatchObject({ printedCount: 3, exact: true });
+    await q(`UPDATE bazis_saw_order_source_files SET part_labels = '{}' WHERE sha256 = $1`, [sha('c')]);
+    expect((await api.marks('10')).marks[0]).toMatchObject({ printedCount: 3, exact: false });
+    // Back to unknown numbers for the tests below: they describe the count without them.
+    await q('UPDATE bazis_saw_order_source_files SET part_labels = NULL');
+    expect((await api.marks('10')).marks[0]).toMatchObject({ printedCount: 4, exact: false });
 
     const card = await api.prints('10');
     expect(card).toMatchObject({ orderId: 10, orderVersion: 7, pieceCount: 5, printedCount: 4, truncated: false });
