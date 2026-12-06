@@ -3,6 +3,8 @@ import { DatabaseModule } from '../../database/database.module';
 import { PermissionsGuard } from '../../permissions/permissions.guard';
 import { PermissionsModule } from '../../permissions/permissions.module';
 import { OnecAgentModule } from '../onec-agent/onec-agent.module';
+import { ClientCounterpartyAutolinkRepository } from './client-counterparty-autolink.repository';
+import { ClientCounterpartyAutolinkService } from './client-counterparty-autolink.service';
 import { ClientCounterpartyRepository } from './client-counterparty.repository';
 import { ClientOnecDocumentsController } from './client-onec-documents.controller';
 import { ClientOnecDocumentsService } from './client-onec-documents.service';
@@ -16,7 +18,7 @@ import { SupplierOnecContactsService } from './supplier-onec-contacts.service';
 @Module({
   imports: [DatabaseModule, PermissionsModule, OnecAgentModule],
   controllers: [PartyContactsController, ClientOnecDocumentsController],
-  providers: [PartyContactsRepository, SupplierCounterpartyRepository, SupplierOnecContactsRepository, SupplierOnecContactsService, ClientCounterpartyRepository, ClientOnecDocumentsService, PermissionsGuard],
+  providers: [PartyContactsRepository, SupplierCounterpartyRepository, SupplierOnecContactsRepository, SupplierOnecContactsService, ClientCounterpartyRepository, ClientCounterpartyAutolinkRepository, ClientCounterpartyAutolinkService, ClientOnecDocumentsService, PermissionsGuard],
   exports: [PartyContactsRepository, SupplierCounterpartyRepository, ClientCounterpartyRepository, SupplierOnecContactsService],
 })
 export class PartyContactsModule {}

@@ -561,6 +561,15 @@ export const envSchema = z
       .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
       .optional(),
     /**
+     * Automatic links of clients to 1C counterparties (only certain pairs: two signals of name / phone / order, unique
+     * both ways, nothing a person decided overruled): off | dry_run (report only) | on. Default off.
+     */
+    BACKEND_CLIENT_COUNTERPARTY_AUTOLINK: z.enum(['off', 'dry_run', 'on']).default('off'),
+    /** Author of the automatic links: a service account with clients.update and clients.onec_data.view. */
+    BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID: z
+      .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
+      .optional(),
+    /**
      * Number series of the 1C customer orders that are ERP orders (`<series>-<order_name>`), e.g. «Ф25».
      * Letters and digits only; empty = the rule is off (only manual links resolve an ERP order).
      */
@@ -1206,6 +1215,13 @@ export const envSchema = z
         code: 'custom',
         path: ['BITRIX24_REQUEST_TIMEOUT_MS'],
         message: 'must be less than BACKEND_BITRIX24_SYNC_LEASE_MS',
+      });
+    }
+    if (env.BACKEND_CLIENT_COUNTERPARTY_AUTOLINK !== 'off' && !env.BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID'],
+        message: 'required when BACKEND_CLIENT_COUNTERPARTY_AUTOLINK is dry_run or on',
       });
     }
     if (env.BACKEND_ONEC_PAYMENT_AUTO_MATCH && !env.BACKEND_ONEC_PAYMENT_MATCH_ACTOR_USER_ID) {
