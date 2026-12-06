@@ -331,9 +331,15 @@ if command -v tailscale >/dev/null 2>&1; then
     || fail "не удалось подтвердить, что Tailscale SSH выключен; если он включён, выключите: tailscale set --ssh=false"
 fi
 
+# Команда по ключу выполняется без терминала, поэтому требование терминала для ограничителя
+# снимается. sudo-rs (sudo в Ubuntu 25.10 и новее) такой настройки не знает и терминала не
+# требует никогда: там она не пишется. Знает ли её установленный sudo, показывает его же visudo.
+NO_TTY=""
+printf 'Defaults !requiretty\n' > "$TMP_SUDOERS"
+if visudo -cf "$TMP_SUDOERS" >/dev/null 2>&1; then NO_TTY=", !requiretty"; fi
 cat > "$TMP_SUDOERS" <<SUDOERS
 # ERP: ключ выкладки запускает единственную программу без аргументов.
-Defaults!$GATE env_reset, env_keep = "SSH_ORIGINAL_COMMAND SSH_CONNECTION", !requiretty
+Defaults!$GATE env_reset, env_keep = "SSH_ORIGINAL_COMMAND SSH_CONNECTION"$NO_TTY
 $DEPLOY_USER ALL=(root) NOPASSWD: $GATE ""
 SUDOERS
 visudo -cf "$TMP_SUDOERS" >/dev/null || fail "файл sudoers не прошёл проверку"
