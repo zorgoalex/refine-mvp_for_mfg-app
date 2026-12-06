@@ -12,6 +12,7 @@ const NAVIGATION_RESOURCES = [
   'bazis-cut-sets',
   'bazis',
   'bazis_saw_orders',
+  'ldsp_board',
   'label_print',
   'clients',
   'clients_analytics_view',

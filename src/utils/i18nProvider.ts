@@ -115,6 +115,7 @@ export const RESOURCE_NOTIFICATION_NAMES: Record<string, string> = {
     client_phones: "телефон клиента",
     client_contacts: "контакт клиента",
     bazis_saw_orders: "заказ Базис-распила",
+    ldsp_board: "карточку доски ЛДСП",
     label_print: "событие печати бирок",
     payments: "платёж",
     payments_view: "платёж",

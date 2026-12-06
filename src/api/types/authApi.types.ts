@@ -53,6 +53,8 @@ export type PermissionName =
   | 'bazis_saw_orders.agents.manage'
   | 'label_print.view'
   | 'label_print.agents.manage'
+  | 'ldsp_board.view'
+  | 'ldsp_board.manage'
   | 'finance.analytics.view'
   | 'payments.onec.view'
   | 'payments.onec.manage'

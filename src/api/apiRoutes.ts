@@ -498,6 +498,11 @@ export const apiRoutes = {
     agentRevoke: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}/revoke`),
     agent: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}`),
   },
+  ldspBoard: {
+    board: backendApiPath('/ldsp-board'),
+    stage: (orderId: number) => backendApiPath(`/ldsp-board/cards/${orderId}/stage`),
+    moves: (orderId: number) => backendApiPath(`/ldsp-board/cards/${orderId}/moves`),
+  },
   labelPrint: {
     events: backendApiPath('/label-print/events'),
     daily: backendApiPath('/label-print/daily'),

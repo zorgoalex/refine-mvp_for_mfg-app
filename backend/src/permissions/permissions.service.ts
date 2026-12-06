@@ -609,6 +609,7 @@ export class PermissionsService {
         'clients.merge': 'Клиенты: объединение дублей',
         'bazis_saw_orders.view': 'Заказы Базис-распила: просмотр', 'bazis_saw_orders.view_financials': 'Заказы Базис-распила: суммы и оплата',
         'bazis_saw_orders.manage': 'Заказы Базис-распила: связь с 1С вручную', 'bazis_saw_orders.agents.manage': 'Заказы Базис-распила: агенты на компьютерах',
+        'ldsp_board.view': 'ЛДСП-работы: просмотр', 'ldsp_board.manage': 'ЛДСП-работы: перенос карточек',
         'label_print.view': 'Печать бирок: просмотр', 'label_print.agents.manage': 'Печать бирок: станки и агенты',
         'orders.rework': 'Заказы: переделка' } as Partial<Record<PermissionName, string>>)[permission] ?? permission,
       description: null as string | null,

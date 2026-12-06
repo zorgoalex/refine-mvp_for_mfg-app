@@ -514,6 +514,11 @@ export const envSchema = z
      * Off — the screen API answers 503 and the agent API a retryable 503 (the agent keeps its queue).
      */
     BACKEND_ENABLE_LABEL_PRINT_TRACKING: booleanFromEnv.default(false),
+    /**
+     * «ЛДСП-работы»: the board of saw orders by production stage. It shows the orders of «Заказы Базис-распила»,
+     * so it works only together with BACKEND_ENABLE_BAZIS_SAW_ORDERS. Off — its API answers 503.
+     */
+    BACKEND_ENABLE_LDSP_BOARD: booleanFromEnv.default(false),
     /** 1C agent integration (E1): mTLS agent API on a dedicated listener + admin API. */
     BACKEND_ENABLE_ONEC_AGENT: booleanFromEnv.default(false),
     ONEC_AGENT_PORT: z.coerce.number().int().min(1).max(65535).default(3001),

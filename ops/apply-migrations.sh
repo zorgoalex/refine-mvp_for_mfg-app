@@ -3260,6 +3260,13 @@ probe_file() {
       "$(q_tbl bazis_saw_order_source_files)" \
       "$(q_col bazis_saw_order_sources files_revision_no)" \
       "$(q_tbl bazis_saw_order_cutting_files)" ;;
+    # 308: «ЛДСП-работы» — the stage of a saw order on the board, the journal of moves and two rights.
+    308_ldsp_board*) probe_all \
+      "$(q_tbl ldsp_board_cards)" \
+      "$(q_tbl ldsp_board_moves)" \
+      "$(q_idx idx_ldsp_board_cards_stage)" \
+      "$(q_idx idx_ldsp_board_moves_order)" \
+      "SELECT (SELECT count(*) FROM permissions_catalog WHERE permission_name IN ('ldsp_board.view', 'ldsp_board.manage') AND is_active) = 2;" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3612,6 +3619,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     306_bazis_saw_order_source_files*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    308_ldsp_board*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     298_bazis_milling_mappings*)

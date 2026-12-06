@@ -1572,6 +1572,59 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/ldsp-board:
+    get:
+      tags: [LDSP board]
+      operationId: getLdspBoard
+      summary: 'The «ЛДСП-работы» board: saw orders by production stage'
+      security: [{bearerAuth: []}]
+      x-permissions: [ldsp_board.view]
+      parameters:
+        - {name: q, in: query, required: false, schema: {type: string, maxLength: 200}}
+        - {name: dateFrom, in: query, required: false, schema: {type: string, format: date}}
+        - {name: dateTo, in: query, required: false, schema: {type: string, format: date}}
+        - {name: workshopCopy, in: query, required: false, schema: {type: string, enum: ['true']}}
+        - {name: doneDays, in: query, required: false, description: 'Days a card stays in «Готово»', schema: {type: integer, minimum: 1, maximum: 365, default: 7}}
+      responses:
+        '200': {description: 'Columns in the order of the stages; up to 300 newest cards each, total is exact', content: {application/json: {schema: {type: object, required: [columns, canManage], properties: {canManage: {type: boolean}, columns: {type: array, items: {type: object, required: [stage, title, total, cards], properties: {stage: {type: string, enum: [to_saw, sawn, edged, drilled, done]}, title: {type: string}, total: {type: integer}, cards: {type: array, items: {type: object, required: [orderId, folderName, stage, version, orderVersion, compositionChanged, needsEdging, needsDrilling], properties: {orderId: {type: integer}, folderName: {type: string}, orderDate: {type: string, format: date}, orderCreatedAt: {type: string, format: date-time, nullable: true}, stage: {type: string, enum: [to_saw, sawn, edged, drilled, done]}, version: {type: integer, minimum: 0, description: '0 — the order has no card yet'}, orderVersion: {type: integer}, compositionChanged: {type: boolean}, folderRemoved: {type: boolean}, needsEdging: {type: boolean}, needsDrilling: {type: boolean}, materialCount: {type: integer}, sheets: {type: number, nullable: true}, pieceCount: {type: number, nullable: true}, machine: {type: string, nullable: true}, workshopCopy: {type: boolean}, onecNumber: {type: string, nullable: true}, clientName: {type: string, nullable: true}, stageChangedAt: {type: string, format: date-time, nullable: true}, stageChangedBy: {type: string, nullable: true}}}}}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LDSP_BOARD_DISABLED'}
+  /api/v1/ldsp-board/cards/{orderId}/stage:
+    put:
+      tags: [LDSP board]
+      operationId: moveLdspBoardCard
+      summary: 'Move a card one needed stage forward or back to an earlier one; or confirm its stage for a changed composition'
+      security: [{bearerAuth: []}]
+      x-permissions: [ldsp_board.manage]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [stage, version, orderVersion], properties: {stage: {type: string, enum: [to_saw, sawn, edged, drilled, done]}, version: {type: integer, minimum: 0}, orderVersion: {type: integer, minimum: 0}, confirmComposition: {type: boolean}}}}}
+      responses:
+        '200': {description: 'The card after the move; a repeat of a move already done changes nothing', content: {application/json: {schema: {type: object, required: [orderId, folderName, stage, version, orderVersion, compositionChanged, needsEdging, needsDrilling], properties: {orderId: {type: integer}, folderName: {type: string}, orderDate: {type: string, format: date}, orderCreatedAt: {type: string, format: date-time, nullable: true}, stage: {type: string, enum: [to_saw, sawn, edged, drilled, done]}, version: {type: integer, minimum: 0, description: '0 — the order has no card yet'}, orderVersion: {type: integer}, compositionChanged: {type: boolean}, folderRemoved: {type: boolean}, needsEdging: {type: boolean}, needsDrilling: {type: boolean}, materialCount: {type: integer}, sheets: {type: number, nullable: true}, pieceCount: {type: number, nullable: true}, machine: {type: string, nullable: true}, workshopCopy: {type: boolean}, onecNumber: {type: string, nullable: true}, clientName: {type: string, nullable: true}, stageChangedAt: {type: string, format: date-time, nullable: true}, stageChangedBy: {type: string, nullable: true}}}}}}
+        '404': {description: 'LDSP_BOARD_ORDER_NOT_FOUND'}
+        '409': {description: 'LDSP_BOARD_STALE, LDSP_BOARD_COMPOSITION_CHANGED or LDSP_BOARD_ORDER_MERGED (details.mergedIntoOrderId)'}
+        '422': {description: 'VALIDATION_ERROR or LDSP_BOARD_MOVE_NOT_ALLOWED'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LDSP_BOARD_DISABLED'}
+  /api/v1/ldsp-board/cards/{orderId}/moves:
+    get:
+      tags: [LDSP board]
+      operationId: listLdspBoardCardMoves
+      summary: 'Journal of the moves of a card (of the order and of the orders merged into it), newest first'
+      security: [{bearerAuth: []}]
+      x-permissions: [ldsp_board.view]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'Moves', content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '404': {description: 'LDSP_BOARD_ORDER_NOT_FOUND'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LDSP_BOARD_DISABLED'}
   /api/v1/label-print/events:
     get:
       tags: [Label print]
