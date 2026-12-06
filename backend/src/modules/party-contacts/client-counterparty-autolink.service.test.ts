@@ -4,7 +4,7 @@ import { ClientCounterpartyAutolinkService, inQuietWindow } from './client-count
 /** The background of the automatic client ↔ 1C counterparty links (plan spec_erp/plans/client-onec-autolink/…). */
 const pair = (clientId: number) => ({ clientId, refKey1c: `ref-${clientId}`, reasons: ['name', 'phone'], orderIds: [], onecDocumentIds: [] });
 
-function service(options: { mode?: string; actorId?: number | null; permissions?: string[]; active?: boolean; candidates?: number; lock?: boolean } = {}) {
+function service(options: { mode?: string; actorId?: number | null; permissions?: string[]; active?: boolean; serviceAccount?: boolean; candidates?: number; lock?: boolean } = {}) {
   const env: Record<string, unknown> = {
     BACKEND_CLIENT_COUNTERPARTY_AUTOLINK: options.mode ?? 'on',
     BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID: options.actorId === undefined ? 50 : options.actorId,
@@ -20,13 +20,13 @@ function service(options: { mode?: string; actorId?: number | null; permissions?
   };
   const permissions = {
     loadUserAuthorization: vi.fn(async () => ({
-      userId: '50', username: 'autolink-service', isActive: options.active ?? true, role: 'admin', roleId: 1,
+      userId: '50', username: 'client_autolink_service', isActive: options.active ?? true, isServiceAccount: options.serviceAccount ?? true,
+      role: null, roleId: 33, roleCode: 'client_autolink_service', roleIsActive: true,
       permissions: options.permissions ?? ['clients.update', 'clients.onec_data.view'], scopes: {}, scopeSets: {}, version: 1,
     })),
   };
-  const contacts = { syncClientsSoon: vi.fn() };
-  const svc = new ClientCounterpartyAutolinkService(config as never, database as never, repository as never, permissions as never, contacts as never);
-  return { svc, repository, contacts, permissions };
+  const svc = new ClientCounterpartyAutolinkService(config as never, database as never, repository as never, permissions as never);
+  return { svc, repository, permissions };
 }
 
 describe('client counterparty autolink: background', () => {
@@ -36,8 +36,8 @@ describe('client counterparty autolink: background', () => {
     expect(repository.candidates).not.toHaveBeenCalled();
   });
 
-  it('a service account without the rights, inactive or missing reads and writes nothing', async () => {
-    for (const options of [{ permissions: ['clients.update'] }, { active: false }, { actorId: null }]) {
+  it('a service account without the rights, inactive, missing or a person\'s account reads and writes nothing', async () => {
+    for (const options of [{ permissions: ['clients.update'] }, { active: false }, { actorId: null }, { serviceAccount: false }]) {
       const { svc, repository } = service(options);
       const report = await svc.pass();
       expect(report.skipped).toBe('actor_without_rights');
@@ -54,12 +54,11 @@ describe('client counterparty autolink: background', () => {
     expect(JSON.stringify(report)).not.toMatch(/phone":\s*"\d/);
   });
 
-  it('on links every pair, syncs the contacts of the linked clients, and counts stale pairs', async () => {
-    const { svc, repository, contacts } = service({ candidates: 3 });
+  it('on links every pair and counts stale pairs', async () => {
+    const { svc, repository } = service({ candidates: 3 });
     repository.autoLink.mockResolvedValueOnce('linked').mockResolvedValueOnce('stale').mockResolvedValueOnce('linked');
     const report = await svc.pass();
     expect(report).toMatchObject({ linked: 2, stale: 1, failed: 0, candidates: 3 });
-    expect(contacts.syncClientsSoon).toHaveBeenCalledWith([1, 3], expect.anything(), expect.stringMatching(/^client-autolink:/));
   });
 
   it('rights lost inside a command stop the pass', async () => {
