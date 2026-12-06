@@ -8,6 +8,7 @@ import { bazisSawOrdersApi, type SawListQuery, type SawOrdersPage } from '../../
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
 import { BazisSawOrdersAgents } from './BazisSawOrdersAgents';
+import { ClientLinks, CutSetLink } from './BazisSawOrderRefs';
 import { DISABLED_TEXT, EMPTY_TEXT, PAGE_SIZE, classifyFailure, orderDateParts, requestGate, toRow, type SawRow } from './bazisSawOrdersModel';
 
 /** «Заказы Базис-распила»: orders of the «Базис-Раскрой» folders collected by the utility on the managers' computers. */
@@ -99,6 +100,8 @@ export function BazisSawOrdersPage() {
       title: 'Заказ 1С', render: (_: unknown, row: SawRow) => (row.onecState === 'unknown'
         ? <Typography.Text type="secondary">{row.onecText}</Typography.Text> : <span>{row.onecText}</span>),
     },
+    { title: 'Клиент', render: (_: unknown, row: SawRow) => <ClientLinks clients={row.clients} /> },
+    { title: 'Базис-раскрой', width: 130, render: (_: unknown, row: SawRow) => <CutSetLink cutSet={row.cutSet} twins={row.cutSetTwins} /> },
     ...(financial ? [{ title: 'Сумма', align: 'right' as const, render: (_: unknown, row: SawRow) => row.amount ?? '—' }] : []),
   ];
 
@@ -120,6 +123,8 @@ export function BazisSawOrdersPage() {
               value={search} onChange={(event) => setSearch(event.target.value)} onSearch={(value) => update({ q: value.trim() || undefined })} />
             <Select style={{ width: 220 }} value={query.onec ?? 'all'} onChange={(value) => update({ onec: value === 'all' ? undefined : (value as 'linked' | 'unlinked') })}
               options={[{ value: 'all', label: 'Заказ 1С: все' }, { value: 'linked', label: 'Заказ 1С: привязан' }, { value: 'unlinked', label: 'Заказ 1С: не привязан' }]} />
+            {can('cut.view') ? <Select style={{ width: 230 }} value={query.cutSet ?? 'all'} onChange={(value) => update({ cutSet: value === 'all' ? undefined : (value as 'linked' | 'unlinked') })}
+              options={[{ value: 'all', label: 'Базис-раскрой: все' }, { value: 'linked', label: 'Базис-раскрой: найден' }, { value: 'unlinked', label: 'Базис-раскрой: не найден' }]} /> : null}
             <Checkbox checked={Boolean(query.workshopCopy)} onChange={(event) => update({ workshopCopy: event.target.checked || undefined })}>
               только переданные в новый цех
             </Checkbox>
@@ -129,7 +134,7 @@ export function BazisSawOrdersPage() {
           </Space>
           {error ? <Alert type="error" showIcon message={error} /> : null}
           <Table<SawRow>
-            rowKey="orderId" size="small" loading={loading} columns={columns} scroll={{ x: 1200 }}
+            rowKey="orderId" size="small" loading={loading} columns={columns} scroll={{ x: 1500 }}
             dataSource={(data?.items ?? []).map(toRow)}
             locale={{ emptyText: <Empty description={EMPTY_TEXT} image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
             onRow={(row) => ({ onClick: () => navigate(`/bazis-saw-orders/show/${row.orderId}`), style: { cursor: 'pointer' } })}
@@ -140,7 +145,7 @@ export function BazisSawOrdersPage() {
           />
         </>
       )}
-      {canAgents ? <BazisSawOrdersAgents open={agentsOpen} onClose={() => setAgentsOpen(false)} /> : null}
+      {canAgents ? <BazisSawOrdersAgents open={agentsOpen} onClose={() => setAgentsOpen(false)} onRenamed={() => { void load(); }} /> : null}
     </Space>
   );
 }

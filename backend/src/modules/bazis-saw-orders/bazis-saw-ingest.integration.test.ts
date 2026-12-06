@@ -8,7 +8,7 @@ import type { DatabaseService } from '../../database/database.service';
 import { newRegistrationCode, PgBazisAgentsAdminRepository } from './adapters/pg-bazis-agents-admin-repository';
 import { PgBazisAgentsRepository, sha256 } from './adapters/pg-bazis-agents-repository';
 import { BazisSawOrdersController } from './http/bazis-saw-orders.controller';
-import { PgBazisSawReadRepository } from './adapters/pg-bazis-saw-read-repository';
+import { PgBazisSawReadRepository, type BazisSawReadScope } from './adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository, type BazisAgentContext } from './adapters/pg-bazis-saw-repository';
 import { PgBazisSawOnecRepository } from './adapters/pg-bazis-saw-onec-repository';
 import { BazisSawIngestService } from './application/bazis-saw-ingest.service';
@@ -54,6 +54,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       header: { bazisOrderNumber: orderKey.replaceAll('-', ' '), partFingerprint: fingerprint, ...(extra.header as object ?? {}) },
       materials: (extra.materials as unknown[]) ?? [{ materialKey: 'ЛДСП-16-Белый-3', name: 'ЛДСП 16 Белый', thickness: 16, sheetsUsed: 2 }],
       totals: { materialCount: 1 }, salt: extra.salt ?? null,
+      ...(extra.sourceFiles ? { sourceFiles: extra.sourceFiles } : {}),
     }));
     const body = gzipSync(json);
     return ingest.storeRevision(who, { rootId: 'main', orderKey, revisionNo, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
@@ -75,7 +76,11 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q(`CREATE TABLE users(user_id bigint PRIMARY KEY, username text, full_name text);
       CREATE TABLE onec_documents(source_id bigint, doc_kind text, onec_ref_key uuid, number text, doc_date date, posted boolean,
         deleted_in_onec boolean, counterparty_name text, amount numeric(14,2), currency char(3),
-        missing_in_source_at timestamptz, load_conflict jsonb, onec_document_id bigserial);
+        missing_in_source_at timestamptz, load_conflict jsonb, onec_document_id bigserial, counterparty_ref_key uuid);
+      CREATE TABLE clients(client_id bigint PRIMARY KEY, client_name text, ref_key_1c uuid UNIQUE);
+      CREATE TABLE orders(order_id bigint PRIMARY KEY, order_name text, client_id bigint, deleted_at timestamptz, created_by bigint, manager_id bigint);
+      CREATE TABLE bazis_cut_sets(bazis_cut_set_id bigint PRIMARY KEY, name text);
+      CREATE TABLE bazis_cut_set_details(bazis_cut_set_id bigint, source_order_id bigint);
       CREATE TABLE onec_customer_orders(onec_document_id bigint PRIMARY KEY, state_name text, shipment_date date, payment_status text);
       CREATE TABLE audit_log(audit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event text NOT NULL,entity_type text,entity_id text,
         user_id bigint, username text,role_code text,role text,request_id text NOT NULL,source text,related_order_id bigint,
@@ -98,6 +103,8 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q(migration);
     await q((await readFile(new URL('../../../db/migrations/301_bazis_saw_cutting_choices.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/305_bazis_agent_display_name.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -133,7 +140,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   });
 
   beforeEach(async () => {
-    await q(`TRUNCATE onec_documents, onec_customer_orders`);
+    await q(`TRUNCATE onec_documents, onec_customer_orders, clients, orders, bazis_cut_sets, bazis_cut_set_details`);
     await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_events,
       bazis_saw_source_states, bazis_saw_order_onec_links, bazis_saw_order_revisions, bazis_saw_order_materials,
       bazis_saw_order_cutting_choices,
@@ -468,6 +475,75 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       expect((await reads.list({ ...filter, q: '100%' }, false)).total).toBe(0);
     });
 
+    it('a folder «БР-N» carries the «Базис-раскрой» set of the same name; the 1C counterparty brings its ERP client', async () => {
+      const pc = await agent('bazis2');
+      const mdf = await put(pc, 'БР-128-МДФ', 1, F1);
+      const other = await put(pc, 'БР-129-МДФ', 1, F2);
+      const plain = await put(pc, '128', 1, '3'.repeat(64));
+      const counterparty = randomUUID();
+      await q(`INSERT INTO clients VALUES (7, 'Иванов', NULL), (9, 'Петров', $1), (11, 'Сидоров', NULL)`, [counterparty]);
+      await q(`INSERT INTO orders VALUES (1, '2744', 7, NULL, 50, NULL), (2, '2747', 9, NULL, 60, 61), (3, '2749', 11, now(), 50, NULL)`);
+      await q(`INSERT INTO bazis_cut_sets VALUES (128, ' бр-128 '), (500, 'БР-1280')`);
+      await q(`INSERT INTO bazis_cut_set_details VALUES (128, 2), (128, 1), (128, 1), (128, 3), (128, NULL)`);
+      const ref = randomUUID();
+      await q(`INSERT INTO onec_documents (source_id, doc_kind, onec_ref_key, number, doc_date, posted, deleted_in_onec, counterparty_name, counterparty_ref_key)
+               VALUES (1, 'customer_order', $1, 'Рас-128', '2026-11-20', true, false, 'ТОО Тест', $2)`, [ref, counterparty]);
+      await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin, source_id, onec_ref_key) VALUES ($1, 'linked', 'manual', 1, $2)`,
+        [mdf.ack.erpOrderId, ref]);
+      const filter = { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null };
+      const all = { financials: false, clients: true, cutSets: true, orderVisibility: () => 'TRUE' };
+      const find = async (scope: BazisSawReadScope, orderId: unknown) =>
+        (await reads.list(filter, scope)).items.find((item) => item.orderId === Number(orderId))!;
+
+      const row = await find(all, mdf.ack.erpOrderId);
+      // The trashed ERP order 3 and the detail without an order are left out; an order is listed once.
+      expect(row.cutSet).toEqual({ cutSetId: 128, name: ' бр-128 ', orders: [
+        { orderId: 1, name: '2744', clientId: 7, clientName: 'Иванов' }, { orderId: 2, name: '2747', clientId: 9, clientName: 'Петров' }] });
+      // The client comes from the link itself (clients.ref_key_1c): no copy of the contacts sync is needed.
+      expect((row.onec as { clients: unknown }).clients).toEqual([{ clientId: 9, name: 'Петров' }]);
+      // No set «БР-129»; a folder without the series is not a «Базис-раскрой» order even with the same number.
+      expect((await find(all, other.ack.erpOrderId)).cutSet).toBeNull();
+      expect((await find(all, plain.ack.erpOrderId)).cutSet).toBeNull();
+      expect(((await reads.card(Number(mdf.ack.erpOrderId), all)) as { cutSet: { cutSetId: number } }).cutSet.cutSetId).toBe(128);
+      expect((await reads.list({ ...filter, cutSet: 'linked' }, all)).items.map((item) => item.folderName)).toEqual(['БР-128-МДФ']);
+      expect((await reads.list({ ...filter, cutSet: 'unlinked' }, all)).total).toBe(2);
+
+      // Only the rights of the saw orders: nothing of the other screens goes out, and the filter tells nothing.
+      const bare = await find({ financials: false, clients: false, cutSets: false, orderVisibility: null }, mdf.ack.erpOrderId);
+      expect(bare.cutSet).toBeNull();
+      expect(bare.onec).not.toHaveProperty('clients');
+      expect(JSON.stringify(bare)).not.toMatch(/Иванов|Петров|2744/);
+      expect((await reads.list({ ...filter, cutSet: 'linked' }, false)).total).toBe(3);
+      expect(JSON.stringify(await reads.card(Number(mdf.ack.erpOrderId), false))).not.toMatch(/Иванов|Петров|2744/);
+      // The set without the right to see orders or clients: the set alone; orders without their clients.
+      expect((await find({ ...all, orderVisibility: null }, mdf.ack.erpOrderId)).cutSet).toEqual({ cutSetId: 128, name: ' бр-128 ' });
+      expect((await find({ ...all, clients: false }, mdf.ack.erpOrderId)).cutSet).toMatchObject({ orders: [{ orderId: 1, name: '2744' }, { orderId: 2, name: '2747' }] });
+      expect(JSON.stringify(await find({ ...all, clients: false }, mdf.ack.erpOrderId))).not.toMatch(/Иванов|Петров/);
+      // A reader of own orders only sees the order they manage; the parameter of the visibility reaches the query.
+      const own = { ...all, orderVisibility: (params: unknown[], alias: string) => { const n = params.push(61); return `(${alias}.created_by = $${n} OR ${alias}.manager_id = $${n})`; } };
+      expect(((await find(own, mdf.ack.erpOrderId)).cutSet as { orders: { orderId: number }[] }).orders.map((item) => item.orderId)).toEqual([2]);
+      expect((((await reads.card(Number(mdf.ack.erpOrderId), own)) as { cutSet: { orders: { orderId: number }[] } }).cutSet.orders).map((item) => item.orderId)).toEqual([2]);
+
+      // A second set renamed into the same name: neither is taken, and the folder is not «linked».
+      await q(`UPDATE bazis_cut_sets SET name = 'БР-128' WHERE bazis_cut_set_id = 500`);
+      expect((await find(all, mdf.ack.erpOrderId)).cutSet).toEqual({ ambiguous: true, count: 2 });
+      expect((await reads.list({ ...filter, cutSet: 'linked' }, all)).total).toBe(0);
+
+      // The client filter of the client card: the client of the 1C counterparty, the same one the row shows.
+      const ofClient = async (clientId: number, scope: BazisSawReadScope = all) =>
+        (await reads.list({ ...filter, clientId }, scope)).items.map((item) => item.folderName);
+      expect(await ofClient(9)).toEqual(['БР-128-МДФ']);
+      // A client of an ERP order of the «Базис-раскрой» set is not the client of the folder; no client — nothing.
+      expect(await ofClient(7)).toEqual([]);
+      expect(await ofClient(404)).toEqual([]);
+      // Without the right to see clients the page is empty, never the whole list.
+      expect((await reads.list({ ...filter, clientId: 9 }, { ...all, clients: false })).total).toBe(0);
+      expect((await reads.list({ ...filter, clientId: 9 }, false)).total).toBe(0);
+      // A link taken back no longer ties the folder to the client.
+      await q(`UPDATE bazis_saw_order_onec_links SET removed_at = now(), removed_reason = 'test' WHERE bazis_saw_order_id = $1`, [mdf.ack.erpOrderId]);
+      expect(await ofClient(9)).toEqual([]);
+    });
+
     it('the card carries materials, revisions and folder events; a merged copy answers with its original', async () => {
       const intake = await agent('bazis2');
       const workshop = await agent('bazis6-muka4', { newWorkshop: true });
@@ -538,6 +614,131 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       await admin.transaction((tx) => admin.revoke(tx, id, 7));
       expect(await agents.findBySecret(registered.secret)).toMatchObject({ revokedAt: expect.anything() });
       expect(await scalar(`SELECT count(*) AS n FROM bazis_agent_roots WHERE released_at IS NULL`)).toBe(0);
+    });
+  });
+  describe('cutting files of a source (hashes of .xbir for the label print agent)', () => {
+    const H = (digit: string) => digit.repeat(64);
+    const files = (hash: string) => [
+      { relativePath: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', size: 10, sha256: hash },
+      { relativePath: 'ЛДСП-16-Белый-3/2000-ЛДСП.xml', size: 10, sha256: H('9') }];
+    const stored = async () => (await q<{ role: string; path: string; sha: string; key: string | null; mark: number | null }>(
+      `SELECT s.role, f.relative_path AS path, f.sha256 AS sha, f.material_key AS key, s.files_revision_no AS mark
+         FROM bazis_saw_order_sources s LEFT JOIN bazis_saw_order_source_files f USING (bazis_saw_order_source_id)
+        ORDER BY s.bazis_saw_order_source_id, f.relative_path`)).rows;
+
+    it('keeps the files of every source, the copy included, and replaces them with a new revision', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      await put(intake, '2000', 1, F1, { sourceFiles: files(H('a')) });
+      await put(workshop, '2000', 1, F1, { sourceFiles: files(H('b')) });
+      expect(await liveOrders()).toBe(1);
+      expect(await stored()).toEqual([
+        { role: 'intake', path: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', sha: H('a'), key: 'ЛДСП-16-Белый-3', mark: 1 },
+        { role: 'workshop_copy', path: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', sha: H('b'), key: 'ЛДСП-16-Белый-3', mark: 1 }]);
+      // A new revision of the copy without the list: its files go, the original keeps its own.
+      await put(workshop, '2000', 2, F1, { salt: 'r2' });
+      expect(await stored()).toEqual([
+        { role: 'intake', path: 'ЛДСП-16-Белый-3/2000-ЛДСП.xbir', sha: H('a'), key: 'ЛДСП-16-Белый-3', mark: 1 },
+        { role: 'workshop_copy', path: null, sha: null, key: null, mark: 2 }]);
+    });
+
+    it('fills in the sources received before the files were kept, once', async () => {
+      const intake = await agent('bazis2');
+      await put(intake, '2001', 1, F1, { sourceFiles: files(H('c')) });
+      await put(intake, '2002', 1, F2);
+      await q(`DELETE FROM bazis_saw_order_source_files`);
+      await q(`UPDATE bazis_saw_order_sources SET files_revision_no = NULL`);
+      expect(await ingest.backfillSourceFiles(1)).toEqual({ seen: 1, failed: 0 });
+      expect(await ingest.backfillSourceFiles()).toEqual({ seen: 1, failed: 0 });
+      expect(await ingest.backfillSourceFiles()).toEqual({ seen: 0, failed: 0 });
+      expect((await stored()).map((row) => [row.sha, row.mark])).toEqual([[H('c'), 1], [null, 1]]);
+    });
+
+    it('a revision that arrives while a stored document is unpacked is not overwritten by the older one', async () => {
+      const intake = await agent('bazis2');
+      const first = await put(intake, '2003', 1, F1, { sourceFiles: files(H('a')) });
+      await q(`UPDATE bazis_saw_order_sources SET files_revision_no = NULL`);
+      const sourceId = Number((await q<{ id: string }>(`SELECT bazis_saw_order_source_id AS id FROM bazis_saw_order_sources`)).rows[0]!.id);
+      const lagging = (await orders.laggingSourceDocument(sourceId))!;
+      expect(lagging.revisionNo).toBe(1);
+      // The folder is sent again before the write of the old revision.
+      await put(intake, '2003', 2, F1, { sourceFiles: files(H('d')), salt: 'r2' });
+      expect(await orders.transaction((tx) => orders.writeLaggingSourceFiles(tx, sourceId, lagging.revisionNo, [
+        { relativePath: 'x/old.xbir', sha256: H('a'), materialKey: null }]))).toBe(false);
+      expect((await stored()).map((row) => [row.sha, row.mark])).toEqual([[H('d'), 2]]);
+      expect(first.ack.erpOrderId).toBeTruthy();
+    });
+
+    it('the view gives the material of the ORDER for a hash, through the original when the copy names it otherwise', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      const oak = { materialKey: 'Дуб', name: 'Дуб', thickness: 16, sheetsUsed: 4, partCount: 3, pieceCount: 5 };
+      const one = [{ relativePath: 'Дуб/old.xbir', sha256: H('a') }];
+      const stored1 = await put(intake, '2004', 1, F1, { materials: [oak], sourceFiles: one });
+      await put(workshop, '2004', 1, F1, { materials: [oak], sourceFiles: one });
+      const orderId = Number(stored1.ack.erpOrderId);
+      const view = async () => (await q<{ sha: string; key: string; active: boolean; pieces: number }>(
+        `SELECT sha256 AS sha, material_key AS key, is_active AS active, piece_count AS pieces
+           FROM bazis_saw_order_cutting_files WHERE bazis_saw_order_id = $1 ORDER BY material_key`, [orderId])).rows;
+      expect(await view()).toEqual([{ sha: H('a'), key: 'Дуб', active: true, pieces: 5 }]);
+      // The original gets a second cutting: its keys change, the copy still names the folder «Дуб».
+      const cutting = (key: string, at: string) => ({ ...oak, materialKey: `Дуб/${key}`,
+        cuttingVariant: { folder: 'Дуб', sourceFile: `Дуб/${key}.xbir`, modifiedUtc: at } });
+      await put(intake, '2004', 2, F1, {
+        materials: [cutting('old', '2026-11-09T14:14:00Z'), cutting('new', '2026-11-09T14:47:00Z')], salt: 'r2',
+        sourceFiles: [...one, { relativePath: 'Дуб/new.xbir', sha256: H('b') }] });
+      // The file printed from the copy (hash a) is the earlier cutting of the order, which no longer counts.
+      expect(await view()).toEqual([
+        { sha: H('b'), key: 'Дуб/new', active: true, pieces: 5 }, { sha: H('a'), key: 'Дуб/old', active: false, pieces: 5 }]);
+      // A file no source of the order holds is not in the view at all.
+      expect((await q(`SELECT 1 FROM bazis_saw_order_cutting_files WHERE sha256 = $1`, [H('f')])).rows).toEqual([]);
+    });
+  });
+
+  describe('own names of workplaces', () => {
+    const screen = () => new BazisSawOrdersController(reads, admin, orders, { get: () => ({ enabled: true }) } as never);
+    const request = { requestId: 'req-name', user: { id: '7', username: 'admin', role: 'admin', roleId: 1,
+      permissions: ['bazis_saw_orders.view', 'bazis_saw_orders.agents.manage'] } } as never;
+    const filter = { q: null, page: 1, pageSize: 50, onec: null, workshopCopy: false, dateFrom: null, dateTo: null };
+
+    it('a name given on the screen is shown instead of the technical one; blank takes it back; it survives a new registration', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name`);
+      const pc = await agent('BAZIS6MUKA4');
+      const stored = await put(pc, '1900', 1, F1);
+      const orderId = Number(stored.ack.erpOrderId);
+      const source = async () => ((await reads.list(filter, false)).items[0]!.sources as { machineName: string; technicalName: string }[])[0]!;
+      expect(await source()).toMatchObject({ machineName: 'BAZIS6MUKA4', technicalName: 'BAZIS6MUKA4' });
+
+      expect(await screen().update(pc.agentId, { displayName: '  Новый цех, пила  ' }, request)).toMatchObject({ machineName: 'BAZIS6MUKA4', displayName: 'Новый цех, пила' });
+      expect(await source()).toMatchObject({ machineName: 'Новый цех, пила', technicalName: 'BAZIS6MUKA4' });
+      const card = (await reads.card(orderId, false)) as { revisions: { machineName: string }[] };
+      expect(card.revisions[0]!.machineName).toBe('Новый цех, пила');
+      expect(await reads.document(orderId)).toMatchObject({ machineName: 'Новый цех, пила' });
+      expect(await admin.list()).toMatchObject([{ machineName: 'BAZIS6MUKA4', displayName: 'Новый цех, пила' }]);
+      const audit = await q<{ before_json: unknown; after_json: unknown }>(
+        `SELECT before_json, after_json FROM audit_log WHERE event = 'bazis_saw.agent_updated' ORDER BY created_at DESC LIMIT 1`);
+      expect(audit.rows[0]).toMatchObject({ before_json: { displayName: null }, after_json: { displayName: 'Новый цех, пила' } });
+      // The same name again changes nothing and writes no audit row.
+      await screen().update(pc.agentId, { displayName: 'Новый цех, пила' }, request);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.agent_updated'`)).toBe(1);
+      // Another field leaves the name alone; the mode of the agent does not get a new configuration version for a name.
+      expect(await screen().update(pc.agentId, { managerUserId: 7 }, request)).toMatchObject({ displayName: 'Новый цех, пила', configVersion: 1 });
+      expect(await failure(screen().update(pc.agentId, { displayName: 'x'.repeat(101) }, request))).toBe('VALIDATION_ERROR');
+
+      // The utility is installed again on the same computer: the new agent keeps the name.
+      const code = newRegistrationCode();
+      await admin.transaction((tx) => admin.insertCode(tx, { code, managerUserId: null, isNewWorkshop: false, note: null, createdBy: 7 }));
+      const again = (await agents.transaction((tx) => agents.register(tx, { code, machineName: 'bazis6muka4', agentVersion: '0.1.3' })))!;
+      expect((await admin.list()).find((row) => row.agentId === again.agent.agentId)).toMatchObject({ machineName: 'bazis6muka4', displayName: 'Новый цех, пила' });
+
+      // The name is taken back on the new agent; a third registration must not bring the old name back.
+      expect(await screen().update(again.agent.agentId, { displayName: '   ' }, request)).toMatchObject({ displayName: null });
+      // The folders the first registration sent follow the computer: no name now, the technical one is shown.
+      expect(await source()).toMatchObject({ machineName: 'BAZIS6MUKA4', technicalName: 'BAZIS6MUKA4' });
+      const third = newRegistrationCode();
+      await admin.transaction((tx) => admin.insertCode(tx, { code: third, managerUserId: null, isNewWorkshop: false, note: null, createdBy: 7 }));
+      const last = (await agents.transaction((tx) => agents.register(tx, { code: third, machineName: 'BAZIS6MUKA4', agentVersion: '0.1.3' })))!;
+      expect((await admin.list()).find((row) => row.agentId === last.agent.agentId)).toMatchObject({ displayName: null });
     });
   });
   describe('several cuttings in one material folder', () => {
@@ -618,6 +819,22 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
         .toMatchObject({ activeMaterialKey: 'Дуб/new', basis: 'auto', changed: true, version: current + 1 });
       expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices`)).toBe(0);
       expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw_order.cutting_chosen'`)).toBe(3);
+    });
+
+    it('the list confirms an applied client filter: a client card shows nothing a backend did not filter', async () => {
+      const intake = await agent('bazis2');
+      await put(intake, '1900', 1, F1);
+      const reader = (permissions: string[]) => ({ requestId: 'req-list', user: { id: '7', username: 'admin', role: 'admin', roleId: 1, permissions } }) as never;
+      const withClients = reader(['bazis_saw_orders.view', 'clients.view']);
+      const filtered = await screen().index({ clientId: '9' }, withClients);
+      expect(filtered).toMatchObject({ clientId: 9, total: 0, items: [] });
+      // No filter asked: no confirmation, the whole list as before.
+      const whole = await screen().index({}, withClients);
+      expect(whole).not.toHaveProperty('clientId');
+      expect(whole.total).toBeGreaterThan(0);
+      // Without the right to see clients: the filter is confirmed and the page is empty, never the whole list.
+      expect(await screen().index({ clientId: '9' }, reader(['bazis_saw_orders.view']))).toMatchObject({ clientId: 9, total: 0, items: [] });
+      await expect(screen().index({ clientId: 'x' }, withClients)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     });
 
     it('a choice made on the copy goes with it when the copy joins its original', async () => {

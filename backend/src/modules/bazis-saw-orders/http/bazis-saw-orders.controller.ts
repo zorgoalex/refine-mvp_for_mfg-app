@@ -4,11 +4,12 @@ import { z } from 'zod';
 import { ApiError } from '../../../common/errors/api-error';
 import type { CurrentUser, RequestWithCurrentUser } from '../../../permissions/current-user';
 import { PermissionsGuard } from '../../../permissions/permissions.guard';
+import { appendOrderReadVisibilitySql } from '../../../permissions/policies/order-read-scope-sql';
 import { RequirePermissions } from '../../../permissions/require-permissions.decorator';
 import { newRegistrationCode, PgBazisAgentsAdminRepository } from '../adapters/pg-bazis-agents-admin-repository';
 import { OnecCustomerDocumentsReadService } from '../../onec-sync/application/onec-customer-documents-read.service';
 import { PgBazisSawOnecRepository, type OnecOrderDocument } from '../adapters/pg-bazis-saw-onec-repository';
-import { PgBazisSawReadRepository, type BazisSawListQuery } from '../adapters/pg-bazis-saw-read-repository';
+import { PgBazisSawReadRepository, type BazisSawListQuery, type BazisSawReadScope } from '../adapters/pg-bazis-saw-read-repository';
 import { PgBazisSawRepository } from '../adapters/pg-bazis-saw-repository';
 import { BazisSawOnecMatchService, type MatchUser } from '../application/bazis-saw-onec-match.service';
 import { BazisSawRuntimeConfigService } from '../bazis-saw-runtime-config.service';
@@ -27,6 +28,8 @@ const agentPatchSchema = z.object({
   mode: z.enum(['normal', 'pause_delivery', 'disabled']).optional(),
   isNewWorkshop: z.boolean().optional(),
   managerUserId: z.number().int().positive().nullable().optional(),
+  /** The name shown instead of the technical name of the computer; null or blank takes it back. */
+  displayName: z.string().max(100).nullable().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0);
 
 const cuttingChoiceSchema = z.object({
@@ -75,8 +78,10 @@ export class BazisSawOrdersController {
     this.requireEnabled();
     const user = actor(request).user;
     const parsed = parseListQuery(query);
-    const { items, total } = await this.reads.list(parsed, canSeeFinancials(user));
-    return { items, total, page: parsed.page, pageSize: parsed.pageSize, ...rights(user) };
+    const { items, total } = await this.reads.list(parsed, readScope(user));
+    // `clientId` echoes an applied client filter: a client card reads the list only when the backend confirms it, so a
+    // backend without the filter can never show it the orders of every client.
+    return { items, total, page: parsed.page, pageSize: parsed.pageSize, ...(parsed.clientId !== null ? { clientId: parsed.clientId } : {}), ...rights(user) };
   }
 
   @ApiOperation({ summary: 'One order: materials, sources (computers), revisions, folder events, the linked 1C order' })
@@ -84,7 +89,7 @@ export class BazisSawOrdersController {
   async one(@Param('orderId') orderId: string, @Req() request: RequestWithCurrentUser) {
     this.requireEnabled();
     const user = actor(request).user;
-    const card = await this.reads.card(parseId(orderId), canSeeFinancials(user));
+    const card = await this.reads.card(parseId(orderId), readScope(user));
     if (!card) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
     if ('mergedIntoOrderId' in card && Object.keys(card).length === 1) {
       // A copy that was joined to its original: the client opens the original.
@@ -284,7 +289,7 @@ export class BazisSawOrdersController {
     return { agentId: id, revoked: true };
   }
 
-  @ApiOperation({ summary: 'Change the mode of an agent, its «новый цех» mark or its manager' })
+  @ApiOperation({ summary: 'Change the mode of an agent, its «новый цех» mark, its manager or its own name' })
   @Patch('bazis-agents/:agentId') @RequirePermissions(['bazis_saw_orders.agents.manage'])
   async update(@Param('agentId') agentId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
     this.requireEnabled();
@@ -308,8 +313,9 @@ export class BazisSawOrdersController {
         throw new ApiError(409, 'BAZIS_AGENT_HAS_ORDERS',
           'Компьютер уже прислал заказы: отметку «новый цех» менять нельзя. Отключите его и зарегистрируйте заново с нужной отметкой');
       }
-      const after = await this.agents.update(tx, id, parsed.data);
-      const pick = (row: typeof before) => ({ mode: row.mode, isNewWorkshop: row.isNewWorkshop, managerUserId: row.managerUserId });
+      const displayName = typeof parsed.data.displayName === 'string' ? parsed.data.displayName.trim() || null : parsed.data.displayName;
+      const after = await this.agents.update(tx, id, { ...parsed.data, displayName });
+      const pick = (row: typeof before) => ({ mode: row.mode, isNewWorkshop: row.isNewWorkshop, managerUserId: row.managerUserId, displayName: row.displayName });
       if (JSON.stringify(pick(before)) !== JSON.stringify(pick(after))) {
         await this.orders.audit(tx, {
           event: 'bazis_saw.agent_updated', entityType: 'bazis_agent', entityId: id,
@@ -329,6 +335,15 @@ export class BazisSawOrdersController {
 }
 
 const canSeeFinancials = (user: CurrentUser): boolean => user.permissions.includes('bazis_saw_orders.view_financials');
+
+/** Data of other screens goes out only with the right of that screen (and within the reader's order visibility). */
+const readScope = (user: CurrentUser): BazisSawReadScope => ({
+  financials: canSeeFinancials(user),
+  clients: user.permissions.includes('clients.view'),
+  cutSets: user.permissions.includes('cut.view'),
+  orderVisibility: user.permissions.includes('orders.view')
+    ? (params, alias) => appendOrderReadVisibilitySql(params, user, alias) : null,
+});
 
 const rights = (user: CurrentUser) => ({
   canViewFinancials: canSeeFinancials(user),
@@ -369,7 +384,7 @@ function parseAgentId(value: string): string {
   return value.toLowerCase();
 }
 
-/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
+/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `cutSet` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
 export function parseListQuery(query: Record<string, unknown>): BazisSawListQuery {
   const int = (value: unknown, fallback: number, max: number): number => {
     const parsed = Number(value);
@@ -382,14 +397,23 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
     const parsed = typeof value === 'string' && /^-?\d{1,3}$/.test(value) ? Number(value) : 0;
     return parsed >= -840 && parsed <= 840 ? parsed : 0;
   };
+  // A client filter that cannot be read is refused: dropping it would show the orders of every client.
+  let clientId: number | null = null;
+  if (query.clientId !== undefined) {
+    const parsed = typeof query.clientId === 'string' && /^\d{1,10}$/.test(query.clientId) ? Number(query.clientId) : 0;
+    if (parsed < 1 || parsed > 2_147_483_647) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный клиент');
+    clientId = parsed;
+  }
   return {
     q: typeof query.q === 'string' && query.q.trim() ? query.q.trim().slice(0, 200) : null,
     page: int(query.page, 1, 100_000),
     pageSize: int(query.pageSize, 50, BAZIS_SAW_PAGE_MAX),
     onec: query.onec === 'linked' || query.onec === 'unlinked' ? query.onec : null,
+    cutSet: query.cutSet === 'linked' || query.cutSet === 'unlinked' ? query.cutSet : null,
     workshopCopy: query.workshopCopy === 'true',
     dateFrom: date(query.dateFrom),
     dateTo: date(query.dateTo),
     tzOffsetMinutes: offset(query.tzOffset),
+    clientId,
   };
 }

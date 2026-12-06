@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip, gunzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES } from '../bazis-saw-runtime-config.service';
 
@@ -66,6 +67,54 @@ export interface ParsedBazisOrder {
   filesModifiedMin: Date | null;
   totals: Record<string, unknown>;
   materials: BazisOrderMaterial[];
+  /** The cutting files of the folder with their hashes, each with the material it belongs to. */
+  xbirFiles: BazisXbirFile[];
+}
+
+/** A cutting file (`.xbir`) of the folder: the label print agent names a printed label by the hash of this file. */
+export interface BazisXbirFile { relativePath: string; sha256: string; materialKey: string | null }
+
+const gunzipAsync = promisify(gunzip);
+const MAX_XBIR_FILES = 2000;
+const normalizePath = (value: string): string => value.replaceAll('\\', '/').replace(/^\/+/, '');
+
+/**
+ * The `.xbir` files of `sourceFiles[]` with the material each one belongs to. A material folder with one cutting is
+ * the folder `materialKey`; a cutting of a folder with several ones names its own file (`cuttingVariant`). The list
+ * is an addition of the agent, not a part of the contract checked on intake: entries that cannot be read are skipped.
+ */
+export function xbirFilesOf(sourceFiles: unknown, materialList: unknown): BazisXbirFile[] {
+  if (!Array.isArray(sourceFiles)) return [];
+  // Read loosely: the same function serves a document just checked on intake and one stored long ago.
+  const materials = (Array.isArray(materialList) ? materialList : []).filter((item): item is { materialKey: string;
+    cuttingVariant?: { folder?: unknown; sourceFile?: unknown } | null } => typeof item === 'object' && item !== null
+      && typeof (item as { materialKey?: unknown }).materialKey === 'string');
+  const byFile = new Map<string, string>();
+  const byFolder = new Map<string, string>();
+  for (const material of materials) {
+    const variant = material.cuttingVariant;
+    // The agent writes the file with its folder («Папка/файл.xbir»); a bare file name is accepted too.
+    if (variant && typeof variant.sourceFile === 'string' && variant.sourceFile) {
+      const file = normalizePath(variant.sourceFile).toLowerCase();
+      byFile.set(file, material.materialKey);
+      if (!file.includes('/') && typeof variant.folder === 'string') byFile.set(`${variant.folder}/${file}`.toLowerCase(), material.materialKey);
+    }
+    else if (!variant) byFolder.set(material.materialKey.toLowerCase(), material.materialKey);
+  }
+  const found = new Map<string, BazisXbirFile>();
+  for (const entry of sourceFiles) {
+    if (found.size >= MAX_XBIR_FILES) break;
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { relativePath, sha256 } = entry as { relativePath?: unknown; sha256?: unknown };
+    if (typeof relativePath !== 'string' || typeof sha256 !== 'string') continue;
+    const path = normalizePath(relativePath);
+    if (!path || path.length > 1500 || !/\.xbir$/i.test(path) || !/^[0-9a-fA-F]{64}$/.test(sha256)) continue;
+    const slash = path.lastIndexOf('/');
+    const folder = slash < 0 ? '' : path.slice(0, slash);
+    const materialKey = byFile.get(path.toLowerCase()) ?? byFolder.get(folder.toLowerCase()) ?? null;
+    if (!found.has(path)) found.set(path, { relativePath: path, sha256: sha256.toLowerCase(), materialKey });
+  }
+  return [...found.values()];
 }
 
 export class BazisOrderInvalid extends Error {
@@ -175,5 +224,20 @@ export function parseBazisOrder(json: Buffer, orderKeyInPath: string): ParsedBaz
     filesModifiedMin: modifiedMin && !Number.isNaN(modifiedMin.getTime()) ? modifiedMin : null,
     totals: doc.totals ?? {},
     materials: doc.materials,
+    xbirFiles: xbirFilesOf((doc as { sourceFiles?: unknown }).sourceFiles, doc.materials),
   };
+}
+
+/**
+ * The cutting files of a document stored earlier (gzip of the JSON); an unreadable body gives no files. Unpacked
+ * asynchronously: this runs in the background of a serving process.
+ */
+export async function xbirFilesOfStoredBody(bodyGzip: Buffer): Promise<BazisXbirFile[]> {
+  try {
+    const json = await gunzipAsync(bodyGzip, { maxOutputLength: BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES });
+    const doc = JSON.parse(json.toString('utf8')) as { sourceFiles?: unknown; materials?: unknown } | null;
+    return doc && typeof doc === 'object' ? xbirFilesOf(doc.sourceFiles, doc.materials) : [];
+  } catch {
+    return [];
+  }
 }

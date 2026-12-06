@@ -13,7 +13,7 @@ const PROBLEM_LABELS: Record<string, string> = {
   ORDER_INVALID: 'папка отклонена', PARSE_FAILED: 'файл не разобран', ROOT_OWNED: 'каталог занят другим рабочим местом',
 };
 
-export function BazisSawOrdersAgents({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function BazisSawOrdersAgents({ open, onClose, onRenamed }: { open: boolean; onClose: () => void; onRenamed?: () => void }) {
   const [agents, setAgents] = useState<SawAgent[]>([]);
   const [codes, setCodes] = useState<SawPendingCode[]>([]);
   const [loading, setLoading] = useState(false);
@@ -90,10 +90,34 @@ export function BazisSawOrdersAgents({ open, onClose }: { open: boolean; onClose
           </Typography.Text>
         ) : null}
         {error ? <Alert type="error" showIcon message={error} /> : null}
+        <Typography.Text type="secondary">
+          Рабочему месту можно дать своё название (карандаш рядом с именем): оно показывается в списке заказов вместо технического имени компьютера. Пустое название возвращает техническое имя.
+        </Typography.Text>
         <Table<SawAgent>
           rowKey="agentId" size="small" loading={loading} dataSource={agents} pagination={false} scroll={{ x: 1000 }}
           columns={[
-            { title: 'Рабочее место', dataIndex: 'machineName' },
+            {
+              title: 'Рабочее место', render: (_: unknown, agent) => {
+                const active = agentState(agent) === 'active';
+                const shown = agent.displayName?.trim() || agent.machineName;
+                return (
+                  <div style={{ minWidth: 160 }}>
+                    <Typography.Text strong
+                      editable={active ? {
+                        tooltip: 'Своё название', maxLength: 100, text: agent.displayName ?? '',
+                        onChange: (value) => {
+                          const next = value.trim() || null;
+                          // The list of orders under this window shows the name too: it is read again.
+                          if (next !== (agent.displayName ?? null)) void run(() => bazisSawOrdersApi.patchAgent(agent.agentId, { displayName: next }).then(() => onRenamed?.()));
+                        },
+                      } : false}>
+                      {shown}
+                    </Typography.Text>
+                    {agent.displayName?.trim() ? <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>{agent.machineName}</Typography.Text> : null}
+                  </div>
+                );
+              },
+            },
             { title: 'Менеджер', dataIndex: 'managerName', render: (value: string | null) => value ?? '—' },
             {
               title: 'Режим', render: (_: unknown, agent) => {

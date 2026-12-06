@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BazisChecksumMismatch, BazisOrderInvalid, normalizeSeries, parseBazisOrder, parseOrderNumber, sha256Hex,
   unpackRevisionBody,
+xbirFilesOf, xbirFilesOfStoredBody,
 } from './bazis-order-document';
 
 const doc = (overrides: Record<string, unknown> = {}, header: Record<string, unknown> = {}) => Buffer.from(JSON.stringify({
@@ -97,5 +98,41 @@ describe('order document', () => {
     expect(order).toMatchObject({ numberPrefix: '', numberValue: 1772, bazisOrderNumber: '1772' });
     expect(order.materials[0]).toMatchObject({ article: 'ТМ-Ш-1158', thickness: 16, sheetsUsed: 1 });
     expect(order.partFingerprint).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('cutting files of a folder', () => {
+  const H = (digit: string) => digit.repeat(64);
+  const materials = [
+    { materialKey: 'ЛДСП-Белый-3' },
+    { materialKey: 'Дуб-2/Новый$16', cuttingVariant: { folder: 'Дуб-2', sourceFile: 'Дуб-2/Новый$16.xbir' } },
+    { materialKey: 'Дуб-2/Новый16', cuttingVariant: { folder: 'Дуб-2', sourceFile: 'Новый16.xbir' } },
+  ];
+
+  it('takes the .xbir files with their hashes and the material each belongs to', () => {
+    expect(xbirFilesOf([
+      { relativePath: 'ЛДСП-Белый-3/1772-ЛДСП.xbir', size: 1, sha256: H('A') },
+      { relativePath: 'ЛДСП-Белый-3/1772-ЛДСП.xml', sha256: H('b') },
+      { relativePath: 'Дуб-2\\Новый$16.xbir', sha256: H('c') },
+      { relativePath: '/дуб-2/новый16.XBIR', sha256: H('d') },
+      { relativePath: 'Чужая/файл.xbir', sha256: H('e') },
+    ], materials)).toEqual([
+      { relativePath: 'ЛДСП-Белый-3/1772-ЛДСП.xbir', sha256: H('a'), materialKey: 'ЛДСП-Белый-3' },
+      { relativePath: 'Дуб-2/Новый$16.xbir', sha256: H('c'), materialKey: 'Дуб-2/Новый$16' },
+      { relativePath: 'дуб-2/новый16.XBIR', sha256: H('d'), materialKey: 'Дуб-2/Новый16' },
+      { relativePath: 'Чужая/файл.xbir', sha256: H('e'), materialKey: null },
+    ]);
+  });
+
+  it('skips what cannot be read and never fails on a document of another shape', async () => {
+    expect(xbirFilesOf(undefined, materials)).toEqual([]);
+    expect(xbirFilesOf([null, 5, { relativePath: 'a.xbir' }, { relativePath: 'a.xbir', sha256: 'short' }, { relativePath: 7, sha256: H('a') }], null)).toEqual([]);
+    // A folder with several cuttings is not the folder of any one of them: only the named file belongs to a cutting.
+    expect(xbirFilesOf([{ relativePath: 'Дуб-2/Старый.xbir', sha256: H('f') }], materials)).toEqual([
+      { relativePath: 'Дуб-2/Старый.xbir', sha256: H('f'), materialKey: null }]);
+    expect(await xbirFilesOfStoredBody(Buffer.from('not gzip'))).toEqual([]);
+    expect(await xbirFilesOfStoredBody(gzipSync(Buffer.from(JSON.stringify({
+      sourceFiles: [{ relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a') }], materials })))))
+      .toEqual([{ relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a'), materialKey: 'ЛДСП-Белый-3' }]);
   });
 });

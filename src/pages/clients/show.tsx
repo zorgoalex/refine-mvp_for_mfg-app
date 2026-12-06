@@ -17,6 +17,8 @@ import { ClientPaymentsTab } from "./ClientPaymentsTab";
 import { canSeeClientPayments } from "./clientPaymentsModel";
 import { ClientOnecDocumentsTab } from "./ClientOnecDocumentsTab";
 import { canSeeClientOnecDocuments } from "./clientOnecDocumentsModel";
+import { ClientSawOrdersTab, clientSawTabLabel, useClientSawOrders } from "./ClientSawOrdersTab";
+import { canSeeClientSawOrders } from "./clientSawOrdersModel";
 import { can } from "../../utils/permissions";
 import { useClientMergeHistory } from "./useClientMergeHistory";
 import { MergedClientBanner } from "./MergedClientBanner";
@@ -82,6 +84,8 @@ export const ClientShow: React.FC<IResourceComponentsProps> = () => {
   // An undo of a merge changes the client, its phones, contacts, 1C link and orders: everything on the card is read again
   // (the tabs are remounted, so their own loaded state goes too).
   const [refreshKey, setRefreshKey] = useState(0);
+  // «Заказы Базис-распила»: загрузка здесь, чтобы выключенный раздел прятал вкладку (clientSawOrdersModel).
+  const sawOrders = useClientSawOrders(clientId, canSeeClientSawOrders(can), refreshKey);
   const reloadAfterMerge = () => {
     reloadMerges();
     void queryResult.refetch();
@@ -192,6 +196,9 @@ export const ClientShow: React.FC<IResourceComponentsProps> = () => {
           // «Документы 1С»: условие показа и компонент — в файлах вкладки (clientOnecDocumentsModel, ClientOnecDocumentsTab).
           ...(canSeeClientOnecDocuments(can)
             ? [{ key: 'onec-documents', label: 'Документы 1С', children: <ClientOnecDocumentsTab clientId={clientId} /> }]
+            : []),
+          ...(sawOrders.load.status !== 'hidden'
+            ? [{ key: 'saw-orders', label: clientSawTabLabel(sawOrders), children: <ClientSawOrdersTab orders={sawOrders} /> }]
             : []),
         ]}
       />

@@ -7,7 +7,10 @@ export interface SawSource {
   sourceId: number;
   role: SawSourceRole;
   primary: boolean;
+  /** The name of the workplace as shown: the one a person gave it, else the technical name of the computer. */
   machineName: string;
+  /** The technical name of the computer, as the utility reports it. */
+  technicalName?: string;
   managerName: string | null;
   rootId: number;
   folderName: string;
@@ -47,7 +50,19 @@ export interface SawOnec {
   /** The folder number changed after a person made the link. */
   numberChanged?: boolean;
   paymentStatus?: string | null;
+  /** The ERP client linked to the 1C counterparty of the order; absent for a reader without the right to see clients. */
+  clients?: { clientId: number; name: string }[];
 }
+
+/** An ERP order of a «Базис-раскрой» set; the client only for a reader with the right to see clients. */
+export interface SawCutSetOrder { orderId: number; name: string | null; clientId?: number | null; clientName?: string | null }
+/**
+ * The «Базис-раскрой» set of the same name («БР-N»). `ambiguous` with `count` when several sets bear the name: none
+ * of them is taken. `orders` — the ERP orders the reader may see; absent without the right to see orders.
+ */
+export type SawCutSet =
+  | { ambiguous?: false; cutSetId: number; name: string; orders?: SawCutSetOrder[] }
+  | { ambiguous: true; count: number };
 
 /** A 1C customer order that may be the order of the folder. */
 export interface SawOnecCandidate {
@@ -86,11 +101,16 @@ export interface SawOrder {
   version: number;
   sources: SawSource[];
   onec: SawOnec | null;
+  cutSet?: SawCutSet | null;
 }
 
 export interface SawRights { canViewFinancials: boolean; canManage: boolean; canManageAgents: boolean }
 
-export interface SawOrdersPage extends SawRights { items: SawOrder[]; total: number; page: number; pageSize: number }
+export interface SawOrdersPage extends SawRights {
+  items: SawOrder[]; total: number; page: number; pageSize: number;
+  /** The client filter the backend applied; absent when none was applied (or the backend has no such filter). */
+  clientId?: number;
+}
 
 export interface SawMaterial {
   position: number | null;
@@ -160,7 +180,10 @@ export type AgentMode = 'normal' | 'pause_delivery' | 'disabled';
 
 export interface SawAgent {
   agentId: number;
+  /** Technical name of the computer, as the utility reports it. */
   machineName: string;
+  /** The name a person gave the workplace; null — the technical name is shown. */
+  displayName?: string | null;
   managerUserId: number | null;
   managerName: string | null;
   mode: AgentMode;
@@ -185,11 +208,14 @@ export interface SawListQuery {
   page: number;
   pageSize: number;
   onec?: 'linked' | 'unlinked';
+  cutSet?: 'linked' | 'unlinked';
   workshopCopy?: boolean;
   dateFrom?: string;
   dateTo?: string;
   /** Minutes the reader is ahead of UTC; sent with a date filter so that its days are the reader's days. */
   tzOffset?: number;
+  /** Only orders of this ERP client (the client of the 1C counterparty of the linked 1C order). */
+  clientId?: number;
 }
 
 export function sawOrdersSearch(query: SawListQuery): string {
@@ -198,10 +224,12 @@ export function sawOrdersSearch(query: SawListQuery): string {
   params.set('page', String(query.page));
   params.set('pageSize', String(query.pageSize));
   if (query.onec) params.set('onec', query.onec);
+  if (query.cutSet) params.set('cutSet', query.cutSet);
   if (query.workshopCopy) params.set('workshopCopy', 'true');
   if (query.dateFrom) params.set('dateFrom', query.dateFrom);
   if (query.dateTo) params.set('dateTo', query.dateTo);
   if ((query.dateFrom || query.dateTo) && typeof query.tzOffset === 'number') params.set('tzOffset', String(query.tzOffset));
+  if (typeof query.clientId === 'number') params.set('clientId', String(query.clientId));
   return params.toString();
 }
 
@@ -226,6 +254,6 @@ export const bazisSawOrdersApi = {
     httpClient.post<{ codeId: number; registrationCode: string; expiresAt: string }>(
       apiRoutes.bazisSawOrders.registrationCodes, { note, isNewWorkshop }),
   revoke: (agentId: number) => httpClient.post<unknown>(apiRoutes.bazisSawOrders.agentRevoke(agentId), {}),
-  patchAgent: (agentId: number, body: { mode?: AgentMode; isNewWorkshop?: boolean }) =>
+  patchAgent: (agentId: number, body: { mode?: AgentMode; isNewWorkshop?: boolean; displayName?: string | null }) =>
     httpClient.patch<unknown>(apiRoutes.bazisSawOrders.agent(agentId), body),
 };

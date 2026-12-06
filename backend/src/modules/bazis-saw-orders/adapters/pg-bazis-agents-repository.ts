@@ -87,8 +87,11 @@ export class PgBazisAgentsRepository {
     const secret = newSecret();
     const managerUserId = code.rows[0].managerUserId ?? previous.rows[0]?.managerUserId ?? null;
     await tx.query(
-      `INSERT INTO bazis_agents (agent_id, machine_name, manager_user_id, secret_sha256, is_new_workshop, agent_version)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+      // The name of this computer survives a new registration (a reinstalled utility, a revoked key): the new agent
+      // takes what its latest predecessor has, a name taken back included.
+      `INSERT INTO bazis_agents (agent_id, machine_name, manager_user_id, secret_sha256, is_new_workshop, agent_version, display_name)
+       VALUES ($1, $2, $3, $4, $5, $6, (SELECT p.display_name FROM bazis_agents p
+          WHERE lower(p.machine_name) = lower($2) ORDER BY p.registered_at DESC, p.agent_id DESC LIMIT 1))`,
       [agentId, input.machineName, managerUserId, sha256(secret), code.rows[0].isNewWorkshop || previous.rows.some((row) => row.isNewWorkshop), input.agentVersion]);
     const supersededAgentIds = previous.rows.map((row) => row.agentId);
     if (supersededAgentIds.length > 0) {

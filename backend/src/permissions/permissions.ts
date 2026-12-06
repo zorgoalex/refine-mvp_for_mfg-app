@@ -250,6 +250,13 @@ export const PERMISSIONS = [
   'bazis_saw_orders.manage',
   /** Registration codes of the agent on the computers, switch an agent off, change its mode. */
   'bazis_saw_orders.agents.manage',
+
+  // «ЛДСП-работы» (migration 308): the roles that see «Заказы Базис-распила» see the board, the roles that link
+  // saw orders to 1C by hand move the cards. Appended.
+  /** The board of saw orders by production stage and the journal of card moves. */
+  'ldsp_board.view',
+  /** Move a card to another stage, confirm its stage for a changed composition of the order. */
+  'ldsp_board.manage',
 ] as const;
 
 export type PermissionName = (typeof PERMISSIONS)[number];
@@ -398,6 +405,9 @@ export const ROLE_PERMISSIONS = {
     'bazis_saw_orders.view',
     'bazis_saw_orders.view_financials',
     'bazis_saw_orders.manage',
+
+    'ldsp_board.view',
+    'ldsp_board.manage',
   ],
 
   manager: [
@@ -486,6 +496,8 @@ export const ROLE_PERMISSIONS = {
 
     'bazis_saw_orders.view',
     'bazis_saw_orders.view_financials',
+
+    'ldsp_board.view',
   ],
 
   operator: [
