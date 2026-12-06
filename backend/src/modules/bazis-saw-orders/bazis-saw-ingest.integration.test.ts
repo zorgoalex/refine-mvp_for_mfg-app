@@ -525,6 +525,20 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       await q(`UPDATE bazis_cut_sets SET name = 'БР-128' WHERE bazis_cut_set_id = 500`);
       expect((await find(all, mdf.ack.erpOrderId)).cutSet).toEqual({ ambiguous: true, count: 2 });
       expect((await reads.list({ ...filter, cutSet: 'linked' }, all)).total).toBe(0);
+
+      // The client filter of the client card: the client of the 1C counterparty, the same one the row shows.
+      const ofClient = async (clientId: number, scope: BazisSawReadScope = all) =>
+        (await reads.list({ ...filter, clientId }, scope)).items.map((item) => item.folderName);
+      expect(await ofClient(9)).toEqual(['БР-128-МДФ']);
+      // A client of an ERP order of the «Базис-раскрой» set is not the client of the folder; no client — nothing.
+      expect(await ofClient(7)).toEqual([]);
+      expect(await ofClient(404)).toEqual([]);
+      // Without the right to see clients the page is empty, never the whole list.
+      expect((await reads.list({ ...filter, clientId: 9 }, { ...all, clients: false })).total).toBe(0);
+      expect((await reads.list({ ...filter, clientId: 9 }, false)).total).toBe(0);
+      // A link taken back no longer ties the folder to the client.
+      await q(`UPDATE bazis_saw_order_onec_links SET removed_at = now(), removed_reason = 'test' WHERE bazis_saw_order_id = $1`, [mdf.ack.erpOrderId]);
+      expect(await ofClient(9)).toEqual([]);
     });
 
     it('the card carries materials, revisions and folder events; a merged copy answers with its original', async () => {
@@ -677,6 +691,22 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
         .toMatchObject({ activeMaterialKey: 'Дуб/new', basis: 'auto', changed: true, version: current + 1 });
       expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices`)).toBe(0);
       expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw_order.cutting_chosen'`)).toBe(3);
+    });
+
+    it('the list confirms an applied client filter: a client card shows nothing a backend did not filter', async () => {
+      const intake = await agent('bazis2');
+      await put(intake, '1900', 1, F1);
+      const reader = (permissions: string[]) => ({ requestId: 'req-list', user: { id: '7', username: 'admin', role: 'admin', roleId: 1, permissions } }) as never;
+      const withClients = reader(['bazis_saw_orders.view', 'clients.view']);
+      const filtered = await screen().index({ clientId: '9' }, withClients);
+      expect(filtered).toMatchObject({ clientId: 9, total: 0, items: [] });
+      // No filter asked: no confirmation, the whole list as before.
+      const whole = await screen().index({}, withClients);
+      expect(whole).not.toHaveProperty('clientId');
+      expect(whole.total).toBeGreaterThan(0);
+      // Without the right to see clients: the filter is confirmed and the page is empty, never the whole list.
+      expect(await screen().index({ clientId: '9' }, reader(['bazis_saw_orders.view']))).toMatchObject({ clientId: 9, total: 0, items: [] });
+      await expect(screen().index({ clientId: 'x' }, withClients)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     });
 
     it('a choice made on the copy goes with it when the copy joins its original', async () => {

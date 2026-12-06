@@ -16,6 +16,12 @@ export interface BazisSawListQuery {
   dateTo: string | null;
   /** Minutes the reader's clock is ahead of UTC: the days of the date filter are the reader's days. Default 0. */
   tzOffsetMinutes?: number;
+  /**
+   * Only orders of this ERP client: the client linked to the 1C counterparty of the 1C order the saw order is linked
+   * to (the same join as the client shown in a row). Works only for a reader of clients; for anyone else the page is
+   * empty, never the whole list.
+   */
+  clientId?: number | null;
 }
 
 /**
@@ -169,6 +175,18 @@ export class PgBazisSawReadRepository {
     if (query.workshopCopy) {
       where.push(`EXISTS (SELECT 1 FROM bazis_saw_order_sources s WHERE s.bazis_saw_order_id = o.bazis_saw_order_id
         AND s.replaced_by_source_id IS NULL AND s.role = 'workshop_copy')`);
+    }
+    if (query.clientId !== undefined && query.clientId !== null) {
+      if (!scope.clients) {
+        where.push('false');
+      } else {
+        // The same join as `clients` of the 1C link in a row, so the client card and the «Клиент» column agree.
+        where.push(`EXISTS (SELECT 1 FROM bazis_saw_order_onec_links l
+          JOIN onec_documents d ON d.source_id = l.source_id AND d.onec_ref_key = l.onec_ref_key AND d.doc_kind = 'customer_order'
+          JOIN clients c ON c.ref_key_1c = d.counterparty_ref_key
+         WHERE l.bazis_saw_order_id = o.bazis_saw_order_id AND l.removed_at IS NULL AND l.kind = 'linked'
+           AND c.client_id = ${add(query.clientId)})`);
+      }
     }
     const condition = where.join(' AND ');
     const total = await this.db.query<{ total: string }>(

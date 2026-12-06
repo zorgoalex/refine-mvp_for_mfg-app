@@ -77,7 +77,9 @@ export class BazisSawOrdersController {
     const user = actor(request).user;
     const parsed = parseListQuery(query);
     const { items, total } = await this.reads.list(parsed, readScope(user));
-    return { items, total, page: parsed.page, pageSize: parsed.pageSize, ...rights(user) };
+    // `clientId` echoes an applied client filter: a client card reads the list only when the backend confirms it, so a
+    // backend without the filter can never show it the orders of every client.
+    return { items, total, page: parsed.page, pageSize: parsed.pageSize, ...(parsed.clientId !== null ? { clientId: parsed.clientId } : {}), ...rights(user) };
   }
 
   @ApiOperation({ summary: 'One order: materials, sources (computers), revisions, folder events, the linked 1C order' })
@@ -392,6 +394,13 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
     const parsed = typeof value === 'string' && /^-?\d{1,3}$/.test(value) ? Number(value) : 0;
     return parsed >= -840 && parsed <= 840 ? parsed : 0;
   };
+  // A client filter that cannot be read is refused: dropping it would show the orders of every client.
+  let clientId: number | null = null;
+  if (query.clientId !== undefined) {
+    const parsed = typeof query.clientId === 'string' && /^\d{1,10}$/.test(query.clientId) ? Number(query.clientId) : 0;
+    if (parsed < 1 || parsed > 2_147_483_647) throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный клиент');
+    clientId = parsed;
+  }
   return {
     q: typeof query.q === 'string' && query.q.trim() ? query.q.trim().slice(0, 200) : null,
     page: int(query.page, 1, 100_000),
@@ -402,5 +411,6 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
     dateFrom: date(query.dateFrom),
     dateTo: date(query.dateTo),
     tzOffsetMinutes: offset(query.tzOffset),
+    clientId,
   };
 }
