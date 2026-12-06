@@ -6,6 +6,7 @@ import type {
   CncSawnApplyState,
   CncSawnBlockedReason,
   CncSawnMessageRole,
+  CncSawnSignalItem,
   CncSawnSignalOrigin,
   CncSawnSignalReactor,
   CncSawnSignalsQuery,
@@ -122,4 +123,46 @@ export function buildSawnConfirmItems(
   return items
     .filter((item) => item.eligible && selected.has(item.packetSignalId))
     .map((item) => ({ packetSignalId: item.packetSignalId, effectDigest: item.effectDigest }));
+}
+
+/** Packet-signal states the backend offers in «Применить накопленные» (manual states + held ones it explains). */
+export const SAWN_CANDIDATE_STATES: readonly CncSawnApplyState[] = [
+  'pending', 'held_disabled', 'held_baseline', 'held_history', 'retry_wait', 'failed_final',
+  'held_engine', 'held_return_barrier',
+];
+
+/** Packets previewed in one request: each preview replays the whole apply, so a request stays short. */
+export const SAWN_PREVIEW_BATCH = 5;
+
+export interface SawnCandidate {
+  packetSignalId: number;
+  cuttingSequenceNo: number | null;
+  applyState: CncSawnApplyState;
+}
+
+/**
+ * Open packet signals of the journal rows, one per packet signal, in the backend's order
+ * (cutting sequence number, nulls last, then id).
+ */
+export function collectSawnCandidates(items: readonly CncSawnSignalItem[]): SawnCandidate[] {
+  const byId = new Map<number, SawnCandidate>();
+  for (const item of items) {
+    const ps = item.packetSignal;
+    if (!ps || ps.closedObservedAt || !SAWN_CANDIDATE_STATES.includes(ps.applyState)) continue;
+    if (!byId.has(ps.packetSignalId)) {
+      byId.set(ps.packetSignalId, { packetSignalId: ps.packetSignalId, cuttingSequenceNo: item.cuttingSequenceNo,
+        applyState: ps.applyState });
+    }
+  }
+  return [...byId.values()].sort((a, b) => {
+    if (a.cuttingSequenceNo === null && b.cuttingSequenceNo !== null) return 1;
+    if (b.cuttingSequenceNo === null && a.cuttingSequenceNo !== null) return -1;
+    return (a.cuttingSequenceNo ?? 0) - (b.cuttingSequenceNo ?? 0) || a.packetSignalId - b.packetSignalId;
+  });
+}
+
+export function sawnChunks<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size));
+  return chunks;
 }

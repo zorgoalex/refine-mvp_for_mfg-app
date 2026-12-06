@@ -5,11 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { apiRoutes } from '../../api/apiRoutes';
 import { createCncSawnIdempotencyKey } from '../../api/cncSawnSignalsApi';
 import { withQuery } from '../../api/ordersApi';
-import type { CncSawnApplyPreviewItem, CncSawnApplyState } from '../../api/types/cncSawnSignals.types';
+import type { CncSawnApplyPreviewItem, CncSawnApplyState, CncSawnSignalItem } from '../../api/types/cncSawnSignals.types';
 import {
   buildSawnConfirmItems,
   buildSawnSignalsQuery,
+  collectSawnCandidates,
+  sawnChunks,
   sawnEligibleIds,
+  SAWN_PREVIEW_BATCH,
   sawnReactorText,
   SAWN_APPLY_STATE_LABELS,
   SAWN_BLOCKED_REASON_LABELS,
@@ -94,5 +97,35 @@ describe('sawn signals UI helpers', () => {
     expect(config).toContain('Переносить файл в «Распилено» по 👍 из чата');
     expect(config).toContain("can('cut.manage')");
     expect(config).toContain('cncSawnSignalsApi.settings()');
+  });
+  it('lists each open accumulated packet once, in cutting order, and previews them in small batches', () => {
+    const row = (signalId: number, seq: number | null, ps: { id: number; state: CncSawnApplyState; closed?: boolean } | null) => ({
+      signalId, chatId: 'c', messageId: signalId, messageRole: 'file', packetId: 'p', cuttingSequenceNo: seq,
+      cutJobDisplayNumber: null, reactor: null, reactedAt: null, firstObservedAt: '2026-12-06T00:00:00Z',
+      clearedObservedAt: null, messageMissingObservedAt: null, origin: 'baseline',
+      packetSignal: ps && { packetSignalId: ps.id, applyState: ps.state, freshness: 'fresh', appliedAt: null,
+        closedObservedAt: ps.closed ? '2026-12-06T00:00:00Z' : null },
+    }) as CncSawnSignalItem;
+    const candidates = collectSawnCandidates([
+      row(1, 400, { id: 10, state: 'held_baseline' }),
+      row(2, 400, { id: 10, state: 'held_baseline' }),
+      row(3, null, { id: 30, state: 'held_disabled' }),
+      row(4, 399, { id: 20, state: 'held_baseline' }),
+      row(5, 398, { id: 40, state: 'applied' }),
+      row(6, 397, { id: 50, state: 'held_baseline', closed: true }),
+      row(7, 396, null),
+    ]);
+    expect(candidates.map((c) => c.packetSignalId)).toEqual([20, 10, 30]);
+    expect(SAWN_PREVIEW_BATCH).toBeLessThanOrEqual(10);
+    expect(sawnChunks([1, 2, 3, 4, 5, 6, 7], 5)).toEqual([[1, 2, 3, 4, 5], [6, 7]]);
+    expect(sawnChunks([], 5)).toEqual([]);
+  });
+
+  it('previews in batches with progress and selects nothing by default (source guard)', () => {
+    const tab = readFileSync(join(__dirname, 'TelegramSawnSignals.tsx'), 'utf8');
+    expect(tab).toContain('sawnChunks(list.map((c) => c.packetSignalId), SAWN_PREVIEW_BATCH)');
+    expect(tab).toContain('cncSawnSignalsApi.applyPreview(ids)');
+    expect(tab).not.toContain('setSelected(sawnEligibleIds(response.items))');
+    expect(tab).toContain('Предпросмотр: ${previewItems.length} из ${candidates.length}');
   });
 });
