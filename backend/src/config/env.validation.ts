@@ -508,6 +508,12 @@ export const envSchema = z
     BACKEND_BAZIS_SAW_MATCH_ACTOR_USER_ID: z
       .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
       .optional(),
+    /**
+     * «Печать бирок»: the journal of label print jobs sent by the agent on the saw centre computer. The agent API
+     * lives on the listener of the Bazis agent API, so it works only together with BACKEND_ENABLE_BAZIS_SAW_ORDERS.
+     * Off — the screen API answers 503 and the agent API a retryable 503 (the agent keeps its queue).
+     */
+    BACKEND_ENABLE_LABEL_PRINT_TRACKING: booleanFromEnv.default(false),
     /** 1C agent integration (E1): mTLS agent API on a dedicated listener + admin API. */
     BACKEND_ENABLE_ONEC_AGENT: booleanFromEnv.default(false),
     ONEC_AGENT_PORT: z.coerce.number().int().min(1).max(65535).default(3001),

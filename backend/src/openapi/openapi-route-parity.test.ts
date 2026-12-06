@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const API_PREFIX = '/api/v1';
 // Controllers mounted outside the global prefix (excluded in main.ts).
-const UNPREFIXED_CONTROLLER_PREFIXES = ['api/integration/1c-agents/v1', 'api/integration/bazis-agents/v1'];
+const UNPREFIXED_CONTROLLER_PREFIXES = ['api/integration/1c-agents/v1', 'api/integration/bazis-agents/v1', 'api/integration/print-agents/v1'];
 const ROUTE_DECORATOR_PATTERN = /^\s*@(Get|Post|Put|Patch|Delete)\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/gm;
 
 describe('OpenAPI static contract route parity', () => {

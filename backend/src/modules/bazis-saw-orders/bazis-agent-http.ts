@@ -48,13 +48,44 @@ export function ingressSecretMatches(value: string | string[] | undefined, secre
   return matched;
 }
 
+/**
+ * Another agent API served on the same listener, behind the same Tailscale-only router and ingress secret (the
+ * label print agent of the saw centre). It shares nothing else with the Bazis agent: its own path, its own key
+ * header, its own guard and tables. It can be switched off by its own flag, and it is off whenever the listener
+ * itself is (`enabled` of the Bazis agent API).
+ */
+export interface SharedAgentRoute {
+  apiPath: string;
+  enabled: boolean;
+  /** The header the agent key travels in after this middleware. */
+  keyHeader: string;
+  disabledMessage: string;
+  /**
+   * Called when a request to this path is refused for a missing or wrong ingress stamp. The refusal happens here,
+   * before the body is read and before any guard runs, so this is the only place the owner of the path can record
+   * it (throttled, by the owner). It must not throw; the 403 never waits for it.
+   */
+  onIngressDenied?: (info: { clientIp: string; requestId: string }) => void;
+}
+
 export function mountBazisAgentHttp(
-  app: INestApplication, options: { enabled: boolean; agentPort: number; ingressSecrets: readonly string[] },
+  app: INestApplication,
+  options: { enabled: boolean; agentPort: number; ingressSecrets: readonly string[]; sharedRoutes?: readonly SharedAgentRoute[] },
 ): void {
   const agentPath = `/${BAZIS_AGENT_API_PATH}/`;
+  const sharedRoutes = options.sharedRoutes ?? [];
+  // A shared path that is a prefix of the Bazis one (or the other way round, or of another shared path) would send
+  // requests of one agent API to the handlers of another: a configuration error stops the start.
+  const prefixes = [BAZIS_AGENT_API_PATH, ...sharedRoutes.map((route) => route.apiPath)].map((path) => `/${path}/`);
+  prefixes.forEach((prefix, index) => {
+    if (prefixes.some((other, otherIndex) => otherIndex !== index && other.startsWith(prefix))) {
+      throw new Error(`Agent API paths overlap on the agent listener: ${prefix}`);
+    }
+  });
   app.use((req: Req, res: Res, next: () => void) => {
     const onAgentPort = options.enabled && req.socket?.localPort === options.agentPort;
-    const agentRoute = req.path.startsWith(agentPath);
+    const shared = sharedRoutes.find((route) => req.path.startsWith(`/${route.apiPath}/`));
+    const agentRoute = shared !== undefined || req.path.startsWith(agentPath);
     if (onAgentPort && !agentRoute) {
       res.status(404).json({ code: 'NOT_FOUND', message: 'Not found' });
       return;
@@ -63,9 +94,9 @@ export function mountBazisAgentHttp(
       next();
       return;
     }
-    if (!options.enabled) {
+    if (shared ? !(options.enabled && shared.enabled) : !options.enabled) {
       res.setHeader('Retry-After', String(BAZIS_AGENT_DISABLED_RETRY_AFTER_SECONDS));
-      res.status(503).json({ code: 'NOT_STORED_RETRYABLE', message: 'Приём заказов Базиса временно выключен' });
+      res.status(503).json({ code: 'NOT_STORED_RETRYABLE', message: shared ? shared.disabledMessage : 'Приём заказов Базиса временно выключен' });
       return;
     }
     // Refused before a byte of the body is read: the agent API exists only on its own listener, and only for
@@ -76,18 +107,51 @@ export function mountBazisAgentHttp(
     }
     if (!ingressSecretMatches(req.headers[BAZIS_INGRESS_HEADER], options.ingressSecrets)) {
       res.status(403).json({ code: 'UNAUTHORIZED', message: 'Forbidden' });
+      if (shared?.onIngressDenied) {
+        const first = (value: string | string[] | undefined): string | undefined => (Array.isArray(value) ? value[0] : value);
+        try {
+          shared.onIngressDenied({
+            clientIp: first(req.headers['x-real-ip'])?.slice(0, 64) || req.socket?.remoteAddress || 'unknown',
+            requestId: first(req.headers['x-request-id'])?.slice(0, 100) || 'agent-ingress',
+          });
+        } catch {
+          // Bookkeeping of the owner never changes the answer.
+        }
+      }
       return;
     }
     // The agent key is a random string, not a JWT: left in Authorization it would be refused by the user access
     // token middleware before the agent guard runs. It travels on in its own header.
     const authorization = req.headers.authorization;
     delete req.headers.authorization;
+    // A key header sent by the client is never trusted, whichever agent API it names.
     delete req.headers[BAZIS_AGENT_KEY_HEADER];
+    for (const route of sharedRoutes) delete req.headers[route.keyHeader];
     const key = typeof authorization === 'string' ? /^Bearer\s+(\S{20,200})$/i.exec(authorization)?.[1] : undefined;
-    if (key) req.headers[BAZIS_AGENT_KEY_HEADER] = key;
+    if (key) req.headers[shared ? shared.keyHeader : BAZIS_AGENT_KEY_HEADER] = key;
     next();
   });
   app.use(`/${BAZIS_AGENT_API_PATH}`, collectRevisionBody, jsonUnlessRevision, bodyParserErrorHandler);
+  for (const route of sharedRoutes) app.use(`/${route.apiPath}`, smallJson, sharedBodyParserErrorHandler);
+}
+
+/** Body errors of a shared agent API: its own codes, not the order codes of the Bazis contract. */
+function sharedBodyParserErrorHandler(
+  error: { type?: string; status?: number } | undefined, _req: Req, res: Res, next: (error?: unknown) => void,
+): void {
+  if (!error) {
+    next();
+    return;
+  }
+  if (error.type === 'entity.too.large') {
+    res.status(413).json({ code: 'BODY_TOO_LARGE', message: 'Request body too large' });
+    return;
+  }
+  if (error.type === 'entity.parse.failed' || error.status === 400) {
+    res.status(422).json({ code: 'BODY_INVALID', message: 'Malformed JSON body' });
+    return;
+  }
+  next(error);
 }
 
 /**

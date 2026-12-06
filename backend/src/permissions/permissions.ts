@@ -253,6 +253,13 @@ export const PERMISSIONS = [
   'bazis_saw_orders.manage',
   /** Registration codes of the agent on the computers, switch an agent off, change its mode. */
   'bazis_saw_orders.agents.manage',
+
+  // «Печать бирок» (migration 304; user decision 2026-12-05: the roles that see «Заказы Базис-распила» see the
+  // label print journal, the roles that manage the Bazis agents manage the print agents). Appended.
+  /** The screen: journal of label print jobs of the saw centre, daily totals, station state. */
+  'label_print.view',
+  /** Stations, registration codes of the print agent, switch an agent off, change its settings. */
+  'label_print.agents.manage',
 ] as const;
 
 export type PermissionName = (typeof PERMISSIONS)[number];
@@ -401,6 +408,8 @@ export const ROLE_PERMISSIONS = {
     'bazis_saw_orders.view',
     'bazis_saw_orders.view_financials',
     'bazis_saw_orders.manage',
+
+    'label_print.view',
   ],
 
   manager: [
@@ -489,6 +498,8 @@ export const ROLE_PERMISSIONS = {
 
     'bazis_saw_orders.view',
     'bazis_saw_orders.view_financials',
+
+    'label_print.view',
   ],
 
   operator: [

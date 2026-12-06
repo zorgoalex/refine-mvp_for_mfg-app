@@ -73,6 +73,7 @@ const Bitrix24IncomingRequestsPage = lazy(async () => ({
 const IntegrationsPage = lazy(async () => ({ default: (await import("./pages/integrations/IntegrationsPage")).IntegrationsPage }));
 const BazisSawOrdersPage = lazy(async () => ({ default: (await import("./pages/bazisSawOrders/BazisSawOrdersPage")).BazisSawOrdersPage }));
 const BazisSawOrderPage = lazy(async () => ({ default: (await import("./pages/bazisSawOrders/BazisSawOrderPage")).BazisSawOrderPage }));
+const LabelPrintPage = lazy(async () => ({ default: (await import("./pages/labelPrint/LabelPrintPage")).LabelPrintPage }));
 const ClientContactsPage = lazy(async () => ({ default: (await import("./pages/clientContacts/ClientContactsPage")).ClientContactsPage }));
 const OnecPage = lazy(async () => ({ default: (await import("./pages/onec/OnecPage")).OnecPage }));
 
@@ -612,6 +613,11 @@ const ThemedApp = () => {
                   meta: { idColumnName: "order_id", label: "Заказы Базис-распила" },
                 },
                 {
+                  name: "label_print",
+                  list: "/label-print",
+                  meta: { idColumnName: "event_id", label: "Печать бирок" },
+                },
+                {
                   name: "client_contacts",
                   list: "/client-contacts",
                   meta: { idColumnName: "client_id", label: "Контакты клиентов" },
@@ -1043,6 +1049,7 @@ const ThemedApp = () => {
                   </Route>
                   <Route path="/bazis-saw-orders" element={<PermissionRoute permission="bazis_saw_orders.view"><BazisSawOrdersPage /></PermissionRoute>} />
                   <Route path="/bazis-saw-orders/show/:id" element={<PermissionRoute permission="bazis_saw_orders.view"><BazisSawOrderPage /></PermissionRoute>} />
+                  <Route path="/label-print" element={<PermissionRoute permission="label_print.view"><LabelPrintPage /></PermissionRoute>} />
                   <Route path="/client-contacts" element={<PermissionRoute permission="clients.contacts.view"><ClientContactsPage /></PermissionRoute>} />
                   <Route path="/bitrix24/incoming-requests" element={<Bitrix24IncomingRequestsPage />} />
                   <Route path="/clients-analytics" >

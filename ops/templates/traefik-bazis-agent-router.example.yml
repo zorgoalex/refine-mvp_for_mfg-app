@@ -16,6 +16,15 @@ http:
       tls: {}
       middlewares: [bazis-tailnet-only, bazis-ratelimit, bazis-ingress-auth]
       service: bazis-agent
+    # «Печать бирок» (BACKEND_ENABLE_LABEL_PRINT_TRACKING): the label print agent of the saw centre. Same host,
+    # certificate, middlewares and backend listener; only the path differs. In an existing file add this router
+    # only — do not recreate the file and do not change the secret.
+    label-print-agent:
+      rule: "Host(`<SERVER>.<TAILNET>.ts.net`) && PathPrefix(`/api/integration/print-agents/v1/`)"
+      entryPoints: [websecure]
+      tls: {}
+      middlewares: [bazis-tailnet-only, bazis-ratelimit, bazis-ingress-auth]
+      service: bazis-agent
   middlewares:
     bazis-tailnet-only:
       ipAllowList:
