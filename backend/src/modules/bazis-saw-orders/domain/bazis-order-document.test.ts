@@ -130,7 +130,7 @@ describe('cutting files of a folder', () => {
       { materialKey: 'ЛДСП-Белый-3', placements: [{ label: 5 }, { label: '6' }, { label: 0 }, { label: 2.5 }, null, {}] },
       { materialKey: 'Дуб-2/Новый$16', placements: [{ label: 1 }] },
       { materialKey: 'Чужая', placements: [{ label: 9 }] },
-      { materialKey: 7, placements: [{ label: 9 }] }, { materialKey: 'ЛДСП-Белый-3', placements: 'нет' }, null,
+      { materialKey: 7, placements: [{ label: 9 }] }, { materialKey: 'Другая', placements: 'нет' }, null,
     ];
     const files = [
       { relativePath: 'ЛДСП-Белый-3/a.xbir', sha256: H('a') }, { relativePath: 'Дуб-2/Новый$16.xbir', sha256: H('c') },
@@ -139,6 +139,15 @@ describe('cutting files of a folder', () => {
     expect(xbirFilesOf(files, materials, 'нет').map((file) => file.partLabels)).toEqual([[], [], [], []]);
     expect((await xbirFilesOfStoredBody(gzipSync(Buffer.from(JSON.stringify({ sourceFiles: files, materials, parts })))))[0]!.partLabels)
       .toEqual([1, 3, 5]);
+    // A part with fewer numbers than pieces (or with none) makes the whole material unknown: label 4, the second
+    // piece of part B, would otherwise be taken for an offcut.
+    const partA = { materialKey: 'ЛДСП-Белый-3', quantity: 1, placements: [{ label: 1 }, { label: 2 }] };
+    const partB = (labels: number[]) => ({ materialKey: 'ЛДСП-Белый-3', quantity: 2, placements: labels.map((label) => ({ label })) });
+    expect(xbirFilesOf(files, materials, [partA, partB([3])])[0]!.partLabels).toEqual([]);
+    expect(xbirFilesOf(files, materials, [partB([3]), partA])[0]!.partLabels).toEqual([]);
+    expect(xbirFilesOf(files, materials, [partA, partB([3, 4])])[0]!.partLabels).toEqual([1, 2, 3, 4]);
+    expect(xbirFilesOf(files, materials, [partA, { materialKey: 'ЛДСП-Белый-3', quantity: 1 }])[0]!.partLabels).toEqual([]);
+    expect(xbirFilesOf(files, materials, [partA, { materialKey: 'Дуб-2/Новый$16' }]).map((file) => file.partLabels)).toEqual([[1, 2], [], [], []]);
     // The limit: 20 000 numbers are kept whole, one more — none at all (never a cut list).
     const many = (count: number) => [{ materialKey: 'ЛДСП-Белый-3', placements: Array.from({ length: count }, (_, index) => ({ label: index + 1 })) }];
     expect(xbirFilesOf(files, materials, many(20_000))[0]!.partLabels).toHaveLength(20_000);
