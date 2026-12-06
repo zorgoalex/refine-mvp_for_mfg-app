@@ -6,6 +6,7 @@ import type { CurrentUser, RequestWithCurrentUser } from '../../permissions/curr
 import { PermissionsGuard } from '../../permissions/permissions.guard';
 import { RequirePermissions } from '../../permissions/require-permissions.decorator';
 import { PARTY_ADDRESS_MAX, PARTY_CONFIG, PARTY_CONTACT_KINDS, PARTY_ONEC_CONTACTS_MAX, PARTY_OWN_CONTACTS_MAX, type PartyContactInput, type PartyKind } from './party-contacts';
+import { ClientCounterpartyAutolinkService } from './client-counterparty-autolink.service';
 import { CONFIRM_MAX, ClientCounterpartyRepository } from './client-counterparty.repository';
 import { PartyContactsRepository } from './party-contacts.repository';
 import { SupplierCounterpartyRepository, parseRefKey1c } from './supplier-counterparty.repository';
@@ -42,6 +43,7 @@ export class PartyContactsController {
     @Inject(PartyContactsRepository) private readonly contacts: PartyContactsRepository,
     @Inject(SupplierCounterpartyRepository) private readonly counterparties: SupplierCounterpartyRepository,
     @Inject(ClientCounterpartyRepository) private readonly clientCounterparties: ClientCounterpartyRepository,
+    @Inject(ClientCounterpartyAutolinkService) private readonly autolink: ClientCounterpartyAutolinkService,
     @Inject(SupplierOnecContactsService) private readonly onecContacts: SupplierOnecContactsService,
   ) {}
 
@@ -151,6 +153,10 @@ export class PartyContactsController {
   @ApiOperation({ summary: 'Bulk view: clients without a 1C counterparty and their exact candidates (unambiguous pairs and ambiguous clients)' })
   @Get('client-counterparty-matches') @RequirePermissions(['clients.update', 'clients.onec_data.view'])
   clientCounterpartyMatches() { return this.clientCounterparties.matches(); }
+
+  @ApiOperation({ summary: 'The last pass of the automatic links of clients to 1C counterparties (mode, counts; dry_run — the pairs it would link)' })
+  @Get('client-counterparty-autolink/report') @RequirePermissions(['clients.update', 'clients.onec_data.view'])
+  clientCounterpartyAutolinkReport() { return this.autolink.lastReport(); }
 
   @ApiOperation({ summary: 'Confirm pairs of the bulk view: link each client that has no counterparty yet; impossible pairs are reported and skipped' })
   @Post('client-counterparty-matches/confirm') @HttpCode(200) @RequirePermissions(['clients.update', 'clients.onec_data.view'])
