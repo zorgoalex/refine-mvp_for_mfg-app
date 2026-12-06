@@ -18,6 +18,8 @@ export const SETTINGS_CATEGORY_PERMISSIONS: PermissionName[] = [
   'references.manage',
 ];
 
+export const TASK_BOARD_RESOURCE = 'task_board';
+
 export const RESOURCE_PERMISSION_MAP: Record<string, PermissionName[]> = {
   orders_view: ['orders.view'],
   'orders-trash': ['orders.delete'],
@@ -132,6 +134,8 @@ export function canViewNavigationResource(
   ) {
     return false;
   }
+  // «Доска задач» opens the task board in a new tab: every signed-in user sees it, the board decides who gets in.
+  if (resourceName === TASK_BOARD_RESOURCE) return true;
   if (FINANCIAL_NAVIGATION_RESOURCES.has(resourceName) && financialLayerVisible === false) {
     return false;
   }

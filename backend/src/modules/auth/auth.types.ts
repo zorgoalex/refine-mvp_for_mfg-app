@@ -24,6 +24,16 @@ export interface AuthUserRecord {
   loginPolicy: LoginPolicy;
   /** Present when the loader selects it (used for SSO email-drift auditing). */
   email?: string | null;
+  /** The employee linked to the account (users.employee_id); answered by login (the task board asks «who is it»). */
+  employeeId?: number | null;
+  /** users.full_name, or the linked employee's full name when the account has none. */
+  fullName?: string | null;
+}
+
+/** Who the account is: answered by login and refresh, never put into the access token. */
+export interface AuthUserIdentity {
+  employeeId: number | null;
+  fullName: string | null;
 }
 
 export interface AuthSessionRecord {
@@ -107,6 +117,10 @@ export interface AuthResponseUser {
   policyScopes: RolePolicy;
   /** Scopes as sets (access groups); clients prefer it over the scalar policyScopes. */
   policyScopeSets: RolePolicyScopeSets;
+  /** Login and refresh only (GET /me leaves them out): the linked employee, null without one. */
+  employeeId?: number | null;
+  /** Login and refresh only: users.full_name, else the linked employee's full name; null when neither. */
+  fullName?: string | null;
 }
 
 export interface AuthResponse {

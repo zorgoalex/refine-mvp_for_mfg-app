@@ -187,6 +187,8 @@ describe('PgAuthSessionManager', () => {
         username: 'manager',
         role_id: 10,
         is_active: true,
+        employee_id: '7',
+        full_name: 'Иванов Иван',
       },
     });
     const manager = createManager(database.service);
@@ -205,6 +207,8 @@ describe('PgAuthSessionManager', () => {
           role: 'manager',
           permissionsVersion: 0,
           policyScopes: ROLE_POLICIES.manager,
+          employeeId: 7,
+          fullName: 'Иванов Иван',
         },
       },
       refreshToken: 'refresh-login',

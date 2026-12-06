@@ -29,6 +29,13 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-07", title: "Доска задач: пункт меню",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "В боковом меню, в разделе «Производство», появился пункт «Доска задач»: он открывает доску задач в новой вкладке, вкладка ERP остаётся открытой. На доску входят по логину и паролю ERP.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-06", title: "Заказы Базис-распила: сколько распилено",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

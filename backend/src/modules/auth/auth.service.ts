@@ -12,6 +12,7 @@ import {
 import type {
   AccessTokenIssuerPort,
   AuthResponse,
+  AuthUserIdentity,
   AuthAuditPort,
   AuthUserRecord,
   AuthUserRepositoryPort,
@@ -107,7 +108,10 @@ export class AuthService {
     });
 
     return {
-      response: this.toAuthResponse(currentUser, accessToken),
+      response: this.toAuthResponse(currentUser, accessToken, {
+        employeeId: user.employeeId ?? null,
+        fullName: user.fullName ?? null,
+      }),
       refreshToken: session.refreshToken,
       refreshTokenExpiresAt: session.refreshTokenExpiresAt,
     };
@@ -157,6 +161,7 @@ export class AuthService {
   private toAuthResponse(
     user: CurrentUser,
     issuedAccessToken: { accessToken: string; expiresAt: Date },
+    identity: AuthUserIdentity,
   ): AuthResponse {
     return {
       accessToken: issuedAccessToken.accessToken,
@@ -170,6 +175,8 @@ export class AuthService {
         permissionsVersion: user.permissionsVersion ?? 0,
         policyScopes: rolePolicyForUser(user),
         policyScopeSets: policyScopeSetsForUser(user),
+        employeeId: identity.employeeId,
+        fullName: identity.fullName,
       },
     };
   }

@@ -8,6 +8,7 @@ import { currentUserFromAuthorization } from '../../../permissions/current-user-
 import type { PermissionsService } from '../../../permissions/permissions.service';
 import { policyScopeSetsForUser, rolePolicyForUser } from '../../../permissions/policies/scope';
 import { LoginMethodNotAllowedError, UserInactiveError } from '../auth.errors';
+import { AUTH_USER_FULL_NAME_SQL, authUserIdentityFromRow } from './pg-auth-user-repository';
 import type {
   AuthResponse,
   AuthSessionRecord,
@@ -45,6 +46,8 @@ interface RefreshSessionRow extends QueryResultRow {
   role_id: string | number;
   is_active: boolean;
   is_service_account: boolean;
+  employee_id: string | number | null;
+  full_name: string | null;
   /** Present only when supportsProviderSessions selects it (post-052). */
   auth_source?: string | null;
 }
@@ -339,7 +342,7 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
       });
 
       return {
-        response: this.toAuthResponse(currentUser, issuedAccessToken),
+        response: this.toAuthResponse(currentUser, issuedAccessToken, authUserIdentityFromRow(current)),
         refreshToken: newRefreshToken,
         refreshTokenExpiresAt: newRefreshTokenExpiresAt,
       };
@@ -490,10 +493,13 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
         u.username,
         u.role_id,
         u.is_active,
+        u.employee_id,
+        ${AUTH_USER_FULL_NAME_SQL} AS full_name,
         u.is_service_account${this.options.supportsProviderSessions ? ',\n        s.auth_source' : ''}
       FROM refresh_tokens rt
       JOIN auth_sessions s ON s.session_id = rt.session_id
       JOIN users u ON u.user_id = rt.user_id
+      LEFT JOIN employees e ON e.employee_id = u.employee_id
       WHERE rt.token_hash = $1
       FOR UPDATE OF rt, s
       `,
@@ -704,7 +710,11 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
     };
   }
 
-  private toAuthResponse(user: CurrentUser, issuedAccessToken: IssuedAccessToken): AuthResponse {
+  private toAuthResponse(
+    user: CurrentUser,
+    issuedAccessToken: IssuedAccessToken,
+    identity: { employeeId: number | null; fullName: string | null },
+  ): AuthResponse {
     return {
       accessToken: issuedAccessToken.accessToken,
       accessTokenExpiresAt: issuedAccessToken.expiresAt.toISOString(),
@@ -717,6 +727,8 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
         permissionsVersion: user.permissionsVersion ?? 0,
         policyScopes: rolePolicyForUser(user),
         policyScopeSets: policyScopeSetsForUser(user),
+        employeeId: identity.employeeId,
+        fullName: identity.fullName,
       },
     };
   }

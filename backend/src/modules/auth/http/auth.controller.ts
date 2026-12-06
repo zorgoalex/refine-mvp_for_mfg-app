@@ -61,6 +61,8 @@ const authUserSwaggerSchema = {
     permissionsVersion: { type: 'integer', minimum: 0 },
     policyScopes: { type: 'object', additionalProperties: true },
     policyScopeSets: { type: 'object', additionalProperties: true },
+    employeeId: { type: 'integer', nullable: true, description: 'Login and refresh only: the employee linked to the account' },
+    fullName: { type: 'string', nullable: true, description: 'Login and refresh only: users.full_name, else the linked employee full name' },
   },
 } as const;
 
