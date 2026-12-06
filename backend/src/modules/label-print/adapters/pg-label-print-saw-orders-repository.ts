@@ -1,0 +1,118 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { DatabaseService } from '../../../database/database.service';
+import type { DatabaseClient } from '../../../database/database.types';
+
+/** How many label prints of one saw order a card shows at most; the totals are counted over all of them. */
+export const LABEL_PRINT_SAW_ORDER_PRINTS_MAX = 5000;
+
+/**
+ * Why a label print belongs to a saw order and whether it counts as a sawn piece:
+ * - `counted` — the cutting file of the label (its SHA-256) is a file of the order and its material is the one in
+ *   force;
+ * - `other_cutting` — the file is of the order, but of a cutting that is not in force;
+ * - `other_version` — the folder is the order's, the file is of another version of the cutting sheet;
+ * - `unconfirmed` — the folder is the order's, the event carries no hash of the cutting file.
+ * Only `counted` goes to «распилено».
+ *
+ * The labels of a cutting file are numbered in one row for parts and offcuts, and the saw orders do not keep which
+ * numbers are parts. So the number of sawn pieces counted here can be too high by the offcut labels printed; it is
+ * never shown above the number of pieces. The card of an order has the document and tells offcuts apart itself.
+ */
+export type SawOrderPrintKind = 'counted' | 'other_cutting' | 'other_version' | 'unconfirmed';
+
+export interface SawOrderMark {
+  orderId: number;
+  /** Version of the saw order the numbers were counted at (the card compares it with its own). */
+  orderVersion: number;
+  /** Pieces of the materials in force. */
+  pieceCount: number;
+  /** Different labels (material, label number) printed, the number of pieces at most: see the note on offcuts. */
+  printedCount: number;
+  lastPrintedAt: string | null;
+}
+
+/**
+ * «Распилено» of «Заказы Базис-распила»: a piece is sawn when its label was printed on the saw centre. Read-only over
+ * the tables of the saw orders through their contract view `bazis_saw_order_cutting_files` (hash of a cutting file →
+ * material of the order); nothing is stored — every answer is counted from the events when it is asked for.
+ */
+@Injectable()
+export class PgLabelPrintSawOrdersRepository {
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  /** One snapshot for the numbers and the rows of a card. */
+  snapshot<T>(handler: (tx: DatabaseClient) => Promise<T>): Promise<T> {
+    return this.db.transaction(handler, { isolation: 'repeatable read' });
+  }
+
+  /** «X из Y» for the given orders; merged (hidden) orders and unknown ids are left out. */
+  async marks(orderIds: number[], tx: DatabaseClient = this.db): Promise<SawOrderMark[]> {
+    if (!orderIds.length) return [];
+    const result = await tx.query(
+      `WITH o AS (
+         SELECT bazis_saw_order_id, version FROM bazis_saw_orders
+          WHERE bazis_saw_order_id = ANY($1::bigint[]) AND merged_into_order_id IS NULL
+       ), y AS (
+         SELECT m.bazis_saw_order_id, COALESCE(sum(m.piece_count), 0)::int AS total
+           FROM bazis_saw_order_materials m JOIN o USING (bazis_saw_order_id)
+          WHERE m.is_active GROUP BY m.bazis_saw_order_id
+       ), x AS (
+         SELECT v.bazis_saw_order_id, count(DISTINCT (v.material_key, e.label_no))::int AS labels, max(e.occurred_at) AS last_at
+           FROM bazis_saw_order_cutting_files v JOIN o USING (bazis_saw_order_id)
+           JOIN label_print_events e ON e.xbir_sha256 = v.sha256 AND e.event_type = 'label_printed'
+          WHERE v.is_active AND e.label_no IS NOT NULL
+          GROUP BY v.bazis_saw_order_id
+       )
+       SELECT o.bazis_saw_order_id AS "orderId", o.version AS "orderVersion", COALESCE(y.total, 0) AS "pieceCount",
+              LEAST(COALESCE(x.labels, 0), COALESCE(y.total, 0)) AS "printedCount", x.last_at AS "lastPrintedAt"
+         FROM o LEFT JOIN y USING (bazis_saw_order_id) LEFT JOIN x USING (bazis_saw_order_id)
+        ORDER BY o.bazis_saw_order_id`, [orderIds]);
+    return result.rows.map((row) => ({
+      orderId: Number(row.orderId), orderVersion: Number(row.orderVersion), pieceCount: Number(row.pieceCount),
+      printedCount: Number(row.printedCount), lastPrintedAt: row.lastPrintedAt === null ? null : new Date(row.lastPrintedAt as string).toISOString(),
+    }));
+  }
+
+  /**
+   * Label prints of one order, oldest first: those whose cutting file is a file of the order, and those that only
+   * name the order's folder (another version of the sheet, or no hash at all) and are not a file of any order.
+   */
+  async prints(orderId: number, tx: DatabaseClient = this.db): Promise<Record<string, unknown>[]> {
+    const result = await tx.query(
+      `WITH by_hash AS (
+         -- One file can only be of one material; if two rows ever come, the one in force wins.
+         SELECT DISTINCT ON (e.station_id, e.event_id) e.station_id, e.event_id, v.material_key, v.is_active
+           FROM bazis_saw_order_cutting_files v
+           JOIN label_print_events e ON e.xbir_sha256 = v.sha256 AND e.event_type = 'label_printed'
+          WHERE v.bazis_saw_order_id = $1
+          ORDER BY e.station_id, e.event_id, v.is_active DESC, v.material_key
+       ), by_folder AS (
+         SELECT e.station_id, e.event_id
+           FROM label_print_events e
+          WHERE e.event_type = 'label_printed'
+            AND e.order_folder IN (SELECT s.order_key FROM bazis_saw_order_sources s
+                                    WHERE s.bazis_saw_order_id = $1 AND s.replaced_by_source_id IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM bazis_saw_order_cutting_files known WHERE known.sha256 = e.xbir_sha256)
+       ), ids AS (
+         SELECT station_id, event_id FROM by_hash UNION SELECT station_id, event_id FROM by_folder
+       )
+       SELECT e.event_id AS "eventId", st.code AS "stationCode", e.occurred_at AS "occurredAt", e.label_no AS "labelNo",
+              e.reprint_no AS "reprintNo", e.part_guid AS "partGuid", e.order_folder AS "orderFolder", e.map_folder AS "mapFolder",
+              h.material_key AS "materialKey", m.name AS "materialName",
+              CASE WHEN h.event_id IS NULL THEN (CASE WHEN e.xbir_sha256 IS NULL THEN 'unconfirmed' ELSE 'other_version' END)
+                   WHEN h.is_active THEN 'counted' ELSE 'other_cutting' END AS kind,
+              e.payload->'part'->>'partName' AS "partName", e.payload->'part'->>'position' AS "position",
+              e.payload->'part'->>'product' AS "product", e.payload->'part'->>'material' AS "material",
+              e.payload->'part'->'length' AS "length", e.payload->'part'->'width' AS "width",
+              e.payload->'part'->'thickness' AS "thickness", e.payload->'part'->'sheetNo' AS "sheetNo",
+              e.payload->'part'->'mapNo' AS "mapNo"
+         FROM ids
+         JOIN label_print_events e USING (station_id, event_id)
+         JOIN label_print_stations st USING (station_id)
+         LEFT JOIN by_hash h USING (station_id, event_id)
+         LEFT JOIN bazis_saw_order_materials m ON m.bazis_saw_order_id = $1 AND m.material_key = h.material_key
+        ORDER BY e.occurred_at, e.event_id
+        LIMIT $2`, [orderId, LABEL_PRINT_SAW_ORDER_PRINTS_MAX + 1]);
+    return result.rows.map((row) => ({ ...row, occurredAt: new Date(row.occurredAt as string).toISOString() }));
+  }
+}

@@ -1637,6 +1637,38 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/saw-orders/marks:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintSawOrderMarks
+      summary: 'Sawn pieces (printed labels) of the given saw orders: X of Y'
+      description: 'A piece is sawn when its label was printed on the saw centre: the cutting file of the label (SHA-256) is a file of the order, and its material is in force. Labels of offcuts are numbered in the same row as labels of parts, so the number is capped by the number of pieces and can be too high by the offcut labels printed. Counted at read time. Merged and unknown orders are left out.'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view, bazis_saw_orders.view]
+      parameters:
+        - {name: orderIds, in: query, required: true, description: 'Comma list of saw order ids, 100 at most', schema: {type: string}}
+      responses:
+        '200': {description: 'Marks', content: {application/json: {schema: {type: object, required: [marks], properties: {marks: {type: array, items: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, lastPrintedAt], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer, description: 'Pieces of the materials in force'}, printedCount: {type: integer, description: 'Different labels printed, the number of pieces at most'}, lastPrintedAt: {type: string, format: date-time, nullable: true}}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/saw-orders/{orderId}/prints:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintSawOrderPrints
+      summary: 'Label prints of one saw order with their time, oldest first'
+      description: 'Every print carries kind: counted, other_cutting (a cutting not in force), other_version (the folder of the order, another version of the cutting sheet), unconfirmed (no hash of the cutting file). Only counted goes to printedCount. 5000 prints at most; truncated tells there are more.'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view, bazis_saw_orders.view]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'Prints of the order', content: {application/json: {schema: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, lastPrintedAt, truncated, prints], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer}, printedCount: {type: integer}, lastPrintedAt: {type: string, format: date-time, nullable: true}, truncated: {type: boolean}, prints: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'NOT_FOUND'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
   /api/v1/label-print/daily:
     get:
       tags: [Label print]

@@ -3109,6 +3109,9 @@ probe_file() {
       "$(q_idx idx_label_print_events_folder)" \
       "SELECT (SELECT count(*) FROM permissions_catalog WHERE permission_name IN ('label_print.view', 'label_print.agents.manage') AND is_active) = 2;" \
       "SELECT NOT EXISTS (SELECT 1 FROM role_permissions old WHERE old.is_enabled AND old.permission_name = 'bazis_saw_orders.agents.manage' AND NOT EXISTS (SELECT 1 FROM role_permissions n WHERE n.role_id = old.role_id AND n.permission_name = 'label_print.agents.manage'));" ;;
+    # 307: label print events found by the hash of their cutting file (one partial index).
+    307_label_print_events_xbir_index*) probe_all \
+      "$(q_idx idx_label_print_events_xbir)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3333,6 +3336,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     306_bazis_saw_order_source_files*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    307_label_print_events_xbir_index*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     308_ldsp_board*)
