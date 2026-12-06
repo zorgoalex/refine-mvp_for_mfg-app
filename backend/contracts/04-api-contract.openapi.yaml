@@ -1958,6 +1958,47 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'CLIENT_NOT_FOUND'}
+  /api/v1/client-counterparty-autolink/report:
+    get:
+      tags: [Party contacts]
+      operationId: getClientCounterpartyAutolinkReport
+      summary: The last pass of the automatic links of clients to 1C counterparties
+      description: >-
+        Mode (off | dry_run | on), the pass id and times, why it did nothing (skipped), counts of candidates, linked,
+        stale and failed pairs; in dry_run — the pairs it would link (client id, 1C key, signals, ERP order ids; no
+        personal data). Requires clients.update and clients.onec_data.view.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The report of the last pass (empty before the first pass)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [off, dry_run, on] }
+                  passId: { type: string, nullable: true }
+                  startedAt: { type: string, format: date-time, nullable: true }
+                  finishedAt: { type: string, format: date-time, nullable: true }
+                  skipped: { type: string, nullable: true }
+                  candidates: { type: integer }
+                  linked: { type: integer }
+                  stale: { type: integer }
+                  failed: { type: integer }
+                  pairs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        clientId: { type: integer }
+                        refKey1c: { type: string }
+                        reasons: { type: array, items: { type: string, enum: [name, phone, order] } }
+                        orderIds: { type: array, items: { type: integer } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/client-counterparty-matches:
     get:
       tags: [Party contacts]
