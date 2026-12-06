@@ -62,6 +62,8 @@ export const ALLOWED_SCOPE_VALUES = {
 } as const satisfies Record<RolePolicyScopeKey, readonly Scope[]>;
 
 export const DANGEROUS_PERMISSIONS = new Set<PermissionName>([
+  // Issues registration codes and revokes agents: whoever holds it decides which computer may report prints.
+  'label_print.agents.manage',
   // Issues registration codes and revokes agents: whoever holds it decides which computers may send orders.
   'bazis_saw_orders.agents.manage',
   'cad.technology',
@@ -608,6 +610,7 @@ export class PermissionsService {
         'bazis_saw_orders.view': 'Заказы Базис-распила: просмотр', 'bazis_saw_orders.view_financials': 'Заказы Базис-распила: суммы и оплата',
         'bazis_saw_orders.manage': 'Заказы Базис-распила: связь с 1С вручную', 'bazis_saw_orders.agents.manage': 'Заказы Базис-распила: агенты на компьютерах',
         'ldsp_board.view': 'ЛДСП-работы: просмотр', 'ldsp_board.manage': 'ЛДСП-работы: перенос карточек',
+        'label_print.view': 'Печать бирок: просмотр', 'label_print.agents.manage': 'Печать бирок: станки и агенты',
         'clients.merge': 'Клиенты: объединение дублей' } as Partial<Record<PermissionName, string>>)[permission] ?? permission,
       description: null as string | null,
       sortOrder: index + 1,

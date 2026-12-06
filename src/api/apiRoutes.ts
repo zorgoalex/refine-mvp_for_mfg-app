@@ -449,6 +449,16 @@ export const apiRoutes = {
     agentRevoke: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}/revoke`),
     agent: (agentId: number) => backendApiPath(`/bazis-agents/${agentId}`),
   },
+  labelPrint: {
+    events: backendApiPath('/label-print/events'),
+    daily: backendApiPath('/label-print/daily'),
+    stations: backendApiPath('/label-print/stations'),
+    station: (stationId: number) => backendApiPath(`/label-print/stations/${stationId}`),
+    registrationCodes: (stationId: number) => backendApiPath(`/label-print/stations/${stationId}/registration-codes`),
+    agents: backendApiPath('/label-print/agents'),
+    agentRevoke: (agentId: string) => backendApiPath(`/label-print/agents/${agentId}/revoke`),
+    agent: (agentId: string) => backendApiPath(`/label-print/agents/${agentId}`),
+  },
   clientContacts: {
     list: backendApiPath('/client-contacts'),
     row: (clientId: number) => backendApiPath(`/client-contacts/${clientId}`),

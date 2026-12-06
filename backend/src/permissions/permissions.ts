@@ -257,6 +257,12 @@ export const PERMISSIONS = [
   'ldsp_board.view',
   /** Move a card to another stage, confirm its stage for a changed composition of the order. */
   'ldsp_board.manage',
+  // «Печать бирок» (migration 304; user decision 2026-12-05: the roles that see «Заказы Базис-распила» see the
+  // label print journal, the roles that manage the Bazis agents manage the print agents). Appended.
+  /** The screen: journal of label print jobs of the saw centre, daily totals, station state. */
+  'label_print.view',
+  /** Stations, registration codes of the print agent, switch an agent off, change its settings. */
+  'label_print.agents.manage',
 ] as const;
 
 export type PermissionName = (typeof PERMISSIONS)[number];
@@ -408,6 +414,7 @@ export const ROLE_PERMISSIONS = {
 
     'ldsp_board.view',
     'ldsp_board.manage',
+    'label_print.view',
   ],
 
   manager: [
@@ -498,6 +505,7 @@ export const ROLE_PERMISSIONS = {
     'bazis_saw_orders.view_financials',
 
     'ldsp_board.view',
+    'label_print.view',
   ],
 
   operator: [
