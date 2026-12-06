@@ -89,23 +89,31 @@ const MAX_LABEL_NUMBER = 1_000_000;
 
 /**
  * Label numbers of the parts by the material they are cut from; read loosely, what is not a label is skipped.
- * A material with more numbers than the limit gets none («unknown»): a cut list would make its labels look like offcuts.
+ * A material gets no numbers at all («unknown») when the set would be incomplete: a part of it has fewer numbers
+ * than pieces (or no placements), or there are more numbers than the limit. A reader takes a printed label outside
+ * the set for an offcut, so a partial set would lose real parts.
  */
 function partLabelsByMaterial(parts: unknown): Map<string, number[]> {
-  const sets = new Map<string, Set<number>>();
+  const sets = new Map<string, Set<number> | null>();
   for (const part of Array.isArray(parts) ? parts : []) {
     if (typeof part !== 'object' || part === null) continue;
-    const { materialKey, placements } = part as { materialKey?: unknown; placements?: unknown };
-    if (typeof materialKey !== 'string' || !Array.isArray(placements)) continue;
-    for (const placement of placements) {
+    const { materialKey, placements, quantity } = part as { materialKey?: unknown; placements?: unknown; quantity?: unknown };
+    if (typeof materialKey !== 'string') continue;
+    let set = sets.get(materialKey);
+    if (set === null) continue;
+    const own = new Set<number>();
+    for (const placement of Array.isArray(placements) ? placements : []) {
       const label = typeof placement === 'object' && placement !== null ? (placement as { label?: unknown }).label : null;
-      if (typeof label !== 'number' || !Number.isInteger(label) || label < 1 || label > MAX_LABEL_NUMBER) continue;
-      let set = sets.get(materialKey);
-      if (!set) { set = new Set(); sets.set(materialKey, set); }
-      if (set.size <= MAX_PART_LABELS) set.add(label);
+      if (typeof label === 'number' && Number.isInteger(label) && label >= 1 && label <= MAX_LABEL_NUMBER) own.add(label);
+      if (own.size > MAX_PART_LABELS) break;
     }
+    const pieces = typeof quantity === 'number' && Number.isFinite(quantity) && quantity > 1 ? quantity : 1;
+    if (own.size < pieces) { sets.set(materialKey, null); continue; }
+    if (!set) { set = new Set(); sets.set(materialKey, set); }
+    for (const label of own) set.add(label);
+    if (set.size > MAX_PART_LABELS) sets.set(materialKey, null);
   }
-  return new Map([...sets].map(([key, set]) => [key, set.size > MAX_PART_LABELS ? [] : [...set].sort((a, b) => a - b)]));
+  return new Map([...sets].map(([key, set]) => [key, set === null ? [] : [...set].sort((a, b) => a - b)]));
 }
 const normalizePath = (value: string): string => value.replaceAll('\\', '/').replace(/^\/+/, '');
 
