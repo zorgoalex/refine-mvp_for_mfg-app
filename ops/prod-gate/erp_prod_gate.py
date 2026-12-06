@@ -66,6 +66,8 @@ VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,62}$")
 WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 COMMAND_RE = re.compile(r"^[a-z][a-z-]{1,20}( [A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,1}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+# Идентификатор выкладки: по нему rollback отличает «свою» выкладку от более поздней чужой.
+OP_RE = re.compile(r"^op-[0-9a-f]{12}$")
 # Реестр задаётся явным доменом с точкой: имя без точки Docker понял бы как раздел Docker Hub.
 _HOST = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:[0-9]{1,5})?"
 _PART = r"[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?"
@@ -100,6 +102,8 @@ HELP = """Команды ограничителя ERP:
   pull <версия>      заранее скачать образы одобренной версии; службы не меняются
   deploy <версия>    запустить одобренную версию; при неудаче возвращается последняя рабочая
   rollback           вернуть предыдущую рабочую версию
+  rollback <операция>  то же, но только если последней была выкладка с этим идентификатором
+                     (его печатает deploy) и она сменила версию; иначе отказ без изменений
   restart <служба>   перезапустить службу рабочей версии
 Одобрение версии выполняет владелец сервера: sudo erp-prod-approve <версия>"""
 
@@ -808,6 +812,10 @@ class Gate:
             clean[key] = value if isinstance(value, str) and VERSION_RE.match(value) else ""
         phase = data.get("phase", "") if isinstance(data, dict) else ""
         clean["phase"] = phase if phase in ("ok", "deploying", "failed") else ""
+        op = data.get("op", "") if isinstance(data, dict) else ""
+        clean["op"] = op if isinstance(op, str) and OP_RE.match(op) else ""
+        kind = data.get("op_kind", "") if isinstance(data, dict) else ""
+        clean["op_kind"] = kind if kind in ("deploy", "redeploy") else ""
         return clean
 
     def _set_state(self, **changes: str) -> None:
@@ -1545,10 +1553,23 @@ class Gate:
 
     def cmd_deploy(self, version: str) -> None:
         self._deploy(version)
-        self.say(f"версия {version} работает, службы здоровы")
-
-    def cmd_rollback(self) -> None:
         state = self.state()
+        note = "; повторная выкладка рабочей версии" if state["op_kind"] == "redeploy" else ""
+        self.say(f"версия {version} работает, службы здоровы; операция {state['op']}{note}")
+
+    def cmd_rollback(self, expected_op: str | None = None) -> None:
+        state = self.state()
+        if expected_op is not None:
+            # Между выкладкой и её откатом другой сеанс мог выложить что-то ещё — другую версию или
+            # эту же заново. Возвращать «предыдущую» поверх чужого результата нельзя.
+            if state["op"] != expected_op:
+                raise GateError(f"rollback {expected_op} не выполнен: после этой выкладки была другая "
+                                f"(сейчас версия {state['current'] or '—'}); службы не менялись")
+            if state["op_kind"] != "deploy":
+                # Повторная выкладка рабочей версии меняет только настройки: предыдущая версия — другой
+                # выпуск с теми же настройками, её возврат настройки не вернёт.
+                raise GateError(f"rollback {expected_op} не выполнен: это была повторная выкладка рабочей "
+                                "версии; настройки возвращает владелец сервера; службы не менялись")
         # Обычно — возврат к версии, работавшей до текущей. Если последняя выкладка не завершена
         # и вернуть рабочую версию ещё не удалось — к последней рабочей.
         target = state["prev_good"] if state["phase"] == "ok" else state["good"]
@@ -1636,7 +1657,10 @@ class Gate:
             # Окно сверяется после скачивания образов: долгое скачивание не сдвигает
             # пересоздание служб в окно.
             self.check_switch_window()
-            self._set_state(current=version, phase="deploying")
+            # Новый идентификатор — у каждой выкладки, дошедшей до пересоздания служб, включая
+            # возврат (rollback) и повторную выкладку той же версии.
+            self._set_state(current=version, phase="deploying", op="op-" + os.urandom(6).hex(),
+                            op_kind="redeploy" if self.state()["good"] == version else "deploy")
             try:
                 bad = self._up(rel, f"up {version}", limit=self._switch_limit())
             finally:
@@ -1845,6 +1869,12 @@ class Gate:
             if len(args) != 1:
                 raise GateError("использование: load <версия>")
             self.load(args[0], stdin if stdin is not None else sys.stdin.buffer)
+            return
+        if name == "rollback" and len(args) == 1:
+            if not OP_RE.match(args[0]):
+                raise GateError("использование: rollback [<операция>], идентификатор печатает deploy")
+            with self._lock(wait_seconds=self.cfg.command_lock_wait_seconds):
+                self.cmd_rollback(args[0])
             return
         table = readonly if name in readonly else mutating
         if name not in table:
