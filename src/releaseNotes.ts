@@ -29,7 +29,7 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-06", title: "«Распилено» из чата станка: «Применить накопленные» без ожидания",
+    version: "0.5.76", date: "2026-12-06", title: "«Распилено» из чата станка: «Применить накопленные» без ожидания",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: [
       "Окно «Применить накопленные…» сразу показывает все накопленные раскрои, а предпросмотр подгружается частями со строкой прогресса — раньше при сотне сигналов окно долго оставалось пустым.",
