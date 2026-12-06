@@ -1,0 +1,234 @@
+import dayjs from 'dayjs';
+import type { SawOrderPrint, SawOrderPrintKind, SawOrderPrintMark, SawOrderPrints } from '../../api/labelPrintApi';
+
+/** Why a print that belongs to the order is not counted as a sawn piece. */
+export const SAW_PRINT_KIND_LABELS: Record<Exclude<SawOrderPrintKind, 'counted'>, string> = {
+  other_cutting: 'другой раскрой',
+  other_version: 'другая версия ведомости',
+  unconfirmed: 'не подтверждено',
+};
+
+export const SAW_PRINT_KIND_HINTS: Record<Exclude<SawOrderPrintKind, 'counted'>, string> = {
+  other_cutting: 'Бирка напечатана из раскроя, который в заказе не действует',
+  other_version: 'Бирка напечатана из папки этого заказа, но файл раскроя на станке отличается от файлов заказа',
+  unconfirmed: 'Утилита не передала отпечаток файла раскроя: принадлежность бирки заказу проверить нельзя',
+};
+
+/** «12 из 40»; an order without pieces has nothing to saw. */
+export function sawnText(mark: Pick<SawOrderPrintMark, 'printedCount' | 'pieceCount'> | undefined): string {
+  if (!mark) return '';
+  if (!mark.pieceCount) return mark.printedCount ? String(mark.printedCount) : '—';
+  return `${mark.printedCount} из ${mark.pieceCount}`;
+}
+
+export type SawnState = 'none' | 'part' | 'all';
+
+export function sawnState(mark: Pick<SawOrderPrintMark, 'printedCount' | 'pieceCount'> | undefined): SawnState {
+  if (!mark || !mark.printedCount) return 'none';
+  return mark.pieceCount > 0 && mark.printedCount >= mark.pieceCount ? 'all' : 'part';
+}
+
+/**
+ * May the prints be laid over the parts of the card?
+ * - `ready` — the prints, the card and the document are of one order at one version, and every print is there;
+ * - `loading` — no answer yet; `error` — the request failed;
+ * - `stale` — the versions differ (a new cutting sheet arrived between the requests): labels of one version must
+ *   not mark parts of another;
+ * - `partial` — the order has more prints than an answer carries: a part could look not sawn only because its
+ *   print was cut off.
+ * Anything but `ready` is shown as unknown, never as «0 из N».
+ */
+export type SawnReadiness = 'ready' | 'loading' | 'error' | 'stale' | 'partial';
+
+export function sawnReadiness(input: {
+  orderId: number; cardVersion: number | null | undefined; documentVersion: number | null | undefined;
+  prints: Pick<SawOrderPrints, 'orderId' | 'orderVersion' | 'truncated'> | null; loading: boolean; error: string | null;
+}): SawnReadiness {
+  const { prints } = input;
+  if (input.error) return 'error';
+  if (!prints || prints.orderId !== input.orderId) return 'loading';
+  if (typeof input.cardVersion !== 'number' || typeof input.documentVersion !== 'number') return input.loading ? 'loading' : 'stale';
+  if (prints.orderVersion !== input.cardVersion || input.documentVersion !== input.cardVersion) return input.loading ? 'loading' : 'stale';
+  return prints.truncated ? 'partial' : 'ready';
+}
+
+export const SAWN_UNKNOWN_HINTS: Record<Exclude<SawnReadiness, 'ready'>, string> = {
+  loading: 'Отметки распила загружаются',
+  error: 'Отметки распила не загружены. Нажмите «Обновить»',
+  stale: 'Заказ изменился, пока читались отметки распила. Нажмите «Обновить»',
+  partial: 'У заказа слишком много бирок, чтобы разложить их по деталям; итог — на вкладке «Распил»',
+};
+
+/** A piece of the order: the material of its cutting and the number of its label. */
+export const pieceKey = (materialKey: string, labelNo: number): string => `${materialKey}\u0000${labelNo}`;
+
+/**
+ * Label numbers of the parts of every material, from the document of the order. The labels of a cutting file are
+ * numbered in one row for parts and offcuts: a printed label outside these numbers is an offcut, not a sawn piece.
+ */
+export type PartLabels = Map<string, Set<number> | null>;
+
+export interface LabelledPart { materialKey: string | null; quantity: number | null; placements: { label: number | null }[] }
+
+/** Label numbers of one part, and whether every piece of it has one (a document may carry no placements at all). */
+export function partPieceLabels(part: Pick<LabelledPart, 'quantity' | 'placements'>): { labels: Set<number>; complete: boolean } {
+  const labels = new Set<number>();
+  for (const placement of part.placements) if (placement.label !== null) labels.add(placement.label);
+  return { labels, complete: labels.size > 0 && labels.size >= (part.quantity ?? 1) };
+}
+
+/**
+ * The value of a material is null when the numbers of its parts are not all known (a part without placements, or
+ * with fewer labels than pieces): a printed label outside an incomplete set may well be a part, not an offcut.
+ */
+export function partLabelsOf(parts: LabelledPart[]): PartLabels {
+  const labels: PartLabels = new Map();
+  for (const part of parts) {
+    if (part.materialKey === null) continue;
+    const own = partPieceLabels(part);
+    const known = labels.get(part.materialKey);
+    if (known === null) continue;
+    if (!own.complete) { labels.set(part.materialKey, null); continue; }
+    if (known === undefined) labels.set(part.materialKey, own.labels);
+    else for (const label of own.labels) known.add(label);
+  }
+  return labels;
+}
+
+/**
+ * A counted print whose label is not a label of a part: an offcut. Without the document, or for a material whose
+ * numbers are not all known, nothing is called an offcut.
+ */
+export function isOffcut(print: Pick<SawOrderPrint, 'kind' | 'materialKey' | 'labelNo'>, partLabels: PartLabels | null): boolean {
+  if (!partLabels || print.kind !== 'counted' || print.materialKey === null || print.labelNo === null) return false;
+  const known = partLabels.get(print.materialKey);
+  return known ? !known.has(print.labelNo) : false;
+}
+
+export interface CardSawn {
+  printedCount: number;
+  pieceCount: number;
+  /**
+   * True: `printedCount` is the number of sawn parts. False: it is the number of labels printed (the number of
+   * pieces at most) — offcut labels could not be told apart, so the true number may be lower.
+   */
+  exact: boolean;
+}
+
+/**
+ * What a card shows as «распилено». Exact only with the part labels of the same version of the order, every print
+ * in the answer, and complete numbers for every material that has a counted print; otherwise the number counted on
+ * the server over all prints, marked as approximate.
+ */
+export function cardSawn(data: Pick<SawOrderPrints, 'pieceCount' | 'printedCount' | 'truncated' | 'prints'>, partLabels: PartLabels | null): CardSawn {
+  const approximate: CardSawn = { pieceCount: data.pieceCount, printedCount: data.printedCount, exact: false };
+  if (!partLabels || data.truncated) return approximate;
+  for (const print of data.prints) {
+    if (print.kind === 'counted' && print.materialKey !== null && !partLabels.get(print.materialKey)) return approximate;
+  }
+  return { pieceCount: data.pieceCount, printedCount: sawnPieces(data.prints, partLabels).size, exact: true };
+}
+
+/** «12 из 40», or «≈ 12 из 40» when offcut labels could not be left out. */
+export function cardSawnText(sawn: CardSawn): string {
+  return `${sawn.exact ? '' : '≈ '}${sawnText(sawn)}`;
+}
+
+/** The time the label of every sawn piece was printed first. */
+export function sawnPieces(prints: SawOrderPrint[], partLabels: PartLabels | null = null): Map<string, string> {
+  const pieces = new Map<string, string>();
+  for (const print of prints) {
+    if (print.kind !== 'counted' || print.materialKey === null || print.labelNo === null || isOffcut(print, partLabels)) continue;
+    const key = pieceKey(print.materialKey, print.labelNo);
+    const known = pieces.get(key);
+    if (known === undefined || print.occurredAt < known) pieces.set(key, print.occurredAt);
+  }
+  return pieces;
+}
+
+export interface SawPrintRow extends SawOrderPrint {
+  /** The label of this piece had been printed before (or the utility itself says it is a reprint). */
+  repeat: boolean;
+  /** A label of an offcut of the sheet, not of a part. */
+  offcut: boolean;
+}
+
+export interface SawPrintDay {
+  /** Day of the reader, `YYYY-MM-DD`. */
+  day: string;
+  rows: SawPrintRow[];
+  /** Pieces sawn on this day: counted prints that are not repeats. */
+  pieces: number;
+  repeats: number;
+  /** Labels of offcuts printed on this day. */
+  offcuts: number;
+  /** Prints that belong to the order but are not counted. */
+  uncounted: number;
+  firstAt: string;
+  lastAt: string;
+}
+
+/** Prints by the reader's day, oldest day first, every row in the order of its time. */
+export function printsByDay(prints: SawOrderPrint[], partLabels: PartLabels | null = null): SawPrintDay[] {
+  const ordered = [...prints].sort((a, b) => (a.occurredAt < b.occurredAt ? -1 : a.occurredAt > b.occurredAt ? 1 : a.eventId.localeCompare(b.eventId)));
+  const seen = new Set<string>();
+  const days = new Map<string, SawPrintDay>();
+  for (const print of ordered) {
+    let repeat = (print.reprintNo ?? 0) > 0;
+    const offcut = isOffcut(print, partLabels);
+    if (print.kind === 'counted' && print.materialKey !== null && print.labelNo !== null) {
+      const key = pieceKey(print.materialKey, print.labelNo);
+      if (seen.has(key)) repeat = true;
+      // A reprint whose first print never reached ERP still makes the piece sawn — once.
+      else { seen.add(key); repeat = false; }
+    }
+    const day = dayjs(print.occurredAt).format('YYYY-MM-DD');
+    let bucket = days.get(day);
+    if (!bucket) { bucket = { day, rows: [], pieces: 0, repeats: 0, offcuts: 0, uncounted: 0, firstAt: print.occurredAt, lastAt: print.occurredAt }; days.set(day, bucket); }
+    bucket.rows.push({ ...print, repeat, offcut });
+    bucket.lastAt = print.occurredAt;
+    if (print.kind !== 'counted') bucket.uncounted += 1;
+    else if (repeat) bucket.repeats += 1;
+    else if (offcut) bucket.offcuts += 1;
+    else bucket.pieces += 1;
+  }
+  return [...days.values()];
+}
+
+/**
+ * The first fact of a day's header. «распилено кусков» is said only of a confirmed count: every print is in the
+ * answer and offcut labels are told apart. Otherwise the day counts labels («бирок»), and with prints cut off — only
+ * of the part of the journal that is shown.
+ */
+export function dayPiecesText(day: Pick<SawPrintDay, 'pieces'>, sawn: Pick<CardSawn, 'exact'>, truncated: boolean): string {
+  if (sawn.exact && !truncated) return `распилено кусков: ${day.pieces}`;
+  return truncated ? `бирок (в показанной части журнала): ${day.pieces}` : `бирок (с остатками): ${day.pieces}`;
+}
+
+const numberText = (value: unknown): string | null => (typeof value === 'number' && Number.isFinite(value) ? String(value) : null);
+
+/** «716 × 560 × 16» of the part on the label, with only the dimensions the utility sent. */
+export function printSize(print: Pick<SawOrderPrint, 'length' | 'width' | 'thickness'>): string {
+  return [numberText(print.length), numberText(print.width), numberText(print.thickness)].filter((part): part is string => part !== null).join(' × ');
+}
+
+/** «лист 2, карта 1» of the label. */
+export function printSheet(print: Pick<SawOrderPrint, 'sheetNo' | 'mapNo'>): string {
+  return [numberText(print.sheetNo) ? `лист ${numberText(print.sheetNo)}` : null, numberText(print.mapNo) ? `карта ${numberText(print.mapNo)}` : null]
+    .filter(Boolean).join(', ');
+}
+
+/** How many of the given label numbers of a material are sawn, and when the last of them was. */
+export function sawnOfLabels(pieces: Map<string, string>, materialKey: string | null, labels: Iterable<number | null>): { sawn: number; lastAt: string | null } {
+  let sawn = 0;
+  let lastAt: string | null = null;
+  if (materialKey === null) return { sawn, lastAt };
+  for (const label of new Set(labels)) {
+    if (label === null) continue;
+    const at = pieces.get(pieceKey(materialKey, label));
+    if (at === undefined) continue;
+    sawn += 1;
+    if (lastAt === null || at > lastAt) lastAt = at;
+  }
+  return { sawn, lastAt };
+}

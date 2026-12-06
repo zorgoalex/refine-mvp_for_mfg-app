@@ -3260,6 +3260,9 @@ probe_file() {
       "$(q_tbl bazis_saw_order_source_files)" \
       "$(q_col bazis_saw_order_sources files_revision_no)" \
       "$(q_tbl bazis_saw_order_cutting_files)" ;;
+    # 307: label print events found by the hash of their cutting file (one partial index).
+    307_label_print_events_xbir_index*) probe_all \
+      "$(q_idx idx_label_print_events_xbir)" ;;
     # 308: «ЛДСП-работы» — the stage of a saw order on the board, the journal of moves and two rights.
     308_ldsp_board*) probe_all \
       "$(q_tbl ldsp_board_cards)" \
@@ -3619,6 +3622,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     306_bazis_saw_order_source_files*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    307_label_print_events_xbir_index*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     308_ldsp_board*)

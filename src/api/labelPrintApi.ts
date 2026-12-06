@@ -117,6 +117,55 @@ export interface LabelPrintPendingCode {
   expiresAt: string;
 }
 
+/**
+ * «Распилено» of a saw order: labels printed (the number of pieces at most), of the pieces of the materials in force.
+ * Offcut labels cannot be told from part labels here, so the number can be too high by the offcut labels printed.
+ */
+export interface SawOrderPrintMark {
+  orderId: number;
+  /** Version of the saw order the numbers were counted at. */
+  orderVersion: number;
+  pieceCount: number;
+  printedCount: number;
+  lastPrintedAt: string | null;
+}
+
+/**
+ * `counted`: a label of a cutting of the order that is in force (a part or an offcut — the card tells them apart by
+ * the document). The rest belong to the order but are not counted: a cutting that is not in force, another version
+ * of the cutting sheet, no hash of the cutting file.
+ */
+export type SawOrderPrintKind = 'counted' | 'other_cutting' | 'other_version' | 'unconfirmed';
+
+export interface SawOrderPrint {
+  eventId: string;
+  stationCode: string;
+  occurredAt: string;
+  labelNo: number | null;
+  reprintNo: number | null;
+  partGuid: string | null;
+  orderFolder: string | null;
+  mapFolder: string | null;
+  materialKey: string | null;
+  materialName: string | null;
+  kind: SawOrderPrintKind;
+  partName: string | null;
+  position: string | null;
+  product: string | null;
+  material: string | null;
+  length: unknown;
+  width: unknown;
+  thickness: unknown;
+  sheetNo: unknown;
+  mapNo: unknown;
+}
+
+export interface SawOrderPrints extends SawOrderPrintMark {
+  /** There are more prints than the answer carries; the numbers are counted over all of them. */
+  truncated: boolean;
+  prints: SawOrderPrint[];
+}
+
 /** The query string of the journal and the daily totals; empty filters are left out. */
 export function labelPrintSearch(query: Partial<LabelPrintEventsQuery>): string {
   const params = new URLSearchParams();
@@ -136,6 +185,9 @@ export const labelPrintApi = {
   daily: (query: Pick<LabelPrintEventsQuery, 'dateFrom' | 'dateTo' | 'tzOffset' | 'stationId'>) =>
     httpClient.get<{ days: LabelPrintDay[] }>(`${apiRoutes.labelPrint.daily}?${labelPrintSearch(query)}`),
   stations: () => httpClient.get<{ stations: LabelPrintStation[] }>(apiRoutes.labelPrint.stations),
+  sawOrderMarks: (orderIds: number[]) =>
+    httpClient.get<{ marks: SawOrderPrintMark[] }>(`${apiRoutes.labelPrint.sawOrderMarks}?orderIds=${orderIds.join(',')}`),
+  sawOrderPrints: (orderId: number) => httpClient.get<SawOrderPrints>(apiRoutes.labelPrint.sawOrderPrints(orderId)),
   agents: () => httpClient.get<{ agents: LabelPrintAgent[]; pendingCodes: LabelPrintPendingCode[] }>(apiRoutes.labelPrint.agents),
   createStation: (body: { code: string; title: string }) => httpClient.post<LabelPrintStation>(apiRoutes.labelPrint.stations, body),
   /** `version` is the `configVersion` the form was opened with: a station changed meanwhile answers 409. */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, DatePicker, Empty, Input, Select, Space, Tag, Typography, message } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
@@ -7,6 +7,8 @@ import { Table } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawListQuery, type SawOrdersPage } from '../../api/bazisSawOrdersApi';
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
+import { SawnMark } from '../labelPrint/SawOrderPrints';
+import { useSawOrderMarks } from '../labelPrint/useSawOrderPrints';
 import { BazisSawOrdersAgents } from './BazisSawOrdersAgents';
 import { ClientLinks, CutSetLink } from './BazisSawOrderRefs';
 import { DISABLED_TEXT, EMPTY_TEXT, PAGE_SIZE, classifyFailure, orderDateParts, requestGate, toRow, type SawRow } from './bazisSawOrdersModel';
@@ -54,6 +56,9 @@ export function BazisSawOrdersPage() {
 
   const financial = Boolean(data?.canViewFinancials) && can('bazis_saw_orders.view_financials');
   const canAgents = Boolean(data?.canManageAgents) && can('bazis_saw_orders.agents.manage');
+  // «Распилено» comes from label printing of the saw centre: a second request with the ids of the page shown.
+  const pageIds = useMemo(() => (data?.items ?? []).map((item) => item.orderId), [data]);
+  const sawn = useSawOrderMarks(pageIds, data);
 
   const [rematching, setRematching] = useState(false);
   const rematch = async () => {
@@ -80,6 +85,7 @@ export function BazisSawOrdersPage() {
     },
     { title: 'Материалы', dataIndex: 'materialCount', align: 'right' as const, width: 100, render: (value: number) => formatNumber(value) },
     { title: 'Листов', dataIndex: 'sheets', align: 'right' as const, width: 90, render: (value: number | null) => (value === null ? '—' : formatNumber(value, 0)) },
+    ...(sawn.available ? [{ title: 'Распилено', align: 'right' as const, width: 110, render: (_: unknown, row: SawRow) => <SawnMark mark={sawn.marks.get(row.orderId)} /> }] : []),
     {
       title: 'Рабочее место', render: (_: unknown, row: SawRow) => (
         <span>{row.machine}{row.manager ? <Typography.Text type="secondary"> · {row.manager}</Typography.Text> : null}</span>
