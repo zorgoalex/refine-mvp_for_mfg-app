@@ -8,9 +8,11 @@ import {
   type ClientFrequencyBucket,
   type ClientPersonType,
   type ClientRecencySegment,
+  type ClientsAnalyticsSources,
   type ClientsDashboardDto,
   type ClientsDashboardQuery,
 } from '../application/clients-analytics.types';
+import { activeElsewhere, cardSources, dashboardSources } from './pg-clients-analytics-sources';
 
 /** Order statuses that mean the order has been handed to the client: «Выдан», «Завершен». */
 const HANDED_OVER_STATUS_CODES = ['legacy_7', 'legacy_8'] as const;
@@ -22,11 +24,15 @@ const PAID = 'COALESCE(o.paid_amount, 0)';
 const money = (expression: string) => `coalesce(${expression}, 0)::numeric(14,2)::text`;
 const count = (value: unknown) => Number(value ?? 0);
 
+/** Nothing besides the ERP orders: the reader may see none of the other sources. */
+export const NO_OTHER_SOURCES: ClientsAnalyticsSources = { onec: false, saw: false, ldsp: false };
+
 /** Read models of the clients analytics: the dashboard and the card of one client. Read-only. */
 export class PgClientsAnalyticsRepository {
   constructor(private readonly database: DatabaseClient) {}
 
-  async dashboard(query: ClientsDashboardQuery): Promise<ClientsDashboardDto> {
+  /** `sources` — the other sources the reader may see (see {@link ClientsAnalyticsSources}). */
+  async dashboard(query: ClientsDashboardQuery, sources: ClientsAnalyticsSources = NO_OTHER_SOURCES): Promise<ClientsDashboardDto> {
     // $1/$2 — the period, $3 — the person type or NULL for everyone
     const params = [query.dateFrom, query.dateTo, query.personType ?? null];
     const typeIs = (placeholder: string) => `(${placeholder}::text IS NULL OR c.person_type = ${placeholder}::text)`;
@@ -41,7 +47,7 @@ export class PgClientsAnalyticsRepository {
     const lifetime = lifetimeOf('$1');
     const typeOnly = [query.personType ?? null];
 
-    const [totals, days, recency, frequency, types, top, reactivate] = await Promise.all([
+    const [totals, days, recency, frequency, types, top, reactivate, other] = await Promise.all([
       this.database.query<Record<string, string>>(
         `WITH scoped AS (
            SELECT o.client_id, ${AMOUNT} AS amount, ${PAID} AS paid
@@ -112,10 +118,13 @@ export class PgClientsAnalyticsRepository {
          ORDER BY l.amount DESC, l.client_id LIMIT 10`,
         typeOnly,
       ),
+      dashboardSources(this.database, query, sources),
     ]);
+    const elsewhere = await activeElsewhere(this.database, reactivate.rows.map((row) => Number(row.client_id)), sources);
 
     const total = totals.rows[0] ?? {};
     return {
+      ...other,
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
       personType: query.personType ?? null,
@@ -145,12 +154,13 @@ export class PgClientsAnalyticsRepository {
       toReactivate: reactivate.rows.map((row) => ({
         clientId: Number(row.client_id), clientName: row.client_name, phone: row.phone, orders: count(row.orders),
         amount: row.amount, lastOrderDate: row.last_order_date, daysSince: count(row.days_since),
+        activeElsewhereDate: elsewhere.get(Number(row.client_id)) ?? null,
       })),
     };
   }
 
   /** `null` — no such client. */
-  async card(clientId: number): Promise<ClientAnalyticsCardDto | null> {
+  async card(clientId: number, sources: ClientsAnalyticsSources = NO_OTHER_SOURCES): Promise<ClientAnalyticsCardDto | null> {
     const id = [clientId];
     const client = await this.database.query<{
       client_id: string; client_name: string; person_type: ClientPersonType; is_active: boolean; notes: string | null; created_at: string | null;
@@ -245,9 +255,11 @@ export class PgClientsAnalyticsRepository {
     ]);
 
     const total = totals.rows[0] ?? {};
+    const other = await cardSources(this.database, clientId, sources, total.last_order_date ?? null);
     const paidByMonth = new Map(payMonths.rows.map((row) => [row.month, row.paid]));
     const nullableNumber = (value: string | null | undefined) => (value === null || value === undefined ? null : Number(value));
     return {
+      ...other,
       client: {
         clientId: Number(profile.client_id),
         clientName: profile.client_name,

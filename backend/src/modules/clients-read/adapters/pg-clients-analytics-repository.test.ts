@@ -30,7 +30,9 @@ describe('clients analytics read model', () => {
     expect(dashboard.toReactivate[0]).toMatchObject({ clientId: 9, daysSince: 219, phone: null });
 
     const calls = query.mock.calls as unknown as Array<[string, unknown[]]>;
-    expect(calls).toHaveLength(7);
+    // seven statements of the ERP orders and the «Переделка» rounds; no other source without the reader's rights
+    expect(calls).toHaveLength(8);
+    expect(calls.map(([sql]) => sql).join('\n')).not.toMatch(/onec_documents|bazis_saw_orders|ldsp_board_cards/);
     for (const [sql, params] of calls) {
       expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
       expect(sql).toContain("o.delete_flag = false AND o.order_kind = 'production_order'");
@@ -80,6 +82,10 @@ describe('clients analytics read model', () => {
     expect(card?.orders[0]).toMatchObject({ orderId: 90, statusName: 'Выдан', debt: '50.00' });
     expect(card?.payments[0]).toMatchObject({ paymentId: 70, orderName: '2995' });
     for (const [sql] of query.mock.calls as unknown as Array<[string]>) expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/i);
+    expect((query.mock.calls as unknown as Array<[string]>).map(([sql]) => sql).join('\n')).not.toMatch(/onec_documents|bazis_saw_orders|ldsp_board_cards/);
+    expect(card?.sources).toEqual({ onec: false, saw: false, ldsp: false });
+    expect(card?.lastActivity).toEqual({ date: '2026-09-10', source: 'order' });
+    expect(card?.onec).toBeUndefined();
     // the interval counts dated orders: two orders of one day give 0, not «fewer than two orders»
     const totalsSql = (query.mock.calls as unknown as Array<[string]>).map(([sql]) => sql).find((sql) => sql.includes('average_interval')) ?? '';
     expect(totalsSql).toContain('CASE WHEN count(o.order_date) > 1');

@@ -1,3 +1,4 @@
+import type { LdspStage } from './ldspBoardApi';
 import { apiRoutes } from './apiRoutes';
 import { httpClient } from './httpClient';
 import { withQuery } from './ordersApi';
@@ -100,7 +101,49 @@ export interface ClientsDashboardResponse {
   byFrequency: Array<{ bucket: ClientFrequencyBucket; clients: number; amount: string }>;
   byPersonType: Array<{ personType: ClientPersonTypeCode; buyers: number; orders: number; amount: string }>;
   topClients: Array<{ clientId: number; clientName: string; orders: number; amount: string; paid: string; lastOrderDate: string }>;
-  toReactivate: Array<{ clientId: number; clientName: string; phone: string | null; orders: number; amount: string; lastOrderDate: string; daysSince: number }>;
+  toReactivate: Array<{
+    clientId: number; clientName: string; phone: string | null; orders: number; amount: string; lastOrderDate: string; daysSince: number;
+    /** Дата документа 1С или заказа распила за последние 90 дней: клиент не спит в других источниках. Нет у старого backend. */
+    activeElsewhereDate?: string | null;
+  }>;
+  /** Другие источники (1С, Базис-распил, ЛДСП, переделки). Нет у старого backend — разделов просто не показывать. */
+  sources?: ClientsAnalyticsSources;
+  onec?: {
+    linkedClients: number;
+    buyers: number;
+    totals: OnecMoney[];
+    byDay: Array<{ date: string; shipped: string; received: string; shipments: number }>;
+    topClients: Array<{ clientId: number; clientName: string; shipments: number; shipped: string; received: string; lastShipmentDate: string }>;
+  };
+  saw?: {
+    allOrders: number;
+    /** Заказы распила периода без клиента вообще (не зависит от выбранного типа клиента). */
+    withoutClient: number;
+    orders: number;
+    clients: number;
+    sheets: number;
+    areaM2: string;
+    byDay: Array<{ date: string; orders: number }>;
+    topClients: Array<{ clientId: number; clientName: string; orders: number; sheets: number; lastOrderDate: string }>;
+  };
+  ldsp?: { byStage: Array<{ stage: LdspStage; cards: number }>; done: number; averageDaysToDone: number | null };
+  rework?: { rounds: number; orders: number; byReason: Array<{ reason: string | null; rounds: number }> };
+}
+
+/** Какие другие источники аналитики видит пользователь (каждый — по праву своего экрана). */
+export interface ClientsAnalyticsSources {
+  onec: boolean;
+  saw: boolean;
+  ldsp: boolean;
+}
+
+/** Проведённые документы 1С покупателя в одной валюте. */
+export interface OnecMoney {
+  currency: string | null;
+  ordered: string;
+  shipped: string;
+  received: string;
+  refunded: string;
 }
 
 export interface ClientAnalyticsCard {
@@ -133,6 +176,28 @@ export interface ClientAnalyticsCard {
   paymentTypes: Array<{ typePaidName: string | null; count: number; amount: string }>;
   orders: Array<{ orderId: number; orderName: string; orderDate: string | null; statusName: string | null; paymentStatusName: string | null; amount: string; paid: string; debt: string }>;
   payments: Array<{ paymentId: number; paymentDate: string; amount: string; typePaidName: string | null; orderId: number; orderName: string }>;
+  /** Поля ниже — только у нового backend. */
+  sources?: ClientsAnalyticsSources;
+  lastActivity?: { date: string | null; source: 'order' | 'onec' | 'saw' | null };
+  onec?: {
+    linked: boolean;
+    totals: Array<OnecMoney & { balance: string }>;
+    documents: { orders: number; shipments: number; receipts: number; refunds: number };
+    firstDate: string | null;
+    lastDate: string | null;
+    byMonth: Array<{ month: string; shipped: string; received: string }>;
+  };
+  saw?: {
+    orders: number;
+    sheets: number;
+    areaM2: string;
+    firstOrderDate: string | null;
+    lastOrderDate: string | null;
+    byMonth: Array<{ month: string; orders: number }>;
+    latest: Array<{ sawOrderId: number; folderName: string; orderDate: string | null; sheets: number | null; ldspStage: LdspStage | null }>;
+  };
+  ldsp?: { byStage: Array<{ stage: LdspStage; cards: number }>; averageDaysToDone: number | null };
+  rework?: { rounds: number; orders: number; lastStartedAt: string | null; byReason: Array<{ reason: string | null; rounds: number }> };
 }
 
 /** «+Клиенты (аналитика)»: дашборд и карточка клиента считает backend (права проверяются там же). */
