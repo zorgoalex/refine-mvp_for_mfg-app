@@ -106,6 +106,16 @@ Access token, выданный перед концом сессии, также 
 
 Refresh token остаётся в HttpOnly cookie и не хранится в JavaScript.
 
+Объект `user` в ответах `/api/v1/auth/login` и `/api/v1/auth/refresh` содержит также
+`employeeId` (сотрудник, привязанный к учётной записи, или `null`) и `fullName`
+(`users.full_name`, иначе ФИО привязанного сотрудника, или `null`). Они нужны внешним
+сервисам, которые проверяют логин и пароль ERP со своего сервера (доска задач), и в access
+token не попадают. `/api/v1/me` их не возвращает.
+
+Пункт меню «Доска задач» открывает доску в новой вкладке; её адрес задаёт переменная
+Vercel `RUNTIME_CONFIG_TASK_BOARD_URL` (runtime config `ui.taskBoardUrl`, по умолчанию
+`https://tasks.mebelkz.app`; принимается только абсолютный http(s)-адрес без логина и пароля).
+
 ## WorkOS AuthKit
 
 WorkOS даёт опциональный гибридный вход через hosted AuthKit: email/password,

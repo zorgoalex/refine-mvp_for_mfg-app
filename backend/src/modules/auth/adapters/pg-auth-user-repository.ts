@@ -9,6 +9,8 @@ interface AuthUserRow extends QueryResultRow {
   password_hash: string;
   is_active: boolean;
   login_policy?: string;
+  employee_id: string | number | null;
+  full_name: string | null;
 }
 
 export interface PgAuthUserRepositoryOptions {
@@ -27,13 +29,15 @@ export class PgAuthUserRepository implements AuthUserRepositoryPort {
   ) {}
 
   async findByUsername(username: string): Promise<AuthUserRecord | null> {
-    const loginPolicySelect = this.options.includeLoginPolicy ? ', login_policy' : '';
+    const loginPolicySelect = this.options.includeLoginPolicy ? ', u.login_policy' : '';
     const result = await this.database.query<AuthUserRow>(
       `
-      SELECT user_id, username, role_id, password_hash, is_active${loginPolicySelect}
-      FROM users
-      WHERE (username = $1 OR email = $1)
-        AND is_service_account = false
+      SELECT u.user_id, u.username, u.role_id, u.password_hash, u.is_active${loginPolicySelect},
+             u.employee_id, ${AUTH_USER_FULL_NAME_SQL} AS full_name
+      FROM users u
+      LEFT JOIN employees e ON e.employee_id = u.employee_id
+      WHERE (u.username = $1 OR u.email = $1)
+        AND u.is_service_account = false
       LIMIT 1
       `,
       [username],
@@ -51,8 +55,23 @@ export class PgAuthUserRepository implements AuthUserRepositoryPort {
       passwordHash: row.password_hash,
       isActive: row.is_active,
       loginPolicy: toLoginPolicy(row.login_policy),
+      ...authUserIdentityFromRow(row),
     };
   }
+}
+
+/** users.full_name, else the linked employee's (blank counts as empty); `u` = users, `e` = employees. */
+export const AUTH_USER_FULL_NAME_SQL = "COALESCE(NULLIF(btrim(u.full_name), ''), NULLIF(btrim(e.full_name), ''))";
+
+export function authUserIdentityFromRow(row: { employee_id?: string | number | null; full_name?: string | null }): {
+  employeeId: number | null;
+  fullName: string | null;
+} {
+  const employeeId = row.employee_id === null || row.employee_id === undefined ? null : Number(row.employee_id);
+  return {
+    employeeId: employeeId !== null && Number.isSafeInteger(employeeId) ? employeeId : null,
+    fullName: row.full_name ?? null,
+  };
 }
 
 function toLoginPolicy(value: string | undefined): LoginPolicy {

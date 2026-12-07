@@ -110,6 +110,8 @@ describe('AuthService login contract', () => {
       permissionsVersion: 11,
       policyScopes: ROLE_POLICIES.superadmin,
     });
+    // no linked employee in the record: both answered as null (the task board asks «who is it»)
+    expect(result.response.user).toMatchObject({ employeeId: null, fullName: null });
     expect(result.response).not.toHaveProperty('refreshToken');
     expect(result.refreshToken).toBe('refresh_secret');
     expect(tokenIssueCalls).toEqual([
@@ -123,6 +125,16 @@ describe('AuthService login contract', () => {
         },
       }),
     ]);
+  });
+
+  it('answers the linked employee and the full name in the login user (not in the access token)', async () => {
+    const tokenIssueCalls: unknown[] = [];
+    const result = await new AuthService(
+      createPorts({ ...activeUser, employeeId: 7, fullName: 'Иванов Иван' }, true, [], [], tokenIssueCalls),
+    ).login({ username: 'superadmin', password: 'password' });
+
+    expect(result.response.user).toMatchObject({ employeeId: 7, fullName: 'Иванов Иван' });
+    expect(JSON.stringify(tokenIssueCalls)).not.toContain('Иванов Иван');
   });
 
   it('rejects unknown users and wrong passwords with same public error', async () => {

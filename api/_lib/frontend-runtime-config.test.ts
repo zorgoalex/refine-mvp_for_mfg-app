@@ -10,6 +10,7 @@ describe('frontend runtime config delivery', () => {
       ui: {
         evolutionEnabled: false,
         forceLegacy: false,
+        taskBoardUrl: 'https://tasks.mebelkz.app',
       },
       features: {
         backendAuth: false,
@@ -95,6 +96,7 @@ describe('frontend runtime config delivery', () => {
       ui: {
         evolutionEnabled: false,
         forceLegacy: false,
+        taskBoardUrl: 'https://tasks.mebelkz.app',
       },
       features: {
         backendAuth: true,
@@ -138,6 +140,18 @@ describe('frontend runtime config delivery', () => {
     });
   });
 
+  it('passes the task board address only as an absolute http(s) URL without credentials', () => {
+    expect(buildFrontendRuntimeConfig({ RUNTIME_CONFIG_TASK_BOARD_URL: 'https://tasks-test.mebelkz.app/' }).ui.taskBoardUrl)
+      .toBe('https://tasks-test.mebelkz.app/');
+    // path, query and fragment are kept as configured
+    expect(buildFrontendRuntimeConfig({ RUNTIME_CONFIG_TASK_BOARD_URL: 'https://t.example/app/?returnTo=/#x/' }).ui.taskBoardUrl)
+      .toBe('https://t.example/app/?returnTo=/#x/');
+    expect(buildFrontendRuntimeConfig({ RUNTIME_CONFIG_TASK_BOARD_URL: 'javascript:alert(1)' }).ui.taskBoardUrl)
+      .toBe('https://tasks.mebelkz.app');
+    expect(buildFrontendRuntimeConfig({ RUNTIME_CONFIG_TASK_BOARD_URL: 'https://a:b@x.example' }).ui.taskBoardUrl)
+      .toBe('https://tasks.mebelkz.app');
+  });
+
   it('fails lifecycle rollout closed when required allocation fields are invalid', () => {
     expect(buildFrontendRuntimeConfig({
       RUNTIME_CONFIG_ORDER_LIFECYCLE_ENABLED: 'true',
@@ -173,6 +187,7 @@ describe('frontend runtime config delivery', () => {
     expect(buildFrontendRuntimeConfig({}).ui).toEqual({
       evolutionEnabled: false,
       forceLegacy: false,
+      taskBoardUrl: 'https://tasks.mebelkz.app',
     });
     expect(buildFrontendRuntimeConfig({
       RUNTIME_CONFIG_UI_EVOLUTION: 'true',
@@ -180,6 +195,7 @@ describe('frontend runtime config delivery', () => {
     }).ui).toEqual({
       evolutionEnabled: true,
       forceLegacy: true,
+      taskBoardUrl: 'https://tasks.mebelkz.app',
     });
   });
 
