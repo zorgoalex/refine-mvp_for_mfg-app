@@ -136,7 +136,7 @@ export class PgLabelPrintReadRepository {
               a.agent_version AS "agentVersion", a.last_heartbeat_at AS "lastHeartbeatAt", a.registered_at AS "registeredAt",
               a.last_heartbeat->>'state' AS "state", a.last_heartbeat->>'stateReason' AS "stateReason",
               a.last_heartbeat->'queueLength' AS "queueLength", a.last_heartbeat->'quarantined' AS "quarantined",
-              a.last_heartbeat->>'agentTime' AS "agentTime",
+              a.last_heartbeat->>'agentTime' AS "agentTime", a.last_heartbeat->'clockSkewSeconds' AS "clockSkewSeconds",
               (SELECT max(e.occurred_at) FROM label_print_events e WHERE e.station_id = s.station_id) AS "lastEventAt"
          FROM label_print_stations s
          LEFT JOIN label_print_agents a ON a.station_id = s.station_id AND a.revoked_at IS NULL
@@ -145,6 +145,8 @@ export class PgLabelPrintReadRepository {
       ...row, stationId: Number(row.stationId), configVersion: Number(row.configVersion),
       queueLength: typeof row.queueLength === 'number' ? row.queueLength : null,
       quarantined: typeof row.quarantined === 'number' ? row.quarantined : null,
+      // The utility's own measurement against the `Date` of ERP answers (0.3.3+); above zero — its clock is behind.
+      clockSkewSeconds: typeof row.clockSkewSeconds === 'number' && Number.isFinite(row.clockSkewSeconds) ? row.clockSkewSeconds : null,
       state: typeof row.state === 'string' ? row.state.slice(0, 50) : null,
       stateReason: typeof row.stateReason === 'string' ? row.stateReason.slice(0, 1000) : null,
       offline: row.agentId === null ? null : isStationOffline(row.lastHeartbeatAt as Date | null, now),

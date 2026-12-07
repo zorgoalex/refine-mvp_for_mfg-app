@@ -58,7 +58,7 @@ export function toRow(order: SawOrder): SawRow {
   const onecState = !onec ? 'unknown' : onec.kind;
   const onecText = !onec ? 'ещё не найден в 1С'
     : onec.kind === 'not_in_onec' ? 'не заказ 1С'
-      : [onec.number ? `№ ${onec.number}` : null, onec.date, onec.counterpartyName].filter(Boolean).join(' · ') || 'привязан';
+      : [onec.number || null, onec.date, onec.counterpartyName].filter(Boolean).join(' · ') || 'привязан';
   const amount = onec && onec.amount !== undefined && onec.amount !== null && onec.amount !== ''
     ? `${onec.amount}${onec.currency ? ` ${onec.currency}` : ''}` : null;
   return {

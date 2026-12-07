@@ -7,6 +7,7 @@ import { Table } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawListQuery, type SawOrdersPage } from '../../api/bazisSawOrdersApi';
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
+import { useRefHeight, useStickyBottom } from '../../hooks/useElementHeight';
 import { SawnMark } from '../labelPrint/SawOrderPrints';
 import { useSawOrderMarks } from '../labelPrint/useSawOrderPrints';
 import { BazisSawOrdersAgents } from './BazisSawOrdersAgents';
@@ -24,6 +25,10 @@ export function BazisSawOrdersPage() {
   const navigate = useNavigate();
   const [agentsOpen, setAgentsOpen] = useState(false);
   const gate = useRef(requestGate()).current;
+  // Sticky blocks: the title with the filters stays under the workspace tabs, the table header right under it.
+  const headRef = useRef<HTMLDivElement>(null);
+  const tabsHeight = useStickyBottom('.workspace-tabs');
+  const headHeight = useRefHeight(headRef);
 
   const update = useCallback((patch: Partial<SawListQuery>) => setQuery((current) => ({ ...current, page: 1, ...patch })), []);
 
@@ -114,7 +119,8 @@ export function BazisSawOrdersPage() {
   const range: [Dayjs | null, Dayjs | null] = [query.dateFrom ? dayjs(query.dateFrom) : null, query.dateTo ? dayjs(query.dateTo) : null];
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <div style={{ width: '100%' }}>
+      <div ref={headRef} style={{ position: 'sticky', top: tabsHeight, zIndex: 15, background: 'var(--app-bg)', display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 12 }}>
       <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
         <Typography.Title level={4} style={{ margin: 0 }}>Заказы Базис-распила</Typography.Title>
         <Space wrap>
@@ -123,7 +129,6 @@ export function BazisSawOrdersPage() {
         </Space>
       </Space>
       {disabled ? <Alert type="info" showIcon message={DISABLED_TEXT} /> : (
-        <>
           <Space wrap>
             <Input.Search allowClear placeholder="Название папки, номер…" style={{ width: 320, maxWidth: '100%' }}
               value={search} onChange={(event) => setSearch(event.target.value)} onSearch={(value) => update({ q: value.trim() || undefined })} />
@@ -138,9 +143,13 @@ export function BazisSawOrdersPage() {
               onChange={(value) => update({ dateFrom: value?.[0]?.format('YYYY-MM-DD'), dateTo: value?.[1]?.format('YYYY-MM-DD') })} />
             <Button icon={<ReloadOutlined />} onClick={() => { void load(); }} aria-label="Обновить" />
           </Space>
-          {error ? <Alert type="error" showIcon message={error} /> : null}
+      )}
+      {!disabled && error ? <Alert type="error" showIcon message={error} /> : null}
+      </div>
+      {disabled ? null : (
           <Table<SawRow>
             rowKey="orderId" size="small" loading={loading} columns={columns} scroll={{ x: 1500 }}
+            sticky={{ offsetHeader: tabsHeight + headHeight }}
             dataSource={(data?.items ?? []).map(toRow)}
             locale={{ emptyText: <Empty description={EMPTY_TEXT} image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
             onRow={(row) => ({ onClick: () => navigate(`/bazis-saw-orders/show/${row.orderId}`), style: { cursor: 'pointer' } })}
@@ -149,9 +158,8 @@ export function BazisSawOrdersPage() {
               showTotal: (total) => `Заказов: ${total}`, onChange: (page) => setQuery((current) => ({ ...current, page })),
             }}
           />
-        </>
       )}
       {canAgents ? <BazisSawOrdersAgents open={agentsOpen} onClose={() => setAgentsOpen(false)} onRenamed={() => { void load(); }} /> : null}
-    </Space>
+    </div>
   );
 }

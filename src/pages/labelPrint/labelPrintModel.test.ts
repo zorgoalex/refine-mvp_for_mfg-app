@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import { labelPrintSearch, type LabelPrintEvent } from '../../api/labelPrintApi';
 import {
-  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, eventDetails, partSize, requestGate, settingsConfig,
+  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig,
   settingsDraft, stationState,
 } from './labelPrintModel';
 
@@ -45,6 +45,12 @@ describe('label print screen model', () => {
     expect(clockDriftSeconds({ agentTime: '2026-12-05T12:59:58Z', lastHeartbeatAt: '2026-12-05T13:00:00Z' })).toBe(-2);
     expect(clockDriftSeconds({ agentTime: 'yesterday', lastHeartbeatAt: '2026-12-05T13:00:00Z' })).toBe(null);
     expect(clockDriftSeconds({ agentTime: null, lastHeartbeatAt: '2026-12-05T13:00:00Z' })).toBe(null);
+    // The utility's own measurement wins; above zero means the machine's clock is behind.
+    expect(clockDriftSeconds({ agentTime: '2026-12-05T13:05:00Z', lastHeartbeatAt: '2026-12-05T13:00:00Z', clockSkewSeconds: 148.2 })).toBe(-148);
+    expect(clockDriftSeconds({ agentTime: null, lastHeartbeatAt: null, clockSkewSeconds: -40 })).toBe(40);
+    expect(clockDriftText(-148)).toBe('2 мин 28 с');
+    expect(clockDriftText(45)).toBe('45 с');
+    expect(clockDriftText(120)).toBe('2 мин');
   });
 
   it('tells a switched-off section from an error and words the known errors', () => {
