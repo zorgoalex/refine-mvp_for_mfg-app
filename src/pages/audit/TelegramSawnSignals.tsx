@@ -18,10 +18,10 @@ import {
   buildSawnSignalsQuery,
   collectSawnCandidates,
   sawnChunks,
+  sawnIdsToPreview,
   SAWN_CANDIDATE_STATES,
   SAWN_PREVIEW_BATCH,
   type SawnCandidate,
-  sawnEligibleIds,
   sawnReactorText,
   SAWN_APPLY_RESULT_COLORS,
   SAWN_APPLY_RESULT_LABELS,
@@ -51,7 +51,7 @@ function PreviewEffect({ item }: { item: CncSawnApplyPreviewItem }) {
     <Space direction="vertical" size={2} style={{ width: '100%' }}>
       {details.map((d) => (
         <Text key={d.detailId} className="tg-audit-num">
-          Заказ {d.orderName}, деталь {d.detailNumber ?? `#${d.detailId}`}: {d.statusBefore ?? '—'} → {d.statusAfter ?? '—'}
+          Заказ {d.orderName}, деталь {d.detailNumber ?? '—'}: {d.statusBefore ?? '—'} → {d.statusAfter ?? '—'}
         </Text>
       ))}
       {orders.map((o) => (
@@ -80,9 +80,9 @@ async function loadSawnCandidates(): Promise<SawnCandidate[]> {
 }
 
 /**
- * «Применить накопленные»: the list of accumulated packets comes first, then the preview is fetched in small
- * batches (each preview replays the whole apply and rolls it back), so the rows fill in with a progress line and
- * one packet can be applied without waiting for the rest. Nothing is selected by default.
+ * «Применить накопленные»: the list of accumulated packets comes first, without any preview. The user ticks the
+ * packets, previews only them (in small batches: each preview replays the whole apply and rolls it back) and applies
+ * the previewed ones. A changed selection never applies a packet that was not previewed.
  */
 function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClose: () => void; onApplied: () => void }) {
   const [candidates, setCandidates] = useState<SawnCandidate[]>([]);
@@ -90,53 +90,63 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
   const [selected, setSelected] = useState<number[]>([]);
   const [results, setResults] = useState<CncSawnApplyConfirmResult[] | null>(null);
   const [loading, setLoading] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = useRef(0);
 
-  const loadPreview = useCallback(async () => {
+  const loadList = useCallback(async () => {
     const generation = ++run.current;
-    setLoading(true); setPreviewing(false); setError(null); setResults(null);
+    setLoading(true); setProgress(null); setError(null); setResults(null);
     setCandidates([]); setPreviews({}); setSelected([]);
-    let list: SawnCandidate[];
     try {
-      list = await loadSawnCandidates();
+      const list = await loadSawnCandidates();
+      if (generation === run.current) setCandidates(list);
     } catch (caught) {
-      if (generation === run.current) { setError(errorText(caught, 'Не удалось получить накопленные сигналы.')); setLoading(false); }
-      return;
+      if (generation === run.current) setError(errorText(caught, 'Не удалось получить накопленные сигналы.'));
+    } finally {
+      if (generation === run.current) setLoading(false);
     }
-    if (generation !== run.current) return;
-    setCandidates(list); setLoading(false); setPreviewing(true);
+  }, []);
+
+  useEffect(() => {
+    if (open) void loadList();
+    else run.current += 1;
+  }, [open, loadList]);
+
+  const previewSelected = async (fresh: boolean) => {
+    const previewed = new Set(fresh ? [] : Object.keys(previews).map(Number));
+    const ids = sawnIdsToPreview(candidates, selected, previewed);
+    if (ids.length === 0) return;
+    const generation = ++run.current;
+    setError(null);
+    setProgress({ done: 0, total: ids.length });
     try {
-      for (const ids of sawnChunks(list.map((c) => c.packetSignalId), SAWN_PREVIEW_BATCH)) {
-        const response = await cncSawnSignalsApi.applyPreview(ids);
+      for (const chunk of sawnChunks(ids, SAWN_PREVIEW_BATCH)) {
+        const response = await cncSawnSignalsApi.applyPreview(chunk);
         if (generation !== run.current) return;
         setPreviews((current) => {
           const next = { ...current };
           for (const item of response.items) next[item.packetSignalId] = item;
           return next;
         });
+        setProgress((current) => current && { ...current, done: current.done + chunk.length });
       }
     } catch (caught) {
       if (generation === run.current) setError(errorText(caught, 'Не удалось получить предпросмотр.'));
     } finally {
-      if (generation === run.current) setPreviewing(false);
+      if (generation === run.current) setProgress(null);
     }
-  }, []);
+  };
 
-  useEffect(() => {
-    if (open) void loadPreview();
-    else run.current += 1;
-  }, [open, loadPreview]);
-
+  const previewing = progress !== null;
   const previewItems = candidates.map((c) => previews[c.packetSignalId]).filter((p): p is CncSawnApplyPreviewItem => Boolean(p));
   const confirmItems = buildSawnConfirmItems(previewItems, selected);
-  const eligibleIds = sawnEligibleIds(previewItems);
+  const toPreview = sawnIdsToPreview(candidates, selected, new Set(Object.keys(previews).map(Number)));
   const rows: ApplyRow[] = candidates.map((c) => ({ ...c, preview: previews[c.packetSignalId] ?? null }));
   const apply = async () => {
     if (confirmItems.length === 0) return;
-    run.current += 1; setPreviewing(false);
+    run.current += 1; setProgress(null);
     setApplying(true); setError(null);
     try {
       const response = await cncSawnSignalsApi.applyConfirm(confirmItems);
@@ -147,36 +157,42 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
     } finally { setApplying(false); }
   };
   const resultById = new Map((results ?? []).map((r) => [r.packetSignalId, r]));
+  const busy = loading || previewing || applying;
 
   return (
     <Modal
       open={open}
       onCancel={onClose}
       title="Применить накопленные сигналы «Распилено»"
-      width={900}
+      width={960}
       destroyOnClose
       footer={[
-        <Button key="all" onClick={() => setSelected(eligibleIds)} disabled={eligibleIds.length === 0 || applying || results !== null}>
-          Отметить все доступные{eligibleIds.length > 0 ? ` (${eligibleIds.length})` : ''}
+        <Button key="clear" onClick={() => setSelected([])} disabled={selected.length === 0 || busy || results !== null}>
+          Снять отметки
         </Button>,
-        <Button key="refresh" icon={<ReloadOutlined />} onClick={() => void loadPreview()} disabled={loading || applying}>Обновить предпросмотр</Button>,
+        <Button key="refresh" icon={<ReloadOutlined />} onClick={() => void loadList()} disabled={busy}>Обновить список</Button>,
+        <Button key="preview" onClick={() => void previewSelected(false)} loading={previewing}
+          disabled={toPreview.length === 0 || loading || applying || results !== null}>
+          Предпросмотр выбранных{toPreview.length > 0 ? ` (${toPreview.length})` : ''}
+        </Button>,
         <Button key="close" onClick={onClose}>Закрыть</Button>,
-        <Button key="apply" type="primary" loading={applying} disabled={confirmItems.length === 0 || results !== null} onClick={() => void apply()}>
+        <Button key="apply" type="primary" loading={applying} disabled={confirmItems.length === 0 || previewing || results !== null} onClick={() => void apply()}>
           Применить{confirmItems.length > 0 ? ` (${confirmItems.length})` : ''}
         </Button>,
       ]}
     >
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
-      {(loading || previewing || candidates.length > 0) && (
-        <Space style={{ marginBottom: 8 }}>
-          {(loading || previewing) && <Spin size="small" />}
-          <Text type="secondary">
-            {loading
-              ? 'Загружаем накопленные сигналы…'
-              : `Предпросмотр: ${previewItems.length} из ${candidates.length}${previewing ? '' : ' — готово'}. Отмечено: ${confirmItems.length}`}
-          </Text>
-        </Space>
-      )}
+      <Space style={{ marginBottom: 8 }} wrap>
+        {(loading || previewing) && <Spin size="small" />}
+        <Text type="secondary">
+          {loading
+            ? 'Загружаем накопленные сигналы…'
+            : previewing
+              ? `Предпросмотр: ${progress.done} из ${progress.total}…`
+              : `Раскроев: ${candidates.length}. Отмечено: ${selected.length}, с предпросмотром к применению: ${confirmItems.length}. `
+                + 'Отметьте раскрои и нажмите «Предпросмотр выбранных»; применяются только просмотренные.'}
+        </Text>
+      </Space>
       <Table<ApplyRow>
         rowKey="packetSignalId"
         size="small"
@@ -190,18 +206,21 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
             title: '', key: 'select', width: 44,
             render: (_, row) => (
               <Checkbox
-                disabled={!row.preview?.eligible || results !== null}
+                disabled={results !== null || previewing || (row.preview !== null && !row.preview.eligible)}
                 checked={selected.includes(row.packetSignalId)}
                 onChange={(event) => setSelected((current) => event.target.checked
                   ? [...current, row.packetSignalId]
                   : current.filter((id) => id !== row.packetSignalId))}
-                aria-label={`Применить сигнал раскроя ${row.cuttingSequenceNo ?? row.packetSignalId}`}
+                aria-label={`Отметить раскрой ${row.cuttingSequenceNo ?? '—'}`}
               />
             ),
           },
-          { title: '№ раскроя', key: 'seq', width: 100, render: (_, row) => <Text className="tg-audit-num">{row.cuttingSequenceNo ?? '—'}</Text> },
           {
-            title: 'Состояние', key: 'state', width: 210,
+            title: '№ раскроя', key: 'seq', width: 100,
+            render: (_, row) => <Text className="tg-audit-num">{row.cuttingSequenceNo ?? '—'}</Text>,
+          },
+          {
+            title: 'Состояние', key: 'state', width: 200,
             render: (_, row) => {
               const state = row.preview?.applyState ?? row.applyState;
               return <Tag color={SAWN_APPLY_STATE_COLORS[state]}>{SAWN_APPLY_STATE_LABELS[state] ?? state}</Tag>;
@@ -210,14 +229,14 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
           {
             title: 'Что изменится', key: 'effect',
             render: (_, row) => {
-              if (!row.preview) return <Text type="secondary">{previewing ? 'Ожидает предпросмотра…' : 'Предпросмотр не получен'}</Text>;
+              if (!row.preview) return <Text type="secondary">Нет предпросмотра</Text>;
               return row.preview.eligible
                 ? <PreviewEffect item={row.preview} />
                 : <Text type="danger">{row.preview.blockedReason ? SAWN_BLOCKED_REASON_LABELS[row.preview.blockedReason] ?? row.preview.blockedReason : 'Нельзя применить'}</Text>;
             },
           },
           {
-            title: 'Результат', key: 'result', width: 200,
+            title: 'Результат', key: 'result', width: 160,
             render: (_, row) => {
               const result = resultById.get(row.packetSignalId);
               if (!result) return null;
@@ -302,15 +321,11 @@ export const TelegramSawnSignals: React.FC = () => {
             { title: 'ERP увидела', dataIndex: 'firstObservedAt', key: 'firstObservedAt', width: 150, render: (v: string) => <Text className="tg-audit-num">{formatDateTime(v)}</Text> },
             {
               title: '№ раскроя', key: 'seq', width: 110,
-              render: (_, r) => r.cuttingSequenceNo == null && !r.cutJobDisplayNumber ? '—' : (
-                <Text className="tg-audit-num">{r.cuttingSequenceNo ?? '—'}{r.cutJobDisplayNumber ? ` (${r.cutJobDisplayNumber})` : ''}</Text>
-              ),
+              render: (_, r) => <Text className="tg-audit-num">{r.cuttingSequenceNo ?? '—'}</Text>,
             },
             {
-              title: 'Сообщение', key: 'message', width: 170,
-              render: (_, r) => (
-                <Space size={4}><Text className="tg-audit-num">#{r.messageId}</Text><Tag>{SAWN_ROLE_LABELS[r.messageRole] ?? r.messageRole}</Tag></Space>
-              ),
+              title: 'Сообщение', key: 'message', width: 120,
+              render: (_, r) => <Tag>{SAWN_ROLE_LABELS[r.messageRole] ?? r.messageRole}</Tag>,
             },
             { title: 'Кто', key: 'reactor', width: 180, render: (_, r) => r.reactor ? <Text>{sawnReactorText(r.reactor)}</Text> : <Text type="secondary">скрыто Telegram</Text> },
             { title: 'Поставлен', key: 'reactedAt', width: 160, render: (_, r) => r.reactedAt ? <Text className="tg-audit-num">{formatDateTime(r.reactedAt)}</Text> : <Text type="secondary">≈ при наблюдении</Text> },

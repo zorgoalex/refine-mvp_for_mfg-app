@@ -12,6 +12,7 @@ import {
   collectSawnCandidates,
   sawnChunks,
   sawnEligibleIds,
+  sawnIdsToPreview,
   SAWN_PREVIEW_BATCH,
   sawnReactorText,
   SAWN_APPLY_STATE_LABELS,
@@ -121,11 +122,24 @@ describe('sawn signals UI helpers', () => {
     expect(sawnChunks([], 5)).toEqual([]);
   });
 
-  it('previews in batches with progress and selects nothing by default (source guard)', () => {
+  it('previews only the selected packets, in batches, and applies only previewed ones (source guard)', () => {
     const tab = readFileSync(join(__dirname, 'TelegramSawnSignals.tsx'), 'utf8');
-    expect(tab).toContain('sawnChunks(list.map((c) => c.packetSignalId), SAWN_PREVIEW_BATCH)');
-    expect(tab).toContain('cncSawnSignalsApi.applyPreview(ids)');
-    expect(tab).not.toContain('setSelected(sawnEligibleIds(response.items))');
-    expect(tab).toContain('Предпросмотр: ${previewItems.length} из ${candidates.length}');
+    expect(tab).toContain('sawnIdsToPreview(candidates, selected, previewed)');
+    expect(tab).toContain('sawnChunks(ids, SAWN_PREVIEW_BATCH)');
+    expect(tab).toContain('cncSawnSignalsApi.applyPreview(chunk)');
+    expect(tab).toContain('Предпросмотр выбранных');
+    expect(tab).toContain('buildSawnConfirmItems(previewItems, selected)');
+    expect(tab).not.toContain('sawnChunks(list.map');
+    expect(tab).not.toContain('раскрой ERP');
+    // AGENTS.md «Интерфейс: без ID»: only the packet number / detail number is shown, never an internal id.
+    expect(tab).not.toContain('cutJobDisplayNumber');
+    expect(tab).not.toContain('#${d.detailId}');
+    expect(tab).not.toContain('#{r.messageId}');
+  });
+
+  it('previews only selected packets that have no preview yet, in list order', () => {
+    const c = (id: number) => ({ packetSignalId: id, cuttingSequenceNo: id, applyState: 'held_baseline' as const });
+    expect(sawnIdsToPreview([c(1), c(2), c(3), c(4)], [4, 2, 3], new Set([3]))).toEqual([2, 4]);
+    expect(sawnIdsToPreview([c(1)], [], new Set())).toEqual([]);
   });
 });
