@@ -21,13 +21,18 @@ function sources(dir: string): string[] {
 }
 
 describe('clients.ref_key_1c has one writer', () => {
-  it('no backend statement but the client card command writes the 1C key of a client', () => {
+  it('no backend statement but the client link commands write the 1C key of a client', () => {
     const writers = sources(SRC).filter((path) => {
       const text = readFileSync(path, 'utf8');
       return /UPDATE\s+(public\.)?clients\b[^;`'"]*\bSET\b[^;`'"]*\bref_key_1c\s*=/i.test(text)
         || /INSERT\s+INTO\s+(public\.)?clients\s*\([^)]*\bref_key_1c\b/i.test(text);
     }).map((path) => path.slice(SRC.length).replaceAll('\\', '/'));
-    expect(writers).toEqual(['modules/party-contacts/client-counterparty.repository.ts']);
+    // The card / bulk command and the automatic links (same counterparty key and client row locks, audited as
+    // client.counterparty_linked; it only fills an empty key and never overrules a person's decision).
+    expect(writers.sort()).toEqual([
+      'modules/party-contacts/client-counterparty-autolink.repository.ts',
+      'modules/party-contacts/client-counterparty.repository.ts',
+    ]);
   });
 });
 
