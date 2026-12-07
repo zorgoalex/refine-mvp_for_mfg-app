@@ -29,7 +29,7 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-06", title: "«Применить накопленные»: предпросмотр только отмеченных раскроев",
+    version: "0.5.78", date: "2026-12-06", title: "«Применить накопленные»: предпросмотр только отмеченных раскроев",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: [
       "Окно «Применить накопленные…» сразу показывает список раскроев без предпросмотра: отметьте нужные строки и нажмите «Предпросмотр выбранных» — проверяются только они, не весь список.",
