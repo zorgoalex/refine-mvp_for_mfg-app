@@ -9,7 +9,9 @@ import { ApiError } from '../../../api/apiError';
 import { cncTelegramApi } from '../../../api/cncTelegramApi';
 import { cncSawnSignalsApi } from '../../../api/cncSawnSignalsApi';
 import { statusAutomationApi } from '../../../api/statusAutomationApi';
+import { LDSP_AUTOMATION_STAGE_LABELS, LDSP_AUTOMATION_STAGES } from '../../../api/types/statusAutomationApi.types';
 import type {
+  LdspAutomationStage,
   StatusAutomationActionType,
   StatusAutomationEventType,
   StatusAutomationEventTypeDto,
@@ -109,7 +111,10 @@ const ACTION_LABELS: Record<StatusAutomationActionType, string> = {
   clear_details_production_status: 'Снять производственный статус у деталей',
   map_order_status_to_details_production_status: 'Менять статус деталей по статусу заказа',
   map_production_status_to_order_status: 'Менять статус заказа по статусу производства',
+  move_ldsp_board_card: 'Перенести заказ распила на доске «ЛДСП-работы»',
 };
+
+const LDSP_STAGE_OPTIONS = LDSP_AUTOMATION_STAGES.map((stage) => ({ value: stage, label: LDSP_AUTOMATION_STAGE_LABELS[stage] }));
 
 const SOURCE_OPTIONS: Array<{ value: StatusAutomationOrderSource; label: string }> = [
   { value: 'manual', label: 'Вручную' },
@@ -181,6 +186,7 @@ function formFromRule(rule: StatusAutomationRuleDto): StatusAutomationFormValues
       targetStatusId: entry.targetStatusId,
     })) ?? [{ sourceStatusIds: [], targetStatusId: 0 }],
     detailTransitionMode: rule.actionConfig?.detailTransitionMode ?? 'set_exact',
+    ldspStage: rule.actionConfig?.ldspStage,
     currentOrderStatusIn: [...(rule.conditions.currentOrderStatusIn ?? [])],
     currentOrderStatusNotIn: [...(rule.conditions.currentOrderStatusNotIn ?? [])],
     previousOrderStatusIn: [...(rule.conditions.previousOrderStatusIn ?? [])],
@@ -1619,6 +1625,22 @@ export function StatusAutomationConfig() {
                 ))}
                 <Button onClick={addMappingEntry}>+ Добавить ещё соответствие</Button>
               </Space>
+            ) : form.actionType === 'move_ldsp_board_card' ? (
+              <Form.Item
+                label="В какую колонку доски «ЛДСП-работы» перенести заказ распила?"
+                required
+                style={{ marginBottom: 0 }}
+                extra="Карточка переносится только вперёд и только на следующий этап своего маршрута; назад правило не переносит. По каждому заказу распила правило срабатывает один раз: карточку, которую вернули вручную, оно больше не двигает."
+              >
+                <Select<LdspAutomationStage>
+                  aria-label="Колонка доски «ЛДСП-работы»"
+                  value={form.ldspStage}
+                  onChange={(value) => updateForm({ ldspStage: value })}
+                  options={LDSP_STAGE_OPTIONS}
+                  style={{ width: '100%' }}
+                  placeholder="Выберите колонку"
+                />
+              </Form.Item>
             ) : (
               <Space direction="vertical" size={12} style={{ width: '100%' }}>
                 <Form.Item

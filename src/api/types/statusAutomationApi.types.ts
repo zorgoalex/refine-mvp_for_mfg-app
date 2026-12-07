@@ -11,7 +11,9 @@ export type StatusAutomationEventType =
   | 'mdf.board.completed'
   | 'mdf.board.baths'
   | 'mdf.board.baths_ready'
-  | 'mdf.board.baths_laminated';
+  | 'mdf.board.baths_laminated'
+  | 'ldsp.saw_order.label_printed'
+  | 'ldsp.saw_order.sawn';
 
 export type StatusAutomationEventGroup = 'order' | 'dates' | 'statuses' | 'payments' | 'production' | 'messages';
 
@@ -21,7 +23,15 @@ export type StatusAutomationActionType =
   | 'change_details_production_status'
   | 'clear_details_production_status'
   | 'map_order_status_to_details_production_status'
-  | 'map_production_status_to_order_status';
+  | 'map_production_status_to_order_status'
+  | 'move_ldsp_board_card';
+
+/** Columns of the «ЛДСП-работы» board a rule may move a saw order to. */
+export const LDSP_AUTOMATION_STAGES = ['sawn', 'edged', 'drilled', 'done'] as const;
+export type LdspAutomationStage = (typeof LDSP_AUTOMATION_STAGES)[number];
+export const LDSP_AUTOMATION_STAGE_LABELS: Record<LdspAutomationStage, string> = {
+  sawn: 'Распилено', edged: 'Закромлено', drilled: 'Присажено', done: 'Готово',
+};
 
 export interface StatusAutomationStatusMappingEntryDto {
   sourceStatusIds: number[];
@@ -30,6 +40,8 @@ export interface StatusAutomationStatusMappingEntryDto {
 
 export interface StatusAutomationActionConfigDto {
   detailTransitionMode?: 'set_exact' | 'advance_only';
+  /** Target column of `move_ldsp_board_card`. */
+  ldspStage?: LdspAutomationStage;
   statusMapping?: { entries: StatusAutomationStatusMappingEntryDto[] };
 }
 

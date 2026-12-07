@@ -14,7 +14,9 @@ export type StatusAutomationEventType =
   | 'mdf.board.completed'
   | 'mdf.board.baths'
   | 'mdf.board.baths_ready'
-  | 'mdf.board.baths_laminated';
+  | 'mdf.board.baths_laminated'
+  | 'ldsp.saw_order.label_printed'
+  | 'ldsp.saw_order.sawn';
 
 export type StatusAutomationActionType =
   | 'change_order_status'
@@ -22,7 +24,8 @@ export type StatusAutomationActionType =
   | 'change_details_production_status'
   | 'clear_details_production_status'
   | 'map_order_status_to_details_production_status'
-  | 'map_production_status_to_order_status';
+  | 'map_production_status_to_order_status'
+  | 'move_ldsp_board_card';
 
 export type StatusAutomationOrigin = 'user' | 'automation' | 'external';
 
@@ -53,7 +56,19 @@ export interface StatusAutomationStatusMappingEntry {
   targetStatusId: number;
 }
 
+/** Stages of the «ЛДСП-работы» board a rule may move a saw order to (never back to «К распилу»). */
+export const LDSP_AUTOMATION_STAGES = ['sawn', 'edged', 'drilled', 'done'] as const;
+export type LdspAutomationStage = typeof LDSP_AUTOMATION_STAGES[number];
+
+/** Events of a saw order («Заказы Базис-распила»): they carry no ERP order and are evaluated by the board itself. */
+export const LDSP_SAW_ORDER_EVENTS = ['ldsp.saw_order.label_printed', 'ldsp.saw_order.sawn'] as const;
+export type LdspSawOrderEventType = typeof LDSP_SAW_ORDER_EVENTS[number];
+export const isLdspSawOrderEvent = (eventType: string): eventType is LdspSawOrderEventType =>
+  (LDSP_SAW_ORDER_EVENTS as readonly string[]).includes(eventType);
+
 export interface StatusAutomationActionConfig {
+  /** Target column of `move_ldsp_board_card`. */
+  ldspStage?: LdspAutomationStage;
   detailTransitionMode?: 'set_exact' | 'advance_only';
   statusMapping?: {
     entries: StatusAutomationStatusMappingEntry[];

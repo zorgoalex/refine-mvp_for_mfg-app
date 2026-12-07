@@ -62,6 +62,12 @@ const STATUS_AUTOMATION_TRIGGER_LABELS: Record<string, string> = {
   'mdf.board.baths': 'появления ванн на МДФ-доске',
   'mdf.board.baths_ready': 'готовности ванн',
   'mdf.board.baths_laminated': 'закатки ванн',
+  'ldsp.saw_order.label_printed': 'печати бирки детали заказа Базис-распила',
+  'ldsp.saw_order.sawn': 'распила всех деталей заказа Базис-распила',
+};
+
+const LDSP_BOARD_STAGE_LABELS: Record<string, string> = {
+  to_saw: 'К распилу', sawn: 'Распилено', edged: 'Закромлено', drilled: 'Присажено', done: 'Готово',
 };
 
 const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
@@ -71,6 +77,7 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
   clear_details_production_status: 'Снятый производственный статус деталей',
   map_order_status_to_details_production_status: 'Производственный статус деталей',
   map_production_status_to_order_status: 'Статус заказа',
+  move_ldsp_board_card: 'Колонка доски «ЛДСП-работы»',
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -414,6 +421,13 @@ function addStatusAutomationSummary(
 
   const statusCommand = objectOrEmpty(metadata.statusCommand);
   const commandEvent = stringValue(statusCommand.event);
+  if (stringValue(metadata.actionType) === 'move_ldsp_board_card') {
+    const stage = (value: unknown): string => LDSP_BOARD_STAGE_LABELS[stringValue(value) ?? ''] ?? '—';
+    const folderName = stringValue(metadata.folderName);
+    if (folderName) notes.push(`Заказ Базис-распила: ${folderName}`);
+    changes.push({ label: STATUS_AUTOMATION_ACTION_LABELS.move_ldsp_board_card, before: stage(metadata.fromStage), after: stage(metadata.ldspStage) });
+    return;
+  }
   if (!commandEvent) {
     const actionType = stringValue(metadata.actionType);
     const targetStatusId = numberValue(metadata.targetStatusId);

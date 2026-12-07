@@ -32550,6 +32550,8 @@ components:
             - mdf.board.baths
             - mdf.board.baths_ready
             - mdf.board.baths_laminated
+            - ldsp.saw_order.label_printed
+            - ldsp.saw_order.sawn
             - message.signal_detected
         actionType:
           type: string
@@ -32560,6 +32562,7 @@ components:
             - clear_details_production_status
             - map_order_status_to_details_production_status
             - map_production_status_to_order_status
+            - move_ldsp_board_card
         targetStatusId:
           type: integer
           minimum: 1
@@ -32663,6 +32666,8 @@ components:
             - mdf.board.baths
             - mdf.board.baths_ready
             - mdf.board.baths_laminated
+            - ldsp.saw_order.label_printed
+            - ldsp.saw_order.sawn
             - message.signal_detected
         title:
           type: string
@@ -32705,6 +32710,7 @@ components:
               - clear_details_production_status
               - map_order_status_to_details_production_status
               - map_production_status_to_order_status
+              - move_ldsp_board_card
 
     StatusAutomationActionConfigDto:
       type: object
@@ -32714,6 +32720,14 @@ components:
           enum:
             - set_exact
             - advance_only
+        ldspStage:
+          type: string
+          description: Target column of the «ЛДСП-работы» board for the action move_ldsp_board_card.
+          enum:
+            - sawn
+            - edged
+            - drilled
+            - done
         statusMapping:
           type: object
           required:
@@ -32873,6 +32887,8 @@ components:
             - mdf.board.baths
             - mdf.board.baths_ready
             - mdf.board.baths_laminated
+            - ldsp.saw_order.label_printed
+            - ldsp.saw_order.sawn
             - message.signal_detected
         actionType:
           type: string
@@ -32883,6 +32899,7 @@ components:
             - clear_details_production_status
             - map_order_status_to_details_production_status
             - map_production_status_to_order_status
+            - move_ldsp_board_card
         targetStatusId:
           type: integer
           minimum: 1
@@ -32922,6 +32939,8 @@ components:
             - mdf.board.baths
             - mdf.board.baths_ready
             - mdf.board.baths_laminated
+            - ldsp.saw_order.label_printed
+            - ldsp.saw_order.sawn
             - message.signal_detected
         actionType:
           type: string
@@ -32932,6 +32951,7 @@ components:
             - clear_details_production_status
             - map_order_status_to_details_production_status
             - map_production_status_to_order_status
+            - move_ldsp_board_card
         targetStatusId:
           type: integer
           minimum: 1

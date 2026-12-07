@@ -9,6 +9,7 @@ import {
   getEventDescriptor,
   STATUS_AUTOMATION_EVENTS,
 } from '../domain/status-automation-events';
+import { LDSP_AUTOMATION_STAGES } from '../application/status-automation.types';
 import type {
   StatusAutomationActionConfig,
   StatusAutomationActionType,
@@ -23,6 +24,7 @@ const actionTypeSchema = z.enum([
   'clear_details_production_status',
   'map_order_status_to_details_production_status',
   'map_production_status_to_order_status',
+  'move_ldsp_board_card',
 ]);
 
 const statusMappingEntrySchema = z
@@ -35,6 +37,7 @@ const statusMappingEntrySchema = z
 const actionConfigSchema = z
   .object({
     detailTransitionMode: z.enum(['set_exact', 'advance_only']).optional(),
+    ldspStage: z.enum(LDSP_AUTOMATION_STAGES).optional(),
     statusMapping: z
       .object({ entries: z.array(statusMappingEntrySchema).min(1) })
       .strict()
@@ -302,6 +305,22 @@ function validateActionSpecificFields(
   const entries = actionConfig?.statusMapping?.entries ?? [];
   const detailTransitionMode = actionConfig?.detailTransitionMode;
 
+  if (actionType === 'move_ldsp_board_card') {
+    if (actionConfig !== undefined && actionConfig.ldspStage === undefined) {
+      context.addIssue({ code: 'custom', path: ['actionConfig', 'ldspStage'], message: 'Board stage is required for this action' });
+    }
+    if (targetStatusId !== undefined && targetStatusId !== null) {
+      context.addIssue({ code: 'custom', path: ['targetStatusId'], message: 'Target status is not used by this action' });
+    }
+    if (entries.length > 0 || detailTransitionMode !== undefined) {
+      context.addIssue({ code: 'custom', path: ['actionConfig'], message: 'Only the board stage is allowed for this action' });
+    }
+    return;
+  }
+  if (actionConfig?.ldspStage !== undefined) {
+    context.addIssue({ code: 'custom', path: ['actionConfig', 'ldspStage'], message: 'Board stage is allowed only for the board action' });
+  }
+
   if (isMappingAction) {
     if (detailTransitionMode !== undefined) {
       context.addIssue({
@@ -370,6 +389,7 @@ function normalizeActionConfig(value: z.infer<typeof actionConfigSchema>): Statu
     ...(value.detailTransitionMode
       ? { detailTransitionMode: value.detailTransitionMode }
       : {}),
+    ...(value.ldspStage ? { ldspStage: value.ldspStage } : {}),
     ...(entries?.length ? { statusMapping: { entries } } : {}),
   };
 }

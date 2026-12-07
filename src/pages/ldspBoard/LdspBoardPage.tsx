@@ -8,7 +8,8 @@ import { Tooltip } from '../../ui/tooltipDelay';
 import { formatDate, formatDateTime } from '../../utils/dateFormat';
 import { can } from '../../utils/permissions';
 import {
-  LDSP_BOARD_DISABLED_TEXT, LDSP_STAGE_TITLES, canDropTo, cardFacts, classifyLdspFailure, ldspTargets, previousStage,
+  LDSP_BOARD_DISABLED_TEXT, LDSP_STAGE_TITLES, canDropTo, cardFacts, classifyLdspFailure, ldspMoveAuthor, ldspTargets,
+  previousStage,
 } from './ldspBoardModel';
 
 const REFRESH_MS = 60_000;
@@ -226,7 +227,7 @@ export function LdspBoardPage() {
           <Space direction="vertical" size={4} style={{ width: '100%' }}>
             {history.items.map((item) => (
               <div key={item.moveId}>
-                <Typography.Text type="secondary">{formatDateTime(item.movedAt)} · {item.movedBy ?? '—'}: </Typography.Text>
+                <Typography.Text type="secondary">{formatDateTime(item.movedAt)} · {ldspMoveAuthor(item)}: </Typography.Text>
                 {item.kind === 'confirm_composition'
                   ? `состав подтверждён на этапе «${LDSP_STAGE_TITLES[item.toStage]}»`
                   : `${LDSP_STAGE_TITLES[item.fromStage]} → ${LDSP_STAGE_TITLES[item.toStage]}`}
