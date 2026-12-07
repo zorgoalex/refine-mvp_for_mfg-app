@@ -5,11 +5,12 @@ import { Table } from '../../ui/tooltipDelay';
 import { formatDateTime, formatDateTimeFull } from '../../utils/dateFormat';
 import {
   AGENT_REVOKED_LABELS, LABEL_PRINT_DISABLED_TEXT, STATION_CODE_PATTERN, STATION_STATE_COLORS, STATION_STATE_LABELS,
-  classifyLabelPrintFailure, clockDriftSeconds, settingsConfig, settingsDraft, stationState, type StationSettingsDraft,
+  classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, settingsConfig, settingsDraft, stationState, type StationSettingsDraft,
 } from './labelPrintModel';
 
 /** A clock further off than this is shown: the times of the events come from the machine's computer. */
-const CLOCK_DRIFT_SHOWN_SECONDS = 120;
+/** The same threshold the utility warns at on the machine's computer. */
+const CLOCK_DRIFT_SHOWN_SECONDS = 30;
 
 /**
  * «Станки»: the machines whose label printer is watched and the state of the utility on each. A reader with
@@ -143,7 +144,7 @@ export function LabelPrintStations({ stations, canManage, onChanged }: {
                 <Space size={4} wrap>
                   <span>{station.machineName ?? '—'}{station.agentVersion ? <Typography.Text type="secondary"> · {station.agentVersion}</Typography.Text> : null}</span>
                   {drift !== null && Math.abs(drift) > CLOCK_DRIFT_SHOWN_SECONDS
-                    ? <Tag color="orange">часы {drift > 0 ? 'спешат' : 'отстают'} на {Math.round(Math.abs(drift) / 60)} мин</Tag> : null}
+                    ? <Tag color="orange" title="Время бирок записывается по часам компьютера станка. Включите на нём синхронизацию времени.">часы {drift > 0 ? 'спешат' : 'отстают'} на {clockDriftText(drift)}</Tag> : null}
                 </Space>
               );
             },
