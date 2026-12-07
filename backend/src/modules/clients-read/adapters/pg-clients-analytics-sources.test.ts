@@ -61,6 +61,7 @@ describe('clients analytics: the other sources', () => {
     expect(all).toContain("l.removed_at IS NULL AND l.kind = 'linked'");
     expect(all).toContain('so.merged_into_order_id IS NULL');
     expect(all).toContain("r.close_reason IS DISTINCT FROM 'false_positive'");
+    expect(all).toContain("WHEN rr.code = 'unclarified' THEN NULL");
     // the board: the stage as the board shows it (merged copies, «К распилу» without a row), completion from the moves
     expect(all).toContain("COALESCE(c.stage, 'to_saw')");
     expect(all).toContain('merged.merged_into_order_id = o.bazis_saw_order_id');
@@ -113,7 +114,7 @@ describe('clients analytics: the other sources', () => {
       if (sql.includes('AS cards')) return { rows: [{ stage: 'sawn', cards: '1' }] };
       if (sql.includes('average_days')) return { rows: [{ average_days: null }] };
       if (sql.includes('last_started')) return { rows: [{ rounds: '1', orders: '1', last_started: '2026-11-02' }] };
-      if (sql.includes('GROUP BY rr.name')) return { rows: [{ reason: 'Брак', rounds: '1' }] };
+      if (sql.includes('AS reason')) return { rows: [{ reason: 'Брак', rounds: '1' }] };
       return { rows: [] };
     });
     const card = await cardSources({ query } as never, 5, ALL, '2026-09-10');

@@ -39,7 +39,7 @@ describe.skipIf(!databaseUrl)('«+Клиенты»: other sources on PostgreSQL 
         confirmed_order_version integer, stage_changed_at timestamptz, stage_changed_by bigint);
       CREATE TABLE ldsp_board_moves(move_id bigserial PRIMARY KEY, bazis_saw_order_id bigint, kind text, to_stage text, moved_at timestamptz);
       CREATE TABLE orders(order_id bigint PRIMARY KEY, client_id bigint, delete_flag boolean, order_kind text);
-      CREATE TABLE order_rework_reasons(order_rework_reason_id smallint PRIMARY KEY, name text);
+      CREATE TABLE order_rework_reasons(order_rework_reason_id smallint PRIMARY KEY, code text, name text);
       CREATE TABLE order_production_rounds(order_id bigint, reason_id smallint, started_at timestamptz, close_reason text);
 
       INSERT INTO clients VALUES (1, 'ООО Альфа', 'legal', '${A}'), (2, 'Иван', 'individual', '${B}'), (3, 'ООО Без 1С', 'legal', NULL);
@@ -78,9 +78,11 @@ describe.skipIf(!databaseUrl)('«+Клиенты»: other sources on PostgreSQL 
         (2, 'confirm_composition', 'done', '2026-12-02');
 
       INSERT INTO orders VALUES (10, 1, false, 'production_order'), (11, 1, true, 'production_order'), (12, 2, false, 'crm_request');
-      INSERT INTO order_rework_reasons VALUES (1, 'Брак');
+      INSERT INTO order_rework_reasons VALUES (1, 'defect', 'Брак'), (2, 'unclarified', 'Уточнить');
       INSERT INTO order_production_rounds VALUES
-        (10, 1, '2026-11-10', NULL), (10, 1, '2026-11-11', 'false_positive'), (11, 1, '2026-11-12', NULL), (12, 1, '2026-11-12', NULL);`);
+        (10, 1, '2026-11-10', NULL), (10, 1, '2026-11-11', 'false_positive'), (11, 1, '2026-11-12', NULL), (12, 1, '2026-11-12', NULL),
+        (13, 2, '2026-11-18', NULL);
+      INSERT INTO orders VALUES (13, 1, false, 'production_order');`);
   });
 
   afterAll(async () => {
@@ -116,7 +118,8 @@ describe.skipIf(!databaseUrl)('«+Клиенты»: other sources on PostgreSQL 
     expect((await dashboardSources(db, { dateFrom: '2026-12-01', dateTo: '2026-12-07' }, ALL)).ldsp?.done).toBe(0);
 
     // a round of a real order; a false alarm, a deleted order and a CRM request are not counted
-    expect(result.rework).toEqual({ rounds: 1, orders: 1, byReason: [{ reason: 'Брак', rounds: 1 }] });
+    // the system reason «Уточнить» is no reason yet
+    expect(result.rework).toEqual({ rounds: 2, orders: 2, byReason: [{ reason: 'Брак', rounds: 1 }, { reason: null, rounds: 1 }] });
   });
 
   it('dashboard of companies only: the saw orders without a client stay the orders of no client at all', async () => {
@@ -137,7 +140,7 @@ describe.skipIf(!databaseUrl)('«+Клиенты»: other sources on PostgreSQL 
     expect(card.saw).toMatchObject({ orders: 2, sheets: 4, lastOrderDate: '2026-11-20' });
     expect(card.saw?.latest.map((row) => [row.folderName, row.ldspStage, row.sheets])).toEqual([['7004', 'to_saw', null], ['БР-1', 'sawn', 4]]);
     expect(card.lastActivity).toEqual({ date: '2026-11-20', source: 'saw' });
-    expect(card.rework).toMatchObject({ rounds: 1, orders: 1, lastStartedAt: '2026-11-10' });
+    expect(card.rework).toEqual({ rounds: 2, orders: 2, lastStartedAt: '2026-11-18', byReason: [{ reason: 'Брак', rounds: 1 }, { reason: null, rounds: 1 }] });
 
     const unlinked = await cardSources(db, 3, ALL, null);
     expect(unlinked.onec).toMatchObject({ linked: false, totals: [], documents: { orders: 0, shipments: 0, receipts: 0, refunds: 0 } });
