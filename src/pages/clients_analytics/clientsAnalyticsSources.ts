@@ -85,7 +85,7 @@ function stageRows(rows: Array<{ stage: LdspStage; cards: number }>): StageRow[]
 
 function reasonRows(rows: Array<{ reason: string | null; rounds: number }>): Array<{ name: string; rounds: number; share: number }> {
   const total = rows.reduce((sum, row) => sum + row.rounds, 0);
-  return rows.map((row) => ({ name: row.reason?.trim() || 'Без причины', rounds: row.rounds, share: total > 0 ? row.rounds / total : 0 }));
+  return rows.map((row) => ({ name: row.reason?.trim() || 'Причина не уточнена', rounds: row.rounds, share: total > 0 ? row.rounds / total : 0 }));
 }
 
 /** Разделы дашборда по другим источникам; раздел, которого нет в ответе (нет права или старый backend), — null. */

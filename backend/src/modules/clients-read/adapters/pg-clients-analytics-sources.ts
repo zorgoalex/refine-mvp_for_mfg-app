@@ -55,6 +55,8 @@ const AREA = SAW_TOTAL('partsAreaM2');
 
 const REAL_ORDER = `o.delete_flag = false AND o.order_kind = 'production_order'`;
 const LIVE_ROUND = `r.close_reason IS DISTINCT FROM 'false_positive'`;
+/** The current reason of a round; the system reason «Уточнить» (`unclarified`) is no reason yet — NULL, «не уточнена». */
+const REASON = `CASE WHEN rr.code = 'unclarified' THEN NULL ELSE rr.name::text END`;
 
 /**
  * The stage of the saw orders `o` on the «ЛДСП-работы» board, as the board shows it: the latest row of the order or of
@@ -184,15 +186,15 @@ export async function dashboardSources(
 
   // one row per reason and the grand total (GROUPING = 1) of the period
   const rework = database.query<{ reason: string | null; rounds: string; orders: string; is_total: boolean }>(
-    `SELECT rr.name::text AS reason, count(*) AS rounds, count(DISTINCT r.order_id) AS orders, GROUPING(rr.name) = 1 AS is_total
+    `SELECT ${REASON} AS reason, count(*) AS rounds, count(DISTINCT r.order_id) AS orders, GROUPING(${REASON}) = 1 AS is_total
        FROM order_production_rounds r
        JOIN orders o ON o.order_id = r.order_id
        JOIN clients c ON c.client_id = o.client_id
        LEFT JOIN order_rework_reasons rr ON rr.order_rework_reason_id = r.reason_id
       WHERE ${REAL_ORDER} AND ${ofType} AND ${LIVE_ROUND}
         AND r.started_at::date >= $1::date AND r.started_at::date <= $2::date
-      GROUP BY GROUPING SETS ((rr.name), ())
-      ORDER BY GROUPING(rr.name), count(*) DESC, rr.name`, params);
+      GROUP BY GROUPING SETS ((${REASON}), ())
+      ORDER BY GROUPING(${REASON}), count(*) DESC, 1`, params);
 
   const [onecRows, sawRows, ldspRows, reworkRows] = await Promise.all([onec, saw, ldsp, rework]);
   const reworkTotal = reworkRows.rows.find((row) => row.is_total);
@@ -338,11 +340,11 @@ export async function cardSources(
          FROM order_production_rounds r JOIN orders o ON o.order_id = r.order_id
         WHERE o.client_id = $1 AND ${REAL_ORDER} AND ${LIVE_ROUND}`, id),
     database.query<{ reason: string | null; rounds: string }>(
-      `SELECT rr.name::text AS reason, count(*) AS rounds
+      `SELECT ${REASON} AS reason, count(*) AS rounds
          FROM order_production_rounds r JOIN orders o ON o.order_id = r.order_id
          LEFT JOIN order_rework_reasons rr ON rr.order_rework_reason_id = r.reason_id
         WHERE o.client_id = $1 AND ${REAL_ORDER} AND ${LIVE_ROUND}
-        GROUP BY rr.name ORDER BY count(*) DESC, rr.name`, id),
+        GROUP BY 1 ORDER BY count(*) DESC, 1`, id),
   ]);
 
   const [onecRows, sawRows, ldspRows, [reworkTotals, reworkReasons]] = await Promise.all([onec, saw, ldsp, rework]);

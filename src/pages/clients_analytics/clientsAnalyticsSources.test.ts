@@ -51,7 +51,7 @@ describe('«+Клиенты»: другие источники', () => {
     // на дашборде — только этапы в работе: готовые за всё время перекрыли бы остальные
     expect(view.ldsp?.stages.map((row) => [row.label, row.cards, row.share])).toEqual([['К распилу', 0, 0], ['Распилено', 3, 1], ['Закромлено', 0, 0], ['Присажено', 0, 0]]);
     expect(view.ldsp?.inWork).toBe(3);
-    expect(view.rework?.reasons).toEqual([{ name: 'Брак', rounds: 2, share: 2 / 3 }, { name: 'Без причины', rounds: 1, share: 1 / 3 }]);
+    expect(view.rework?.reasons).toEqual([{ name: 'Брак', rounds: 2, share: 2 / 3 }, { name: 'Причина не уточнена', rounds: 1, share: 1 / 3 }]);
   });
 
   it('карточка: активность свежее заказов ERP, месяцы 1С с поступлениями, стадия доски у заказа распила', () => {
