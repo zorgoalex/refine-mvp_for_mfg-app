@@ -187,3 +187,11 @@
 .ca-card__status small { display: block; color: var(--app-text-secondary, #8c8c8c); font-size: 11.5px; }
 .ca-card__table td b { color: #cf1322; }
 .ca-card__table--payments td b { color: inherit; }
+
+/* Другие источники: 1С, Базис-распил, ЛДСП-работы, переделки */
+.ca-dash__group { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0 0; }
+.ca-dash__group h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.ca-dash__group span { color: var(--app-text-secondary, #8c8c8c); font-size: 12.5px; }
+.ca-dash__facts { margin: 0 0 10px; }
+.ca-dash__elsewhere { display: block; color: #1f9d8a; font-size: 11.5px; }
+.ca-card__bad { color: #cf1322; }

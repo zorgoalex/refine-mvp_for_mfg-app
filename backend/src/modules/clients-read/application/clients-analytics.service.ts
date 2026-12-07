@@ -3,7 +3,7 @@ import { auditService } from '../../../common/audit/audit.service';
 import type { DatabaseClient } from '../../../database/database.types';
 import type { CurrentUser } from '../../../permissions/current-user';
 import { rolePolicyForUser } from '../../../permissions/policies/scope';
-import type { ClientAnalyticsCardDto, ClientsDashboardDto, ClientsDashboardQuery } from './clients-analytics.types';
+import type { ClientAnalyticsCardDto, ClientsAnalyticsSources, ClientsDashboardDto, ClientsDashboardQuery } from './clients-analytics.types';
 
 /**
  * The clients analytics shows the orders, amounts and payments of every client, so all five are needed:
@@ -18,8 +18,31 @@ export const CLIENTS_ANALYTICS_PERMISSIONS = [
 ] as const;
 
 export interface ClientsAnalyticsReadPort {
-  dashboard(query: ClientsDashboardQuery): Promise<ClientsDashboardDto>;
-  card(clientId: number): Promise<ClientAnalyticsCardDto | null>;
+  dashboard(query: ClientsDashboardQuery, sources: ClientsAnalyticsSources): Promise<ClientsDashboardDto>;
+  card(clientId: number, sources: ClientsAnalyticsSources): Promise<ClientAnalyticsCardDto | null>;
+}
+
+/** Which modules are switched on in this backend (a source of a switched-off module is never read). */
+export interface ClientsAnalyticsModules {
+  bazisSawOrders: boolean;
+  ldspBoard: boolean;
+}
+
+/**
+ * The other sources a reader of the analytics may see: each needs the right of its own screen (literal membership)
+ * and, for a module behind a switch, the module on. 1C documents: `clients.onec_documents.view` (the money of them is
+ * covered by `orders.view_financials`, a right of the analytics itself); saw orders: `bazis_saw_orders.view` (no money
+ * of a saw order is read, so `bazis_saw_orders.view_financials` is not involved); the board: `ldsp_board.view` with the
+ * saw orders readable too (a card is a saw order).
+ */
+export function analyticsSourcesFor(user: Pick<CurrentUser, 'permissions'>, modules: ClientsAnalyticsModules): ClientsAnalyticsSources {
+  const has = (permission: CurrentUser['permissions'][number]) => user.permissions.includes(permission);
+  const saw = modules.bazisSawOrders && has('bazis_saw_orders.view');
+  return {
+    onec: has('clients.onec_documents.view'),
+    saw,
+    ldsp: saw && modules.ldspBoard && has('ldsp_board.view'),
+  };
 }
 
 /**
@@ -28,16 +51,20 @@ export interface ClientsAnalyticsReadPort {
  * and the lists cover the orders and the payments of all managers. The rights are checked here rather than by a decorator: a refusal is audited.
  */
 export class ClientsAnalyticsService {
-  constructor(private readonly ports: { read: ClientsAnalyticsReadPort; auditClient: DatabaseClient }) {}
+  constructor(private readonly ports: { read: ClientsAnalyticsReadPort; auditClient: DatabaseClient; modules?: ClientsAnalyticsModules }) {}
+
+  private sources(user: CurrentUser): ClientsAnalyticsSources {
+    return analyticsSourcesFor(user, this.ports.modules ?? { bazisSawOrders: false, ldspBoard: false });
+  }
 
   async dashboard(user: CurrentUser, query: ClientsDashboardQuery, requestId: string): Promise<ClientsDashboardDto> {
     await this.authorize(user, 'dashboard', null, requestId);
-    return this.ports.read.dashboard(query);
+    return this.ports.read.dashboard(query, this.sources(user));
   }
 
   async card(user: CurrentUser, clientId: number, requestId: string): Promise<ClientAnalyticsCardDto> {
     await this.authorize(user, 'card', clientId, requestId);
-    const card = await this.ports.read.card(clientId);
+    const card = await this.ports.read.card(clientId, this.sources(user));
     if (!card) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'Клиент не найден');
     return card;
   }

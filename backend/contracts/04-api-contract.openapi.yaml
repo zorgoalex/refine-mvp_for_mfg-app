@@ -22004,13 +22004,18 @@ paths:
       description: >-
         Requires clients.analytics.view, clients.view, orders.view, orders.view_financials and payments.view, and the
         visibility scope «all» of both orders and payments (a user limited to their own orders or payments is refused). The period covers at most 366 days. Only real
-        orders are counted (not deleted, not CRM requests or drafts).
+        orders are counted (not deleted, not CRM requests or drafts). Other sources are separate sections, never added to
+        the ERP figures, each read only with the right of its own screen: onec (clients.onec_documents.view — posted 1C
+        customer documents of clients linked to a 1C counterparty; totals per currency, charts and top in KZT), saw
+        (bazis_saw_orders.view, module on — saw orders whose linked 1C customer order belongs to a client), ldsp
+        (ldsp_board.view with saw, board on — cards of the client saw orders). rework («Переделка» rounds of real
+        orders, false alarms excluded) is always present. `sources` tells which sections the reader may see.
       parameters:
         - {name: dateFrom, in: query, required: true, schema: {type: string, format: date}}
         - {name: dateTo, in: query, required: true, schema: {type: string, format: date}}
         - {name: personType, in: query, required: false, schema: {type: string, enum: [individual, legal]}}
       responses:
-        '200': {description: "{dateFrom, dateTo, personType, totals{clients,newClients,buyers,repeatBuyers,orders,amount,paid}, byDay[], byRecency[], byFrequency[], byPersonType[], topClients[], toReactivate[]}"}
+        '200': {description: "{dateFrom, dateTo, personType, totals{clients,newClients,buyers,repeatBuyers,orders,amount,paid}, byDay[], byRecency[], byFrequency[], byPersonType[], topClients[], toReactivate[{..., activeElsewhereDate}], sources{onec,saw,ldsp}, onec?{linkedClients, buyers, totals[{currency,ordered,shipped,received,refunded}], byDay[{date,shipped,received,shipments}], topClients[<=10]}, saw?{allOrders, orders, clients, sheets, areaM2, byDay[{date,orders}], topClients[<=10]}, ldsp?{byStage[{stage,cards}], done, averageDaysToDone}, rework{rounds, orders, byReason[{reason,rounds}]}}"}
         '400': {description: "VALIDATION_FAILED — a missing or too long period, an unknown person type"}
         '401': {description: Authentication required}
         '403': {description: "Permission denied (audited as clients.analytics_denied)"}
@@ -22023,11 +22028,11 @@ paths:
       security:
         - {bearerAuth: []}
       x-permission: clients.analytics.view
-      description: The same rights as the clients dashboard.
+      description: The same rights as the clients dashboard; the sections of the other sources follow the same rules.
       parameters:
         - {name: clientId, in: path, required: true, schema: {type: integer, minimum: 1}}
       responses:
-        '200': {description: "{client{...phones[]}, totals{...}, byMonth[12], paymentTypes[], orders[<=30], payments[<=30]}"}
+        '200': {description: "{client{...phones[]}, totals{...}, byMonth[12], paymentTypes[], orders[<=30], payments[<=30], sources{onec,saw,ldsp}, lastActivity{date, source: order|onec|saw|null}, onec?{linked, totals[{currency,ordered,shipped,received,refunded,balance}], documents{orders,shipments,receipts,refunds}, firstDate, lastDate, byMonth[12]{month,shipped,received}}, saw?{orders, sheets, areaM2, firstOrderDate, lastOrderDate, byMonth[12], latest[<=10]{sawOrderId, folderName, orderDate, sheets, ldspStage}}, ldsp?{byStage[], averageDaysToDone}, rework{rounds, orders, lastStartedAt, byReason[]}}"}
         '401': {description: Authentication required}
         '403': {description: "Permission denied (audited as clients.analytics_denied)"}
         '404': {description: "CLIENT_NOT_FOUND"}

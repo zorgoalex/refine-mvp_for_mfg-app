@@ -12,6 +12,8 @@ import {
   type ClientsDashboardPeriod,
   type ClientsDashboardView,
 } from './clientsDashboard';
+import { DashboardSourcesPanels } from './ClientsSourcesPanels';
+import { activeElsewhereText, dashboardSourcesView, type DashboardSourcesView } from './clientsAnalyticsSources';
 import '../payments_analytics/paymentsAnalytics.css';
 import './clientsAnalytics.css';
 
@@ -23,7 +25,7 @@ const PERSON_TYPES: ReadonlyArray<{ key: 'all' | ClientPersonTypeCode; label: st
   { key: 'legal', label: 'Компании' },
 ];
 
-type Loaded = { key: string; view: ClientsDashboardView | null };
+type Loaded = { key: string; view: ClientsDashboardView | null; sources: DashboardSourcesView | null };
 
 /**
  * «+Клиенты → Дашборд»: how many clients are new and how many buy, orders and revenue over the
@@ -44,13 +46,14 @@ export function ClientsDashboard({ onOpenClient }: { onOpenClient: (clientId: nu
     if (!available) return undefined;
     let current = true;
     clientsAnalyticsApi.dashboard({ ...range, ...(personType === 'all' ? {} : { personType }) })
-      .then((response) => { if (current) setLoaded({ key, view: clientsDashboardView(response) }); })
-      .catch(() => { if (current) setLoaded({ key, view: null }); });
+      .then((response) => { if (current) setLoaded({ key, view: clientsDashboardView(response), sources: dashboardSourcesView(response) }); })
+      .catch(() => { if (current) setLoaded({ key, view: null, sources: null }); });
     return () => { current = false; };
   }, [available, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const result = loaded?.key === key ? loaded : null;
   const view = result?.view ?? null;
+  const sources = result?.sources ?? null;
   const state = !available ? 'дашборд недоступен в этом режиме входа' : result ? 'не удалось загрузить (нет доступа или ошибка сервера)' : 'загрузка…';
   const grain = view ? GRAIN_TEXT[barGrain(view.days.length)] : '';
 
@@ -198,7 +201,10 @@ export function ClientsDashboard({ onOpenClient }: { onOpenClient: (clientId: nu
                   <tbody>
                     {view.reactivate.map((client) => (
                       <tr key={client.clientId}>
-                        <td><a onClick={() => onOpenClient(client.clientId)}>{client.clientName}</a></td>
+                        <td>
+                          <a onClick={() => onOpenClient(client.clientId)}>{client.clientName}</a>
+                          {activeElsewhereText(client.activeElsewhereDate) ? <small className="ca-dash__elsewhere">{activeElsewhereText(client.activeElsewhereDate)}</small> : null}
+                        </td>
                         <td>{client.phone ?? '—'}</td>
                         <td>{client.daysSince} дн.</td>
                         <td><b>{money(Number(client.amount) || 0)}</b></td>
@@ -207,8 +213,13 @@ export function ClientsDashboard({ onOpenClient }: { onOpenClient: (clientId: nu
                   </tbody>
                 </table>
               )}
+              {view.reactivate.some((client) => client.activeElsewhereDate) ? (
+                <div className="ca-dash__legend">Отмеченные спят по заказам ERP, но за 90 дней у них были документы 1С или заказы распила.</div>
+              ) : null}
             </section>
           </div>
+
+          {sources ? <DashboardSourcesPanels view={sources} grain={grain} onOpenClient={onOpenClient} /> : null}
         </>
       )}
     </div>
