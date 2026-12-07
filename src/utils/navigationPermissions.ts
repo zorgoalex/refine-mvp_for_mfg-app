@@ -36,6 +36,7 @@ export const RESOURCE_PERMISSION_MAP: Record<string, PermissionName[]> = {
   client_contacts: ['clients.contacts.view'],
   bazis_saw_orders: ['bazis_saw_orders.view'],
   ldsp_board: ['ldsp_board.view'],
+  label_print: ['label_print.view'],
   bitrix24_incoming_requests: ['bitrix24.requests.view'],
   materials: ['references.view'],
   milling_types: ['references.view'],

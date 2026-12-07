@@ -1616,6 +1616,190 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/label-print/events:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintEvents
+      summary: 'Journal of label print events of the saw centre, newest first'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view]
+      parameters:
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 1}}
+        - {name: pageSize, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200}}
+        - {name: dateFrom, in: query, required: false, schema: {type: string, format: date}}
+        - {name: dateTo, in: query, required: false, schema: {type: string, format: date}}
+        - {name: tzOffset, in: query, required: false, description: 'Minutes ahead of UTC of the reader; a day is the reader''s day', schema: {type: integer, minimum: -840, maximum: 840}}
+        - {name: type, in: query, required: false, description: 'Comma list: label_printed, job_without_label, label_opened_not_printed, print_error, shift_closed', schema: {type: string}}
+        - {name: stationId, in: query, required: false, schema: {type: integer}}
+        - {name: q, in: query, required: false, description: 'Part of the order folder name', schema: {type: string, maxLength: 200}}
+      responses:
+        '200': {description: 'A page of events', content: {application/json: {schema: {type: object, required: [total, items, page, pageSize, rights], properties: {total: {type: integer}, page: {type: integer}, pageSize: {type: integer}, items: {type: array, items: {type: object, additionalProperties: true}}, rights: {type: object, properties: {canManageAgents: {type: boolean}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/saw-orders/marks:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintSawOrderMarks
+      summary: 'Sawn pieces (printed labels) of the given saw orders: X of Y'
+      description: 'A piece is sawn when its label was printed on the saw centre: the cutting file of the label (SHA-256) is a file of the order, and its material is in force. Labels of offcuts are numbered in the same row as labels of parts, so the number is capped by the number of pieces and can be too high by the offcut labels printed. Counted at read time. Merged and unknown orders are left out.'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view, bazis_saw_orders.view]
+      parameters:
+        - {name: orderIds, in: query, required: true, description: 'Comma list of saw order ids, 100 at most', schema: {type: string}}
+      responses:
+        '200': {description: 'Marks', content: {application/json: {schema: {type: object, required: [marks], properties: {marks: {type: array, items: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, exact, lastPrintedAt], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer, description: 'Pieces of the materials in force'}, printedCount: {type: integer, description: 'Different labels of parts printed, the number of pieces at most'}, exact: {type: boolean, description: 'False when a printed cutting file has no label numbers of its parts, so offcut labels may be counted in'}, lastPrintedAt: {type: string, format: date-time, nullable: true}}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/saw-orders/{orderId}/prints:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintSawOrderPrints
+      summary: 'Label prints of one saw order with their time, oldest first'
+      description: 'Every print carries kind: counted, other_cutting (a cutting not in force), other_version (the folder of the order, another version of the cutting sheet), unconfirmed (no hash of the cutting file). Only counted goes to printedCount. 5000 prints at most; truncated tells there are more.'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view, bazis_saw_orders.view]
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'Prints of the order', content: {application/json: {schema: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, exact, lastPrintedAt, truncated, prints], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer}, printedCount: {type: integer}, exact: {type: boolean, description: 'As in the marks: false when offcut labels may be counted in printedCount'}, lastPrintedAt: {type: string, format: date-time, nullable: true}, truncated: {type: boolean}, prints: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'NOT_FOUND'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/daily:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintDailyTotals
+      summary: 'Totals by day of the reader, counted from the events'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view]
+      parameters:
+        - {name: dateFrom, in: query, required: false, schema: {type: string, format: date}}
+        - {name: dateTo, in: query, required: false, schema: {type: string, format: date}}
+        - {name: tzOffset, in: query, required: false, schema: {type: integer, minimum: -840, maximum: 840}}
+        - {name: stationId, in: query, required: false, schema: {type: integer}}
+      responses:
+        '200': {description: 'Days', content: {application/json: {schema: {type: object, required: [days], properties: {days: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/stations:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintStations
+      summary: 'Stations, their working agent and whether it is on line (no heartbeat for 3 minutes: off line)'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view]
+      responses:
+        '200': {description: 'Stations', content: {application/json: {schema: {type: object, required: [stations], properties: {stations: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+    post:
+      tags: [Label print]
+      operationId: createLabelPrintStation
+      summary: 'Add a station (a machine whose label printer is watched)'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.agents.manage]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [code, title], properties: {code: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$'}, title: {type: string, maxLength: 200}}}}}
+      responses:
+        '201': {description: 'The station'}
+        '409': {description: 'LABEL_PRINT_STATION_EXISTS'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/stations/{stationId}:
+    patch:
+      tags: [Label print]
+      operationId: updateLabelPrintStation
+      summary: 'Rename a station or change the settings its agent reads (a change is a new configuration version)'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.agents.manage]
+      parameters:
+        - {name: stationId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [version], properties: {version: {type: integer, minimum: 1, description: 'configVersion the form was opened with'}, title: {type: string, maxLength: 200}, config: {type: object, additionalProperties: false, properties: {watch: {type: object, additionalProperties: false, required: [orderFolders], properties: {orderFolders: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 400}}}}, dailyExport: {type: object, additionalProperties: false, properties: {enabled: {type: boolean}, folder: {type: string, maxLength: 400}, interval: {type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$', description: 'HH:MM:SS'}, includeDetails: {type: boolean}}}, shift: {type: object, additionalProperties: false, required: [idleCloseMinutes], properties: {idleCloseMinutes: {type: integer, minimum: 5, maximum: 1440}}}}}}}}}
+      responses:
+        '200': {description: 'The station after the change'}
+        '404': {description: 'LABEL_PRINT_STATION_NOT_FOUND'}
+        '409': {description: 'LABEL_PRINT_STATION_STALE (the station changed since the form was opened)'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/stations/{stationId}/registration-codes:
+    post:
+      tags: [Label print]
+      operationId: issueLabelPrintRegistrationCode
+      summary: 'Issue a one-time registration code for a station (valid 24 hours, shown once)'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.agents.manage]
+      parameters:
+        - {name: stationId, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: false
+        content: {application/json: {schema: {type: object, additionalProperties: false, properties: {note: {type: string, maxLength: 200, nullable: true}}}}}
+      responses:
+        '201': {description: 'The code', content: {application/json: {schema: {type: object, required: [codeId, registrationCode, expiresAt], properties: {codeId: {type: integer}, registrationCode: {type: string}, expiresAt: {type: string, format: date-time}}}}}}
+        '404': {description: 'LABEL_PRINT_STATION_NOT_FOUND'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/agents:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintAgents
+      summary: 'Agents of the stations and the registration codes not used yet'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.agents.manage]
+      responses:
+        '200': {description: 'Agents and pending codes', content: {application/json: {schema: {type: object, required: [agents, pendingCodes], properties: {agents: {type: array, items: {type: object, additionalProperties: true}}, pendingCodes: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/agents/{agentId}/revoke:
+    post:
+      tags: [Label print]
+      operationId: revokeLabelPrintAgent
+      summary: 'Switch an agent off for good: its key stops working'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.agents.manage]
+      parameters:
+        - {name: agentId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 'Revoked (a repeat changes nothing)'}
+        '404': {description: 'LABEL_PRINT_AGENT_NOT_FOUND'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/agents/{agentId}:
+    patch:
+      tags: [Label print]
+      operationId: updateLabelPrintAgent
+      summary: 'Pause or resume the intake of an agent (it keeps its queue while disabled)'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.agents.manage]
+      parameters:
+        - {name: agentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [mode], properties: {mode: {type: string, enum: [enabled, disabled]}}}}}
+      responses:
+        '200': {description: 'The agent and its mode'}
+        '404': {description: 'LABEL_PRINT_AGENT_NOT_FOUND'}
+        '409': {description: 'LABEL_PRINT_AGENT_REVOKED'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
   /api/v1/client-contacts:
     get:
       tags: [Client contacts]
@@ -19872,6 +20056,88 @@ paths:
         '403': {description: 'AGENT_DISABLED | AGENT_ID_MISMATCH'}
         '429': {description: 'RATE_LIMITED'}
         '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/print-agents/v1/register:
+    post:
+      tags: [Label print agent protocol]
+      operationId: labelPrintAgentRegister
+      summary: 'Spend a one-time registration code and get the agent key (shown once)'
+      description: 'No agent key yet. The code names the station; a station registering again supersedes its previous agent, and events stay with the station. The code lives 24 hours.'
+      security: []
+      x-auth: label-print-agent-registration-code
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: true, required: [registrationCode, machineName, agentVersion], properties: {registrationCode: {type: string}, machineName: {type: string, maxLength: 200}, agentVersion: {type: string, maxLength: 50}, stationId: {type: string, description: 'Local station id of the installation; not used — the station is the one the code was issued for'}}}}}
+      responses:
+        '200': {description: 'Registered', content: {application/json: {schema: {type: object, required: [agentId, agentSecret, stationId, stationTitle], properties: {agentId: {type: string, format: uuid}, agentSecret: {type: string}, stationId: {type: string, description: 'Code of the station'}, stationTitle: {type: string}}}}}}
+        '400': {description: 'REGISTRATION_CODE_INVALID'}
+        '422': {description: 'REQUEST_INVALID'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE'}
+  /api/integration/print-agents/v1/heartbeat:
+    post:
+      tags: [Label print agent protocol]
+      operationId: labelPrintAgentHeartbeat
+      summary: 'Agent state once a minute: sources, queue length, quarantined events, agent time'
+      description: 'Served only on the agent listener behind the Tailscale-only ingress (shared with the Bazis agent API; its own path, key and tables). Errors are a flat body {code, message, fields?}. While BACKEND_ENABLE_LABEL_PRINT_TRACKING or the listener is off every route answers 503 NOT_STORED_RETRYABLE with Retry-After: the agent keeps its queue.'
+      security: []
+      x-auth: label-print-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Agent-Version, in: header, required: false, schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: true, properties: {state: {type: string}, stateReason: {type: string, nullable: true}, queueLength: {type: integer, minimum: 0}, quarantined: {type: integer, minimum: 0}, lastEventAt: {type: string, nullable: true}, agentTime: {type: string, nullable: true}, agentVersion: {type: string}, sources: {type: object, additionalProperties: {type: string}}}}}}
+      responses:
+        '204': {description: 'Stored'}
+        '422': {description: 'REQUEST_INVALID'}
+        '401': {description: 'UNAUTHORIZED (unknown or revoked key, X-Agent-Id mismatch)'}
+        '403': {description: 'UNAUTHORIZED (not through the ingress)'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE | AGENT_DISABLED (intake of this station is paused; retry later, keep the queue)'}
+  /api/integration/print-agents/v1/configuration:
+    get:
+      tags: [Label print agent protocol]
+      operationId: labelPrintAgentConfiguration
+      summary: 'Settings of the station newer than currentVersion (watch, dailyExport, shift lie beside version and mode; a part left out stays local)'
+      description: 'Served only on the agent listener behind the Tailscale-only ingress (shared with the Bazis agent API; its own path, key and tables). Errors are a flat body {code, message, fields?}. While BACKEND_ENABLE_LABEL_PRINT_TRACKING or the listener is off every route answers 503 NOT_STORED_RETRYABLE with Retry-After: the agent keeps its queue.'
+      security: []
+      x-auth: label-print-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Agent-Version, in: header, required: false, schema: {type: string}}
+        - {name: currentVersion, in: query, required: false, schema: {type: integer, minimum: 0}}
+      responses:
+        '200': {description: 'The configuration', content: {application/json: {schema: {type: object, required: [version, mode, stationId], properties: {version: {type: integer}, mode: {type: string, enum: [enabled, disabled]}, stationId: {type: string}, watch: {type: object, additionalProperties: false, required: [orderFolders], properties: {orderFolders: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 400}}}}, dailyExport: {type: object, additionalProperties: false, properties: {enabled: {type: boolean}, folder: {type: string, maxLength: 400}, interval: {type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$', description: 'HH:MM:SS'}, includeDetails: {type: boolean}}}, shift: {type: object, additionalProperties: false, required: [idleCloseMinutes], properties: {idleCloseMinutes: {type: integer, minimum: 5, maximum: 1440}}}}}}}}
+        '304': {description: 'Nothing newer'}
+        '401': {description: 'UNAUTHORIZED (unknown or revoked key, X-Agent-Id mismatch)'}
+        '403': {description: 'UNAUTHORIZED (not through the ingress)'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE | AGENT_DISABLED (intake of this station is paused; retry later, keep the queue)'}
+  /api/integration/print-agents/v1/events:
+    post:
+      tags: [Label print agent protocol]
+      operationId: labelPrintAgentEvents
+      summary: 'A batch of print events (up to 100), deduplicated by eventId within the station'
+      description: 'Every event has its own outcome. accepted: stored, or already stored with the same content (remove from the queue). rejected: final — EVENT_INVALID (not by the schema) or EVENT_ID_CONFLICT (this station already has the eventId with another content); do not send again. An event in neither list was not stored: send it again. The batch is one transaction and the answer leaves after the commit. Served only on the agent listener behind the Tailscale-only ingress (shared with the Bazis agent API; its own path, key and tables). Errors are a flat body {code, message, fields?}. While BACKEND_ENABLE_LABEL_PRINT_TRACKING or the listener is off every route answers 503 NOT_STORED_RETRYABLE with Retry-After: the agent keeps its queue.'
+      security: []
+      x-auth: label-print-agent-key
+      parameters:
+        - {name: X-Agent-Id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Request-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Agent-Version, in: header, required: false, schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [events], properties: {events: {type: array, minItems: 1, maxItems: 100, items: {type: object, additionalProperties: true, required: [type, eventId, occurredAt], properties: {type: {type: string, enum: [label_printed, job_without_label, label_opened_not_printed, print_error, shift_closed]}, eventId: {type: string, format: uuid}, occurredAt: {type: string, format: date-time, description: 'ISO 8601 with a zone'}, printedAt: {type: string, format: date-time}, printJobId: {type: integer}, printer: {type: string}, orderFolder: {type: string}, mapFolder: {type: string}, labelNo: {type: integer, minimum: 1}, reprintNo: {type: integer, minimum: 0}, xbirFileName: {type: string}, xbirSha256: {type: string, pattern: '^[0-9a-fA-F]{64}$', description: 'SHA-256 of the .xbir file the label row came from; without it the label is not counted in the progress of a saw order'}, part: {type: object, additionalProperties: true, properties: {partGuid: {type: string}}}}}}}}}}
+      responses:
+        '200': {description: 'Outcome of every event', content: {application/json: {schema: {type: object, required: [accepted, rejected], properties: {accepted: {type: array, items: {type: string, format: uuid}}, rejected: {type: array, items: {type: object, required: [eventId, code, message], properties: {eventId: {type: string, format: uuid, nullable: true}, code: {type: string, enum: [EVENT_INVALID, EVENT_ID_CONFLICT]}, message: {type: string}, field: {type: string}}}}}}}}}
+        '413': {description: 'BODY_TOO_LARGE (over 1 MB)'}
+        '422': {description: 'REQUEST_INVALID | BODY_INVALID (the whole body, not retried)'}
+        '401': {description: 'UNAUTHORIZED (unknown or revoked key, X-Agent-Id mismatch)'}
+        '403': {description: 'UNAUTHORIZED (not through the ingress)'}
+        '429': {description: 'RATE_LIMITED'}
+        '503': {description: 'NOT_STORED_RETRYABLE | AGENT_DISABLED (intake of this station is paused; retry later, keep the queue)'}
   /api/integration/1c-agents/v1/session/start:
     post:
       tags:

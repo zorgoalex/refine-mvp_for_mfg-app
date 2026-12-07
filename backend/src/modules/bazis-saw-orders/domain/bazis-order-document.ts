@@ -72,19 +72,60 @@ export interface ParsedBazisOrder {
 }
 
 /** A cutting file (`.xbir`) of the folder: the label print agent names a printed label by the hash of this file. */
-export interface BazisXbirFile { relativePath: string; sha256: string; materialKey: string | null }
+export interface BazisXbirFile {
+  relativePath: string; sha256: string; materialKey: string | null;
+  /**
+   * Numbers of the labels of the PARTS cut from this file (`parts[].placements[].label` of its material), sorted.
+   * Offcuts are numbered in the same sequence, so a label of the file that is not here is an offcut. Empty — the
+   * document names no label of this material.
+   */
+  partLabels: number[];
+}
 
 const gunzipAsync = promisify(gunzip);
 const MAX_XBIR_FILES = 2000;
+const MAX_PART_LABELS = 20_000;
+const MAX_LABEL_NUMBER = 1_000_000;
+
+/**
+ * Label numbers of the parts by the material they are cut from; read loosely, what is not a label is skipped.
+ * A material gets no numbers at all («unknown») when the set would be incomplete: a part of it has fewer numbers
+ * than pieces (or no placements), or there are more numbers than the limit. A reader takes a printed label outside
+ * the set for an offcut, so a partial set would lose real parts.
+ */
+function partLabelsByMaterial(parts: unknown): Map<string, number[]> {
+  const sets = new Map<string, Set<number> | null>();
+  for (const part of Array.isArray(parts) ? parts : []) {
+    if (typeof part !== 'object' || part === null) continue;
+    const { materialKey, placements, quantity } = part as { materialKey?: unknown; placements?: unknown; quantity?: unknown };
+    if (typeof materialKey !== 'string') continue;
+    let set = sets.get(materialKey);
+    if (set === null) continue;
+    const own = new Set<number>();
+    for (const placement of Array.isArray(placements) ? placements : []) {
+      const label = typeof placement === 'object' && placement !== null ? (placement as { label?: unknown }).label : null;
+      if (typeof label === 'number' && Number.isInteger(label) && label >= 1 && label <= MAX_LABEL_NUMBER) own.add(label);
+      if (own.size > MAX_PART_LABELS) break;
+    }
+    const pieces = typeof quantity === 'number' && Number.isFinite(quantity) && quantity > 1 ? quantity : 1;
+    if (own.size < pieces) { sets.set(materialKey, null); continue; }
+    if (!set) { set = new Set(); sets.set(materialKey, set); }
+    for (const label of own) set.add(label);
+    if (set.size > MAX_PART_LABELS) sets.set(materialKey, null);
+  }
+  return new Map([...sets].map(([key, set]) => [key, set === null ? [] : [...set].sort((a, b) => a - b)]));
+}
 const normalizePath = (value: string): string => value.replaceAll('\\', '/').replace(/^\/+/, '');
 
 /**
  * The `.xbir` files of `sourceFiles[]` with the material each one belongs to. A material folder with one cutting is
  * the folder `materialKey`; a cutting of a folder with several ones names its own file (`cuttingVariant`). The list
  * is an addition of the agent, not a part of the contract checked on intake: entries that cannot be read are skipped.
+ * `parts` gives every file the label numbers of the parts of its material.
  */
-export function xbirFilesOf(sourceFiles: unknown, materialList: unknown): BazisXbirFile[] {
+export function xbirFilesOf(sourceFiles: unknown, materialList: unknown, parts?: unknown): BazisXbirFile[] {
   if (!Array.isArray(sourceFiles)) return [];
+  const labels = partLabelsByMaterial(parts);
   // Read loosely: the same function serves a document just checked on intake and one stored long ago.
   const materials = (Array.isArray(materialList) ? materialList : []).filter((item): item is { materialKey: string;
     cuttingVariant?: { folder?: unknown; sourceFile?: unknown } | null } => typeof item === 'object' && item !== null
@@ -112,7 +153,8 @@ export function xbirFilesOf(sourceFiles: unknown, materialList: unknown): BazisX
     const slash = path.lastIndexOf('/');
     const folder = slash < 0 ? '' : path.slice(0, slash);
     const materialKey = byFile.get(path.toLowerCase()) ?? byFolder.get(folder.toLowerCase()) ?? null;
-    if (!found.has(path)) found.set(path, { relativePath: path, sha256: sha256.toLowerCase(), materialKey });
+    if (!found.has(path)) found.set(path, { relativePath: path, sha256: sha256.toLowerCase(), materialKey,
+      partLabels: materialKey === null ? [] : labels.get(materialKey) ?? [] });
   }
   return [...found.values()];
 }
@@ -224,7 +266,7 @@ export function parseBazisOrder(json: Buffer, orderKeyInPath: string): ParsedBaz
     filesModifiedMin: modifiedMin && !Number.isNaN(modifiedMin.getTime()) ? modifiedMin : null,
     totals: doc.totals ?? {},
     materials: doc.materials,
-    xbirFiles: xbirFilesOf((doc as { sourceFiles?: unknown }).sourceFiles, doc.materials),
+    xbirFiles: xbirFilesOf((doc as { sourceFiles?: unknown }).sourceFiles, doc.materials, (doc as { parts?: unknown }).parts),
   };
 }
 
@@ -235,8 +277,8 @@ export function parseBazisOrder(json: Buffer, orderKeyInPath: string): ParsedBaz
 export async function xbirFilesOfStoredBody(bodyGzip: Buffer): Promise<BazisXbirFile[]> {
   try {
     const json = await gunzipAsync(bodyGzip, { maxOutputLength: BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES });
-    const doc = JSON.parse(json.toString('utf8')) as { sourceFiles?: unknown; materials?: unknown } | null;
-    return doc && typeof doc === 'object' ? xbirFilesOf(doc.sourceFiles, doc.materials) : [];
+    const doc = JSON.parse(json.toString('utf8')) as { sourceFiles?: unknown; materials?: unknown; parts?: unknown } | null;
+    return doc && typeof doc === 'object' ? xbirFilesOf(doc.sourceFiles, doc.materials, doc.parts) : [];
   } catch {
     return [];
   }

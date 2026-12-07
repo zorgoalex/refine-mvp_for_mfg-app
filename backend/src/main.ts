@@ -15,6 +15,8 @@ import { createCorsRuntimeOptions, isOriginAllowed } from './config/cors';
 import type { BackendEnv } from './config/env.validation';
 import { setupSwagger } from './config/swagger';
 import { BAZIS_AGENT_PREFIX_EXCLUDE, listenBazisAgent, mountBazisAgentHttp } from './modules/bazis-saw-orders/bazis-agent-http';
+import { LabelPrintAgentAuthGuard } from './modules/label-print/http/label-print-agent-auth.guard';
+import { LABEL_PRINT_AGENT_API_PATH, LABEL_PRINT_AGENT_KEY_HEADER } from './modules/label-print/label-print-runtime-config.service';
 import { assertFontAvailable } from './modules/cut/render/sheet-png';
 import { listenOnecAgent, mountOnecAgentHttp, ONEC_AGENT_PREFIX_EXCLUDE } from './modules/onec-agent/onec-agent-http';
 import {
@@ -74,6 +76,17 @@ async function bootstrap(): Promise<void> {
     enabled: bazisAgentEnabled, agentPort: bazisAgentPort,
     ingressSecrets: [config.get('BAZIS_AGENT_INGRESS_SECRET', { infer: true }), config.get('BAZIS_AGENT_INGRESS_SECRET_PREVIOUS', { infer: true })]
       .filter((value): value is string => typeof value === 'string' && value.length > 0),
+    // The label print agent of the saw centre shares the listener and the ingress secret, nothing else. Its path
+    // is always mounted: switched off it answers a retryable 503, so the agent keeps its queue.
+    sharedRoutes: [{
+      apiPath: LABEL_PRINT_AGENT_API_PATH, keyHeader: LABEL_PRINT_AGENT_KEY_HEADER,
+      enabled: config.get('BACKEND_ENABLE_LABEL_PRINT_TRACKING', { infer: true }),
+      disabledMessage: 'Приём событий печати бирок временно выключен',
+      // Refused before the guard runs: the guard's own throttled denied-audit is called from here.
+      onIngressDenied: ({ clientIp, requestId }) => {
+        void app.get(LabelPrintAgentAuthGuard, { strict: false }).deny('ingress_auth_failed', requestId, clientIp, null);
+      },
+    }],
   });
   app.use(json({ limit: '50mb' }));
   app.use(urlencoded({ limit: '50mb', extended: true }));
@@ -86,6 +99,7 @@ async function bootstrap(): Promise<void> {
       { path: 'health/ready', method: RequestMethod.GET },
       ONEC_AGENT_PREFIX_EXCLUDE,
       BAZIS_AGENT_PREFIX_EXCLUDE,
+      { path: `${LABEL_PRINT_AGENT_API_PATH}/{*path}`, method: RequestMethod.ALL },
     ],
   });
   app.enableCors({

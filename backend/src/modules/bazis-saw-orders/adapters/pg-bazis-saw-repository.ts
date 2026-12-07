@@ -102,6 +102,15 @@ const ORDER_COLUMNS = `o.bazis_saw_order_id AS "orderId", o.folder_name AS "fold
   o.order_date_source AS "orderDateSource", o.primary_source_id AS "primarySourceId",
   o.merged_into_order_id AS "mergedIntoOrderId", o.version`;
 
+/**
+ * A source (alias `s`) whose stored cutting files must be taken again from its latest revision: they come from an
+ * older revision, or were written without the label numbers of the parts (`part_labels` NULL — a backend older
+ * than migration 309 wrote the row; this backend always writes an array, empty when there are no labels).
+ */
+const SOURCE_FILES_LAG = `(s.files_revision_no IS DISTINCT FROM s.latest_revision_no
+  OR EXISTS (SELECT 1 FROM bazis_saw_order_source_files lf
+              WHERE lf.bazis_saw_order_source_id = s.bazis_saw_order_source_id AND lf.part_labels IS NULL))`;
+
 const toInt = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
 
 function mapOrder(row: Record<string, unknown>): OrderRow {
@@ -282,20 +291,26 @@ export class PgBazisSawRepository {
     await tx.query(`DELETE FROM bazis_saw_order_source_files WHERE bazis_saw_order_source_id = $1`, [sourceId]);
     if (files.length > 0) {
       await tx.query(
-        `INSERT INTO bazis_saw_order_source_files (bazis_saw_order_source_id, relative_path, sha256, material_key)
-         SELECT $1, f.path, f.sha256, f.material_key
-           FROM unnest($2::text[], $3::text[], $4::text[]) AS f(path, sha256, material_key)`,
-        [sourceId, files.map((file) => file.relativePath), files.map((file) => file.sha256), files.map((file) => file.materialKey)]);
+        // The label numbers go as one JSON text per file: unnest() cannot take an array of arrays of unequal length.
+        `INSERT INTO bazis_saw_order_source_files (bazis_saw_order_source_id, relative_path, sha256, material_key, part_labels)
+         SELECT $1, f.path, f.sha256, f.material_key,
+                ARRAY(SELECT jsonb_array_elements_text(f.labels::jsonb)::int ORDER BY 1)
+           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS f(path, sha256, material_key, labels)`,
+        [sourceId, files.map((file) => file.relativePath), files.map((file) => file.sha256), files.map((file) => file.materialKey),
+          files.map((file) => JSON.stringify(file.partLabels))]);
     }
     await tx.query(`UPDATE bazis_saw_order_sources SET files_revision_no = $2 WHERE bazis_saw_order_source_id = $1`, [sourceId, revisionNo]);
   }
 
-  /** Sources whose cutting files were not taken from their latest revision yet (received before the files were kept). */
+  /**
+   * Sources whose cutting files were not taken from their latest revision yet (received before the files were
+   * kept), or were taken without the label numbers of the parts (by a backend older than migration 309).
+   */
   async sourcesWithoutFiles(limit: number): Promise<number[]> {
     const result = await this.db.query<{ id: string }>(
-      `SELECT bazis_saw_order_source_id AS id FROM bazis_saw_order_sources
-        WHERE latest_revision_no > 0 AND files_revision_no IS DISTINCT FROM latest_revision_no
-        ORDER BY bazis_saw_order_source_id LIMIT $1`, [limit]);
+      `SELECT s.bazis_saw_order_source_id AS id FROM bazis_saw_order_sources s
+        WHERE s.latest_revision_no > 0 AND ${SOURCE_FILES_LAG}
+        ORDER BY s.bazis_saw_order_source_id LIMIT $1`, [limit]);
     return result.rows.map((row) => Number(row.id));
   }
 
@@ -307,7 +322,7 @@ export class PgBazisSawRepository {
          LEFT JOIN bazis_saw_order_revisions r ON r.bazis_saw_order_source_id = s.bazis_saw_order_source_id
                                               AND r.revision_no = s.latest_revision_no
         WHERE s.bazis_saw_order_source_id = $1 AND s.latest_revision_no > 0
-          AND s.files_revision_no IS DISTINCT FROM s.latest_revision_no`, [sourceId]);
+          AND ${SOURCE_FILES_LAG}`, [sourceId]);
     return result.rows[0] ?? null;
   }
 
@@ -317,11 +332,11 @@ export class PgBazisSawRepository {
    * write alone, the document was unpacked before it.
    */
   async writeLaggingSourceFiles(tx: DatabaseClient, sourceId: number, revisionNo: number, files: readonly BazisXbirFile[]): Promise<boolean> {
-    const source = await tx.query<{ latest: number; files: number | null }>(
-      `SELECT latest_revision_no AS latest, files_revision_no AS files FROM bazis_saw_order_sources
-        WHERE bazis_saw_order_source_id = $1 FOR UPDATE`, [sourceId]);
+    const source = await tx.query<{ latest: number; lagging: boolean }>(
+      `SELECT s.latest_revision_no AS latest, ${SOURCE_FILES_LAG} AS lagging FROM bazis_saw_order_sources s
+        WHERE s.bazis_saw_order_source_id = $1 FOR UPDATE OF s`, [sourceId]);
     const row = source.rows[0];
-    if (!row || row.latest !== revisionNo || row.files === row.latest) return false;
+    if (!row || row.latest !== revisionNo || !row.lagging) return false;
     await this.replaceSourceFiles(tx, sourceId, revisionNo, files);
     return true;
   }

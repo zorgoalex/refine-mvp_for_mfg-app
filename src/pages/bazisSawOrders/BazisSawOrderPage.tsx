@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Card, Descriptions, Input, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Descriptions, Input, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnType, ColumnsType } from 'antd/es/table';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawMaterial, type SawOrderCard, type SawOrderDocument, type SawSource } from '../../api/bazisSawOrdersApi';
+import { SawOrderPrintsTab } from '../labelPrint/SawOrderPrints';
+import {
+  SAWN_UNKNOWN_HINTS, cardSawn, cardSawnText, partLabelsOf, partPieceLabels, sawnOfLabels, sawnPieces, sawnReadiness,
+} from '../labelPrint/sawOrderPrintsModel';
+import { useSawOrderPrints } from '../labelPrint/useSawOrderPrints';
 import { BazisSawOrderOnec } from './BazisSawOrderOnec';
 import { ClientLinks, CutSetBlock, CutSetLink } from './BazisSawOrderRefs';
 import { useTabStore } from '../../stores/tabStore';
@@ -211,6 +216,7 @@ export function BazisSawOrderPage() {
   const [reloadTick, setReloadTick] = useState(0);
   const [allCuttings, setAllCuttings] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const [showSawn, setShowSawn] = useState(true);
   const gate = useRef(requestGate()).current;
 
   useEffect(() => {
@@ -265,7 +271,45 @@ export function BazisSawOrderPage() {
     .map((row, index) => ({ ...row, rowNo: index + 1 })), [document]);
   const parts = useMemo(() => allParts.filter((part) => !part.materialKey || !hidden.has(part.materialKey)), [allParts, hidden]);
   const sheets = useMemo(() => toSheetRows(document).filter((sheet) => !sheet.materialKey || !hidden.has(sheet.materialKey)), [document, hidden]);
-  const partColumns = useMemo(() => sortable(PART_COLUMNS, nameColumnWidth(allParts)), [allParts]);
+  // «Распилено»: label prints of the saw centre, read apart from the order (and again when its version changes).
+  const prints = useSawOrderPrints(valid ? orderId : null, `${reloadTick}:${card?.version ?? ''}`);
+  // Offcuts of a sheet have labels in the same row of numbers: only the labels of the parts of the document are pieces.
+  // The prints are laid over the parts only when both are of one version of the order and every print is there.
+  const sawnState = sawnReadiness({ orderId, cardVersion: card?.version, documentVersion: whole ? whole.orderVersion ?? card?.version : undefined, prints: prints.data, loading: prints.loading || loading, error: prints.error });
+  const partLabels = useMemo(() => (whole && sawnState !== 'stale' && sawnState !== 'loading' ? partLabelsOf(allParts) : null), [whole, allParts, sawnState]);
+  const sawnAt = useMemo(() => sawnPieces(sawnState === 'ready' ? prints.data?.prints ?? [] : [], partLabels), [prints.data, partLabels, sawnState]);
+  // A new version of the order arrived between the requests: read everything again (a few times at most).
+  const sawnTries = useRef(0);
+  useEffect(() => {
+    if (sawnState === 'ready') { sawnTries.current = 0; return; }
+    if (sawnState !== 'stale' || sawnTries.current >= 3) return;
+    sawnTries.current += 1;
+    setReloadTick((tick) => tick + 1);
+  }, [sawnState]);
+  const partColumns = useMemo(() => {
+    if (!prints.available || !showSawn) return sortable(PART_COLUMNS, nameColumnWidth(allParts));
+    if (sawnState !== 'ready') {
+      const unknown: PartColumn = { title: 'Распилено', width: 104, align: 'right', render: () => <Tooltip title={SAWN_UNKNOWN_HINTS[sawnState]}><Typography.Text type="secondary">{sawnState === 'loading' ? '…' : '?'}</Typography.Text></Tooltip> };
+      const position = PART_COLUMNS.findIndex((column) => column.dataIndex === 'quantity') + 1;
+      return sortable([...PART_COLUMNS.slice(0, position), unknown, ...PART_COLUMNS.slice(position)], nameColumnWidth(allParts));
+    }
+    // A piece of a part is one placement on a sheet with its own label number.
+    const sawnOf = (row: PartRow) => sawnOfLabels(sawnAt, row.materialKey, partPieceLabels(row).labels);
+    const sawnColumn: PartColumn = {
+      title: 'Распилено', width: 104, align: 'right', sortBy: (row) => sawnOf(row).sawn,
+      render: (_: unknown, row) => {
+        const own = partPieceLabels(row);
+        // The document has no label number for every piece of this part: which labels are its pieces is not known.
+        if (!own.complete) return <Tooltip title="В документе заказа нет номеров бирок этой детали"><Typography.Text type="secondary">?</Typography.Text></Tooltip>;
+        const { sawn, lastAt } = sawnOf(row);
+        const pieces = own.labels.size;
+        if (!sawn) return <Typography.Text type="secondary">0 из {pieces}</Typography.Text>;
+        return <Tooltip title={lastAt ? `Последняя бирка: ${formatDateTime(lastAt)}` : ''}><span>{sawn >= pieces ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{sawn} из {pieces}</Tag> : `${sawn} из ${pieces}`}</span></Tooltip>;
+      },
+    };
+    const at = PART_COLUMNS.findIndex((column) => column.dataIndex === 'quantity') + 1;
+    return sortable([...PART_COLUMNS.slice(0, at), sawnColumn, ...PART_COLUMNS.slice(at)], nameColumnWidth(allParts));
+  }, [allParts, prints.available, showSawn, sawnAt, sawnState]);
   const shownParts = useMemo(() => filterParts(parts, materialFilter, search), [parts, materialFilter, search]);
   const history = useMemo(() => (card ? buildHistory(card) : []), [card]);
   const materialOptions = useMemo(() => {
@@ -325,6 +369,8 @@ export function BazisSawOrderPage() {
               Позиций: {formatNumber(shownParts.length)} · Кол-во: {formatNumber(sumBy(shownParts, (part) => part.quantity))} ·
               {' '}м²: {formatNumber(sumBy(shownParts, (part) => (part.areaM2 ?? 0) * (part.quantity ?? 1)), 2)}
             </Typography.Text>
+            {prints.available ? <Checkbox checked={showSawn} onChange={(event) => setShowSawn(event.target.checked)}>колонка «Распилено»</Checkbox> : null}
+            {prints.available && showSawn && (sawnState === 'error' || sawnState === 'stale' || sawnState === 'partial') ? <Typography.Text type="warning">{SAWN_UNKNOWN_HINTS[sawnState]}</Typography.Text> : null}
           </Space>
           {partsError ? <Alert type="error" showIcon message={`Детали не загружены: ${partsError}`} /> : null}
           <Table<PartRow>
@@ -336,6 +382,10 @@ export function BazisSawOrderPage() {
         </Space>
       ),
     },
+    ...(prints.available ? [{
+      key: 'sawing', label: prints.data ? `Распил (${cardSawnText(cardSawn(prints.data, partLabels))})` : 'Распил',
+      children: <SawOrderPrintsTab state={prints} partLabels={partLabels} />,
+    }] : []),
     {
       key: 'info', label: 'Сведения',
       children: card ? (

@@ -1,0 +1,163 @@
+import { ApiError } from '../../api/apiError';
+import type { LabelPrintAgent, LabelPrintEvent, LabelPrintEventType, LabelPrintStation, LabelPrintStationConfig } from '../../api/labelPrintApi';
+
+export const LABEL_PRINT_PAGE_SIZE = 50;
+export const LABEL_PRINT_DISABLED_TEXT = 'Раздел «Печать бирок» сейчас выключен';
+export const LABEL_PRINT_EMPTY_TEXT = 'Событий пока нет. Они появятся, когда утилита на компьютере станка отправит первую бирку';
+
+export const EVENT_TYPE_LABELS: Record<LabelPrintEventType, string> = {
+  label_printed: 'Бирка напечатана',
+  job_without_label: 'Задание без бирки',
+  label_opened_not_printed: 'Открыта, не напечатана',
+  print_error: 'Ошибка печати',
+  shift_closed: 'Итог смены',
+};
+
+export const EVENT_TYPE_COLORS: Record<LabelPrintEventType, string> = {
+  label_printed: 'green', job_without_label: 'default', label_opened_not_printed: 'orange', print_error: 'red', shift_closed: 'blue',
+};
+
+export type LabelPrintFailure = { kind: 'disabled' } | { kind: 'error'; message: string };
+
+const ERROR_TEXTS: Record<string, string> = {
+  LABEL_PRINT_STATION_EXISTS: 'Станок с таким кодом уже есть',
+  LABEL_PRINT_STATION_NOT_FOUND: 'Станок не найден',
+  LABEL_PRINT_AGENT_NOT_FOUND: 'Агент не найден',
+  LABEL_PRINT_AGENT_REVOKED: 'Агент отключён, изменить его нельзя',
+  LABEL_PRINT_STATION_STALE: 'Настройки станка изменил кто-то другой. Откройте их заново и повторите',
+  VALIDATION_ERROR: 'Проверьте введённые значения',
+};
+
+export function classifyLabelPrintFailure(caught: unknown): LabelPrintFailure {
+  if (caught instanceof ApiError) {
+    if (caught.code === 'LABEL_PRINT_DISABLED') return { kind: 'disabled' };
+    const known = ERROR_TEXTS[String(caught.code)];
+    if (known) return { kind: 'error', message: known };
+    if (caught.status === 404) return { kind: 'error', message: 'Экран ещё недоступен: backend не обновлён' };
+  }
+  return { kind: 'error', message: caught instanceof Error ? caught.message : 'Не удалось загрузить данные' };
+}
+
+/** Only the answer of the latest request is shown: an older one that arrives later is dropped. */
+export function requestGate() {
+  let latest = 0;
+  return { start: () => ++latest, isLatest: (token: number) => token === latest };
+}
+
+const numberText = (value: unknown): string | null => (typeof value === 'number' && Number.isFinite(value) ? String(value) : null);
+
+/** «716 × 560 × 16», with only the dimensions the agent sent. */
+export function partSize(event: Pick<LabelPrintEvent, 'length' | 'width' | 'thickness'>): string | null {
+  const parts = [numberText(event.length), numberText(event.width), numberText(event.thickness)].filter((part): part is string => part !== null);
+  return parts.length > 0 ? parts.join(' × ') : null;
+}
+
+/** What the journal says about one event besides its type. */
+export function eventDetails(event: LabelPrintEvent): string {
+  if (event.type === 'label_printed' || event.type === 'label_opened_not_printed') {
+    return [event.partName, event.position, partSize(event), event.material].filter((part) => typeof part === 'string' && part.length > 0).join(' · ');
+  }
+  if (event.type === 'print_error') return [event.level, event.printer].filter(Boolean).join(' · ');
+  if (event.type === 'shift_closed') {
+    const printed = event.shift?.labelsPrinted;
+    return typeof printed === 'number' ? `бирок за смену: ${printed}` : '';
+  }
+  return event.printer ?? '';
+}
+
+/** «2 из 5» for a label printed in a batch of several; nothing for a single one. */
+export function batchPosition(event: Pick<LabelPrintEvent, 'labelsInJob' | 'indexInJob'>): string | null {
+  const total = event.labelsInJob;
+  const index = event.indexInJob;
+  return typeof total === 'number' && total > 1 && typeof index === 'number' ? `${index} из ${total}` : null;
+}
+
+export type StationState = 'no_agent' | 'offline' | 'paused' | 'degraded' | 'online';
+
+export const STATION_STATE_LABELS: Record<StationState, string> = {
+  no_agent: 'утилита не установлена', offline: 'не на связи', paused: 'приём приостановлен', degraded: 'на связи, есть неполадки', online: 'на связи',
+};
+export const STATION_STATE_COLORS: Record<StationState, string> = {
+  no_agent: 'default', offline: 'red', paused: 'orange', degraded: 'gold', online: 'green',
+};
+
+/** Off line wins over everything else: a station that does not answer is the thing to look at first. */
+export function stationState(station: Pick<LabelPrintStation, 'agentId' | 'offline' | 'mode' | 'state'>): StationState {
+  if (station.agentId === null) return 'no_agent';
+  if (station.offline) return 'offline';
+  if (station.mode === 'disabled') return 'paused';
+  if (station.state !== null && station.state !== 'healthy') return 'degraded';
+  return 'online';
+}
+
+/** Seconds the clock of the machine's computer is ahead of (+) or behind (−) the moment ERP got its heartbeat. */
+export function clockDriftSeconds(station: Pick<LabelPrintStation, 'agentTime' | 'lastHeartbeatAt'>): number | null {
+  if (!station.agentTime || !station.lastHeartbeatAt) return null;
+  const agent = Date.parse(station.agentTime);
+  const server = Date.parse(station.lastHeartbeatAt);
+  return Number.isNaN(agent) || Number.isNaN(server) ? null : Math.round((agent - server) / 1000);
+}
+
+export const AGENT_REVOKED_LABELS: Record<NonNullable<LabelPrintAgent['revokedReason']>, string> = {
+  manual: 'отключён', superseded: 'заменён новой установкой',
+};
+
+export const STATION_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$/;
+
+/** The settings form: plain fields the administrator types; empty ones are left to the utility's own defaults. */
+export interface StationSettingsDraft {
+  title: string;
+  /** One folder per line. */
+  orderFolders: string;
+  exportEnabled: boolean;
+  /**
+   * The export has been set for this station before. Then it is always sent, switched off included: a part that is
+   * left out means «keep the local value» to the utility, and a switched-off export would go on writing files.
+   */
+  exportConfigured: boolean;
+  exportFolder: string;
+  /** Minutes between rewrites of the totals file; null — the utility's own interval. */
+  exportIntervalMinutes: number | null;
+  exportDetails: boolean;
+  /** Minutes without a print after which the shift is closed; null — the utility's own value. */
+  shiftIdleMinutes: number | null;
+}
+
+const intervalMinutes = (value: string | undefined): number | null => {
+  const match = /^(\d{2}):(\d{2}):\d{2}$/.exec(value ?? '');
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+};
+
+export function settingsDraft(station: { title: string; config: LabelPrintStationConfig }): StationSettingsDraft {
+  const config = station.config ?? {};
+  return {
+    title: station.title,
+    orderFolders: (config.watch?.orderFolders ?? []).join('\n'),
+    exportEnabled: Boolean(config.dailyExport?.enabled),
+    exportConfigured: config.dailyExport !== undefined,
+    exportFolder: config.dailyExport?.folder ?? '',
+    exportIntervalMinutes: intervalMinutes(config.dailyExport?.interval),
+    exportDetails: config.dailyExport?.includeDetails ?? true,
+    shiftIdleMinutes: config.shift?.idleCloseMinutes ?? null,
+  };
+}
+
+/** The settings as the utility reads them. A part with nothing typed is left out entirely. */
+export function settingsConfig(draft: StationSettingsDraft): LabelPrintStationConfig {
+  const folders = draft.orderFolders.split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+  const minutes = draft.exportIntervalMinutes;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const dailyExport = {
+    enabled: draft.exportEnabled,
+    ...(draft.exportFolder.trim() ? { folder: draft.exportFolder.trim() } : {}),
+    ...(minutes !== null && minutes >= 1 && minutes < 1440 ? { interval: `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}:00` } : {}),
+    includeDetails: draft.exportDetails,
+  };
+  return {
+    ...(folders.length > 0 ? { watch: { orderFolders: folders } } : {}),
+    // Never set and still untouched: the part is not sent and the utility keeps its local setting. Once it was set
+    // it is always sent — `enabled: false` is what switches the export off on the machine's computer.
+    ...(draft.exportConfigured || draft.exportEnabled || draft.exportFolder.trim() || minutes !== null ? { dailyExport } : {}),
+    ...(draft.shiftIdleMinutes !== null ? { shift: { idleCloseMinutes: draft.shiftIdleMinutes } } : {}),
+  };
+}

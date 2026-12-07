@@ -55,6 +55,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       materials: (extra.materials as unknown[]) ?? [{ materialKey: 'ЛДСП-16-Белый-3', name: 'ЛДСП 16 Белый', thickness: 16, sheetsUsed: 2 }],
       totals: { materialCount: 1 }, salt: extra.salt ?? null,
       ...(extra.sourceFiles ? { sourceFiles: extra.sourceFiles } : {}),
+      ...(extra.parts ? { parts: extra.parts } : {}),
     }));
     const body = gzipSync(json);
     return ingest.storeRevision(who, { rootId: 'main', orderKey, revisionNo, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
@@ -105,6 +106,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q((await readFile(new URL('../../../db/migrations/302_bazis_saw_order_created_at.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/305_bazis_agent_display_name.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -664,7 +666,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       // The folder is sent again before the write of the old revision.
       await put(intake, '2003', 2, F1, { sourceFiles: files(H('d')), salt: 'r2' });
       expect(await orders.transaction((tx) => orders.writeLaggingSourceFiles(tx, sourceId, lagging.revisionNo, [
-        { relativePath: 'x/old.xbir', sha256: H('a'), materialKey: null }]))).toBe(false);
+        { relativePath: 'x/old.xbir', sha256: H('a'), materialKey: null, partLabels: [] }]))).toBe(false);
       expect((await stored()).map((row) => [row.sha, row.mark])).toEqual([[H('d'), 2]]);
       expect(first.ack.erpOrderId).toBeTruthy();
     });
@@ -692,6 +694,40 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
         { sha: H('b'), key: 'Дуб/new', active: true, pieces: 5 }, { sha: H('a'), key: 'Дуб/old', active: false, pieces: 5 }]);
       // A file no source of the order holds is not in the view at all.
       expect((await q(`SELECT 1 FROM bazis_saw_order_cutting_files WHERE sha256 = $1`, [H('f')])).rows).toEqual([]);
+    });
+  });
+
+  describe('label numbers of the parts of a cutting file', () => {
+    const H = (digit: string) => digit.repeat(64);
+    const oak = { materialKey: 'Дуб', name: 'Дуб', thickness: 16, sheetsUsed: 1, partCount: 2, pieceCount: 3 };
+    const file = [{ relativePath: 'Дуб/a.xbir', sha256: H('a') }];
+    // Labels 2 and 5 of the file are offcuts: the parts hold 1, 3 and 4.
+    const parts = [{ materialKey: 'Дуб', placements: [{ label: 4 }, { label: 1 }] }, { materialKey: 'Дуб', placements: [{ label: 3 }] }];
+    const view = async () => (await q<{ sha: string; pieces: number; labels: number[] | null }>(
+      `SELECT sha256 AS sha, piece_count AS pieces, part_labels AS labels FROM bazis_saw_order_cutting_files ORDER BY sha256`)).rows;
+
+    it('are kept on intake and given by the view; no labels in the document — NULL', async () => {
+      const intake = await agent('bazis2');
+      await put(intake, '2100', 1, F1, { materials: [oak], sourceFiles: file, parts });
+      expect(await view()).toEqual([{ sha: H('a'), pieces: 3, labels: [1, 3, 4] }]);
+      await put(intake, '2100', 2, F1, { materials: [oak], sourceFiles: file, salt: 'r2' });
+      expect(await view()).toEqual([{ sha: H('a'), pieces: 3, labels: null }]);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_source_files WHERE part_labels = '{}'`)).toBe(1);
+    });
+
+    it('a row written without the numbers (an older backend) is filled in from the stored document, once', async () => {
+      const intake = await agent('bazis2');
+      const workshop = await agent('bazis6-muka4', { newWorkshop: true });
+      await put(intake, '2101', 1, F1, { materials: [oak], sourceFiles: file, parts });
+      await put(workshop, '2101', 1, F1, { materials: [oak], sourceFiles: file, parts });
+      await q(`UPDATE bazis_saw_order_source_files SET part_labels = NULL
+                WHERE bazis_saw_order_source_id = (SELECT min(bazis_saw_order_source_id) FROM bazis_saw_order_sources)`);
+      // The same file in the original and in the copy is still one row of the view while one of them lags.
+      expect(await view()).toEqual([{ sha: H('a'), pieces: 3, labels: [1, 3, 4] }]);
+      expect(await ingest.backfillSourceFiles()).toEqual({ seen: 1, failed: 0 });
+      expect(await ingest.backfillSourceFiles()).toEqual({ seen: 0, failed: 0 });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_source_files WHERE part_labels = '{1,3,4}'`)).toBe(2);
+      expect(await view()).toEqual([{ sha: H('a'), pieces: 3, labels: [1, 3, 4] }]);
     });
   });
 
