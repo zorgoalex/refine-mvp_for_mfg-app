@@ -35,7 +35,7 @@ describe('toRow', () => {
   it('formats linked and not_in_onec 1C links and the amount only when present', () => {
     const base = { linkId: 1, origin: 'auto' as const, linkedAt: null, posted: true, deletedInOnec: false };
     const linked = toRow(order({ onec: { ...base, kind: 'linked', number: '77', date: '2026-11-02', counterpartyName: 'ООО', amount: 100, currency: 'KZT' } }));
-    expect(linked.onecText).toBe('№ 77 · 2026-11-02 · ООО');
+    expect(linked.onecText).toBe('77 · 2026-11-02 · ООО');
     expect(linked.amount).toBe('100 KZT');
     const none = toRow(order({ onec: { ...base, kind: 'not_in_onec', number: null, date: null, counterpartyName: null } }));
     expect(none.onecText).toBe('не заказ 1С');

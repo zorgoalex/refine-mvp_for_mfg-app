@@ -90,12 +90,25 @@ export function stationState(station: Pick<LabelPrintStation, 'agentId' | 'offli
   return 'online';
 }
 
-/** Seconds the clock of the machine's computer is ahead of (+) or behind (−) the moment ERP got its heartbeat. */
-export function clockDriftSeconds(station: Pick<LabelPrintStation, 'agentTime' | 'lastHeartbeatAt'>): number | null {
+/**
+ * Seconds the clock of the machine's computer is ahead of (+) or behind (−) ERP. The utility's own measurement
+ * (`clockSkewSeconds`, 0.3.3+, above zero — behind) is exact to a second; without it — the time it wrote into the
+ * heartbeat against the moment ERP got it.
+ */
+export function clockDriftSeconds(station: Pick<LabelPrintStation, 'agentTime' | 'lastHeartbeatAt' | 'clockSkewSeconds'>): number | null {
+  if (typeof station.clockSkewSeconds === 'number') return Math.round(-station.clockSkewSeconds);
   if (!station.agentTime || !station.lastHeartbeatAt) return null;
   const agent = Date.parse(station.agentTime);
   const server = Date.parse(station.lastHeartbeatAt);
   return Number.isNaN(agent) || Number.isNaN(server) ? null : Math.round((agent - server) / 1000);
+}
+
+/** «2 мин 28 с», «45 с»: how far the clock is off. */
+export function clockDriftText(seconds: number): string {
+  const total = Math.abs(Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return minutes === 0 ? `${rest} с` : rest === 0 ? `${minutes} мин` : `${minutes} мин ${rest} с`;
 }
 
 export const AGENT_REVOKED_LABELS: Record<NonNullable<LabelPrintAgent['revokedReason']>, string> = {

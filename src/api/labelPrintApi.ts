@@ -90,6 +90,8 @@ export interface LabelPrintStation {
   queueLength: number | null;
   quarantined: number | null;
   agentTime: string | null;
+  /** Measured by the utility (0.3.3+): above zero — the clock of the machine's computer is behind ERP. */
+  clockSkewSeconds?: number | null;
   lastEventAt: string | null;
   /** null: the station has no working agent. */
   offline: boolean | null;
