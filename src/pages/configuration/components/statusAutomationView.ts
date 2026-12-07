@@ -6,9 +6,11 @@ import type {
   StatusAutomationEventTypeDto,
   StatusAutomationOrderSource,
   StatusAutomationRuleDto,
+  LdspAutomationStage,
   StatusAutomationStatusMappingEntryDto,
   UpdateStatusAutomationRuleRequest,
 } from '../../../api/types/statusAutomationApi.types';
+import { LDSP_AUTOMATION_STAGE_LABELS, LDSP_AUTOMATION_STAGES } from '../../../api/types/statusAutomationApi.types';
 
 export interface StatusAutomationEventSelectGroup {
   label: string;
@@ -92,6 +94,8 @@ export interface StatusAutomationFormValues {
   targetStatusId: number | null;
   statusMappingEntries?: StatusAutomationStatusMappingEntryDto[];
   detailTransitionMode?: 'set_exact' | 'advance_only';
+  /** Column of the «ЛДСП-работы» board for `move_ldsp_board_card`. */
+  ldspStage?: LdspAutomationStage;
   currentOrderStatusIn?: number[];
   currentOrderStatusNotIn?: number[];
   previousOrderStatusIn?: number[];
@@ -145,7 +149,19 @@ const ACTION_TYPES: StatusAutomationActionType[] = [
   'clear_details_production_status',
   'map_order_status_to_details_production_status',
   'map_production_status_to_order_status',
+  'move_ldsp_board_card',
 ];
+
+const isLdspAutomationStage = (value: unknown): value is LdspAutomationStage =>
+  typeof value === 'string' && (LDSP_AUTOMATION_STAGES as readonly string[]).includes(value);
+
+const ldspStageName = (stage: LdspAutomationStage | undefined): string =>
+  (stage && LDSP_AUTOMATION_STAGE_LABELS[stage]) ?? 'не выбрана';
+
+/** The action sets one status chosen in the rule (not a mapping, not a column of the «ЛДСП-работы» board). */
+export function usesTargetStatus(actionType: StatusAutomationActionType): boolean {
+  return !isStatusMappingAction(actionType) && actionType !== 'move_ldsp_board_card';
+}
 
 export function isStatusMappingAction(actionType: StatusAutomationActionType): boolean {
   return actionType === 'map_order_status_to_details_production_status' ||
@@ -166,6 +182,9 @@ export function describeAction(
     return (rule.actionConfig?.statusMapping?.entries ?? [])
       .map((entry) => `${formatStatusIds(entry.sourceStatusIds, sourceNames)} → ${targetNames.get(entry.targetStatusId) ?? `#${entry.targetStatusId}`}`)
       .join('; ');
+  }
+  if (rule.actionType === 'move_ldsp_board_card') {
+    return `ЛДСП-работы: колонка «${ldspStageName(rule.actionConfig?.ldspStage)}»`;
   }
   const targetNames = rule.actionType === 'change_order_status'
     ? catalogs.orderStatusNames
@@ -295,6 +314,9 @@ export function describeFormAction(
     return `Менять статус заказа: ${suffix}`;
   }
 
+  if (form.actionType === 'move_ldsp_board_card') {
+    return `Перенести заказ Базис-распила на доске «ЛДСП-работы» в колонку «${ldspStageName(form.ldspStage)}»`;
+  }
   const targetNames = form.actionType === 'change_order_status'
     ? catalogs.orderStatusNames
     : catalogs.productionStatusNames;
@@ -437,6 +459,8 @@ export function validateStatusAutomationRuleBuilder(
     if (new Set(sourceIds).size !== sourceIds.length) {
       errors.push('Один исходный статус нельзя маппить дважды');
     }
+  } else if (state.form.actionType === 'move_ldsp_board_card') {
+    if (!isLdspAutomationStage(state.form.ldspStage)) errors.push('Выберите колонку доски «ЛДСП-работы»');
   } else if ((state.form.targetStatusId ?? 0) < 1) {
     errors.push('Выберите целевой статус');
   }
@@ -492,7 +516,7 @@ export function buildCreatePayload(
     name: form.name,
     eventType: form.eventType,
     actionType: form.actionType,
-    targetStatusId: isStatusMappingAction(form.actionType) ? null : form.targetStatusId,
+    targetStatusId: usesTargetStatus(form.actionType) ? form.targetStatusId : null,
     conditions: buildConditions(form),
     ...(actionConfig ? { actionConfig } : {}),
     priority: form.priority,
@@ -509,7 +533,7 @@ export function buildUpdatePayload(
     name: form.name,
     eventType: form.eventType,
     actionType: form.actionType,
-    targetStatusId: isStatusMappingAction(form.actionType) ? null : form.targetStatusId,
+    targetStatusId: usesTargetStatus(form.actionType) ? form.targetStatusId : null,
     conditions: buildConditions(form),
     ...(actionConfig ? { actionConfig } : {}),
     priority: form.priority,
@@ -521,6 +545,9 @@ export function buildUpdatePayload(
 function buildActionConfig(form: StatusAutomationFormValues) {
   if (isStatusMappingAction(form.actionType)) {
     return { statusMapping: { entries: (form.statusMappingEntries ?? []).map((entry) => ({ ...entry, sourceStatusIds: [...entry.sourceStatusIds] })) } };
+  }
+  if (form.actionType === 'move_ldsp_board_card') {
+    return form.ldspStage ? { ldspStage: form.ldspStage } : undefined;
   }
   return form.actionType === 'change_details_production_status'
     ? { detailTransitionMode: form.eventType.startsWith('mdf.') ? 'advance_only' as const : form.detailTransitionMode ?? 'set_exact' as const }
@@ -650,11 +677,15 @@ function parseImportedStatusAutomationRule(
   }
 
   const mappingAction = isStatusAutomationActionType(actionType) && isStatusMappingAction(actionType);
-  const targetStatusId = mappingAction ? null : toPositiveInteger(rawRule.targetStatusId);
-  if (!mappingAction && targetStatusId === null) {
+  const boardAction = actionType === 'move_ldsp_board_card';
+  const noTargetStatus = mappingAction || boardAction;
+  const targetStatusId = noTargetStatus ? null : toPositiveInteger(rawRule.targetStatusId);
+  if (!noTargetStatus && targetStatusId === null) {
     errors.push('Не указан целевой статус');
   }
-  const actionConfigResult = parseImportedActionConfig(rawRule.actionConfig, mappingAction);
+  const actionConfigResult = boardAction
+    ? parseImportedBoardActionConfig(rawRule.actionConfig)
+    : parseImportedActionConfig(rawRule.actionConfig, mappingAction);
   errors.push(...actionConfigResult.errors);
 
   const priority = rawRule.priority === undefined ? 100 : toInteger(rawRule.priority);
@@ -679,7 +710,7 @@ function parseImportedStatusAutomationRule(
     errors.length > 0 ||
     !eventType ||
     !isStatusAutomationActionType(actionType) ||
-    (!mappingAction && targetStatusId === null) ||
+    (!noTargetStatus && targetStatusId === null) ||
     priority === null ||
     isEnabled === null ||
     !conditionsResult.conditions
@@ -700,6 +731,15 @@ function parseImportedStatusAutomationRule(
     },
     errors: [],
   };
+}
+
+function parseImportedBoardActionConfig(
+  rawConfig: unknown,
+): { actionConfig: CreateStatusAutomationRuleRequest['actionConfig']; errors: string[] } {
+  if (isRecord(rawConfig) && isLdspAutomationStage(rawConfig.ldspStage) && Object.keys(rawConfig).every((key) => key === 'ldspStage')) {
+    return { actionConfig: { ldspStage: rawConfig.ldspStage }, errors: [] };
+  }
+  return { actionConfig: undefined, errors: ['Не указана колонка доски «ЛДСП-работы»'] };
 }
 
 function parseImportedActionConfig(
@@ -866,6 +906,8 @@ function validateImportedStatusAutomationRule(
       pushMissingStatusErrors(errors, entry.sourceStatusIds, statusCatalog.productionStatusIds, 'исходные статусы производства');
       pushMissingStatusErrors(errors, [entry.targetStatusId], statusCatalog.orderStatusIds, 'целевые статусы заказа');
     }
+  } else if (rule.actionType === 'move_ldsp_board_card') {
+    // The target is a column of the board, not a status of a catalog.
   } else if (rule.actionType === 'change_order_status' && rule.targetStatusId !== null) {
     if (!statusCatalog.orderStatusIds.has(rule.targetStatusId)) {
       errors.push(`Целевой статус заказа #${rule.targetStatusId} отсутствует`);

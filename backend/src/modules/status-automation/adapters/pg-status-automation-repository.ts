@@ -4,6 +4,7 @@ import { ApiError } from '../../../common/errors/api-error';
 import { DatabaseService } from '../../../database/database.service';
 import type { TransactionClient } from '../../../database/database.types';
 import type { CurrentUser } from '../../../permissions/current-user';
+import { LDSP_AUTOMATION_STAGES, LDSP_SAW_ORDER_EVENTS } from '../application/status-automation.types';
 import type {
   OrderAutomationState,
   StatusAutomationActionConfig,
@@ -310,7 +311,9 @@ export async function listEnabledRulesForManualRefresh(
   tx: TransactionClient,
 ): Promise<StatusAutomationRule[]> {
   const result = await tx.query<StatusAutomationRuleRow>(
-    ruleSelectSql('WHERE is_enabled = true ORDER BY priority, id'),
+    // Rules of saw-order events have no ERP order to be refreshed against: the board evaluates them itself.
+    ruleSelectSql('WHERE is_enabled = true AND NOT (event_type = ANY($1::text[])) ORDER BY priority, id'),
+    [[...LDSP_SAW_ORDER_EVENTS]],
   );
   return result.rows.map(mapRuleRow);
 }
@@ -434,6 +437,18 @@ function assertActionConfigShape(
     actionType === 'map_production_status_to_order_status';
   const entries = actionConfig.statusMapping?.entries ?? [];
   const detailTransitionMode = actionConfig.detailTransitionMode;
+  if (actionType === 'move_ldsp_board_card') {
+    if (!actionConfig.ldspStage || !(LDSP_AUTOMATION_STAGES as readonly string[]).includes(actionConfig.ldspStage)) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'Для переноса на доске «ЛДСП-работы» нужна колонка', { ruleId });
+    }
+    if (targetStatusId !== null || entries.length > 0 || detailTransitionMode !== undefined) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'Для переноса на доске «ЛДСП-работы» задаётся только колонка', { ruleId });
+    }
+    return;
+  }
+  if (actionConfig.ldspStage !== undefined) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'Колонка доски «ЛДСП-работы» применима только к переносу на этой доске', { ruleId });
+  }
   if (isMapping && entries.length === 0) {
     throw new ApiError(422, 'VALIDATION_ERROR', 'Для действия маппинга нужны строки соответствий', { ruleId });
   }
@@ -468,7 +483,7 @@ async function validateRuleStatusReferences(
     await validateStatusIds(tx, 'order', actionConfig.statusMapping?.entries.map((entry) => entry.targetStatusId) ?? [], actionType, { orderStatusTarget: true });
     return;
   }
-  if (targetStatusId === null) return;
+  if (targetStatusId === null || actionType === 'move_ldsp_board_card') return;
   await validateStatusIds(tx, actionType === 'change_order_status' ? 'order' : 'production', [targetStatusId], actionType, {
     orderStatusTarget: actionType === 'change_order_status',
   });

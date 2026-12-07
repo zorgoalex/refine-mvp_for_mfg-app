@@ -57,3 +57,17 @@ export function classifyLdspMove(current: LdspStage, target: LdspStage, needs: L
 export function ldspTargets(current: LdspStage, needs: LdspStageNeeds): { forward: LdspStage | null; back: LdspStage[] } {
   return { forward: nextLdspStage(current, needs), back: ldspRoute(needs).filter((stage) => rank(stage) < rank(current)) };
 }
+
+export type LdspAutomationDecision = 'move' | 'stage_not_needed' | 'already_there_or_further' | 'not_next_stage';
+
+/**
+ * What a rule does with a card: the same route as a move by hand, forward only — the card goes to the target when
+ * it is the next stage of its route. A card that is already there or further is left alone (a rule never takes a
+ * card back), so is a target the order does not need and a target further than the next stage.
+ */
+export function decideLdspAutomationMove(current: LdspStage, target: LdspStage, needs: LdspStageNeeds): LdspAutomationDecision {
+  const kind = classifyLdspMove(current, target, needs);
+  if (kind === 'forward') return 'move';
+  if (kind === 'same' || kind === 'back') return 'already_there_or_further';
+  return ldspRoute(needs).includes(target) ? 'not_next_stage' : 'stage_not_needed';
+}

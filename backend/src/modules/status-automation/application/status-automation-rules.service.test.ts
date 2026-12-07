@@ -133,7 +133,7 @@ describe('StatusAutomationRulesService', () => {
     const { service } = buildService();
     const catalog = await service.listEventTypes(user(['status_automation.view']), 'req-event-types');
 
-    expect(catalog).toHaveLength(13);
+    expect(catalog).toHaveLength(15);
     expect(catalog).toContainEqual(expect.objectContaining({
       eventType: 'message.signal_detected',
       group: 'messages',

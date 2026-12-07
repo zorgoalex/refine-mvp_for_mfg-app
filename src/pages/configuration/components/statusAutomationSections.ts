@@ -2,6 +2,7 @@ import type { StatusAutomationEventTypeDto } from '../../../api/types/statusAuto
 
 export const STATUS_AUTOMATION_SECTIONS = [
   { key: 'mdf', label: 'События МДФ' },
+  { key: 'ldsp', label: 'События ЛДСП' },
   { key: 'payments', label: 'Оплаты' },
   { key: 'messages', label: 'Входящие сигналы' },
   { key: 'order', label: 'Заказы' },
@@ -20,6 +21,7 @@ export function statusAutomationSection(
   descriptor?: Pick<StatusAutomationEventTypeDto, 'group'>,
 ): StatusAutomationSection {
   if (eventType.startsWith('mdf.')) return 'mdf';
+  if (eventType.startsWith('ldsp.')) return 'ldsp';
   if (descriptor?.group && STATUS_AUTOMATION_SECTIONS.some(({ key }) => key === descriptor.group)) {
     return descriptor.group;
   }

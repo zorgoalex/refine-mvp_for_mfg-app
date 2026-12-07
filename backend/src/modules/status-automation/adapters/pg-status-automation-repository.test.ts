@@ -72,7 +72,10 @@ describe('PgStatusAutomationRepository', () => {
     expect(rules.map((rule) => rule.id)).toEqual([2, 3]);
     const query = database.queries.find((entry) => entry.text.includes('FROM status_automation_rules'));
     expect(query?.text).toMatch(/is_enabled\s*=\s*true/i);
-    expect(query?.text).not.toMatch(/event_type\s*=/i);
+    // No filter by one event; only the saw-order events are left out — they have no ERP order to refresh.
+    expect(query?.text).not.toMatch(/event_type\s*=\s*\$1(?!:)/i);
+    expect(query?.text).toMatch(/NOT \(event_type = ANY\(\$1::text\[\]\)\)/);
+    expect(query?.params).toEqual([['ldsp.saw_order.label_printed', 'ldsp.saw_order.sawn']]);
     expect(query?.text).toMatch(/ORDER BY priority, id/i);
   });
 

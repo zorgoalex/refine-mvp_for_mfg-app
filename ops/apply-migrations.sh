@@ -3116,6 +3116,14 @@ probe_file() {
     309_bazis_saw_part_labels*) probe_all \
       "$(q_col bazis_saw_order_source_files part_labels)" \
       "$(q_col bazis_saw_order_cutting_files part_labels)" ;;
+    # 311: «ЛДСП-работы» moved by status automation rules — the rule action, the origin of a move, the runs of rules.
+    311_ldsp_board_automation*) probe_all \
+      "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'status_automation_rules_action_type_check' AND conrelid = 'public.status_automation_rules'::regclass AND pg_get_constraintdef(oid) LIKE '%move_ldsp_board_card%');" \
+      "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_ldsp_board_moves_origin' AND conrelid = 'public.ldsp_board_moves'::regclass AND pg_get_constraintdef(oid) LIKE '%automation%');" \
+      "$(q_col ldsp_board_moves automation_rule_id)" \
+      "$(q_col ldsp_board_moves automation_rule_name)" \
+      "$(q_tbl ldsp_board_rule_runs)" \
+      "$(q_idx idx_ldsp_board_rule_runs_rule)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3352,6 +3360,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     310_client_autolink_service*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    311_ldsp_board_automation*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     304_label_print_tracking*)

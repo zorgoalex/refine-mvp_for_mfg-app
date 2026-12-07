@@ -18,6 +18,8 @@ const expectedEventTypes = [
   'mdf.board.baths',
   'mdf.board.baths_ready',
   'mdf.board.baths_laminated',
+  'ldsp.saw_order.label_printed',
+  'ldsp.saw_order.sawn',
 ] as const;
 
 const baseConditions = [
@@ -80,7 +82,8 @@ describe('status automation event catalog', () => {
   });
 
   it('exposes all base conditions and actions for every event', () => {
-    for (const descriptor of STATUS_AUTOMATION_EVENTS) {
+    // Saw-order events have no ERP order: their own test is below.
+    for (const descriptor of STATUS_AUTOMATION_EVENTS.filter((item) => !item.eventType.startsWith('ldsp.'))) {
       expect(descriptor.allowedConditions).toEqual(expect.arrayContaining(baseConditions));
       expect(descriptor.allowedConditions).toHaveLength(
         baseConditions.length + (
@@ -115,5 +118,13 @@ describe('status automation event catalog', () => {
       expect.objectContaining({ eventType: 'payment.created' }),
     );
     expect(getEventDescriptor('nope')).toBeNull();
+  });
+
+  it('saw-order events take no conditions of an ERP order and only move the card of the «ЛДСП-работы» board', () => {
+    for (const eventType of ['ldsp.saw_order.label_printed', 'ldsp.saw_order.sawn']) {
+      expect(getEventDescriptor(eventType)).toMatchObject({ group: 'production', allowedConditions: [], allowedActions: ['move_ldsp_board_card'] });
+    }
+    expect(STATUS_AUTOMATION_EVENTS.filter((descriptor) => descriptor.allowedActions.includes('move_ldsp_board_card'))
+      .map((descriptor) => descriptor.eventType)).toEqual(['ldsp.saw_order.label_printed', 'ldsp.saw_order.sawn']);
   });
 });

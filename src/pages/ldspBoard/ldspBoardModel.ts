@@ -55,3 +55,9 @@ export function classifyLdspFailure(caught: unknown): LdspFailure {
   }
   return { kind: 'error', message: caught instanceof Error ? caught.message : 'Не удалось загрузить доску' };
 }
+
+/** Who moved the card, for the journal: the person, or the rule of «Автостатусы» by its name. */
+export function ldspMoveAuthor(move: { origin: string; movedBy: string | null; ruleName?: string | null }): string {
+  if (move.origin === 'automation') return move.ruleName?.trim() ? `автоматически, правило «${move.ruleName.trim()}»` : 'автоматически';
+  return move.movedBy ?? '—';
+}

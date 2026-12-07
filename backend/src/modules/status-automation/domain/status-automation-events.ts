@@ -32,6 +32,8 @@ const ALLOWED_ACTIONS: ReadonlyArray<StatusAutomationActionType> = [
   'clear_details_production_status',
 ];
 const MDF_ACTIONS: ReadonlyArray<StatusAutomationActionType> = ['change_details_production_status'];
+/** Saw-order events have no ERP order: the only thing a rule can do is move the card of the saw order. */
+const LDSP_ACTIONS: ReadonlyArray<StatusAutomationActionType> = ['move_ldsp_board_card'];
 
 const ORDER_STATUS_CHANGED_ACTIONS: ReadonlyArray<StatusAutomationActionType> = [
   ...ALLOWED_ACTIONS,
@@ -145,6 +147,22 @@ export const STATUS_AUTOMATION_EVENTS: ReadonlyArray<StatusAutomationEventDescri
     description: 'Закатаны: только позиции исходной ванны, после закатки полного количества позиции суммарно в ваннах. Статусы деталей — только вперёд.',
     allowedConditions: BASE_CONDITIONS,
     allowedActions: MDF_ACTIONS,
+  },
+  {
+    eventType: 'ldsp.saw_order.label_printed',
+    title: 'Заказ Базис-распила: напечатана бирка детали',
+    group: 'production',
+    description: 'На пильном центре напечатана хотя бы одна бирка детали заказа Базис-распила (распил начат). Правило срабатывает по заказу распила один раз и переносит его карточку на доске «ЛДСП-работы» только вперёд, на следующий этап.',
+    allowedConditions: [],
+    allowedActions: LDSP_ACTIONS,
+  },
+  {
+    eventType: 'ldsp.saw_order.sawn',
+    title: 'Заказ Базис-распила: распилены все детали',
+    group: 'production',
+    description: 'Напечатаны бирки всех деталей заказа Базис-распила, и номера бирок деталей известны точно. Правило срабатывает по заказу распила один раз и переносит его карточку на доске «ЛДСП-работы» только вперёд, на следующий этап.',
+    allowedConditions: [],
+    allowedActions: LDSP_ACTIONS,
   },
 ];
 
