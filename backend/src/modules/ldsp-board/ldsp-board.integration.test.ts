@@ -14,7 +14,9 @@ import { PgBazisSawRepository, type BazisAgentContext } from '../bazis-saw-order
 import { sha256 } from '../bazis-saw-orders/adapters/pg-bazis-agents-repository';
 import { BazisSawIngestService } from '../bazis-saw-orders/application/bazis-saw-ingest.service';
 import { sha256Hex } from '../bazis-saw-orders/domain/bazis-order-document';
+import { PgLabelPrintSawOrdersRepository } from '../label-print/adapters/pg-label-print-saw-orders-repository';
 import { PgLdspBoardRepository } from './adapters/pg-ldsp-board-repository';
+import { LdspBoardAutomationService } from './application/ldsp-board-automation.service';
 import { LdspBoardController } from './http/ldsp-board.controller';
 import type { LdspBoardRuntimeConfigService } from './ldsp-board-runtime-config.service';
 
@@ -29,6 +31,7 @@ describe.skipIf(!databaseUrl)('«ЛДСП-работы»: the stage of a saw ord
   let orders: PgBazisSawRepository;
   let ingest: BazisSawIngestService;
   let board: PgLdspBoardRepository;
+  let automation: LdspBoardAutomationService;
   let enabled = true;
   const q = <T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []) => client.query<T>(text, params);
   const scalar = async (text: string, params: unknown[] = []) => Number((await q<{ n: string }>(text, params)).rows[0]!.n);
@@ -43,11 +46,12 @@ describe.skipIf(!databaseUrl)('«ЛДСП-работы»: the stage of a saw ord
       [agentId, machineName, sha256(agentId), options.newWorkshop ?? false]);
     return { agentId, machineName, isNewWorkshop: options.newWorkshop ?? false, managerUserId: null, mode: 'normal', requestId: `req-${machineName}` };
   };
-  const put = async (who: BazisAgentContext, orderKey: string, revisionNo: number, fingerprint: string, totals: Record<string, unknown> = { edgeLengthM: 10, holes: 4 }) => {
+  const put = async (who: BazisAgentContext, orderKey: string, revisionNo: number, fingerprint: string, totals: Record<string, unknown> = { edgeLengthM: 10, holes: 4 },
+    document: Record<string, unknown> = {}) => {
     const json = Buffer.from(JSON.stringify({
       schema: 'bazis-order/v1', orderKey, header: { bazisOrderNumber: orderKey, partFingerprint: fingerprint },
       materials: [{ materialKey: 'ЛДСП-16-Белый-3', name: 'ЛДСП 16 Белый', thickness: 16, sheetsUsed: 2 }],
-      totals: { materialCount: 1, sheetCount: 2, pieceCount: 9, ...totals }, salt: `${revisionNo}`,
+      totals: { materialCount: 1, sheetCount: 2, pieceCount: 9, ...totals }, salt: `${revisionNo}`, ...document,
     }));
     const body = gzipSync(json);
     const stored = await ingest.storeRevision(who, { rootId: 'main', orderKey, revisionNo, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
@@ -101,6 +105,15 @@ describe.skipIf(!databaseUrl)('«ЛДСП-работы»: the stage of a saw ord
     await q((await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/308_ldsp_board.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    // What migration 311 builds on: the rules of «Автостатусы» (the columns the engine reads) and the label prints.
+    await q(`CREATE TABLE status_automation_rules(id bigserial PRIMARY KEY, name text NOT NULL, event_type text NOT NULL,
+        action_type text NOT NULL CONSTRAINT status_automation_rules_action_type_check CHECK (action_type IN ('change_order_status')),
+        target_status_id bigint NULL, conditions_json jsonb NOT NULL DEFAULT '{}', action_config_json jsonb NOT NULL DEFAULT '{}',
+        priority integer NOT NULL DEFAULT 100, is_enabled boolean NOT NULL DEFAULT false, version integer NOT NULL DEFAULT 1);
+      CREATE TABLE label_print_events(station_id bigint NOT NULL, event_id uuid NOT NULL DEFAULT gen_random_uuid(), event_type text NOT NULL,
+        occurred_at timestamptz NOT NULL DEFAULT now(), received_at timestamptz NOT NULL DEFAULT clock_timestamp(), payload jsonb NOT NULL DEFAULT '{}',
+        order_folder text, map_folder text, label_no integer, part_guid uuid, reprint_no integer, xbir_sha256 text, PRIMARY KEY(station_id, event_id));`);
+    await q((await readFile(new URL('../../../db/migrations/311_ldsp_board_automation.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -127,12 +140,14 @@ describe.skipIf(!databaseUrl)('«ЛДСП-работы»: the stage of a saw ord
     orders = new PgBazisSawRepository(database);
     ingest = new BazisSawIngestService(orders);
     board = new PgLdspBoardRepository(database);
+    automation = new LdspBoardAutomationService(database, board, new PgLabelPrintSawOrdersRepository(database),
+      { enabled: () => enabled } as unknown as LdspBoardRuntimeConfigService);
     await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT DO NOTHING`);
   });
 
   beforeEach(async () => {
     enabled = true;
-    await q(`TRUNCATE ldsp_board_moves, ldsp_board_cards, audit_log, outbox_events, bazis_saw_audit_links, bazis_saw_match_queue,
+    await q(`TRUNCATE ldsp_board_rule_runs, status_automation_rules, label_print_events, ldsp_board_moves, ldsp_board_cards, audit_log, outbox_events, bazis_saw_audit_links, bazis_saw_match_queue,
       bazis_saw_order_events, bazis_saw_source_states, bazis_saw_order_onec_links, bazis_saw_order_revisions,
       bazis_saw_order_materials, bazis_saw_order_cutting_choices, bazis_saw_order_sources, bazis_saw_orders,
       bazis_agent_roots, bazis_agent_registration_codes, bazis_agents CASCADE`);
@@ -328,5 +343,189 @@ describe.skipIf(!databaseUrl)('«ЛДСП-работы»: the stage of a saw ord
     expect(await failure(screen().index({}, request()))).toBe('LDSP_BOARD_DISABLED');
     expect(await failure(screen().move(String(done), { stage: 'to_saw', version: 2, orderVersion: 1 }, request()))).toBe('LDSP_BOARD_DISABLED');
     expect(await failure(screen().moves(String(done)))).toBe('LDSP_BOARD_DISABLED');
+  });
+  describe('cards moved by the rules of «Автостатусы» on printed labels', () => {
+    const H = (digit: string) => digit.repeat(64);
+    const WINDOW = 60;
+    const oak = { materialKey: 'Дуб', name: 'Дуб', thickness: 16, sheetsUsed: 1, partCount: 2, pieceCount: 3 };
+    const file = [{ relativePath: 'Дуб/a.xbir', sha256: H('a') }];
+    // Labels 2 and 5 of the file are offcuts: the parts hold 1, 3 and 4.
+    const parts = [{ materialKey: 'Дуб', placements: [{ label: 4 }, { label: 1 }] }, { materialKey: 'Дуб', placements: [{ label: 3 }] }];
+    const known = { materials: [oak], sourceFiles: file, parts };
+    const rule = async (eventType: string, stage: string, extra: { name?: string; enabled?: boolean; priority?: number } = {}) => Number((await q<{ id: string }>(
+      `INSERT INTO status_automation_rules (name, event_type, action_type, action_config_json, is_enabled, priority)
+       VALUES ($1, $2, 'move_ldsp_board_card', $3::jsonb, $4, $5) RETURNING id`,
+      [extra.name ?? 'Распилено по биркам', eventType, JSON.stringify({ ldspStage: stage }), extra.enabled ?? true, extra.priority ?? 100])).rows[0]!.id);
+    const printed = async (...labels: number[]) => {
+      for (const label of labels) {
+        await q(`INSERT INTO label_print_events (station_id, event_type, label_no, reprint_no, xbir_sha256) VALUES (1, 'label_printed', $1, 0, $2)`, [label, H('a')]);
+      }
+    };
+    const runs = async () => (await q(`SELECT rule_id::int AS rule, outcome, reason FROM ldsp_board_rule_runs ORDER BY rule_id`)).rows;
+
+    it('«распилены все детали»: the card goes to its next stage when the labels of all parts are printed — once', async () => {
+      const pc = await agent('bazis2');
+      const orderId = await put(pc, '4000', 1, F1, undefined, known);
+      const ruleId = await rule('ldsp.saw_order.sawn', 'sawn');
+
+      await printed(1, 3, 2, 5); // two parts of three and both offcuts
+      expect(await automation.sweep(WINDOW)).toMatchObject({ rules: 1, candidates: 1, moved: 0, skipped: 0, failed: 0 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'to_saw', version: 0 });
+      expect(await runs()).toEqual([]);
+
+      await printed(4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 1, failed: 0 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'sawn', version: 1, stageChangedBy: null });
+      expect(await runs()).toEqual([{ rule: ruleId, outcome: 'moved', reason: null }]);
+      const journal = (await screen().moves(String(orderId))).items;
+      expect(journal).toMatchObject([{ kind: 'move', fromStage: 'to_saw', toStage: 'sawn', origin: 'automation', movedBy: null, ruleName: 'Распилено по биркам' }]);
+      const audit = (await q(`SELECT event, entity_type, entity_id, user_id, username, source, stage_code, metadata_json FROM audit_log ORDER BY created_at`)).rows
+        .filter((row) => row.event !== 'bazis_saw_orders.order_received' && !String(row.event).startsWith('bazis_saw'));
+      expect(audit).toMatchObject([
+        { event: 'ldsp_board.card_moved', entity_type: 'bazis_saw_order', entity_id: String(orderId), user_id: null, username: 'status-automation',
+          source: 'backend-status-automation', stage_code: 'sawn',
+          metadata_json: { origin: 'automation', ruleId, ruleName: 'Распилено по биркам', eventType: 'ldsp.saw_order.sawn', printedCount: 3, pieceCount: 3 } },
+        { event: 'status_automation.rule_applied', entity_type: 'status_automation_rule', entity_id: String(ruleId), user_id: null,
+          source: 'backend-status-automation',
+          metadata_json: { actionType: 'move_ldsp_board_card', ldspStage: 'sawn', fromStage: 'to_saw', bazisSawOrderId: orderId, folderName: '4000' } },
+      ]);
+      expect((await q(`SELECT r.entity_type, r.entity_id::int AS id FROM audit_log_related_entity r JOIN audit_log a USING (audit_id)
+                        WHERE a.event = 'status_automation.rule_applied'`)).rows).toEqual([{ entity_type: 'bazis_saw_order', id: orderId }]);
+      const outbox = (await q(`SELECT payload_json FROM outbox_events WHERE event_type = 'ldsp_board.card_moved'`)).rows;
+      expect(outbox).toMatchObject([{ payload_json: { bazisSawOrderId: orderId, toStage: 'sawn', origin: 'automation', rule: { ruleId }, actor: { userId: null } } }]);
+
+      // The rule has worked on the order: a card taken back by hand stays where the person put it.
+      expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 0, moved: 0 });
+      await move(orderId, 'to_saw');
+      await printed(4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 0, moved: 0 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'to_saw' });
+    });
+
+    it('«напечатана бирка детали» fires on the first label of a part, not on an offcut; a disabled rule does nothing', async () => {
+      const pc = await agent('bazis2');
+      const orderId = await put(pc, '4001', 1, F1, undefined, known);
+      await rule('ldsp.saw_order.label_printed', 'sawn', { name: 'Распил начат' });
+      await rule('ldsp.saw_order.sawn', 'edged', { enabled: false });
+      await printed(2);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ rules: 1, moved: 0 });
+      await printed(3);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 1 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'sawn' });
+      await printed(1, 4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 0 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'sawn' });
+    });
+
+    it('label numbers of the parts are not known: the order never counts as sawn in full, the first label still counts', async () => {
+      const pc = await agent('bazis2');
+      const orderId = await put(pc, '4002', 1, F1, undefined, { materials: [oak], sourceFiles: file });
+      await rule('ldsp.saw_order.sawn', 'sawn');
+      await printed(1, 2, 3, 4, 5);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 1, moved: 0, skipped: 0 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'to_saw' });
+      await rule('ldsp.saw_order.label_printed', 'sawn');
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 1 });
+    });
+
+    it('a rule never takes a card back, never jumps over a stage and never goes to a stage the order does not need', async () => {
+      const pc = await agent('bazis2');
+      const ahead = await put(pc, '4003', 1, F1, undefined, known);
+      await move(ahead, 'sawn');
+      await move(ahead, 'edged');
+      const back = await rule('ldsp.saw_order.sawn', 'sawn', { priority: 1 });
+      const jump = await rule('ldsp.saw_order.sawn', 'done', { priority: 2 });
+      await printed(1, 3, 4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 0, skipped: 2 });
+      expect(await cardOf(ahead)).toMatchObject({ stage: 'edged' });
+      expect(await runs()).toEqual([
+        { rule: back, outcome: 'skipped', reason: 'already_there_or_further' },
+        { rule: jump, outcome: 'skipped', reason: 'not_next_stage' },
+      ]);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'status_automation.rule_skipped'`)).toBe(2);
+      expect(await scalar(`SELECT count(*) AS n FROM ldsp_board_moves WHERE origin = 'automation'`)).toBe(0);
+
+      await q(`TRUNCATE ldsp_board_rule_runs, status_automation_rules`);
+      await q(`UPDATE bazis_saw_orders SET totals = totals || '{"edgeLengthM": 0}'::jsonb`);
+      await move(ahead, 'sawn', { confirmComposition: true });
+      const unneeded = await rule('ldsp.saw_order.sawn', 'edged');
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 0, skipped: 1 });
+      expect(await runs()).toEqual([{ rule: unneeded, outcome: 'skipped', reason: 'stage_not_needed' }]);
+    });
+
+    it('a composition changed after a mark: the rule waits until a person confirms it, then moves the card', async () => {
+      const pc = await agent('bazis2');
+      const orderId = await put(pc, '4004', 1, F1, undefined, known);
+      await move(orderId, 'sawn');
+      await move(orderId, 'to_saw');
+      await put(pc, '4004', 2, F2, undefined, known);
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'to_saw', compositionChanged: true });
+      await rule('ldsp.saw_order.sawn', 'sawn');
+      await printed(1, 3, 4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 1, moved: 0, skipped: 0 });
+      expect(await runs()).toEqual([]);
+      await move(orderId, 'to_saw', { confirmComposition: true });
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 1 });
+      expect(await cardOf(orderId)).toMatchObject({ stage: 'sawn', compositionChanged: false });
+    });
+
+    it('a rule that worked on an order does not work again on the order it was merged into', async () => {
+      const pc = await agent('bazis2');
+      const copy = await put(pc, '4006', 1, F1, undefined, known);
+      const ruleId = await rule('ldsp.saw_order.sawn', 'sawn');
+      await printed(1, 3, 4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ moved: 1 });
+      await move(copy, 'to_saw'); // a person takes the card back
+      // The same production under another order (the same cutting file), and the first one merged into it.
+      const original = await put(pc, '4007', 1, F1, undefined, known);
+      await q(`UPDATE bazis_saw_orders SET merged_into_order_id = $2, merged_at = now() WHERE bazis_saw_order_id = $1`, [copy, original]);
+      expect(await cardOf(original)).toMatchObject({ stage: 'to_saw', version: 2 });
+      await printed(4);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 0, moved: 0 });
+      expect(await cardOf(original)).toMatchObject({ stage: 'to_saw' });
+      expect(await runs()).toEqual([{ rule: ruleId, outcome: 'moved', reason: null }]);
+      expect(await scalar(`SELECT count(*) AS n FROM ldsp_board_moves WHERE origin = 'automation'`)).toBe(1);
+      // Without the merge the second order is the rule's own business.
+      await q(`UPDATE bazis_saw_orders SET merged_into_order_id = NULL, merged_at = NULL WHERE bazis_saw_order_id = $1`, [copy]);
+      expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 1, moved: 1 });
+    });
+
+    it('orders that are not ready never keep a later ready order from being moved, page after page', async () => {
+      const pc = await agent('bazis2');
+      const other = (digit: string) => ({ materials: [oak], sourceFiles: [{ relativePath: 'Дуб/a.xbir', sha256: H(digit) }], parts });
+      const waiting = [await put(pc, '4010', 1, F1, undefined, other('b')), await put(pc, '4011', 1, F1, undefined, other('c'))];
+      const ready = await put(pc, '4012', 1, F1, undefined, known);
+      await rule('ldsp.saw_order.sawn', 'sawn');
+      await q(`INSERT INTO label_print_events (station_id, event_type, label_no, reprint_no, xbir_sha256) VALUES (1, 'label_printed', 1, 0, $1), (1, 'label_printed', 1, 0, $2)`, [H('b'), H('c')]);
+      await printed(1, 3, 4);
+      automation.pageSize = 1;
+      try {
+        expect(await automation.sweep(WINDOW)).toMatchObject({ candidates: 3, moved: 1 });
+      } finally {
+        automation.pageSize = 500;
+      }
+      expect(await cardOf(ready)).toMatchObject({ stage: 'sawn' });
+      for (const orderId of waiting) expect(await cardOf(orderId)).toMatchObject({ stage: 'to_saw' });
+    });
+
+    it('labels older than the window are left to the full sweep; the timer step does nothing while the engine is off', async () => {
+      const pc = await agent('bazis2');
+      const orderId = await put(pc, '4005', 1, F1, undefined, known);
+      await rule('ldsp.saw_order.sawn', 'sawn');
+      await printed(1, 3, 4);
+      await q(`UPDATE label_print_events SET received_at = now() - interval '3 hours'`);
+      expect(await automation.sweep(10)).toMatchObject({ candidates: 0, moved: 0 });
+      const before = process.env.BACKEND_STATUS_AUTOMATION;
+      try {
+        process.env.BACKEND_STATUS_AUTOMATION = 'false';
+        await automation.tick();
+        expect(await cardOf(orderId)).toMatchObject({ stage: 'to_saw' });
+        process.env.BACKEND_STATUS_AUTOMATION = 'true';
+        await automation.tick(); // the first step after a start is a full sweep
+        expect(await cardOf(orderId)).toMatchObject({ stage: 'sawn' });
+      } finally {
+        if (before === undefined) delete process.env.BACKEND_STATUS_AUTOMATION; else process.env.BACKEND_STATUS_AUTOMATION = before;
+      }
+    });
   });
 });

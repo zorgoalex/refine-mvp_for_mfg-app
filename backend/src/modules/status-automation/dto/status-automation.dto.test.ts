@@ -218,6 +218,40 @@ describe('status automation DTO', () => {
     });
   });
 
+  describe('move of a card of the «ЛДСП-работы» board', () => {
+    const boardRule = (overrides: Record<string, unknown> = {}) => ({
+      name: 'Распилено по биркам', eventType: 'ldsp.saw_order.sawn', actionType: 'move_ldsp_board_card',
+      actionConfig: { ldspStage: 'sawn' }, ...overrides,
+    });
+
+    it('takes the column of the board and no target status', () => {
+      expect(parseCreateStatusAutomationRuleRequest(boardRule())).toMatchObject({
+        eventType: 'ldsp.saw_order.sawn', actionType: 'move_ldsp_board_card', targetStatusId: null,
+        actionConfig: { ldspStage: 'sawn' }, conditions: {},
+      });
+    });
+
+    it.each([
+      ['no column', { actionConfig: {} }],
+      ['the column «К распилу»', { actionConfig: { ldspStage: 'to_saw' } }],
+      ['a target status', { targetStatusId: 7 }],
+      ['a condition of an ERP order', { conditions: { currentOrderStatusIn: [1] } }],
+      ['an event of an ERP order', { eventType: 'order.created' }],
+      ['a detail transition mode', { actionConfig: { ldspStage: 'sawn', detailTransitionMode: 'advance_only' } }],
+    ] as const)('rejects %s with 422', (_caseName, overrides) => {
+      expect(() => parseCreateStatusAutomationRuleRequest(boardRule(overrides))).toThrowError(
+        expect.objectContaining({ statusCode: 422, code: 'VALIDATION_ERROR' }),
+      );
+    });
+
+    it('rejects the column on any other action and another action on a saw-order event', () => {
+      expect(() => parseCreateStatusAutomationRuleRequest({ ...validCreate(), actionConfig: { ldspStage: 'sawn' } }))
+        .toThrowError(expect.objectContaining({ statusCode: 422 }));
+      expect(() => parseCreateStatusAutomationRuleRequest({ ...validCreate(), eventType: 'ldsp.saw_order.label_printed' }))
+        .toThrowError(expect.objectContaining({ statusCode: 422 }));
+    });
+  });
+
   describe('parseUpdateStatusAutomationRuleRequest', () => {
     it('parses a partial update and trims name', () => {
       expect(

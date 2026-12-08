@@ -6,6 +6,8 @@ import type { DatabaseClient, TransactionClient } from '../../../database/databa
 import { LDSP_STAGES, ldspStageNeeds, type LdspStage } from '../domain/ldsp-stage';
 
 export const LDSP_BOARD_SCREEN_SOURCE = 'ldsp_board_screen';
+export const LDSP_BOARD_AUTOMATION_SOURCE = 'backend-status-automation';
+export const LDSP_BOARD_AUTOMATION_USERNAME = 'status-automation';
 export const LDSP_BOARD_COLUMN_LIMIT = 300;
 
 export interface LdspBoardQuery {
@@ -18,6 +20,13 @@ export interface LdspBoardQuery {
 }
 
 export interface LdspBoardActor { userId: number; username: string; role: string | null; requestId: string }
+
+/** The rule of «Автостатусы» that moves a card instead of a person. */
+export interface LdspBoardAutomation {
+  ruleId: number; ruleName: string; ruleVersion: number; eventType: string; requestId: string;
+  /** What the rule saw: labels of parts printed, pieces of the order. */
+  printedCount: number; pieceCount: number;
+}
 
 /** The state of a card as it counts: the row of the order itself or of an order merged into it, whichever is later. */
 export interface LdspCardState {
@@ -53,6 +62,15 @@ export const EFFECTIVE_CARD = `
                                      WHERE merged.merged_into_order_id = o.bazis_saw_order_id)
      ORDER BY c.stage_changed_at DESC, (c.bazis_saw_order_id = o.bazis_saw_order_id) DESC, c.bazis_saw_order_id
      LIMIT 1) c ON true`;
+
+/**
+ * The run of a rule belongs to the order or to an order merged into it: as with the card, what a rule did on a
+ * copy counts for the original after the merge — the rule does not work on the same production twice.
+ */
+const RUN_OF_ORDER = (run: string, orderId: string): string =>
+  `(${run}.bazis_saw_order_id = ${orderId}
+    OR ${run}.bazis_saw_order_id IN (SELECT merged.bazis_saw_order_id FROM bazis_saw_orders merged
+                                    WHERE merged.merged_into_order_id = ${orderId}))`;
 
 /**
  * What the production of an order consists of, as one hash: the set of its parts, the totals of the folder (pieces,
@@ -223,9 +241,13 @@ export class PgLdspBoardRepository {
    */
   async writeMove(
     tx: DatabaseClient, order: LdspLockedOrder,
-    input: { kind: 'move' | 'confirm_composition'; toStage: LdspStage; actor: LdspBoardActor },
+    input: { kind: 'move' | 'confirm_composition'; toStage: LdspStage } & ({ actor: LdspBoardActor } | { automation: LdspBoardAutomation }),
   ): Promise<number> {
-    const { actor } = input;
+    const automation = 'automation' in input ? input.automation : null;
+    // A rule has no user: the move is the system's, the rule is named in the journal, the audit and the event.
+    const actor = 'actor' in input ? input.actor : { userId: null, username: LDSP_BOARD_AUTOMATION_USERNAME, role: null, requestId: automation!.requestId };
+    const origin = automation ? 'automation' : 'manual';
+    const source = automation ? LDSP_BOARD_AUTOMATION_SOURCE : LDSP_BOARD_SCREEN_SOURCE;
     const nextVersion = order.card.version + 1;
     await tx.query(
       `INSERT INTO ldsp_board_cards (bazis_saw_order_id, stage, stage_changed_at, stage_changed_by, version,
@@ -237,20 +259,24 @@ export class PgLdspBoardRepository {
          confirmed_order_version = EXCLUDED.confirmed_order_version`,
       [order.orderId, input.toStage, actor.userId, nextVersion, order.fingerprint, order.orderVersion]);
     const move = await tx.query<{ moveId: string; movedAt: Date }>(
-      `INSERT INTO ldsp_board_moves (bazis_saw_order_id, kind, from_stage, to_stage, origin, moved_by, request_id)
-       VALUES ($1, $2, $3, $4, 'manual', $5, $6) RETURNING move_id AS "moveId", moved_at AS "movedAt"`,
-      [order.orderId, input.kind, order.card.stage, input.toStage, actor.userId, actor.requestId]);
+      `INSERT INTO ldsp_board_moves (bazis_saw_order_id, kind, from_stage, to_stage, origin, moved_by, request_id,
+                                     automation_rule_id, automation_rule_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING move_id AS "moveId", moved_at AS "movedAt"`,
+      [order.orderId, input.kind, order.card.stage, input.toStage, origin, actor.userId, actor.requestId,
+        automation?.ruleId ?? null, automation?.ruleName ?? null]);
     const moveId = Number(move.rows[0]!.moveId);
     await auditService.record(tx, {
       event: input.kind === 'move' ? 'ldsp_board.card_moved' : 'ldsp_board.composition_confirmed',
       entityType: 'bazis_saw_order', entityId: String(order.orderId),
       actorUserId: actor.userId, actorUsername: actor.username, actorRole: actor.role,
-      requestId: actor.requestId, source: LDSP_BOARD_SCREEN_SOURCE, statusField: 'ldsp_stage', stageCode: input.toStage,
+      requestId: actor.requestId, source, statusField: 'ldsp_stage', stageCode: input.toStage,
       before: { stage: order.card.stage, version: order.card.version },
       after: { stage: input.toStage, version: nextVersion },
       diff: order.card.stage === input.toStage ? {} : { stage: { from: order.card.stage, to: input.toStage } },
       metadata: { correlationId: actor.requestId, moveId, folderName: order.folderName, kind: input.kind,
-        orderVersion: order.orderVersion },
+        orderVersion: order.orderVersion, origin,
+        ...(automation ? { ruleId: automation.ruleId, ruleName: automation.ruleName, ruleVersion: automation.ruleVersion,
+          eventType: automation.eventType, printedCount: automation.printedCount, pieceCount: automation.pieceCount } : {}) },
     });
     if (input.kind === 'move') {
       await tx.query(
@@ -258,9 +284,10 @@ export class PgLdspBoardRepository {
          VALUES ('ldsp_board.card_moved', 'bazis_saw_order', $1, $2::jsonb, $3) ON CONFLICT DO NOTHING`,
         [String(order.orderId), JSON.stringify({
           eventId: randomUUID(), eventType: 'ldsp_board.card_moved', moveId, bazisSawOrderId: order.orderId,
-          folderName: order.folderName, fromStage: order.card.stage, toStage: input.toStage, origin: 'manual',
+          folderName: order.folderName, fromStage: order.card.stage, toStage: input.toStage, origin,
+          ...(automation ? { rule: { ruleId: automation.ruleId, ruleName: automation.ruleName, eventType: automation.eventType } } : {}),
           actor: { userId: actor.userId, username: actor.username }, requestId: actor.requestId,
-          correlationId: actor.requestId, source: LDSP_BOARD_SCREEN_SOURCE,
+          correlationId: actor.requestId, source,
           occurredAt: new Date(move.rows[0]!.movedAt).toISOString(),
         }), `ldsp_board:move:${moveId}`]);
     }
@@ -274,11 +301,86 @@ export class PgLdspBoardRepository {
     if (!order.rows[0]) return null;
     const result = await this.db.query(
       `SELECT m.move_id AS "moveId", m.kind, m.from_stage AS "fromStage", m.to_stage AS "toStage", m.origin,
+              m.automation_rule_name AS "ruleName",
               m.moved_at AS "movedAt", ${USER_NAME('m.moved_by')} AS "movedBy"
          FROM ldsp_board_moves m
         WHERE m.bazis_saw_order_id = $1
            OR m.bazis_saw_order_id IN (SELECT merged.bazis_saw_order_id FROM bazis_saw_orders merged WHERE merged.merged_into_order_id = $1)
         ORDER BY m.moved_at DESC, m.move_id DESC LIMIT 200`, [orderId]);
     return result.rows.map((row) => ({ ...row, moveId: Number(row.moveId) }));
+  }
+
+  /**
+   * One page of the saw orders that have a printed label of a cutting file in force, received within the window,
+   * after the given order: for each, the rules that have not worked on it yet (`pairs`). Merged orders are left
+   * out — their original is counted itself. The page always moves on (`lastOrderId`), whatever the pairs: an order
+   * that is not ready yet never keeps a later one from being looked at. `done` — there are no more orders.
+   */
+  async automationCandidates(
+    ruleIds: number[], windowMinutes: number, afterOrderId = 0, pageSize = 500,
+  ): Promise<{ pairs: { orderId: number; ruleId: number }[]; lastOrderId: number; done: boolean }> {
+    if (!ruleIds.length) return { pairs: [], lastOrderId: afterOrderId, done: true };
+    const result = await this.db.query<{ orderId: string; ruleId: string | null }>(
+      `WITH page AS (
+         SELECT DISTINCT v.bazis_saw_order_id AS order_id
+           FROM label_print_events e
+           JOIN bazis_saw_order_cutting_files v ON v.sha256 = e.xbir_sha256 AND v.is_active
+           JOIN bazis_saw_orders o ON o.bazis_saw_order_id = v.bazis_saw_order_id AND o.merged_into_order_id IS NULL
+          WHERE e.event_type = 'label_printed' AND e.label_no IS NOT NULL
+            AND e.received_at > now() - make_interval(mins => $2::int)
+            AND v.bazis_saw_order_id > $3
+          ORDER BY 1 LIMIT $4)
+       SELECT page.order_id AS "orderId", missing.rule_id AS "ruleId"
+         FROM page
+         LEFT JOIN LATERAL (
+           SELECT r.rule_id FROM unnest($1::bigint[]) AS r(rule_id)
+            WHERE NOT EXISTS (SELECT 1 FROM ldsp_board_rule_runs x
+                               WHERE x.rule_id = r.rule_id AND ${RUN_OF_ORDER('x', 'page.order_id')})) missing ON true
+        ORDER BY 1, 2`, [ruleIds, windowMinutes, afterOrderId, pageSize]);
+    const orderIds = new Set(result.rows.map((row) => Number(row.orderId)));
+    return {
+      pairs: result.rows.filter((row) => row.ruleId !== null).map((row) => ({ orderId: Number(row.orderId), ruleId: Number(row.ruleId) })),
+      lastOrderId: Math.max(afterOrderId, ...orderIds), done: orderIds.size < pageSize,
+    };
+  }
+
+  /** The rule has already worked on the order or on an order merged into it. */
+  async ruleRunExists(tx: DatabaseClient, orderId: number, ruleId: number): Promise<boolean> {
+    const result = await tx.query(
+      `SELECT 1 FROM ldsp_board_rule_runs x WHERE x.rule_id = $2 AND ${RUN_OF_ORDER('x', '$1::bigint')} LIMIT 1`, [orderId, ruleId]);
+    return result.rows.length > 0;
+  }
+
+  /**
+   * The rule has worked on the order: it moved the card or left it for good. Written under the lock of the order,
+   * with the audit record of the rule — «Автостатусы» keeps its own trail next to the one of the card.
+   */
+  async writeRuleRun(
+    tx: DatabaseClient, order: LdspLockedOrder, automation: LdspBoardAutomation,
+    outcome: { moved: { moveId: number; toStage: LdspStage } } | { skipped: { reason: string; toStage: LdspStage } },
+  ): Promise<void> {
+    const moved = 'moved' in outcome ? outcome.moved : null;
+    const skipped = 'skipped' in outcome ? outcome.skipped : null;
+    await tx.query(
+      `INSERT INTO ldsp_board_rule_runs (bazis_saw_order_id, rule_id, rule_version, event_type, outcome, reason, move_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [order.orderId, automation.ruleId, automation.ruleVersion, automation.eventType, moved ? 'moved' : 'skipped',
+        skipped?.reason ?? null, moved?.moveId ?? null]);
+    await auditService.record(tx, {
+      event: moved ? 'status_automation.rule_applied' : 'status_automation.rule_skipped',
+      entityType: 'status_automation_rule', entityId: automation.ruleId,
+      actorUserId: null, actorUsername: LDSP_BOARD_AUTOMATION_USERNAME, actorRole: null,
+      requestId: automation.requestId, source: LDSP_BOARD_AUTOMATION_SOURCE, statusField: 'ldsp_stage',
+      stageCode: (moved ?? skipped)!.toStage,
+      relatedEntities: [{ entityType: 'bazis_saw_order', entityId: order.orderId }],
+      metadata: {
+        correlationId: automation.requestId, eventType: automation.eventType, actionType: 'move_ldsp_board_card',
+        ruleName: automation.ruleName, ruleVersion: automation.ruleVersion, targetStatusId: null,
+        ldspStage: (moved ?? skipped)!.toStage, fromStage: order.card.stage,
+        bazisSawOrderId: order.orderId, folderName: order.folderName,
+        printedCount: automation.printedCount, pieceCount: automation.pieceCount,
+        ...(moved ? { moveId: moved.moveId } : { reason: skipped!.reason }),
+      },
+    });
   }
 }

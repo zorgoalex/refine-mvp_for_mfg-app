@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import { ldspBoardSearch } from '../../api/ldspBoardApi';
-import { canDropTo, cardFacts, classifyLdspFailure, ldspRoute, ldspTargets, previousStage } from './ldspBoardModel';
+import { canDropTo, cardFacts, classifyLdspFailure, ldspMoveAuthor, ldspRoute, ldspTargets, previousStage } from './ldspBoardModel';
 
 const card = (stage: 'to_saw' | 'sawn' | 'edged' | 'drilled' | 'done', needsEdging = true, needsDrilling = true) => ({ stage, needsEdging, needsDrilling });
 
@@ -34,5 +34,12 @@ describe('the «ЛДСП-работы» board model', () => {
     expect(failure(409, 'LDSP_BOARD_ORDER_MERGED').kind).toBe('stale');
     expect(failure(422, 'LDSP_BOARD_MOVE_NOT_ALLOWED').kind).toBe('error');
     expect(classifyLdspFailure(new Error('сеть'))).toEqual({ kind: 'error', message: 'сеть' });
+  });
+
+  it('names who moved a card: the person, or the rule of «Автостатусы» by its name — never an id', () => {
+    expect(ldspMoveAuthor({ origin: 'manual', movedBy: 'Администратор' })).toBe('Администратор');
+    expect(ldspMoveAuthor({ origin: 'manual', movedBy: null })).toBe('—');
+    expect(ldspMoveAuthor({ origin: 'automation', movedBy: null, ruleName: ' Распилено по биркам ' })).toBe('автоматически, правило «Распилено по биркам»');
+    expect(ldspMoveAuthor({ origin: 'automation', movedBy: null, ruleName: null })).toBe('автоматически');
   });
 });

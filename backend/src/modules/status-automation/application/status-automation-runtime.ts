@@ -647,6 +647,9 @@ async function runAutomationAction(
         { mappingSourceStatusId: sourceStatusId, mappingDirection: 'production_to_order' },
       );
     }
+    case 'move_ldsp_board_card':
+      // Allowed only for saw-order events, which never come here: «ЛДСП-работы» evaluates and applies them itself.
+      return { status: 'skipped', skipReason: 'ldsp_saw_order_required', resolvedTargetStatusId: null };
   }
 }
 

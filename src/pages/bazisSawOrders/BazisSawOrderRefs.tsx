@@ -52,9 +52,9 @@ export function CutSetBlock({ cutSet }: { cutSet: SawCutSet }) {
         <Descriptions.Item label="Заказы ERP">
           {cutSet.orders.length ? cutSet.orders.map((order) => (
             <div key={order.orderId}>
-              <Link to={`/orders/show/${order.orderId}`}>{order.name?.trim() || `Заказ ${order.orderId}`}</Link>
+              <Link to={`/orders/show/${order.orderId}`}>{order.name?.trim() || 'заказ без названия'}</Link>
               {typeof order.clientId === 'number'
-                ? <> · <Link to={`/clients/show/${order.clientId}`}>{order.clientName ?? `Клиент ${order.clientId}`}</Link></> : null}
+                ? <> · <Link to={`/clients/show/${order.clientId}`}>{order.clientName?.trim() || 'клиент без названия'}</Link></> : null}
             </div>
           )) : '—'}
         </Descriptions.Item>

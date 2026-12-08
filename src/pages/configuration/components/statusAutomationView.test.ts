@@ -631,4 +631,31 @@ describe('statusAutomationView', () => {
     expect(state.form.anyProductionStatusIn).toEqual([]);
     expect(buildCreatePayload(state.form).conditions).toEqual({});
   });
+
+  it('builds, describes, validates and imports a move of a card of the «ЛДСП-работы» board', () => {
+    const descriptor = eventDescriptor({ eventType: 'ldsp.saw_order.sawn', allowedConditions: [], allowedActions: ['move_ldsp_board_card'] });
+    const empty = { ...baseForm, eventType: 'ldsp.saw_order.sawn' as const, actionType: 'move_ldsp_board_card' as const, targetStatusId: 4 };
+    expect(validateStatusAutomationRuleBuilder({ form: empty, activeConditionKeys: [] }, descriptor)).toEqual(['Выберите колонку доски «ЛДСП-работы»']);
+    expect(describeFormAction(empty, catalogs)).toBe('Перенести заказ Базис-распила на доске «ЛДСП-работы» в колонку «не выбрана»');
+
+    const form = { ...empty, ldspStage: 'sawn' as const };
+    expect(validateStatusAutomationRuleBuilder({ form, activeConditionKeys: [] }, descriptor)).toEqual([]);
+    expect(describeFormAction(form, catalogs)).toBe('Перенести заказ Базис-распила на доске «ЛДСП-работы» в колонку «Распилено»');
+    const payload = buildCreatePayload(form);
+    expect(payload).toMatchObject({ eventType: 'ldsp.saw_order.sawn', actionType: 'move_ldsp_board_card', targetStatusId: null, actionConfig: { ldspStage: 'sawn' } });
+    expect(buildUpdatePayload(rule, form)).toMatchObject({ targetStatusId: null, actionConfig: { ldspStage: 'sawn' } });
+    expect(describeAction({ ...rule, eventType: 'ldsp.saw_order.sawn', actionType: 'move_ldsp_board_card', targetStatusId: null,
+      actionConfig: { ldspStage: 'edged' } }, catalogs)).toBe('ЛДСП-работы: колонка «Закромлено»');
+
+    const exported = { name: 'Распилено по биркам', eventType: 'ldsp.saw_order.sawn', actionType: 'move_ldsp_board_card', targetStatusId: null,
+      conditions: {}, actionConfig: { ldspStage: 'sawn' }, priority: 100, isEnabled: true };
+    const plan = planStatusAutomationRulesImport(
+      [exported, { ...exported, name: 'Без колонки', actionConfig: {} }, { ...exported, name: 'К распилу', actionConfig: { ldspStage: 'to_saw' } }],
+      { existingRules: [], eventTypes: [descriptor], statusCatalog: importStatusCatalog });
+    expect(plan.rulesToCreate).toEqual([{ index: 1, name: 'Распилено по биркам', rule: exported }]);
+    expect(plan.failedRules).toEqual([
+      { index: 2, name: 'Правило 2', reasons: ['Не указана колонка доски «ЛДСП-работы»'] },
+      { index: 3, name: 'Правило 3', reasons: ['Не указана колонка доски «ЛДСП-работы»'] },
+    ]);
+  });
 });

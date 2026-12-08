@@ -34,7 +34,9 @@ export interface LdspColumn { stage: LdspStage; title: string; total: number; ca
 export interface LdspBoard { columns: LdspColumn[]; canManage: boolean }
 export interface LdspBoardQuery { q?: string; dateFrom?: string; dateTo?: string; workshopCopy?: boolean; doneDays?: number }
 export interface LdspMove { moveId: number; kind: 'move' | 'confirm_composition'; fromStage: LdspStage; toStage: LdspStage;
-  origin: string; movedAt: string; movedBy: string | null }
+  origin: string; movedAt: string; movedBy: string | null;
+  /** Name of the rule of «Автостатусы» that moved the card (origin `automation`). */
+  ruleName?: string | null }
 
 export function ldspBoardSearch(query: LdspBoardQuery): string {
   const params = new URLSearchParams();
