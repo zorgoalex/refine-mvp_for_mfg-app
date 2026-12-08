@@ -123,15 +123,17 @@ const SOURCES_JSON = `
 /**
  * Totals over the cuttings that count, for an order where a material folder holds several cuttings; NULL otherwise
  * (the totals of the document hold then). Computed from the material rows on every read, so it cannot go stale.
+ * `order` is the alias of the saw order; the clients analytics reads it too.
  */
-const ACTIVE_TOTALS = `
+export const activeTotalsSql = (order = 'o'): string => `
   (SELECT CASE WHEN bool_or(NOT m.is_active) THEN jsonb_build_object(
       'materialCount', count(*) FILTER (WHERE m.is_active),
       'sheetCount', COALESCE(sum(m.sheets_used) FILTER (WHERE m.is_active), 0),
       'partCount', COALESCE(sum(m.part_count) FILTER (WHERE m.is_active), 0),
       'pieceCount', COALESCE(sum(m.piece_count) FILTER (WHERE m.is_active), 0),
       'partsAreaM2', COALESCE(sum(m.parts_area_m2) FILTER (WHERE m.is_active), 0)) END
-     FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = o.bazis_saw_order_id)`;
+     FROM bazis_saw_order_materials m WHERE m.bazis_saw_order_id = ${order}.bazis_saw_order_id)`;
+const ACTIVE_TOTALS = activeTotalsSql();
 
 const orderColumns = (scope: BazisSawReadScope, params: unknown[]): string => `
   o.bazis_saw_order_id AS "orderId", o.folder_name AS "folderName", o.bazis_order_number AS "bazisOrderNumber",

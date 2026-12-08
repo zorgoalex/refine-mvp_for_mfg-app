@@ -42,9 +42,9 @@ export interface LdspLockedOrder {
 
 /**
  * The row of the order or of an order merged into it, the later one: a stage set on a copy before it was merged
- * into its original is not lost. `o` is the saw order.
+ * into its original is not lost. `o` is the saw order. Also read by the clients analytics (the stage of a client order).
  */
-const EFFECTIVE_CARD = `
+export const EFFECTIVE_CARD = `
   LEFT JOIN LATERAL (
     SELECT c.stage, c.version, c.confirmed_fingerprint, c.confirmed_order_version, c.stage_changed_at, c.stage_changed_by
       FROM ldsp_board_cards c

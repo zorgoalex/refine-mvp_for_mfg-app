@@ -7,6 +7,8 @@ import { clientsAnalyticsApi, type ClientAnalyticsCard } from '../../api/clients
 import { featureFlags } from '../../config/featureFlags';
 import { formatNumber } from '../../utils/numberFormat';
 import { clientCardView } from './clientsDashboard';
+import { CardSourcesSections, LastActivityFact } from './ClientsSourcesPanels';
+import { cardSourcesView } from './clientsAnalyticsSources';
 import '../payments_analytics/paymentsAnalytics.css';
 import './clientsAnalytics.css';
 
@@ -37,6 +39,7 @@ export function ClientCardDrawer({ clientId, onClose }: { clientId: number | nul
   const result = clientId !== null && loaded?.clientId === clientId ? loaded : null;
   const card = result?.card ?? null;
   const view = card ? clientCardView(card) : null;
+  const sources = card ? cardSourcesView(card) : null;
   const state = !available ? 'карточка недоступна в этом режиме входа' : result ? 'не удалось загрузить (нет доступа или ошибка сервера)' : 'загрузка…';
 
   return (
@@ -99,6 +102,7 @@ export function ClientCardDrawer({ clientId, onClose }: { clientId: number | nul
             <div><dt>Скидки</dt><dd>{money(card.totals.discount)}</dd></div>
             <div><dt>Площадь</dt><dd>{formatNumber(Number(card.totals.area) || 0, 2)} м²</dd></div>
             <div><dt>Деталей</dt><dd>{formatNumber(card.totals.parts, 0)}</dd></div>
+            {sources?.lastActivity?.newerThanOrders ? <LastActivityFact view={sources} /> : null}
           </dl>
 
           <section className="ca-card__section">
@@ -133,6 +137,8 @@ export function ClientCardDrawer({ clientId, onClose }: { clientId: number | nul
               </ul>
             </section>
           ) : null}
+
+          {sources ? <CardSourcesSections view={sources} /> : null}
 
           <Tabs
             className="ca-card__tabs"

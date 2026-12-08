@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { BackendEnv } from '../../config/env.validation';
 import { DatabaseModule } from '../../database/database.module';
 import { DatabaseService } from '../../database/database.service';
 import { PgClientListFactsRepository } from './adapters/pg-client-list-facts-repository';
@@ -27,9 +29,16 @@ import { ClientPaymentsController } from './http/client-payments.controller';
     },
     {
       provide: ClientsAnalyticsService,
-      useFactory: (database: DatabaseService) =>
-        new ClientsAnalyticsService({ read: new PgClientsAnalyticsRepository(database), auditClient: database }),
-      inject: [DatabaseService],
+      useFactory: (database: DatabaseService, config: ConfigService<BackendEnv, true>) =>
+        new ClientsAnalyticsService({
+          read: new PgClientsAnalyticsRepository(database),
+          auditClient: database,
+          modules: {
+            bazisSawOrders: config.get('BACKEND_ENABLE_BAZIS_SAW_ORDERS', { infer: true }) === true,
+            ldspBoard: config.get('BACKEND_ENABLE_LDSP_BOARD', { infer: true }) === true,
+          },
+        }),
+      inject: [DatabaseService, ConfigService],
     },
     {
       provide: ClientOrdersService,
