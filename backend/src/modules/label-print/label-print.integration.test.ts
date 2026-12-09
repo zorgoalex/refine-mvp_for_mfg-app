@@ -95,6 +95,11 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     await q(`SET search_path="${schema}",public`);
     await q(migration); // rerun-safe
     await q(`SET search_path="${schema}",public`);
+    const migration312 = (await readFile(new URL('../../../db/migrations/312_label_print_events_supersedes_index.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
+    await q(migration312);
+    await q(`SET search_path="${schema}",public`);
+    await q(migration312); // rerun-safe
+    await q(`SET search_path="${schema}",public`);
 
     database = {
       isConfigured: true,
@@ -510,5 +515,51 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     expect((await screen.events({ ...base, dateFrom: '2026-12-01', dateTo: '2026-12-01' }, admin())).items.map((row) => row.orderFolder)).toEqual(['1741']);
     const utc = await screen.daily({ stationId: String(stationId) });
     expect(utc.days.map((row) => [row.day, row.labelsPrinted])).toEqual([['2026-12-02', 2], ['2026-12-01', 2]]);
+  });
+
+  it('a label recovered after the fact replaces its «job without a label» in the journal and the totals', async () => {
+    const { stationId, agent } = await station('RECOVER-1');
+    const other = await station('RECOVER-2');
+    const [replaced, kept, foreign] = [randomUUID(), randomUUID(), randomUUID()];
+    const at = (time: string) => ({ occurredAt: time, printedAt: time });
+    await send(agent, [
+      { type: 'job_without_label', eventId: replaced, occurredAt: '2026-12-09T05:00:00Z', printJobId: 41 },
+      { type: 'job_without_label', eventId: kept, occurredAt: '2026-12-09T05:01:00Z', printJobId: 42 },
+      printed(randomUUID(), { ...at('2026-12-09T05:02:00Z'), orderFolder: '1750', labelNo: 3 }),
+    ]);
+    // The same event id on another station is another event: a label of this station never replaces it.
+    await send(other.agent, [{ type: 'job_without_label', eventId: replaced, occurredAt: '2026-12-09T05:00:00Z', printJobId: 41 },
+      { type: 'job_without_label', eventId: foreign, occurredAt: '2026-12-09T05:03:00Z', printJobId: 43 }]);
+    const base = { stationId: String(stationId) };
+    expect((await screen.events({ ...base }, admin())).total).toBe(3);
+    expect((await screen.daily({ ...base })).days[0]).toMatchObject({ labelsPrinted: 1, labelsRecovered: 0, jobsWithoutLabel: 2 });
+
+    // The utility sends the id as it likes: the case of the letters does not matter. A reference that is not an id
+    // of a stored job, or is not a string at all, replaces nothing and does not refuse the label.
+    await send(agent, [
+      printed(randomUUID(), { ...at('2026-12-09T05:00:00Z'), orderFolder: '1750', labelNo: 1, printJobId: 41,
+        recovered: 'file_access_time', supersedesEventId: replaced.toUpperCase() }),
+      printed(randomUUID(), { ...at('2026-12-09T05:04:00Z'), orderFolder: '1750', labelNo: 2, recovered: 'file_access_time', supersedesEventId: foreign }),
+      printed(randomUUID(), { ...at('2026-12-09T05:05:00Z'), orderFolder: '1750', labelNo: 4, supersedesEventId: 17 }),
+    ]);
+    // A value far longer than a B-tree entry can hold (random, so it does not compress) is stored with the rest of
+    // its batch: it is not an id, so it is outside the index.
+    const huge = Array.from({ length: 800 }, () => randomUUID()).join('');
+    const mixed = await send(agent, [
+      printed(randomUUID(), { ...at('2026-12-08T05:00:00Z'), orderFolder: '1751', labelNo: 1, supersedesEventId: huge }),
+      printed(randomUUID(), { ...at('2026-12-08T05:01:00Z'), orderFolder: '1751', labelNo: 2, supersedesEventId: { id: huge } }),
+      printed(randomUUID(), { ...at('2026-12-08T05:02:00Z'), orderFolder: '1751', labelNo: 3, supersedesEventId: ` ${kept}` }),
+    ]);
+    expect(mixed.accepted).toHaveLength(3);
+    expect(mixed.rejected).toEqual([]);
+    const all = await screen.events({ ...base, dateFrom: '2026-12-09' }, admin());
+    expect(all.total).toBe(5);
+    expect(all.items.filter((row) => row.type === 'job_without_label').map((row) => row.eventId)).toEqual([kept]);
+    expect(all.items.filter((row) => row.type === 'label_printed').map((row) => [row.labelNo, row.recovered]))
+      .toEqual([[4, false], [2, true], [3, false], [1, true]]);
+    expect((await screen.events({ ...base, type: 'job_without_label' }, admin())).total).toBe(1);
+    expect((await screen.daily({ ...base })).days[0]).toMatchObject({ labelsPrinted: 4, labelsRecovered: 2, jobsWithoutLabel: 1 });
+    // The other station keeps both of its jobs.
+    expect((await screen.daily({ stationId: String(other.stationId) })).days[0]).toMatchObject({ jobsWithoutLabel: 2 });
   });
 });

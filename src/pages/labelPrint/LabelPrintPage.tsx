@@ -143,6 +143,7 @@ function Journal({ period, filters }: { period: Period; filters: React.ReactNode
         <Space size={4} wrap>
           <Tag color={EVENT_TYPE_COLORS[value]}>{EVENT_TYPE_LABELS[value]}</Tag>
           {(row.reprintNo ?? 0) > 0 ? <Tag color="purple">повтор {row.reprintNo}</Tag> : null}
+          {row.recovered ? <Tag color="gold" title="Утилита не увидела бирку в момент печати и нашла её позже, по времени последнего чтения файла бирки. Время печати точное, бирка определена с точностью до часа">восстановлена</Tag> : null}
         </Space>
       ),
     },
@@ -221,6 +222,7 @@ function Daily({ period, filters, stations }: { period: Period; filters: React.R
     { title: 'Станок', dataIndex: 'stationId', render: (value: number) => titles.get(value) ?? '—' },
     { title: 'Бирок напечатано', dataIndex: 'labelsPrinted', align: 'right' as const, render: count },
     { title: 'из них повторно', dataIndex: 'reprints', align: 'right' as const, render: count },
+    { title: 'из них восстановлено', dataIndex: 'labelsRecovered', align: 'right' as const, render: (value: number | undefined) => count(value ?? 0) },
     { title: 'Заказов', dataIndex: 'orderFolders', align: 'right' as const, render: count },
     { title: 'Заданий без бирки', dataIndex: 'jobsWithoutLabel', align: 'right' as const, render: count },
     { title: 'Открыто, не напечатано', dataIndex: 'labelsOpenedNotPrinted', align: 'right' as const, render: count },

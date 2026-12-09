@@ -20,6 +20,8 @@ export interface LabelPrintEvent {
   reprintNo: number | null;
   xbirFileName: string | null;
   hasXbirHash: boolean;
+  /** The utility found the label after the fact, by the time its file was last read; absent from an older backend. */
+  recovered?: boolean;
   partName: string | null;
   position: string | null;
   material: string | null;
@@ -58,6 +60,8 @@ export interface LabelPrintDay {
   labelsPrinted: number;
   reprints: number;
   labelsWithoutXbirHash: number;
+  /** Labels found after the fact, part of `labelsPrinted`; absent from an older backend. */
+  labelsRecovered?: number;
   orderFolders: number;
   jobsWithoutLabel: number;
   labelsOpenedNotPrinted: number;

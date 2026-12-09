@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import { labelPrintSearch, type LabelPrintEvent } from '../../api/labelPrintApi';
 import {
-  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig,
+  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig, stateReasonText,
   settingsDraft, stationState,
 } from './labelPrintModel';
 
@@ -51,6 +51,12 @@ describe('label print screen model', () => {
     expect(clockDriftText(-148)).toBe('2 мин 28 с');
     expect(clockDriftText(45)).toBe('45 с');
     expect(clockDriftText(120)).toBe('2 мин');
+  });
+
+  it('says in words that the labels are not recognised; another reason is shown as the utility wrote it', () => {
+    expect(stateReasonText('NO_LABEL_OPENS:25')).toBe('бирки не распознаются: заданий подряд без бирки — 25');
+    expect(stateReasonText('queue is growing')).toBe('queue is growing');
+    expect(stateReasonText(null)).toBeNull();
   });
 
   it('tells a switched-off section from an error and words the known errors', () => {
