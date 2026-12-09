@@ -91,6 +91,16 @@ export function stationState(station: Pick<LabelPrintStation, 'agentId' | 'offli
 }
 
 /**
+ * What the utility says is wrong, in words. `NO_LABEL_OPENS:<n>` (0.3.4+): the last n print jobs came without a label —
+ * the machine prints, but the utility does not see which label. Anything else is shown as the utility wrote it.
+ */
+export function stateReasonText(reason: string | null): string | null {
+  if (!reason) return null;
+  const match = /^NO_LABEL_OPENS:(\d+)$/.exec(reason.trim());
+  return match ? `бирки не распознаются: заданий подряд без бирки — ${match[1]}` : reason;
+}
+
+/**
  * Seconds the clock of the machine's computer is ahead of (+) or behind (−) ERP. The utility's own measurement
  * (`clockSkewSeconds`, 0.3.3+, above zero — behind) is exact to a second; without it — the time it wrote into the
  * heartbeat against the moment ERP got it.

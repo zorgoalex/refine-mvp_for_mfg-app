@@ -46,14 +46,31 @@ export interface StationRow {
 const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (char) => `\\${char}`);
 
 /**
- * Conditions shared by the journal and the daily totals. `occurred_at` is compared as the reader's local day:
+ * A «job without a label» the utility has later found the label of: a `label_printed` of the same station names it
+ * in `supersedesEventId` (labels recovered after the fact, utility 0.3.5+). The field is read from the event as it
+ * was sent, so events stored before ERP knew the field count too. Only a value in the form of a UUID counts: the
+ * field is not checked at the intake, and the condition must repeat the predicate of the index
+ * idx_label_print_events_supersedes word for word (a longer value would not fit a B-tree entry).
+ */
+const SUPERSEDED_JOB = `(e.event_type = 'job_without_label' AND EXISTS (
+    SELECT 1 FROM label_print_events r
+     WHERE r.station_id = e.station_id AND r.event_type = 'label_printed'
+       AND r.payload->>'supersedesEventId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       AND lower(r.payload->>'supersedesEventId') = e.event_id::text))`;
+
+/** The utility marks a label it recovered after the fact with the way it was recovered (`recovered`, a string). */
+const RECOVERED_LABEL = `(e.event_type = 'label_printed' AND COALESCE(jsonb_typeof(e.payload->'recovered') = 'string', false))`;
+
+/**
+ * Conditions shared by the journal and the daily totals. A replaced «job without a label» is in neither: the label
+ * that replaced it is. `occurred_at` is compared as the reader's local day:
  * the UTC wall time plus the reader's offset. `AT TIME ZONE 'UTC'` matters — without it the cast to date would add
  * the time zone of the database session (Asia/Almaty on the servers) on top of the reader's offset.
  */
 function eventFilters(query: Pick<LabelPrintEventsQuery, 'dateFrom' | 'dateTo' | 'tzOffset' | 'types' | 'stationId' | 'q'>): { where: string; params: unknown[] } {
   // The offset is always parameter $1 and always typed, whether or not a date bound uses it.
   const params: unknown[] = [query.tzOffset];
-  const conditions: string[] = ['$1::int IS NOT NULL'];
+  const conditions: string[] = ['$1::int IS NOT NULL', `NOT ${SUPERSEDED_JOB}`];
   const local = `((e.occurred_at AT TIME ZONE 'UTC') + make_interval(mins => $1::int))::date`;
   if (query.dateFrom) conditions.push(`${local} >= $${params.push(query.dateFrom)}::date`);
   if (query.dateTo) conditions.push(`${local} <= $${params.push(query.dateTo)}::date`);
@@ -97,6 +114,7 @@ export class PgLabelPrintReadRepository {
               e.payload->'part'->'thickness' AS "thickness",
               e.payload->'labelsInJob' AS "labelsInJob", e.payload->'indexInJob' AS "indexInJob",
               e.payload->>'level' AS "level",
+              ${RECOVERED_LABEL} AS "recovered",
               CASE WHEN e.event_type = 'shift_closed' THEN e.payload ELSE NULL END AS "shift"
          FROM label_print_events e JOIN label_print_stations s USING (station_id)
          ${where}
@@ -118,6 +136,7 @@ export class PgLabelPrintReadRepository {
               count(*) FILTER (WHERE e.event_type = 'label_printed')::int AS "labelsPrinted",
               count(*) FILTER (WHERE e.event_type = 'label_printed' AND COALESCE(e.reprint_no, 0) > 0)::int AS "reprints",
               count(*) FILTER (WHERE e.event_type = 'label_printed' AND e.xbir_sha256 IS NULL)::int AS "labelsWithoutXbirHash",
+              count(*) FILTER (WHERE ${RECOVERED_LABEL})::int AS "labelsRecovered",
               count(DISTINCT e.order_folder) FILTER (WHERE e.event_type = 'label_printed')::int AS "orderFolders",
               count(*) FILTER (WHERE e.event_type = 'job_without_label')::int AS "jobsWithoutLabel",
               count(*) FILTER (WHERE e.event_type = 'label_opened_not_printed')::int AS "labelsOpenedNotPrinted",
