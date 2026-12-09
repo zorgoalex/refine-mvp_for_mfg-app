@@ -3124,6 +3124,9 @@ probe_file() {
       "$(q_col ldsp_board_moves automation_rule_name)" \
       "$(q_tbl ldsp_board_rule_runs)" \
       "$(q_idx idx_ldsp_board_rule_runs_rule)" ;;
+    # 312: label print events that replace a «job without a label» (one partial expression index).
+    312_label_print_events_supersedes_index*) probe_all \
+      "$(q_idx idx_label_print_events_supersedes)" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3363,6 +3366,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     311_ldsp_board_automation*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    312_label_print_events_supersedes_index*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     304_label_print_tracking*)

@@ -5,7 +5,7 @@ import { Table } from '../../ui/tooltipDelay';
 import { formatDateTime, formatDateTimeFull } from '../../utils/dateFormat';
 import {
   AGENT_REVOKED_LABELS, LABEL_PRINT_DISABLED_TEXT, STATION_CODE_PATTERN, STATION_STATE_COLORS, STATION_STATE_LABELS,
-  classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, settingsConfig, settingsDraft, stationState, type StationSettingsDraft,
+  classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, settingsConfig, settingsDraft, stateReasonText, stationState, type StationSettingsDraft,
 } from './labelPrintModel';
 
 /** A clock further off than this is shown: the times of the events come from the machine's computer. */
@@ -122,7 +122,7 @@ export function LabelPrintStations({ stations, canManage, onChanged }: {
               return (
                 <Space size={4} wrap>
                   <Tag color={STATION_STATE_COLORS[state]}>{STATION_STATE_LABELS[state]}</Tag>
-                  {state === 'degraded' && station.stateReason ? <Typography.Text type="secondary">{station.stateReason}</Typography.Text> : null}
+                  {state === 'degraded' && station.stateReason ? <Typography.Text type="secondary">{stateReasonText(station.stateReason)}</Typography.Text> : null}
                 </Space>
               );
             },
