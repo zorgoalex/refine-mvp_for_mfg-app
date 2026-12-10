@@ -4,6 +4,7 @@ import handler from './runtime-config';
 
 const RUNTIME_CONFIG_ENV_KEYS = [
   'RUNTIME_CONFIG_API_URL',
+  'RUNTIME_CONFIG_TASK_BOARD_URL',
   'RUNTIME_CONFIG_HASURA_URL',
   'RUNTIME_CONFIG_BACKEND_AUTH',
   'RUNTIME_CONFIG_BACKEND_PERMISSIONS',
@@ -223,6 +224,21 @@ describe('runtime-config handler', () => {
     const stageOff = createResponse();
     handler({ method: 'GET', headers: { host: 'app-test.mebelkz.app' } } as VercelRequest, stageOff as unknown as VercelResponse);
     expect(stageOff.body).toMatchObject({ features: { clientScreen: false } });
+  });
+
+  it('opens the dev task board on stage and the production board elsewhere; an explicit env wins', () => {
+    const prodRes = createResponse();
+    handler({ method: 'GET', headers: { host: 'mebelkz.app' } } as VercelRequest, prodRes as unknown as VercelResponse);
+    expect(prodRes.body).toMatchObject({ ui: { taskBoardUrl: 'https://tasks.mebelkz.app' } });
+
+    const stageRes = createResponse();
+    handler({ method: 'GET', headers: { host: 'app-test.mebelkz.app' } } as VercelRequest, stageRes as unknown as VercelResponse);
+    expect(stageRes.body).toMatchObject({ ui: { taskBoardUrl: 'https://tasks-dev.mebelkz.app/' } });
+
+    vi.stubEnv('RUNTIME_CONFIG_TASK_BOARD_URL', 'https://board.example/');
+    const explicit = createResponse();
+    handler({ method: 'GET', headers: { host: 'app-test.mebelkz.app' } } as VercelRequest, explicit as unknown as VercelResponse);
+    expect(explicit.body).toMatchObject({ ui: { taskBoardUrl: 'https://board.example/' } });
   });
 
   it('uses the stage backend for Vercel previews without overriding explicit env', () => {

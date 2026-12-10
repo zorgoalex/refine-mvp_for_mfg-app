@@ -1,5 +1,8 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { buildFrontendRuntimeConfig, readBooleanEnv } from './_lib/frontend-runtime-config';
+import { buildFrontendRuntimeConfig, normalizeTaskBoardUrl, readBooleanEnv } from './_lib/frontend-runtime-config';
+
+/** The task board stand used by stage ERP (the production board is not deployed yet; decision of 09.12.2026). */
+const STAGE_TASK_BOARD_URL = 'https://tasks-dev.mebelkz.app';
 
 export default function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === 'OPTIONS') {
@@ -20,6 +23,13 @@ export default function handler(req: VercelRequest, res: VercelResponse) {
     },
     apiUrl: baseConfig.apiUrl || inferRuntimeApiUrl(req),
     hasuraUrl: baseConfig.hasuraUrl || inferRuntimeHasuraUrl(req),
+    ui: {
+      ...baseConfig.ui,
+      // «Доска задач»: an explicit RUNTIME_CONFIG_TASK_BOARD_URL wins; otherwise stage opens the dev stand.
+      taskBoardUrl: process.env.RUNTIME_CONFIG_TASK_BOARD_URL?.trim()
+        ? baseConfig.ui.taskBoardUrl
+        : isStageRuntime(req) ? normalizeTaskBoardUrl(STAGE_TASK_BOARD_URL) : baseConfig.ui.taskBoardUrl,
+    },
     features: {
       ...baseConfig.features,
       statusAutomation: readBooleanEnv(process.env.RUNTIME_CONFIG_STATUS_AUTOMATION, false),
