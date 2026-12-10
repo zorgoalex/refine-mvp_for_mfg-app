@@ -232,3 +232,62 @@ export function sawnOfLabels(pieces: Map<string, string>, materialKey: string | 
   }
   return { sawn, lastAt };
 }
+
+/** The status a position takes when the label of every piece of it was printed on the saw centre. */
+export const SAWN_STATUS_TEXT = 'Распилено';
+
+/** Pieces of one position and how many of them are sawn. */
+export interface PiecesSawn { pieces: number; sawn: number; lastAt: string | null }
+
+/** Null when the document does not give every piece of the part a label number: which labels are its pieces is not known. */
+export function partSawn(part: LabelledPart, pieces: Map<string, string>): PiecesSawn | null {
+  const own = partPieceLabels(part);
+  if (!own.complete) return null;
+  const { sawn, lastAt } = sawnOfLabels(pieces, part.materialKey, own.labels);
+  return { pieces: own.labels.size, sawn, lastAt };
+}
+
+/** «Распилено»: every piece of the position has its label printed. */
+export const isSawn = (value: PiecesSawn | null | undefined): boolean => Boolean(value && value.pieces > 0 && value.sawn >= value.pieces);
+
+/** One saw order of a «Базис-раскрой» set: the parts that count and the pieces sawn (`sawnPieces`). */
+export interface SawOrderPieces {
+  parts: (LabelledPart & { position: string | null; thickness: number | null })[];
+  pieces: Map<string, string>;
+}
+
+/**
+ * The positions of a «Базис-раскрой» set against the saw orders of its folders («БР-137-МДФ», «БР-137-ХДФ»). The set
+ * goes to Bazis with its QR code as the position of each part, so a part of a saw order is the position of the set
+ * whose QR code is the part's position, of the same thickness. A set exported twice has the part in two folders:
+ * the folder where more of it is sawn wins (the set is sawn once, from one of them). A position with no such part,
+ * or whose part has no label numbers, is left out — its status is not known.
+ */
+export function cutSetDetailsSawn(details: { id: number; key: string; thickness: number | null }[], orders: SawOrderPieces[]): Map<number, PiecesSawn> {
+  const byPosition = new Map<string, { part: SawOrderPieces['parts'][number]; pieces: Map<string, string> }[]>();
+  for (const order of orders) {
+    for (const part of order.parts) {
+      const position = part.position?.trim();
+      if (!position) continue;
+      const list = byPosition.get(position) ?? [];
+      list.push({ part, pieces: order.pieces });
+      byPosition.set(position, list);
+    }
+  }
+  const sameThickness = (a: number | null, b: number | null) => a === null || b === null || Math.abs(a - b) < 0.01;
+  const result = new Map<number, PiecesSawn>();
+  for (const detail of details) {
+    const key = detail.key.trim();
+    if (!key) continue;
+    let best: PiecesSawn | null = null;
+    for (const candidate of byPosition.get(key) ?? []) {
+      if (!sameThickness(candidate.part.thickness, detail.thickness)) continue;
+      const sawn = partSawn(candidate.part, candidate.pieces);
+      if (sawn === null) continue;
+      const share = (value: PiecesSawn) => (value.pieces ? value.sawn / value.pieces : 0);
+      if (best === null || share(sawn) > share(best) || (share(sawn) === share(best) && sawn.sawn > best.sawn)) best = sawn;
+    }
+    if (best !== null) result.set(detail.id, best);
+  }
+  return result;
+}

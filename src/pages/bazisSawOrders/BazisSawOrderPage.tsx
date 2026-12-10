@@ -7,7 +7,7 @@ import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { bazisSawOrdersApi, type SawMaterial, type SawOrderCard, type SawOrderDocument, type SawSource } from '../../api/bazisSawOrdersApi';
 import { SawOrderPrintsTab } from '../labelPrint/SawOrderPrints';
 import {
-  SAWN_UNKNOWN_HINTS, cardSawn, cardSawnText, partLabelsOf, partPieceLabels, sawnOfLabels, sawnPieces, sawnReadiness,
+  SAWN_STATUS_TEXT, SAWN_UNKNOWN_HINTS, cardSawn, cardSawnText, isSawn, partLabelsOf, partPieceLabels, partSawn, sawnOfLabels, sawnPieces, sawnReadiness,
 } from '../labelPrint/sawOrderPrintsModel';
 import { useSawOrderPrints } from '../labelPrint/useSawOrderPrints';
 import { BazisSawOrderOnec } from './BazisSawOrderOnec';
@@ -287,14 +287,26 @@ export function BazisSawOrderPage() {
     setReloadTick((tick) => tick + 1);
   }, [sawnState]);
   const partColumns = useMemo(() => {
-    if (!prints.available || !showSawn) return sortable(PART_COLUMNS, nameColumnWidth(allParts));
+    if (!prints.available) return sortable(PART_COLUMNS, nameColumnWidth(allParts));
+    const at = PART_COLUMNS.findIndex((column) => column.dataIndex === 'quantity') + 1;
+    const insert = (columns: PartColumn[]) => sortable([...PART_COLUMNS.slice(0, at), ...columns, ...PART_COLUMNS.slice(at)], nameColumnWidth(allParts));
     if (sawnState !== 'ready') {
-      const unknown: PartColumn = { title: 'Распилено', width: 104, align: 'right', render: () => <Tooltip title={SAWN_UNKNOWN_HINTS[sawnState]}><Typography.Text type="secondary">{sawnState === 'loading' ? '…' : '?'}</Typography.Text></Tooltip> };
-      const position = PART_COLUMNS.findIndex((column) => column.dataIndex === 'quantity') + 1;
-      return sortable([...PART_COLUMNS.slice(0, position), unknown, ...PART_COLUMNS.slice(position)], nameColumnWidth(allParts));
+      const unknown = (title: string): PartColumn => ({ title, width: title === 'Статус' ? 110 : 104, align: title === 'Статус' ? undefined : 'right', render: () => <Tooltip title={SAWN_UNKNOWN_HINTS[sawnState]}><Typography.Text type="secondary">{sawnState === 'loading' ? '…' : '?'}</Typography.Text></Tooltip> });
+      return insert(showSawn ? [unknown('Статус'), unknown('Распилено')] : [unknown('Статус')]);
     }
     // A piece of a part is one placement on a sheet with its own label number.
     const sawnOf = (row: PartRow) => sawnOfLabels(sawnAt, row.materialKey, partPieceLabels(row).labels);
+    // «Распилено» as the status of the position, the way an ERP order shows the status of a detail: the label of
+    // every piece of it was printed on the saw centre.
+    const statusColumn: PartColumn = {
+      title: 'Статус', width: 110, sortBy: (row) => (isSawn(partSawn(row, sawnAt)) ? 1 : 0),
+      render: (_: unknown, row) => {
+        const sawn = partSawn(row, sawnAt);
+        if (!isSawn(sawn)) return null;
+        return <Tooltip title={`Бирки всех деталей напечатаны${sawn!.lastAt ? `, последняя ${formatDateTime(sawn!.lastAt)}` : ''}`}><Tag color="orange" style={{ marginInlineEnd: 0 }}>{SAWN_STATUS_TEXT}</Tag></Tooltip>;
+      },
+    };
+    if (!showSawn) return insert([statusColumn]);
     const sawnColumn: PartColumn = {
       title: 'Распилено', width: 104, align: 'right', sortBy: (row) => sawnOf(row).sawn,
       render: (_: unknown, row) => {
@@ -307,8 +319,7 @@ export function BazisSawOrderPage() {
         return <Tooltip title={lastAt ? `Последняя бирка: ${formatDateTime(lastAt)}` : ''}><span>{sawn >= pieces ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{sawn} из {pieces}</Tag> : `${sawn} из ${pieces}`}</span></Tooltip>;
       },
     };
-    const at = PART_COLUMNS.findIndex((column) => column.dataIndex === 'quantity') + 1;
-    return sortable([...PART_COLUMNS.slice(0, at), sawnColumn, ...PART_COLUMNS.slice(at)], nameColumnWidth(allParts));
+    return insert([statusColumn, sawnColumn]);
   }, [allParts, prints.available, showSawn, sawnAt, sawnState]);
   const shownParts = useMemo(() => filterParts(parts, materialFilter, search), [parts, materialFilter, search]);
   const history = useMemo(() => (card ? buildHistory(card) : []), [card]);
