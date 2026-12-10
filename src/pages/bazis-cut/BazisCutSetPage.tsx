@@ -261,14 +261,14 @@ export const BazisCutSetPage: React.FC = () => {
 
   const details = useMemo(() => set?.details ?? [], [set?.details]);
   // «Распилено» of a position: the labels of all its pieces printed on the saw centre (the saw orders of the folders
-  // «БР-N-…» of this set). Read only for a reader of the saw orders and of label printing.
+  // «БР-N-…» of this set, or the labels printed in them when a folder has no saw order). Read by a reader of label printing.
   const sawnRead = useCutSetSawn(valid ? setId : null, set?.name ?? null, set?.version);
   const sawn = useMemo<SawnColumn | null>(() => {
     if (!sawnRead.available) return null;
     if (sawnRead.error) return { state: 'error', hint: `Статус распила не загружен: ${sawnRead.error}`, byDetail: new Map() };
-    if (!sawnRead.orders) return { state: 'loading', hint: 'Статус распила загружается', byDetail: new Map() };
-    const keys = details.map((detail) => ({ id: detail.bazisCutSetDetailId, key: buildBazisCutQrCode(detail), thickness: Number.isFinite(detail.thicknessMm) ? detail.thicknessMm : null }));
-    return { state: 'ready', hint: '', byDetail: cutSetDetailsSawn(keys, sawnRead.orders) };
+    if (!sawnRead.orders || !sawnRead.labels) return { state: 'loading', hint: 'Статус распила загружается', byDetail: new Map() };
+    const keys = details.map((detail) => ({ id: detail.bazisCutSetDetailId, key: buildBazisCutQrCode(detail), thickness: Number.isFinite(detail.thicknessMm) ? detail.thicknessMm : null, quantity: detail.quantity }));
+    return { state: 'ready', hint: '', byDetail: cutSetDetailsSawn(keys, sawnRead.orders, sawnRead.labels) };
   }, [sawnRead, details]);
   const detailFilterOptionsByKey = useMemo(() => buildDetailFilterOptions(details), [details]);
   const filteredDetails = useMemo(() => details.filter((detail) => matchesDetailFilters(detail, detailFilters)), [detailFilters, details]);

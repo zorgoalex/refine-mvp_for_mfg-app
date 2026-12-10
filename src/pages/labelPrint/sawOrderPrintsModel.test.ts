@@ -185,4 +185,38 @@ describe('status «Распилено» of a position', () => {
     expect(result.has(4)).toBe(false);
     expect(result.has(5)).toBe(false);
   });
+
+  it('without a saw order counts the different labels printed for the QR code of the position in the folders of the set', () => {
+    const label = (position: string | null, labelNo: number | null, extra: Partial<{ thickness: number | null; mapFolder: string; occurredAt: string }> = {}) => ({
+      orderFolder: 'БР-146-ХДФ', mapFolder: extra.mapFolder ?? 'ХДФ-2800-2070-3мм-черновой-3', labelNo, position,
+      thickness: extra.thickness === undefined ? 3 : extra.thickness, occurredAt: extra.occurredAt ?? at,
+    });
+    const later = '2026-12-10T06:00:00.000Z';
+    const labels = [
+      label('3291.3', 44), label('3291.3', 44, { occurredAt: later }), // a reprint is the same label
+      label('3291.4', 45), label('3291.4', 46, { mapFolder: 'ХДФ-2800-2070-3мм-черновой-4' }),
+      label('3291.5', 47, { thickness: 16 }), label('3291.6', null), label(null, 48), label('3291.8', 49, { thickness: null }),
+    ];
+    const sawOrder = { parts: [part('3291.9', [1])], pieces };
+    const result = cutSetDetailsSawn([
+      { id: 1, key: '3291.3', thickness: 3, quantity: 1 },
+      { id: 2, key: '3291.3 ', thickness: 3, quantity: 2 },
+      { id: 3, key: '3291.4', thickness: 3, quantity: 2 },
+      { id: 4, key: '3291.5', thickness: 3, quantity: 1 },
+      { id: 5, key: '3291.6', thickness: 3, quantity: 1 },
+      { id: 6, key: '3291.8', thickness: 3, quantity: 1 },
+      { id: 7, key: '3291.9', thickness: 16, quantity: 5 },
+      { id: 8, key: '3291.4', thickness: 3, quantity: 0 },
+    ], [sawOrder], labels);
+    expect(result.get(1)).toEqual({ pieces: 1, sawn: 1, lastAt: later });
+    expect(isSawn(result.get(1))).toBe(true);
+    expect(result.get(2)).toEqual({ pieces: 2, sawn: 1, lastAt: later });
+    expect(result.get(3)).toEqual({ pieces: 2, sawn: 2, lastAt: at });
+    expect(result.has(4)).toBe(false);
+    expect(result.has(5)).toBe(false);
+    expect(result.get(6)).toEqual({ pieces: 1, sawn: 1, lastAt: at });
+    // The saw order tells about the position: its pieces, not the quantity of the set.
+    expect(result.get(7)).toEqual({ pieces: 1, sawn: 1, lastAt: at });
+    expect(result.has(8)).toBe(false);
+  });
 });
