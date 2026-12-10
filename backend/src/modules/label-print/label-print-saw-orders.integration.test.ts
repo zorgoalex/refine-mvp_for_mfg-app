@@ -58,6 +58,7 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
       CREATE TABLE label_print_events(station_id bigint NOT NULL, event_id uuid NOT NULL, event_type text NOT NULL, occurred_at timestamptz NOT NULL,
         payload jsonb NOT NULL, order_folder text, map_folder text, label_no integer, part_guid uuid, reprint_no integer, xbir_sha256 text,
         PRIMARY KEY(station_id, event_id));
+      CREATE TABLE bazis_cut_sets(bazis_cut_set_id bigint PRIMARY KEY, name varchar(200) NOT NULL);
       INSERT INTO label_print_stations VALUES (1, 'KS828D-01', 'Пильный центр');`);
     // The contract view exactly as migration 309 creates it, and the index of migration 307 (rerun-safe).
     const migration309 = (await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
@@ -221,5 +222,51 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
     expect(await code(api.marks('10'))).toBe('LABEL_PRINT_DISABLED');
     expect(await code(api.prints('10'))).toBe('LABEL_PRINT_DISABLED');
     enabled = true;
+  });
+
+  it('journal links: the saw order of the file, else of the only folder of that name; the only set of the series «БР»', async () => {
+    await q(`INSERT INTO bazis_cut_sets VALUES (5, 'БР-137'), (6, ' бр-140 '), (7, 'БР-141'), (8, 'БР-141'), (9, 'БР-15')`);
+    await q(`INSERT INTO bazis_saw_orders VALUES (20, 1, NULL), (21, 1, 20), (22, 1, NULL), (23, 1, NULL);
+      INSERT INTO bazis_saw_order_sources VALUES (200, 20, 'БР-137-МДФ', NULL), (210, 21, 'Кухня-merged', NULL), (220, 22, 'общий-A', NULL),
+        (230, 23, 'общий-B', NULL);
+      INSERT INTO bazis_saw_order_materials VALUES (22, 'ЛДСП', 'ЛДСП', 1, true), (23, 'ЛДСП', 'ЛДСП', 1, true);
+      INSERT INTO bazis_saw_order_source_files VALUES (220, 'x.xbir', '${sha('6')}', 'ЛДСП'), (230, 'x.xbir', '${sha('6')}', 'ЛДСП')`);
+    const ids = {
+      byHash: await printed('2026-12-07T05:00:00Z', { hash: sha('f') }), // folder «1791-3» of two orders, file of order 11
+      byFolderAmbiguous: await printed('2026-12-07T05:01:00Z', { hash: null }), // «1791-3»: orders 10 and 11 — no link
+      byCopyFolder: await printed('2026-12-07T05:02:00Z', { folder: '1791-3 копия', hash: sha('7') }), // the copy of order 10
+      replaced: await printed('2026-12-07T05:03:00Z', { folder: 'старое имя', hash: null }), // a replaced source only
+      merged: await printed('2026-12-07T05:04:00Z', { folder: 'Кухня-merged', hash: null, type: 'label_opened_not_printed' }),
+      cutSet: await printed('2026-12-07T05:05:00Z', { folder: 'БР-137-МДФ', hash: null }),
+      cutSetZero: await printed('2026-12-07T05:06:00Z', { folder: 'бр 0140 ХДФ', hash: null }),
+      cutSetTwins: await printed('2026-12-07T05:07:00Z', { folder: 'БР-141-ХДФ', hash: null }),
+      notSeries: await printed('2026-12-07T05:08:00Z', { folder: '137-МДФ', hash: null }),
+      longer: await printed('2026-12-07T05:09:00Z', { folder: 'БР-1370', hash: null }),
+      // The file is of orders 22 and 23, the folder name is of order 20 only: the file decides — no link.
+      sharedFile: await printed('2026-12-07T05:10:00Z', { folder: 'БР-137-МДФ', hash: sha('6') }),
+    };
+    const repository = new PgLabelPrintSawOrdersRepository({ query: (text: string, params: unknown[]) => pool.query(text, params) } as unknown as DatabaseService);
+    const keys = Object.values(ids).map((eventId) => ({ stationId: 1, eventId }));
+    const links = new Map((await repository.journalLinks(keys, { sawOrders: true, cutSets: true })).map((link) => [link.eventId, link]));
+    const of = (eventId: string) => [links.get(eventId)?.sawOrderId, links.get(eventId)?.cutSet?.name ?? null];
+    expect(of(ids.byHash)).toEqual([11, null]);
+    expect(of(ids.byFolderAmbiguous)).toEqual([null, null]);
+    expect(of(ids.byCopyFolder)).toEqual([10, null]);
+    expect(of(ids.replaced)).toEqual([null, null]);
+    expect(of(ids.merged)).toEqual([20, null]);
+    expect(of(ids.cutSet)).toEqual([20, 'БР-137']);
+    expect(of(ids.cutSetZero)).toEqual([null, ' бр-140 ']);
+    expect(of(ids.cutSetTwins)).toEqual([null, null]);
+    expect(of(ids.notSeries)).toEqual([null, null]);
+    expect(of(ids.longer)).toEqual([null, null]);
+    expect(of(ids.sharedFile)).toEqual([null, 'БР-137']);
+    // Only the part the reader may open is read.
+    const sawOnly = await repository.journalLinks(keys, { sawOrders: true, cutSets: false });
+    expect(sawOnly.every((link) => link.cutSet === null)).toBe(true);
+    expect(sawOnly.find((link) => link.eventId === ids.cutSet)?.sawOrderId).toBe(20);
+    const cutOnly = await repository.journalLinks(keys, { sawOrders: false, cutSets: true });
+    expect(cutOnly.every((link) => link.sawOrderId === null)).toBe(true);
+    expect(await repository.journalLinks(keys, { sawOrders: false, cutSets: false })).toEqual([]);
+    expect(await repository.journalLinks([], { sawOrders: true, cutSets: true })).toEqual([]);
   });
 });

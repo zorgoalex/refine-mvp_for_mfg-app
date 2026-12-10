@@ -20,6 +20,10 @@ export interface LabelPrintEvent {
   reprintNo: number | null;
   xbirFileName: string | null;
   hasXbirHash: boolean;
+  /** The saw order the folder (or the cutting file) leads to; absent from an older backend or without the right. */
+  sawOrderId?: number | null;
+  /** The «Базис-раскрой» set of a folder of the «БР» series. */
+  cutSet?: { cutSetId: number; name: string } | null;
   /** The utility found the label after the fact, by the time its file was last read; absent from an older backend. */
   recovered?: boolean;
   partName: string | null;

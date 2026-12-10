@@ -65,6 +65,19 @@ export function eventDetails(event: LabelPrintEvent): string {
   return event.printer ?? '';
 }
 
+/**
+ * Where the folder of a journal row leads: the saw order and the «Базис-раскрой» set the server found, each only
+ * when the reader can open that screen (its right, and for the sets the screen itself being on).
+ */
+export function folderLinks(
+  event: Pick<LabelPrintEvent, 'sawOrderId' | 'cutSet'>, open: { sawOrders: boolean; cutSets: boolean },
+): { sawOrderId: number | null; cutSet: { cutSetId: number; name: string } | null } {
+  return {
+    sawOrderId: open.sawOrders && typeof event.sawOrderId === 'number' ? event.sawOrderId : null,
+    cutSet: open.cutSets && event.cutSet ? { cutSetId: event.cutSet.cutSetId, name: event.cutSet.name.trim() } : null,
+  };
+}
+
 /** «2 из 5» for a label printed in a batch of several; nothing for a single one. */
 export function batchPosition(event: Pick<LabelPrintEvent, 'labelsInJob' | 'indexInJob'>): string | null {
   const total = event.labelsInJob;

@@ -7,6 +7,7 @@ import type { DatabaseService } from '../../database/database.service';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import { PgLabelPrintAgentsRepository, type LabelPrintAgentContext } from './adapters/pg-label-print-agents-repository';
 import { PgLabelPrintReadRepository } from './adapters/pg-label-print-read-repository';
+import type { PgLabelPrintSawOrdersRepository } from './adapters/pg-label-print-saw-orders-repository';
 import type { ExecutionContext } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
 import type { RateLimitService } from '../../rate-limit/rate-limit.service';
@@ -27,14 +28,15 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
   let reads: PgLabelPrintReadRepository;
   let agentApi: LabelPrintAgentController;
   let screen: LabelPrintController;
+  const linkCalls: { sawOrders: boolean; cutSets: boolean }[] = [];
   let database: DatabaseService;
   const denied: string[] = [];
   const q = <T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []) => client.query<T>(text, params);
   const scalar = async (text: string, params: unknown[] = []) => Number((await q<{ n: string }>(text, params)).rows[0]!.n);
   const failure = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: unknown) => (error instanceof ApiError ? error.code : String(error)));
 
-  const admin = (requestId = 'req-admin') => ({
-    user: { id: '9', username: 'admin9', role: 'admin', permissions: ['label_print.view', 'label_print.agents.manage'] }, requestId,
+  const admin = (requestId = 'req-admin', extra: string[] = []) => ({
+    user: { id: '9', username: 'admin9', role: 'admin', permissions: ['label_print.view', 'label_print.agents.manage', ...extra] }, requestId,
   }) as unknown as RequestWithCurrentUser;
   const asAgent = (agent: LabelPrintAgentContext, headers: Record<string, string> = {}): LabelPrintAgentRequest =>
     ({ headers: { 'x-agent-version': '0.1.0', ...headers }, labelPrintAgent: agent });
@@ -127,7 +129,12 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     reads = new PgLabelPrintReadRepository(database);
     const guard = { deny: async (reason: string) => { denied.push(reason); }, refundPreAuth: async () => undefined } as unknown as LabelPrintAgentAuthGuard;
     agentApi = new LabelPrintAgentController(agents, guard);
-    screen = new LabelPrintController(reads, agents, { get: () => ({ enabled: true, agentPort: 3002, ingressSecrets: [] }) } as unknown as LabelPrintRuntimeConfigService);
+    screen = new LabelPrintController(reads, agents, { get: () => ({ enabled: true, agentPort: 3002, ingressSecrets: [] }) } as unknown as LabelPrintRuntimeConfigService,
+      // The links of the journal read the tables of other modules: label-print-saw-orders.integration.test.ts.
+      { journalLinks: async (keys: { stationId: number; eventId: string }[], scope: { sawOrders: boolean; cutSets: boolean }) => {
+        linkCalls.push(scope);
+        return keys.slice(0, 1).map((key) => ({ ...key, sawOrderId: scope.sawOrders ? 61 : null, cutSet: scope.cutSets ? { cutSetId: 5, name: 'БР-137' } : null }));
+      } } as unknown as PgLabelPrintSawOrdersRepository);
   });
 
   afterAll(async () => {
@@ -515,6 +522,21 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     expect((await screen.events({ ...base, dateFrom: '2026-12-01', dateTo: '2026-12-01' }, admin())).items.map((row) => row.orderFolder)).toEqual(['1741']);
     const utc = await screen.daily({ stationId: String(stationId) });
     expect(utc.days.map((row) => [row.day, row.labelsPrinted])).toEqual([['2026-12-02', 2], ['2026-12-01', 2]]);
+  });
+
+  it('the journal links a folder to its saw order and set only for a reader of those screens', async () => {
+    const { stationId, agent } = await station('LINKS-1');
+    await send(agent, [printed(randomUUID(), { orderFolder: 'БР-137-МДФ', labelNo: 1 }), printed(randomUUID(), { orderFolder: 'БР-137-МДФ', labelNo: 2 })]);
+    const base = { stationId: String(stationId) };
+    linkCalls.length = 0;
+    const plain = await screen.events({ ...base }, admin());
+    expect(plain.items.map((row) => [row.sawOrderId, row.cutSet])).toEqual([[null, null], [null, null]]);
+    expect(linkCalls).toEqual([]);
+    const both = await screen.events({ ...base }, admin('req-links', ['bazis_saw_orders.view', 'cut.view']));
+    expect(linkCalls).toEqual([{ sawOrders: true, cutSets: true }]);
+    expect(both.items.map((row) => [row.sawOrderId, row.cutSet])).toEqual([[61, { cutSetId: 5, name: 'БР-137' }], [null, null]]);
+    await screen.events({ ...base }, admin('req-links-2', ['cut.view']));
+    expect(linkCalls[1]).toEqual({ sawOrders: false, cutSets: true });
   });
 
   it('a label recovered after the fact replaces its «job without a label» in the journal and the totals', async () => {

@@ -9,6 +9,7 @@ import { LABEL_PRINT_SCREEN_SOURCE, PgLabelPrintAgentsRepository, type LabelPrin
 import {
   newLabelPrintRegistrationCode, PgLabelPrintReadRepository, type LabelPrintEventsQuery,
 } from '../adapters/pg-label-print-read-repository';
+import { PgLabelPrintSawOrdersRepository } from '../adapters/pg-label-print-saw-orders-repository';
 import { LABEL_PRINT_EVENT_TYPES, stationConfigSchema, type LabelPrintEventType } from '../domain/label-print-event';
 import { LabelPrintRuntimeConfigService } from '../label-print-runtime-config.service';
 
@@ -45,6 +46,7 @@ export class LabelPrintController {
     @Inject(PgLabelPrintReadRepository) private readonly reads: PgLabelPrintReadRepository,
     @Inject(PgLabelPrintAgentsRepository) private readonly agents: PgLabelPrintAgentsRepository,
     @Inject(LabelPrintRuntimeConfigService) private readonly config: LabelPrintRuntimeConfigService,
+    @Inject(PgLabelPrintSawOrdersRepository) private readonly sawOrders: PgLabelPrintSawOrdersRepository,
   ) {}
 
   @ApiOperation({ summary: 'Journal of label print events, newest first' })
@@ -53,7 +55,18 @@ export class LabelPrintController {
     this.requireEnabled();
     const parsed = parseEventsQuery(query);
     const page = await this.reads.events(parsed);
-    return { ...page, page: parsed.page, pageSize: parsed.pageSize, rights: rights(actor(request).user) };
+    const user = actor(request).user;
+    // The folder of a row leads to its saw order and its «Базис-раскрой» set — only for a reader of those screens.
+    const scope = { sawOrders: user.permissions.includes('bazis_saw_orders.view'), cutSets: user.permissions.includes('cut.view') };
+    const links = !scope.sawOrders && !scope.cutSets ? [] : await this.sawOrders.journalLinks(
+      page.items.map((row) => ({ stationId: row.stationId as number, eventId: row.eventId as string })),
+      scope);
+    const byKey = new Map(links.map((link) => [`${link.stationId}:${link.eventId}`, link]));
+    const items = page.items.map((row) => {
+      const link = byKey.get(`${row.stationId as number}:${row.eventId as string}`);
+      return { ...row, sawOrderId: link?.sawOrderId ?? null, cutSet: link?.cutSet ?? null };
+    });
+    return { ...page, items, page: parsed.page, pageSize: parsed.pageSize, rights: rights(user) };
   }
 
   @ApiOperation({ summary: 'Totals by day of the reader, counted from the events' })
