@@ -263,7 +263,11 @@ export interface SawOrderPieces {
  * the folder where more of it is sawn wins (the set is sawn once, from one of them). A position with no such part,
  * or whose part has no label numbers, is left out — its status is not known.
  */
-export function cutSetDetailsSawn(details: { id: number; key: string; thickness: number | null }[], orders: SawOrderPieces[]): Map<number, PiecesSawn> {
+export function cutSetDetailsSawn(
+  details: { id: number; key: string; thickness: number | null; quantity?: number | null }[],
+  orders: SawOrderPieces[],
+  labels: SetPrintedLabel[] = [],
+): Map<number, PiecesSawn> {
   const byPosition = new Map<string, { part: SawOrderPieces['parts'][number]; pieces: Map<string, string> }[]>();
   for (const order of orders) {
     for (const part of order.parts) {
@@ -289,5 +293,45 @@ export function cutSetDetailsSawn(details: { id: number; key: string; thickness:
     }
     if (best !== null) result.set(detail.id, best);
   }
+  // A position no saw order tells about: the labels printed for it in the folders of the set.
+  const byLabelPosition = new Map<string, SetPrintedLabel[]>();
+  for (const label of labels) {
+    const position = label.position?.trim();
+    if (!position || label.labelNo === null) continue;
+    const list = byLabelPosition.get(position) ?? [];
+    list.push(label);
+    byLabelPosition.set(position, list);
+  }
+  for (const detail of details) {
+    if (result.has(detail.id)) continue;
+    const key = detail.key.trim();
+    const pieces = detail.quantity;
+    if (!key || typeof pieces !== 'number' || !Number.isInteger(pieces) || pieces < 1) continue;
+    const printed = new Map<string, string>();
+    for (const label of byLabelPosition.get(key) ?? []) {
+      if (!sameThickness(label.thickness, detail.thickness)) continue;
+      const id = `${label.orderFolder ?? ''}\u0000${label.mapFolder ?? ''}\u0000${label.labelNo}`;
+      const known = printed.get(id);
+      if (known === undefined || label.occurredAt > known) printed.set(id, label.occurredAt);
+    }
+    if (printed.size === 0) continue;
+    let lastAt: string | null = null;
+    for (const at of printed.values()) if (lastAt === null || at > lastAt) lastAt = at;
+    result.set(detail.id, { pieces, sawn: Math.min(printed.size, pieces), lastAt });
+  }
   return result;
+}
+
+/**
+ * A label printed in a folder of a «Базис-раскрой» set («БР-146-ХДФ» of «БР-146»). Without a saw order of the folder
+ * the position of a set is sawn when as many different labels (folder, map, label number) of its QR code and thickness
+ * were printed as the position has pieces; a reprint of a label is the same label.
+ */
+export interface SetPrintedLabel {
+  orderFolder: string | null;
+  mapFolder: string | null;
+  labelNo: number | null;
+  position: string | null;
+  thickness: number | null;
+  occurredAt: string;
 }
