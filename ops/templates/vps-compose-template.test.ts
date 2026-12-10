@@ -39,7 +39,7 @@ describe('VPS compose backend runtime flags', () => {
       ),
     );
     const waha = rendered.services.waha;
-    expect(waha.image).toBe('devlikeapro/waha:gows-2026.8.2');
+    expect(waha.image).toBe('devlikeapro/waha:gows-2026.11.1');
     expect(waha.ports).toBeUndefined();
     expect(waha.labels).toBeUndefined();
     expect(Object.keys(waha.networks).sort()).toEqual(
@@ -55,7 +55,7 @@ describe('VPS compose backend runtime flags', () => {
       )
       .map(([name]) => name);
     expect(egressUsers).toEqual(['waha']);
-  });
+  }, 60_000); // renders `docker compose config`: several seconds on a loaded host
 
   it('keeps browser auth sessions active for 48 hours by default', () => {
     const compose = readTemplate('ops/templates/docker-compose.vps.yml');

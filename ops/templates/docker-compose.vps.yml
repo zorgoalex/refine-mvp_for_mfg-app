@@ -448,7 +448,8 @@ services:
 
   waha:
     profiles: ["whatsapp"]
-    image: devlikeapro/waha:gows-2026.8.2
+    # Keep in step with production: 2026.8.2 was refused by WhatsApp on 09.12.2026 («Client outdated (405)»).
+    image: devlikeapro/waha:gows-2026.11.1
     restart: unless-stopped
     expose:
       - "3000"
