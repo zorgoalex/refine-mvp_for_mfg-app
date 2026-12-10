@@ -1,6 +1,6 @@
 import { Table, Tooltip } from '../../ui/tooltipDelay';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Col, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Row, Select, Space, Typography, message } from 'antd';
+import { Alert, Button, Card, Checkbox, Col, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Row, Select, Space, Tag, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { DeleteOutlined, DownloadOutlined, EditOutlined, FilterOutlined, SaveOutlined } from '@ant-design/icons';
 import { Link, useParams } from 'react-router-dom';
@@ -27,6 +27,8 @@ import {
   summarizeBazisCutDetails,
 } from './bazisCutDetailPresentation';
 import { saveBazisCutFile, type BazisCutSaveHandle } from './bazisCutSaveFile';
+import { useCutSetSawn } from '../labelPrint/useCutSetSawn';
+import { SAWN_STATUS_TEXT, cutSetDetailsSawn, isSawn, type PiecesSawn } from '../labelPrint/sawOrderPrintsModel';
 import './BazisCutSetPage.css';
 
 const { Title, Text } = Typography;
@@ -258,6 +260,16 @@ export const BazisCutSetPage: React.FC = () => {
   }, [exportTemplateId, set, setId]);
 
   const details = useMemo(() => set?.details ?? [], [set?.details]);
+  // «Распилено» of a position: the labels of all its pieces printed on the saw centre (the saw orders of the folders
+  // «БР-N-…» of this set). Read only for a reader of the saw orders and of label printing.
+  const sawnRead = useCutSetSawn(valid ? setId : null, set?.name ?? null, set?.version);
+  const sawn = useMemo<SawnColumn | null>(() => {
+    if (!sawnRead.available) return null;
+    if (sawnRead.error) return { state: 'error', hint: `Статус распила не загружен: ${sawnRead.error}`, byDetail: new Map() };
+    if (!sawnRead.orders) return { state: 'loading', hint: 'Статус распила загружается', byDetail: new Map() };
+    const keys = details.map((detail) => ({ id: detail.bazisCutSetDetailId, key: buildBazisCutQrCode(detail), thickness: Number.isFinite(detail.thicknessMm) ? detail.thicknessMm : null }));
+    return { state: 'ready', hint: '', byDetail: cutSetDetailsSawn(keys, sawnRead.orders) };
+  }, [sawnRead, details]);
   const detailFilterOptionsByKey = useMemo(() => buildDetailFilterOptions(details), [details]);
   const filteredDetails = useMemo(() => details.filter((detail) => matchesDetailFilters(detail, detailFilters)), [detailFilters, details]);
   const filteredDetailIds = useMemo(() => filteredDetails.map((detail) => detail.bazisCutSetDetailId), [filteredDetails]);
@@ -405,8 +417,8 @@ export const BazisCutSetPage: React.FC = () => {
 
   const columns = useMemo<ColumnsType<BazisCutSetDetailDto>>(() => buildColumns({
     canManage, compositionMode, compositionAvailable, compositionUnavailableTooltip, eligibleRowIds: eligibleRowIdSet,
-    editFields: startEdit, editQuantity: startEditQuantity, removeLegacy: remove, removeComposition: deleteViaComposition,
-  }), [canManage, compositionAvailable, compositionMode, compositionUnavailableTooltip, deleteViaComposition, eligibleRowIdSet, remove, startEdit, startEditQuantity]);
+    editFields: startEdit, editQuantity: startEditQuantity, removeLegacy: remove, removeComposition: deleteViaComposition, sawn,
+  }), [canManage, compositionAvailable, compositionMode, compositionUnavailableTooltip, deleteViaComposition, eligibleRowIdSet, remove, startEdit, startEditQuantity, sawn]);
   const setTotals = useMemo(() => summarizeBazisCutDetails(details), [details]);
   if (!valid) return <div className="bazis-cut-set-modern"><Alert type="error" showIcon message="Некорректный номер набора" /></div>;
   return <div className="bazis-cut-set-modern"><Space direction="vertical" size="middle" style={{ width: '100%' }}>
@@ -512,10 +524,27 @@ interface RowActionsConfig {
   editQuantity: (detail: BazisCutSetDetailDto) => void;
   removeLegacy: (id: number) => void;
   removeComposition: (detail: BazisCutSetDetailDto) => void;
+  /** The «Статус» column; null — not shown (no right, or label printing is off). */
+  sawn: SawnColumn | null;
+}
+interface SawnColumn { state: 'loading' | 'error' | 'ready'; hint: string; byDetail: Map<number, PiecesSawn> }
+const SAWN_COLUMN_WIDTH = 110;
+function sawnStatusColumn(sawn: SawnColumn) {
+  return { title: 'Статус', key: 'sawnStatus', width: SAWN_COLUMN_WIDTH, render: (_: unknown, row: BazisCutSetDetailDto) => {
+    if (sawn.state !== 'ready') return <Tooltip title={sawn.hint}><Text type="secondary">{sawn.state === 'loading' ? '…' : '?'}</Text></Tooltip>;
+    const value = sawn.byDetail.get(row.bazisCutSetDetailId);
+    if (!value) return null;
+    if (isSawn(value)) {
+      return <Tooltip title={`Бирки всех деталей напечатаны на пильном центре${value.lastAt ? `, последняя ${new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value.lastAt))}` : ''}`}>
+        <Tag color="orange" style={{ marginInlineEnd: 0 }}>{SAWN_STATUS_TEXT}</Tag>
+      </Tooltip>;
+    }
+    return value.sawn > 0 ? <Tooltip title="Напечатаны бирки не всех деталей позиции"><Text type="secondary" style={{ fontVariantNumeric: 'tabular-nums' }}>{value.sawn} из {value.pieces}</Text></Tooltip> : null;
+  } };
 }
 function buildColumns(config: RowActionsConfig): ColumnsType<BazisCutSetDetailDto> {
   const { canManage, compositionMode, compositionAvailable, compositionUnavailableTooltip, eligibleRowIds,
-    editFields, editQuantity, removeLegacy, removeComposition } = config;
+    editFields, editQuantity, removeLegacy, removeComposition, sawn } = config;
   const valueColumn = (field: FieldDefinition) => ({ title: field.label, dataIndex: field.key, key: field.key, width: field.kind === 'long' ? 220 : 140,
     align: field.kind === 'number' || field.kind === 'integer' ? 'right' as const : undefined,
     render: (value: unknown) => field.kind === 'boolean' ? (value ? 'Да' : 'Нет') : value == null || value === '' ? <Text type="secondary">—</Text> : <span style={{ fontVariantNumeric: field.kind === 'number' || field.kind === 'integer' ? 'tabular-nums' : undefined }}>{String(value)}</span> });
@@ -554,6 +583,7 @@ function buildColumns(config: RowActionsConfig): ColumnsType<BazisCutSetDetailDt
         : <Text type="secondary">—</Text>;
     } },
     { title: 'Наименование', dataIndex: 'partName', key: 'partName', width: 200 },
+    ...(sawn ? [sawnStatusColumn(sawn)] : []),
     ...grouped,
     ...(canManage ? [{ title: 'Действия', key: 'actions', fixed: 'right' as const, width: 110,
       render: (_: unknown, row: BazisCutSetDetailDto) => {

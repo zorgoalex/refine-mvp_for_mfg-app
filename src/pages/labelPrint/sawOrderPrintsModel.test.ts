@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SawOrderPrint } from '../../api/labelPrintApi';
 import {
-  cardSawn, cardSawnText, dayPiecesText, isOffcut, partLabelsOf, partPieceLabels, pieceKey, printSheet, printSize, printsByDay, sawnOfLabels, sawnPieces,
+  cardSawn, cardSawnText, cutSetDetailsSawn, isSawn, partSawn, dayPiecesText, isOffcut, partLabelsOf, partPieceLabels, pieceKey, printSheet, printSize, printsByDay, sawnOfLabels, sawnPieces,
   sawnReadiness, sawnState, sawnText,
 } from './sawOrderPrintsModel';
 
@@ -148,5 +148,41 @@ describe('«Распилено» of a saw order', () => {
     expect(printSize({ length: null, width: '5', thickness: undefined })).toBe('');
     expect(printSheet({ sheetNo: 2, mapNo: 1 })).toBe('лист 2, карта 1');
     expect(printSheet({ sheetNo: null, mapNo: null })).toBe('');
+  });
+});
+
+describe('status «Распилено» of a position', () => {
+  const at = '2026-12-10T05:00:00.000Z';
+  const pieces = new Map([[pieceKey('МДФ', 1), at], [pieceKey('МДФ', 2), at], [pieceKey('ХДФ', 1), at]]);
+  const part = (position: string, labels: (number | null)[], extra: Partial<{ materialKey: string; thickness: number | null; quantity: number }> = {}) => ({
+    position, materialKey: extra.materialKey ?? 'МДФ', thickness: extra.thickness ?? 16, quantity: extra.quantity ?? labels.length,
+    placements: labels.map((label) => ({ label })),
+  });
+
+  it('is set when the label of every piece is printed; unknown without label numbers', () => {
+    expect(partSawn(part('1', [1, 2]), pieces)).toEqual({ pieces: 2, sawn: 2, lastAt: at });
+    expect(isSawn(partSawn(part('1', [1, 2]), pieces))).toBe(true);
+    expect(isSawn(partSawn(part('1', [1, 3]), pieces))).toBe(false);
+    expect(partSawn(part('1', [1, null]), pieces)).toBeNull();
+    expect(partSawn(part('1', [1], { quantity: 2 }), pieces)).toBeNull();
+    expect(isSawn(null)).toBe(false);
+  });
+
+  it('finds the part of a set position by its QR code and thickness; the folder where more is sawn wins', () => {
+    const mdf = { parts: [part('3132.8', [1, 2]), part('3132.9', [3])], pieces };
+    const again = { parts: [part('3132.9', [1]), part('3132.8', [7, 8])], pieces };
+    const hdf = { parts: [part('3132.8', [1], { materialKey: 'ХДФ', thickness: 3 })], pieces };
+    const result = cutSetDetailsSawn([
+      { id: 1, key: '3132.8', thickness: 16 },
+      { id: 2, key: ' 3132.9 ', thickness: 16 },
+      { id: 3, key: '3132.8', thickness: 3 },
+      { id: 4, key: '3132.10', thickness: 16 },
+      { id: 5, key: '', thickness: 16 },
+    ], [mdf, again, hdf]);
+    expect(result.get(1)).toEqual({ pieces: 2, sawn: 2, lastAt: at });
+    expect(result.get(2)).toEqual({ pieces: 1, sawn: 1, lastAt: at });
+    expect(result.get(3)).toEqual({ pieces: 1, sawn: 1, lastAt: at });
+    expect(result.has(4)).toBe(false);
+    expect(result.has(5)).toBe(false);
   });
 });
