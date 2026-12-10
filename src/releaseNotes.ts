@@ -29,6 +29,13 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-10", title: "Печать бирок: переход в заказ из журнала",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "«Печать бирок» → «Журнал»: папка заказа стала ссылкой на заказ Базис-распила, если он найден однозначно — по файлу раскроя бирки или по имени папки. Для папок «БР-N» под ней есть ссылка на набор «Базис-раскрой» с тем же номером. Ссылки видны тем, у кого есть доступ к этим экранам.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-09", title: "Печать бирок: восстановленные бирки",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

@@ -43,6 +43,21 @@ export interface SawOrderMark {
  * the tables of the saw orders through their contract view `bazis_saw_order_cutting_files` (hash of a cutting file →
  * material of the order); nothing is stored — every answer is counted from the events when it is asked for.
  */
+/** Where the folder of a journal event leads: a saw order and a «Базис-раскрой» set, each only when it is one. */
+export interface LabelPrintEventLinks {
+  stationId: number;
+  eventId: string;
+  sawOrderId: number | null;
+  cutSet: { cutSetId: number; name: string } | null;
+}
+
+/**
+ * The series and number of a folder name, as the saw orders cut them (`parseOrderNumber`): the non-digits before the
+ * first run of digits, without spaces, «-», «_» and «.», in lower case, and that run as a number (15 digits at most).
+ */
+const FOLDER_SERIES = `regexp_replace(lower(substring(ev.order_folder from '^[^0-9]*')), '[[:space:]_.-]+', '', 'g')`;
+const FOLDER_NUMBER = `(SELECT CASE WHEN length(d) <= 15 THEN d::bigint END FROM (SELECT substring(ev.order_folder from '[0-9]+') AS d) n)`;
+
 @Injectable()
 export class PgLabelPrintSawOrdersRepository {
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
@@ -82,6 +97,53 @@ export class PgLabelPrintSawOrdersRepository {
     return result.rows.map((row) => ({
       orderId: Number(row.orderId), orderVersion: Number(row.orderVersion), pieceCount: Number(row.pieceCount),
       printedCount: Number(row.printedCount), exact: row.exact === true, lastPrintedAt: row.lastPrintedAt === null ? null : new Date(row.lastPrintedAt as string).toISOString(),
+    }));
+  }
+
+  /**
+   * Links of the journal rows shown, read when the journal is read (nothing is stored):
+   * - the saw order — of the cutting file of a printed label when that file is a file of exactly one order; when the
+   *   file is a file of no order (or there is no file), of the folder name when exactly one order has a source folder
+   *   of that name in force. A file of several orders gives no link, whatever the folder says. A merged order leads to
+   *   the order it was merged into. Several candidates — no link: a wrong order is worse than none;
+   * - the «Базис-раскрой» set — for a folder of the series «БР» («БР-137-МДФ»), the only set named «БР-137», the
+   *   way the list of saw orders finds it.
+   * Each part is read only for a reader with the right of the screen it leads to.
+   */
+  async journalLinks(keys: { stationId: number; eventId: string }[], scope: { sawOrders: boolean; cutSets: boolean }): Promise<LabelPrintEventLinks[]> {
+    if (!keys.length || (!scope.sawOrders && !scope.cutSets)) return [];
+    const result = await this.db.query(
+      `WITH ev AS (
+         SELECT e.station_id, e.event_id, e.event_type, e.order_folder, e.xbir_sha256
+           FROM unnest($1::bigint[], $2::uuid[]) AS k(station_id, event_id)
+           JOIN label_print_events e USING (station_id, event_id)
+       )
+       SELECT ev.station_id AS "stationId", ev.event_id AS "eventId",
+              ${scope.sawOrders ? 'CASE WHEN h.n = 0 THEN f.id ELSE h.id END' : 'NULL::bigint'} AS "sawOrderId",
+              ${scope.cutSets ? 'c.id' : 'NULL::bigint'} AS "cutSetId", ${scope.cutSets ? 'c.name' : 'NULL::text'} AS "cutSetName"
+         FROM ev
+         ${scope.sawOrders ? `
+         LEFT JOIN LATERAL (
+           SELECT count(DISTINCT t.id) AS n, CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
+             FROM (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id
+                     FROM bazis_saw_order_cutting_files v JOIN bazis_saw_orders o USING (bazis_saw_order_id)
+                    WHERE ev.event_type = 'label_printed' AND v.sha256 = ev.xbir_sha256) t) h ON true
+         LEFT JOIN LATERAL (
+           SELECT CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
+             FROM (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id
+                     FROM bazis_saw_order_sources s JOIN bazis_saw_orders o USING (bazis_saw_order_id)
+                    WHERE s.order_key = ev.order_folder AND s.replaced_by_source_id IS NULL) t) f ON true` : ''}
+         ${scope.cutSets ? `
+         LEFT JOIN LATERAL (
+           SELECT CASE WHEN count(*) = 1 THEN min(cs.bazis_cut_set_id) END AS id,
+                  CASE WHEN count(*) = 1 THEN min(cs.name) END AS name
+             FROM bazis_cut_sets cs
+            WHERE ${FOLDER_SERIES} LIKE '%бр' AND upper(btrim(cs.name)) = 'БР-' || ${FOLDER_NUMBER}::text) c ON true` : ''}`,
+      [keys.map((key) => key.stationId), keys.map((key) => key.eventId)]);
+    return result.rows.map((row) => ({
+      stationId: Number(row.stationId), eventId: String(row.eventId),
+      sawOrderId: row.sawOrderId === null ? null : Number(row.sawOrderId),
+      cutSet: row.cutSetId === null ? null : { cutSetId: Number(row.cutSetId), name: String(row.cutSetName) },
     }));
   }
 

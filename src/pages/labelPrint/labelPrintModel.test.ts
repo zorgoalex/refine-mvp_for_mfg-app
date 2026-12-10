@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import { labelPrintSearch, type LabelPrintEvent } from '../../api/labelPrintApi';
 import {
-  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig, stateReasonText,
+  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig, stateReasonText, folderLinks,
   settingsDraft, stationState,
 } from './labelPrintModel';
 
@@ -51,6 +51,14 @@ describe('label print screen model', () => {
     expect(clockDriftText(-148)).toBe('2 мин 28 с');
     expect(clockDriftText(45)).toBe('45 с');
     expect(clockDriftText(120)).toBe('2 мин');
+  });
+
+  it('links a folder only to the screens the reader can open', () => {
+    const event = { sawOrderId: 61, cutSet: { cutSetId: 5, name: ' БР-137 ' } };
+    expect(folderLinks(event, { sawOrders: true, cutSets: true })).toEqual({ sawOrderId: 61, cutSet: { cutSetId: 5, name: 'БР-137' } });
+    expect(folderLinks(event, { sawOrders: false, cutSets: true })).toEqual({ sawOrderId: null, cutSet: { cutSetId: 5, name: 'БР-137' } });
+    expect(folderLinks(event, { sawOrders: true, cutSets: false })).toEqual({ sawOrderId: 61, cutSet: null });
+    expect(folderLinks({}, { sawOrders: true, cutSets: true })).toEqual({ sawOrderId: null, cutSet: null });
   });
 
   it('says in words that the labels are not recognised; another reason is shown as the utility wrote it', () => {
