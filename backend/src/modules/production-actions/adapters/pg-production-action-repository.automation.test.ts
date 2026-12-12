@@ -356,6 +356,26 @@ describe('production-action automation in-transaction actions', () => {
     expect(statusAutomationMocks.evaluateProductionCompositionAutomation).toHaveBeenCalledTimes(1);
   });
 
+  it('«Переделка»: a card detail of round 2+ is not «in a card» for the rule — moved like any detail of its round, never «Базис»', async () => {
+    const database = createAutomationTx({
+      targetProductionCode: 'drawn',
+      targetProductionSortOrder: 10,
+      detailRows: [
+        { detail_id: 101, production_status_id: 1, production_status_sort_order: 5 },
+        { detail_id: 102, production_status_id: 1, production_status_sort_order: 5 },
+      ],
+      bazisRows: [{ detail_id: 102, code: 'new', saw_id: 9, production_round: 2 }],
+    });
+    await expect(changeDetailsProductionStatusFromAutomationInTransaction(database.tx, 15, 2, automationContext(), 'set_exact'))
+      .resolves.toMatchObject({ status: 'executed' });
+    const bazisSelect = database.sql.find((sql) => sql.startsWith('SELECT od.detail_id, ps.production_status_code AS code'));
+    expect(bazisSelect).toContain('COALESCE(od.production_round, 1) = 1');
+    const updates = database.sql.filter((sql) => sql.startsWith('UPDATE order_details'));
+    expect(updates).toHaveLength(1);                                   // only the rule's update, no «Базис» write
+    expect(database.outboxCalls.map((call) => call.eventType)).toEqual(['order.detail_production_status_batch_changed']);
+    expect(database.outboxCalls[0]?.payload).toMatchObject({ changedDetailIds: [101, 102] });
+  });
+
   it('«Базис» held details already «Базис» → same_status, no writes', async () => {
     const database = createAutomationTx({
       targetProductionCode: 'drawn',
@@ -515,7 +535,7 @@ interface AutomationTxOptions {
   targetProductionSortOrder?: number;
   targetProductionCode?: string;
   /** Details of «Базис раскрой» cards on the «Новый»/«Отрисован» step (the Bazis-held query). */
-  bazisRows?: Array<{ detail_id: number; code: string; saw_id: number }>;
+  bazisRows?: Array<{ detail_id: number; code: string; saw_id: number; production_round?: number }>;
   updatedDetailIds?: number[];
   recalcOrderProductionStatusId?: number;
   mdfLaminatedBathRows?: Array<{ cut_result_id: number | string; order_id: number | string }>;
@@ -580,7 +600,8 @@ function createAutomationTx(options: AutomationTxOptions = {}): AutomationTxStat
           ? detailRows.filter(row => (params[1] as number[]).includes(row.detail_id)) : detailRows) as T[] };
       }
       if (normalized.startsWith('SELECT od.detail_id, ps.production_status_code AS code')) {
-        return { rows: (options.bazisRows ?? []).filter(row => (params[0] as number[]).includes(row.detail_id)) as T[] };
+        return { rows: (options.bazisRows ?? []).filter(row => (params[0] as number[]).includes(row.detail_id))
+          .filter(row => !normalized.includes('COALESCE(od.production_round, 1) = 1') || (row.production_round ?? 1) === 1) as T[] };
       }
       if (normalized.startsWith('UPDATE order_details')) {
         return { rows: (options.updatedDetailIds ?? detailRows.map((row) => row.detail_id))

@@ -325,6 +325,46 @@ describe.skipIf(!databaseUrl)('order stage letters (PostgreSQL, isolated schema)
     expect(audit.transitions).toEqual([{ detailId: detail, from: 'new', to: 'saw' }, { detailId: drawn, from: 'drawn', to: 'saw' }]);
   });
 
+  it('«Переделка»: a detail of round 2+ is never moved by the card sync, in either direction; round 1 of the same order is', async () => {
+    const order = await newOrder();
+    const first = await addDetail(order, 'drawn');
+    const reworkIn = await addDetail(order, 'drawn');
+    const reworkOut = await addDetail(order, 'saw');
+    await q('UPDATE order_details SET production_round = 2 WHERE detail_id = ANY($1::bigint[])', [[reworkIn, reworkOut]]);
+    for (const id of [first, reworkIn]) await q('INSERT INTO bazis_cut_set_details (source_order_detail_id) VALUES ($1)', [id]);
+    await q('BEGIN');
+    const result = await syncSawStatusForDetails(wrap(client), [first, reworkIn, reworkOut], sawContext('k-rework'));
+    await q('COMMIT');
+    expect(result.changedDetailIds).toEqual([first]);
+    // in a card of round 1 → still «Отрисован»; out of every card while «Базис» → still «Базис» (manual steps)
+    expect([await codeOf(first), await codeOf(reworkIn), await codeOf(reworkOut)]).toEqual(['saw', 'drawn', 'saw']);
+    const audit = await one<{ transitions: unknown }>(
+      "SELECT metadata_json->'transitions' AS transitions FROM audit_log WHERE event = 'orders.detail_production_status_auto_change' ORDER BY created_at DESC LIMIT 1");
+    expect(audit.transitions).toEqual([{ detailId: first, from: 'drawn', to: 'saw' }]);
+  });
+
+  it('«Переделка»: a card of only round 2+ details changes nothing — no status, version, audit or outbox', async () => {
+    const order = await newOrder();
+    const inCard = await addDetail(order, 'new');
+    const outOfCards = await addDetail(order, 'saw');
+    await q('UPDATE order_details SET production_round = 2 WHERE detail_id = ANY($1::bigint[])', [[inCard, outOfCards]]);
+    await q('INSERT INTO bazis_cut_set_details (source_order_detail_id) VALUES ($1)', [inCard]);
+    // an active CNC job left from round 1: no false DETAIL_ALSO_IN_CNC for the rework detail
+    await q('INSERT INTO cut_job_item (cut_job_id, order_detail_id) VALUES (9, $1)', [inCard]);
+    const before = await one<{ version: number; audits: number; outbox: number }>(
+      `SELECT (SELECT version FROM orders WHERE order_id = $1) AS version,
+              (SELECT count(*)::int FROM audit_log) AS audits, (SELECT count(*)::int FROM outbox_events) AS outbox`, [order]);
+    await q('BEGIN');
+    const result = await syncSawStatusForDetails(wrap(client), [inCard, outOfCards], sawContext('k-rework-only'));
+    await q('COMMIT');
+    expect(result).toEqual({ changedDetailIds: [], warnings: [] });
+    expect([await codeOf(inCard), await codeOf(outOfCards)]).toEqual(['new', 'saw']);
+    const after = await one<{ version: number; audits: number; outbox: number }>(
+      `SELECT (SELECT version FROM orders WHERE order_id = $1) AS version,
+              (SELECT count(*)::int FROM audit_log) AS audits, (SELECT count(*)::int FROM outbox_events) AS outbox`, [order]);
+    expect(after).toEqual(before);
+  });
+
   it('out of the last card: «Базис» goes back to «Отрисован» while a CNC job holds the detail, otherwise to «Новый»', async () => {
     const order = await newOrder();
     const held = await addDetail(order, 'saw');
