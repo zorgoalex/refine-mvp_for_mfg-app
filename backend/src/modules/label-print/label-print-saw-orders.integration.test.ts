@@ -47,7 +47,8 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
     await q(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
     await q(`SET search_path="${schema}",public`);
     // The columns of the saw orders this module reads, and the events of label printing; nothing live is touched.
-    await q(`CREATE TABLE bazis_saw_orders(bazis_saw_order_id bigint PRIMARY KEY, version integer NOT NULL DEFAULT 1, merged_into_order_id bigint NULL);
+    await q(`CREATE TABLE bazis_saw_orders(bazis_saw_order_id bigint PRIMARY KEY, version integer NOT NULL DEFAULT 1, merged_into_order_id bigint NULL,
+        number_prefix text NOT NULL DEFAULT '', number_value bigint NULL);
       CREATE TABLE bazis_saw_order_sources(bazis_saw_order_source_id bigint PRIMARY KEY, bazis_saw_order_id bigint NOT NULL, order_key text NOT NULL,
         replaced_by_source_id bigint NULL);
       CREATE TABLE bazis_saw_order_materials(bazis_saw_order_id bigint NOT NULL, material_key text NOT NULL, name text, piece_count integer,
@@ -224,7 +225,7 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
     enabled = true;
   });
 
-  it('journal links: the saw order of the file, else of the only folder of that name; the only set of the series «БР»', async () => {
+  it('journal links: the saw order of the file, else of the only folder of that name; the only set of the series «БР»; the check of the file', async () => {
     await q(`INSERT INTO bazis_cut_sets VALUES (5, 'БР-137'), (6, ' бр-140 '), (7, 'БР-141'), (8, 'БР-141'), (9, 'БР-15')`);
     await q(`INSERT INTO bazis_saw_orders VALUES (20, 1, NULL), (21, 1, 20), (22, 1, NULL), (23, 1, NULL);
       INSERT INTO bazis_saw_order_sources VALUES (200, 20, 'БР-137-МДФ', NULL), (210, 21, 'Кухня-merged', NULL), (220, 22, 'общий-A', NULL),
@@ -244,6 +245,9 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
       longer: await printed('2026-12-07T05:09:00Z', { folder: 'БР-1370', hash: null }),
       // The file is of orders 22 and 23, the folder name is of order 20 only: the file decides — no link.
       sharedFile: await printed('2026-12-07T05:10:00Z', { folder: 'БР-137-МДФ', hash: sha('6') }),
+      // A file of no order in a folder of no order: the set of the folder, else nothing.
+      cutSetHashed: await printed('2026-12-07T05:11:00Z', { folder: 'бр 0140 ХДФ', hash: sha('1') }),
+      noOrder: await printed('2026-12-07T05:12:00Z', { folder: 'нигде', hash: sha('2') }),
     };
     const repository = new PgLabelPrintSawOrdersRepository({ query: (text: string, params: unknown[]) => pool.query(text, params) } as unknown as DatabaseService);
     const keys = Object.values(ids).map((eventId) => ({ stationId: 1, eventId }));
@@ -260,13 +264,59 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
     expect(of(ids.notSeries)).toEqual([null, null]);
     expect(of(ids.longer)).toEqual([null, null]);
     expect(of(ids.sharedFile)).toEqual([null, 'БР-137']);
-    // Only the part the reader may open is read.
+    // The check of the cutting file of a printed label.
+    const check = (eventId: string) => links.get(eventId)?.xbirCheck;
+    expect(check(ids.byHash)).toEqual({ state: 'matched', orders: 1, active: true });
+    expect(check(ids.sharedFile)).toEqual({ state: 'matched', orders: 2, active: true });
+    expect(check(ids.byCopyFolder)).toEqual({ state: 'mismatch' });
+    expect(check(ids.byFolderAmbiguous)).toEqual({ state: 'no_file' });
+    expect(check(ids.cutSet)).toEqual({ state: 'no_file' });
+    expect(check(ids.cutSetHashed)).toEqual({ state: 'cut_set', setName: 'бр-140' });
+    expect(check(ids.noOrder)).toEqual({ state: 'no_order' });
+    expect(check(ids.merged)).toBeNull();
+    // Only the links the reader may open are given; the check is for every reader of the journal.
     const sawOnly = await repository.journalLinks(keys, { sawOrders: true, cutSets: false });
     expect(sawOnly.every((link) => link.cutSet === null)).toBe(true);
     expect(sawOnly.find((link) => link.eventId === ids.cutSet)?.sawOrderId).toBe(20);
     const cutOnly = await repository.journalLinks(keys, { sawOrders: false, cutSets: true });
     expect(cutOnly.every((link) => link.sawOrderId === null)).toBe(true);
-    expect(await repository.journalLinks(keys, { sawOrders: false, cutSets: false })).toEqual([]);
+    const none = await repository.journalLinks(keys, { sawOrders: false, cutSets: false });
+    expect(none.every((link) => link.sawOrderId === null && link.cutSet === null)).toBe(true);
+    expect(none.find((link) => link.eventId === ids.byHash)?.xbirCheck).toEqual({ state: 'matched', orders: 1, active: true });
+    expect(none.find((link) => link.eventId === ids.cutSetHashed)?.xbirCheck).toEqual({ state: 'cut_set', setName: 'бр-140' });
     expect(await repository.journalLinks([], { sawOrders: true, cutSets: true })).toEqual([]);
+
+    // The labels of a set with no saw order at all, whatever the spelling of its folders; a reprint is one label.
+    await q(`INSERT INTO bazis_cut_sets VALUES (11, 'БР-16'), (12, 'БР-17'), (13, 'БР-18'), (14, 'БР-19'), (15, 'Кухня')`);
+    await printed('2026-12-08T04:59:59Z', { folder: 'бр', hash: null, label: 9 }); // no number: no set
+    await printed('2026-12-08T05:00:00Z', { folder: 'БР-16-ХДФ', hash: null, label: 1 });
+    await printed('2026-12-08T05:01:00Z', { folder: 'бр 016 ХДФ', hash: sha('3'), label: 2 });
+    await printed('2026-12-08T05:02:00Z', { folder: 'Б-Р-16-ХДФ', hash: null, label: 3 }); // the journal's spelling rule
+    await printed('2026-12-08T05:05:00Z', { folder: 'БР-160-ХДФ', hash: null, label: 6 }); // another set
+    await printed('2026-12-08T05:06:00Z', { folder: 'БР-16-ХДФ', hash: null, type: 'label_opened_not_printed', label: 7 });
+    await printed('2026-12-08T05:07:00Z', { folder: 'БР-16-ХДФ', hash: null, label: 1, reprint: 1 });
+    const labelsOf = async (setId: number, limit = 100) => (await repository.cutSetLabels(setId, limit))?.map((row) => row.labelNo) ?? null;
+    expect(await labelsOf(11)).toEqual([2, 3, 1]);
+    expect((await repository.cutSetLabels(11, 100))?.[2]).toMatchObject({ orderFolder: 'БР-16-ХДФ', mapFolder: 'ЛДСП-3', position: 'п.01', thickness: 16,
+      occurredAt: '2026-12-08T05:07:00.000Z' });
+    expect(await labelsOf(11, 1)).toEqual([2, 3]);
+    // Any saw order of the set — none of its labels count: a folder of it is a source of an order (even replaced) …
+    await printed('2026-12-08T06:00:00Z', { folder: 'БР-17-ХДФ', hash: null, label: 1 });
+    expect(await labelsOf(12)).toEqual([1]);
+    // (the order's own number is another one; nothing was printed in its folder yet)
+    await q(`INSERT INTO bazis_saw_orders VALUES (24, 1, NULL, 'бр', 99);
+      INSERT INTO bazis_saw_order_sources VALUES (240, 24, 'Б-Р 17 МДФ', 241), (241, 24, 'Иное имя', NULL)`);
+    expect(await labelsOf(12)).toEqual([]);
+    // … a label of it was printed from a file of an order …
+    await printed('2026-12-08T06:02:00Z', { folder: 'БР-18-ХДФ', hash: null, label: 1 });
+    await printed('2026-12-08T06:03:00Z', { folder: 'БР-18-МДФ', hash: sha('6'), label: 2 });
+    expect(await labelsOf(13)).toEqual([]);
+    // … an order has its number.
+    await q(`INSERT INTO bazis_saw_orders VALUES (25, 1, NULL, 'бр', 19)`);
+    await printed('2026-12-08T06:04:00Z', { folder: 'БР-19-ХДФ', hash: null, label: 1 });
+    expect(await labelsOf(14)).toEqual([]);
+    expect(await labelsOf(7)).toEqual([]); // two sets of that name: neither has the labels
+    expect(await labelsOf(15)).toEqual([]); // not a «БР-N» set
+    expect(await labelsOf(999)).toBeNull();
   });
 });

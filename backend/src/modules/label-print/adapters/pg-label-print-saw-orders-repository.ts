@@ -49,7 +49,22 @@ export interface LabelPrintEventLinks {
   eventId: string;
   sawOrderId: number | null;
   cutSet: { cutSetId: number; name: string } | null;
+  /** What the cutting file of a printed label is against Bazis; null for the other events. */
+  xbirCheck: LabelPrintXbirCheck | null;
 }
+
+/**
+ * - `no_file`: the utility sent no hash — it found no `.xbir` file;
+ * - `matched`: the file is a cutting file of a saw order (`orders` — of how many; `active` — of the cutting in force of
+ *   at least one of them, the one that counts in the progress of the order);
+ * - `mismatch`: the folder has a saw order, but none of its files is this one;
+ * - `cut_set`: no saw order of the folder, the folder is of the «Базис-раскрой» set `setName` («БР-146-ХДФ» → «БР-146»);
+ * - `no_order`: neither.
+ */
+export type LabelPrintXbirCheck =
+  | { state: 'no_file' | 'mismatch' | 'no_order' }
+  | { state: 'matched'; orders: number; active: boolean }
+  | { state: 'cut_set'; setName: string };
 
 /**
  * The series and number of a folder name, as the saw orders cut them (`parseOrderNumber`): the non-digits before the
@@ -108,43 +123,111 @@ export class PgLabelPrintSawOrdersRepository {
    *   the order it was merged into. Several candidates — no link: a wrong order is worse than none;
    * - the «Базис-раскрой» set — for a folder of the series «БР» («БР-137-МДФ»), the only set named «БР-137», the
    *   way the list of saw orders finds it.
-   * Each part is read only for a reader with the right of the screen it leads to.
+   * Each link is given only to a reader with the right of the screen it leads to.
+   * - the check of the cutting file of a printed label (`LabelPrintXbirCheck`), for every reader of the journal.
    */
   async journalLinks(keys: { stationId: number; eventId: string }[], scope: { sawOrders: boolean; cutSets: boolean }): Promise<LabelPrintEventLinks[]> {
-    if (!keys.length || (!scope.sawOrders && !scope.cutSets)) return [];
+    if (!keys.length) return [];
     const result = await this.db.query(
       `WITH ev AS (
          SELECT e.station_id, e.event_id, e.event_type, e.order_folder, e.xbir_sha256
            FROM unnest($1::bigint[], $2::uuid[]) AS k(station_id, event_id)
            JOIN label_print_events e USING (station_id, event_id)
        )
-       SELECT ev.station_id AS "stationId", ev.event_id AS "eventId",
-              ${scope.sawOrders ? 'CASE WHEN h.n = 0 THEN f.id ELSE h.id END' : 'NULL::bigint'} AS "sawOrderId",
-              ${scope.cutSets ? 'c.id' : 'NULL::bigint'} AS "cutSetId", ${scope.cutSets ? 'c.name' : 'NULL::text'} AS "cutSetName"
+       SELECT ev.station_id AS "stationId", ev.event_id AS "eventId", ev.event_type AS "eventType",
+              ev.xbir_sha256 IS NOT NULL AS "hasHash", h.n AS "byHash", h.active AS "activeFile", f.n AS "byFolder",
+              CASE WHEN h.n = 0 THEN f.id ELSE h.id END AS "sawOrderId", c.id AS "cutSetId", c.name AS "cutSetName"
          FROM ev
-         ${scope.sawOrders ? `
          LEFT JOIN LATERAL (
-           SELECT count(DISTINCT t.id) AS n, CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
-             FROM (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id
+           SELECT count(DISTINCT t.id) AS n, CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id,
+                  COALESCE(bool_or(t.is_active), false) AS active
+             FROM (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id, v.is_active
                      FROM bazis_saw_order_cutting_files v JOIN bazis_saw_orders o USING (bazis_saw_order_id)
                     WHERE ev.event_type = 'label_printed' AND v.sha256 = ev.xbir_sha256) t) h ON true
          LEFT JOIN LATERAL (
-           SELECT CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
+           SELECT count(DISTINCT t.id) AS n, CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
              FROM (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id
                      FROM bazis_saw_order_sources s JOIN bazis_saw_orders o USING (bazis_saw_order_id)
-                    WHERE s.order_key = ev.order_folder AND s.replaced_by_source_id IS NULL) t) f ON true` : ''}
-         ${scope.cutSets ? `
+                    WHERE s.order_key = ev.order_folder AND s.replaced_by_source_id IS NULL) t) f ON true
          LEFT JOIN LATERAL (
            SELECT CASE WHEN count(*) = 1 THEN min(cs.bazis_cut_set_id) END AS id,
                   CASE WHEN count(*) = 1 THEN min(cs.name) END AS name
              FROM bazis_cut_sets cs
-            WHERE ${FOLDER_SERIES} LIKE '%бр' AND upper(btrim(cs.name)) = 'БР-' || ${FOLDER_NUMBER}::text) c ON true` : ''}`,
+            WHERE ${FOLDER_SERIES} LIKE '%бр' AND upper(btrim(cs.name)) = 'БР-' || ${FOLDER_NUMBER}::text) c ON true`,
       [keys.map((key) => key.stationId), keys.map((key) => key.eventId)]);
-    return result.rows.map((row) => ({
-      stationId: Number(row.stationId), eventId: String(row.eventId),
-      sawOrderId: row.sawOrderId === null ? null : Number(row.sawOrderId),
-      cutSet: row.cutSetId === null ? null : { cutSetId: Number(row.cutSetId), name: String(row.cutSetName) },
-    }));
+    return result.rows.map((row) => {
+      const byHash = Number(row.byHash ?? 0);
+      const byFolder = Number(row.byFolder ?? 0);
+      const setName = row.cutSetName === null ? null : String(row.cutSetName).trim();
+      const xbirCheck: LabelPrintXbirCheck | null = row.eventType !== 'label_printed' ? null
+        : row.hasHash !== true ? { state: 'no_file' }
+          : byHash > 0 ? { state: 'matched', orders: byHash, active: row.activeFile === true }
+            : byFolder > 0 ? { state: 'mismatch' }
+              : setName ? { state: 'cut_set', setName }
+                : { state: 'no_order' };
+      return {
+        stationId: Number(row.stationId), eventId: String(row.eventId),
+        // Each link only for a reader with the right of the screen it leads to.
+        sawOrderId: !scope.sawOrders || row.sawOrderId === null ? null : Number(row.sawOrderId),
+        cutSet: !scope.cutSets || row.cutSetId === null ? null : { cutSetId: Number(row.cutSetId), name: String(row.cutSetName) },
+        xbirCheck,
+      };
+    });
+  }
+
+  /**
+   * Labels printed in the folders of a «Базис-раскрой» set that has no saw order at all: a folder of the series «БР»
+   * with the number of the set («БР-146-ХДФ», «бр 0146» of «БР-146», the rule of `journalLinks`), the set being the
+   * only one of that name. None when any saw order is of the set: its number, a folder of the set as a source (in
+   * force or not), a label of the set printed from a file of an order — then the set counts through the saw orders
+   * only and never mixes the two.
+   * Each label once (reprints are one label), with the time of its last print. Null when there is no such set;
+   * `limit + 1` labels at most: the caller tells when more were cut off.
+   */
+  async cutSetLabels(setId: number, limit: number): Promise<Record<string, unknown>[] | null> {
+    const set = await this.db.query(`SELECT upper(btrim(name)) AS name FROM bazis_cut_sets WHERE bazis_cut_set_id = $1`, [setId]);
+    if (!set.rows.length) return null;
+    // Only a set named «БР-N» has folders; any other is not read through the labels at all.
+    const name = String(set.rows[0].name ?? '');
+    if (!/^БР-[1-9]\d{0,14}$/.test(name)) return [];
+    // Any saw order of the set — by its number or by a source folder of the set's series and number (in force or
+    // replaced, printed or not) — and the labels do not count: the set counts through its saw orders only.
+    const srcSeries = FOLDER_SERIES.replaceAll('ev.order_folder', 'src.order_key');
+    const srcNumber = FOLDER_NUMBER.replaceAll('ev.order_folder', 'src.order_key');
+    const orders = await this.db.query(
+      `SELECT EXISTS (SELECT 1 FROM bazis_saw_orders o
+                       WHERE o.number_value IS NOT NULL AND o.number_prefix LIKE '%бр' AND 'БР-' || o.number_value::text = $1)
+           OR EXISTS (SELECT 1 FROM bazis_saw_order_sources src
+                       WHERE strpos(src.order_key, substring($1 from '[0-9]+$')) > 0
+                         AND ${srcSeries} LIKE '%бр' AND 'БР-' || ${srcNumber}::text = $1) AS yes`, [name]);
+    if (orders.rows[0]?.yes === true) return [];
+    const result = await this.db.query(
+      `WITH s AS (
+         SELECT upper(btrim(cs.name)) AS name FROM bazis_cut_sets cs
+          WHERE cs.bazis_cut_set_id = $1
+            AND (SELECT count(*) FROM bazis_cut_sets o WHERE upper(btrim(o.name)) = upper(btrim(cs.name))) = 1
+       ), ev AS (
+         -- A cheap test first: the folder has the digits of the number (its first run of digits is the number).
+         SELECT e.* FROM label_print_events e CROSS JOIN s
+          WHERE e.event_type = 'label_printed' AND e.label_no IS NOT NULL
+            AND strpos(e.order_folder, substring(s.name from '[0-9]+$')) > 0
+            AND ${FOLDER_SERIES.replaceAll('ev.', 'e.')} LIKE '%бр' AND 'БР-' || ${FOLDER_NUMBER.replaceAll('ev.', 'e.')}::text = s.name
+       ), blocked AS (
+         -- And no folder of the set printed in is a source of an order, no label of it printed from a file of an order.
+         SELECT EXISTS (SELECT 1 FROM ev JOIN bazis_saw_order_sources src ON src.order_key = ev.order_folder)
+             OR EXISTS (SELECT 1 FROM ev JOIN bazis_saw_order_cutting_files v ON v.sha256 = ev.xbir_sha256) AS yes
+       )
+       -- A label once, however often reprinted: the time of its last print.
+       SELECT ev.order_folder AS "orderFolder", ev.map_folder AS "mapFolder", ev.label_no AS "labelNo",
+              ev.payload->'part'->>'position' AS "position", ev.payload->'part'->'thickness' AS "thickness",
+              max(ev.occurred_at) AS "occurredAt"
+         FROM ev CROSS JOIN blocked
+        WHERE NOT blocked.yes
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY 6, 1, 2, 3
+        LIMIT $2`,
+      [setId, limit + 1]);
+    return result.rows.map((row) => ({ ...row, labelNo: Number(row.labelNo), occurredAt: new Date(row.occurredAt as string).toISOString() }));
   }
 
   /**
