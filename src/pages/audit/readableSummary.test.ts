@@ -41,6 +41,25 @@ function event(overrides: Partial<AuditLogEventDto> = {}): AuditLogEventDto {
 }
 
 describe('buildAuditReadableSummary', () => {
+  it('a task board handoff shows no internal IDs: label only, the user by name or «—»', () => {
+    const named = buildAuditReadableSummary(event({
+      event: 'auth.handoff.exchanged', entityType: 'auth_handoff', entityId: '77', entityName: null,
+      relatedOrderId: null, relatedOrderName: null, relatedClientId: null, relatedClientName: null,
+      relatedUserId: 158, relatedUserName: 'Алиса Иванова', relatedEntities: [],
+      before: { consumed: false }, after: { consumed: true },
+    }));
+    expect(named.object).toBe('Вход на доску задач');
+    expect(named.related).toEqual(['Пользователь Алиса Иванова']);
+    expect(JSON.stringify(named)).not.toMatch(/77|158/);
+    const unnamed = buildAuditReadableSummary(event({
+      event: 'auth.handoff.issued', entityType: 'auth_handoff', entityId: '77', entityName: null,
+      relatedOrderId: null, relatedOrderName: null, relatedClientId: null, relatedClientName: null,
+      relatedUserId: 158, relatedEntities: [],
+    }));
+    expect(unnamed.related).toEqual(['Пользователь —']);
+    expect(JSON.stringify(unnamed)).not.toMatch(/77|158/);
+  });
+
   it.each(['cut_job.deleted', 'cut_job.created', 'cut_job.result_archived'])('keeps the cutting job primary for %s', (name) => {
     const summary = buildAuditReadableSummary(event({
       event: name, entityType: 'cut_job', entityId: '912', entityName: null,

@@ -39,6 +39,8 @@ export interface AuditLogEventDto {
   relatedDeadlineId: number | null;
   relatedProductionEventId: number | null;
   relatedUserId: number | null;
+  /** Name of the related user (users.full_name, else the linked employee's, else the login) — never shown as an id. */
+  relatedUserName?: string | null;
   statusField: string | null;
   statusId: number | null;
   statusName: string | null;

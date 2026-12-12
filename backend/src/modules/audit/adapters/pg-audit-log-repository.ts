@@ -58,6 +58,7 @@ interface AuditRow extends QueryResultRow {
   related_deadline_id: string | number | null;
   related_production_event_id: string | number | null;
   related_user_id: string | number | null;
+  related_user_name?: string | null;
   status_field: string | null;
   status_id: string | number | null;
   status_name: string | null;
@@ -137,6 +138,8 @@ const SELECT_COLUMNS = `
   audit_log.related_client_id, related_client.client_name::text AS related_client_name,
   audit_log.related_payment_id, audit_log.related_deadline_id, audit_log.related_production_event_id,
   audit_log.related_user_id,
+  COALESCE(NULLIF(btrim(related_user.full_name), ''), NULLIF(btrim(related_user_employee.full_name), ''), related_user.username)
+    AS related_user_name,
   audit_log.status_field, audit_log.status_id, audit_log.status_name, audit_log.status_code, audit_log.stage_code,
   audit_log.request_id, audit_log.ip_address, audit_log.user_agent,
   audit_log.before_json, audit_log.after_json, audit_log.diff_json, audit_log.metadata_json,
@@ -174,6 +177,8 @@ const SELECT_COLUMNS = `
 const AUDIT_LABEL_JOINS = `
   LEFT JOIN orders related_order ON related_order.order_id = audit_log.related_order_id
   LEFT JOIN clients related_client ON related_client.client_id = audit_log.related_client_id
+  LEFT JOIN users related_user ON related_user.user_id = audit_log.related_user_id
+  LEFT JOIN employees related_user_employee ON related_user_employee.employee_id = related_user.employee_id
   LEFT JOIN orders entity_order
     ON entity_order.order_id = CASE
       WHEN audit_log.entity_type = 'order' AND audit_log.entity_id ~ '^[0-9]{1,18}$'
@@ -431,6 +436,7 @@ function mapRow(row: AuditRow, statusCommand?: Record<string, unknown>): AuditLo
     relatedDeadlineId: num(row.related_deadline_id),
     relatedProductionEventId: num(row.related_production_event_id),
     relatedUserId: num(row.related_user_id),
+    relatedUserName: str(row.related_user_name ?? null),
     statusField: row.status_field,
     statusId: num(row.status_id),
     statusName: row.status_name,

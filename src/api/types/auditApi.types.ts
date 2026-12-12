@@ -25,6 +25,8 @@ export interface AuditLogEventDto {
   relatedDeadlineId: number | null;
   relatedProductionEventId: number | null;
   relatedUserId: number | null;
+  /** Name of the related user (shown instead of its id). */
+  relatedUserName?: string | null;
   relatedEntities: AuditRelatedEntity[];
   statusField: string | null;
   statusId: number | null;

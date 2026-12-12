@@ -85,6 +85,32 @@ describe('AccessTokenMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it('leaves the board secret (a foreign Bearer) alone only on POST of the exact handoff exchange path', async () => {
+    const secret = 'test-access-secret-with-at-least-32-chars';
+    const middleware = new AccessTokenMiddleware(createConfig(secret), createPermissions(3));
+    for (const path of ['/api/v1/auth/handoff-codes/exchange', '/api/v1/auth/handoff-codes/exchange/', '/api/v1/auth/handoff-codes/exchange?x=1']) {
+      const next = vi.fn();
+      const request = { method: 'POST', originalUrl: path, headers: { authorization: 'Bearer board-server-pair-secret' } };
+      await middleware.use(request as never, {} as never, next);
+      expect(next, path).toHaveBeenCalledTimes(1);
+      expect(request).not.toHaveProperty('user');
+    }
+    // anything else still parses the bearer as an ERP JWT
+    for (const [method, path] of [
+      ['GET', '/api/v1/auth/handoff-codes/exchange'],
+      ['POST', '/api/v1/auth/handoff-codes'],
+      ['POST', '/api/v1/auth/handoff-codes/exchange/extra'],
+      ['POST', '/api/v1/auth/handoff-codes/exchange//'],
+      ['POST', '/api/v1/orders/auth/handoff-codes/exchange'],
+    ] as const) {
+      const next = vi.fn();
+      await expect(middleware.use(
+        { method, originalUrl: path, headers: { authorization: 'Bearer board-server-pair-secret' } } as never, {} as never, next,
+      ), `${method} ${path}`).rejects.toThrow();
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
   it('rejects a valid bearer when permissions version changed', async () => {
     const secret = 'test-access-secret-with-at-least-32-chars';
     const issued = await new JwtAccessTokenIssuer(secret, 900).issueAccessToken({

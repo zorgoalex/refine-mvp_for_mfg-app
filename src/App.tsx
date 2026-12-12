@@ -45,6 +45,8 @@ import { cncTelegramApi } from "./api/cncTelegramApi";
 import { MDF_BOARD_PREFETCH_EVENT } from "./utils/siderMenuItems";
 import { markMdfBoardSnapshotReady, mdfBoardOpenedRecently } from "./utils/mdfBoardPrewarm";
 import { prefetchMdfBoardOpen } from "./api/mdfBoardOpenPrefetch";
+// eager like the login page (public auth routes live in pages/login): outside the workspace Suspense boundary
+import { TaskBoardHandoffPage } from "./pages/login/TaskBoardHandoff";
 
 const OrderShow = lazy(async () => ({ default: (await import("./pages/orders/show")).OrderShow }));
 const OrderEdit = lazy(async () => ({ default: (await import("./pages/orders/edit")).OrderEdit }));
@@ -1224,6 +1226,8 @@ const ThemedApp = () => {
                   element={<Outlet />}
                 >
                   <Route path="/login" element={<LoginPage />} />
+                  {/* outside <Authenticated>: the page restores the session itself and explains a missing one */}
+                  <Route path="/task-board/handoff" element={<TaskBoardHandoffPage />} />
                   <Route path="/auth/workos/invite" element={<WorkosInvitationPage />} />
                   <Route path="/auth/workos/callback" element={<WorkosCallbackPage />} />
                 </Route>

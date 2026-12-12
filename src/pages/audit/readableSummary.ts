@@ -80,7 +80,11 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
   move_ldsp_board_card: 'Колонка доски «ЛДСП-работы»',
 };
 
+/** Entity types whose ids are technical (never shown): the journal names them by their label only. */
+export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff']);
+
 const ENTITY_LABELS: Record<string, string> = {
+  auth_handoff: 'Вход на доску задач',
   order: 'Заказ',
   order_detail: 'Деталь',
   detail: 'Деталь',
@@ -180,6 +184,8 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
 
   if (changes.length === 0 && record.event === 'orders.update') {
     notes.push('Изменены строки заказа');
+  } else if (changes.length === 0 && record.entityType && ID_LESS_ENTITY_TYPES.has(record.entityType)) {
+    // the event title says it all; no «изменено → изменено» row
   } else if (changes.length === 0) {
     changes.push({
       label: 'Изменение',
@@ -785,7 +791,8 @@ function auditRelated(record: AuditLogEventDto): string[] {
   pushRelated(related, 'Платёж', record.relatedPaymentId);
   pushRelated(related, 'Дедлайн', record.relatedDeadlineId);
   pushRelated(related, 'Произв. событие', record.relatedProductionEventId);
-  pushRelated(related, 'Пользователь', record.relatedUserId);
+  // never the id (ERP rule «без ID»): the name, else a dash
+  if (record.relatedUserId != null) related.push(`Пользователь ${stringValue(record.relatedUserName) ?? '—'}`);
 
   for (const entity of record.relatedEntities ?? []) {
     related.push(relatedEntityLabel(entity));
@@ -823,6 +830,8 @@ function auditEntityLabel(
   }
 
   const label = ENTITY_LABELS[entityType] ?? humanizeToken(entityType);
+  // internal record without a human name: its label only (the id stays for filtering, not for display)
+  if (ID_LESS_ENTITY_TYPES.has(entityType)) return label;
   const name = stringValue(entityName);
   if (entityId && name) return `${label} ${name} (#${entityId})`;
   if (entityId) return `${label} #${entityId}`;

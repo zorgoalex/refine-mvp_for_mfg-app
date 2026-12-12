@@ -162,11 +162,21 @@ describe('RelatedIds', () => {
     expect(html.indexOf('Задание на раскрой №В-27')).toBeLessThan(html.indexOf('Заказ 2728'));
     expect(html).toContain('Удалено задание на раскрой');
   });
-  it('renders a related user tag when relatedUserId is set', () => {
-    const html = renderToString(<RelatedIds record={event({ relatedUserId: 158 })} />);
-    expect(html).toContain('Пользователь #');
-    expect(html).toContain('158');
-    expect(html).toContain('ant-tag-cyan');
+  it('renders a related user tag by name, never by id', () => {
+    const named = renderToString(<RelatedIds record={event({ relatedUserId: 158, relatedUserName: 'Алиса Иванова' })} />);
+    expect(named).toContain('Пользователь');
+    expect(named).toContain('Алиса Иванова');
+    expect(named).not.toContain('158');
+    expect(named).toContain('ant-tag-cyan');
+    const unnamed = renderToString(<RelatedIds record={event({ relatedUserId: 158 })} />);
+    expect(unnamed).toContain('—');
+    expect(unnamed).not.toContain('158');
+  });
+
+  it('names a task board handoff entity by its label only', () => {
+    const html = renderToString(<AuditPrimaryEntity record={event({ entityType: 'auth_handoff', entityId: '77' })} />);
+    expect(html).toContain('Вход на доску задач');
+    expect(html).not.toContain('77');
   });
 
   it('renders order, client and detail labels with names and position numbers', () => {

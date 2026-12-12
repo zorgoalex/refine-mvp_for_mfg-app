@@ -4238,6 +4238,129 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/v1/auth/handoff-codes:
+    post:
+      tags:
+        - Auth
+      operationId: authIssueHandoffCode
+      summary: Выдать одноразовый код перехода на доску задач
+      description: |
+        Вошедший пользователь ERP получает код перехода на доску задач без пароля, привязанный к state доски
+        (привязка к браузеру). expect — id пользователя ERP из вкладки, где нажат пункт меню; должен совпасть с
+        пользователем токена. Код живёт BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS (по умолчанию 30 с), гасится один
+        раз; в базе — только хэши. Включается BACKEND_ENABLE_TASK_BOARD_HANDOFF, иначе 404.
+      x-rate-limit: auth_handoff_issue
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, state, expect]
+              properties:
+                target:
+                  type: string
+                  enum: [task-board]
+                state:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{43,128}$'
+                expect:
+                  type: string
+                  pattern: '^[1-9][0-9]{0,19}$'
+      responses:
+        '201':
+          description: Код выдан
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expiresAt]
+                properties:
+                  url:
+                    type: string
+                    description: Адрес доски /auth/erp с code и state
+                  expiresAt:
+                    type: string
+                    format: date-time
+        '401':
+          description: Нет сессии или сессия ERP завершена (HANDOFF_SESSION_REVOKED)
+        '403':
+          description: Пользователь отключён (USER_INACTIVE)
+        '404':
+          description: Переход выключен
+        '409':
+          description: В браузере вошёл другой пользователь ERP (HANDOFF_IDENTITY_MISMATCH)
+        '422':
+          description: Неверные target, state или expect
+        '429':
+          description: Слишком много запросов
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/handoff-codes/exchange:
+    post:
+      tags:
+        - Auth
+      operationId: authExchangeHandoffCode
+      summary: Обменять код перехода на сведения о пользователе (сервер доски)
+      description: |
+        Вызывает только сервер доски задач с секретом пары серверов в Authorization: Bearer (не JWT ERP).
+        Возвращает «кто это»; токенов ERP и сессии ERP не создаёт. Код гасится один раз, только при совпадении
+        state. Ошибки 400 одинаковые для всех причин. Включается BACKEND_ENABLE_TASK_BOARD_HANDOFF, иначе 404.
+      x-rate-limit: auth_handoff_exchange
+      security: [{ taskBoardHandoffSecret: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, state]
+              properties:
+                code:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{43}$'
+                state:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{43,128}$'
+      responses:
+        '200':
+          description: Пользователь кода
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    type: object
+                    required: [id, username, employeeId, fullName, role]
+                    properties:
+                      id:
+                        type: string
+                      username:
+                        type: string
+                      employeeId:
+                        type: integer
+                        format: int64
+                        nullable: true
+                      fullName:
+                        type: string
+                        nullable: true
+                      role:
+                        type: string
+        '400':
+          description: Код неизвестен, просрочен, использован, другого state или пользователь отключён (HANDOFF_CODE_INVALID)
+        '401':
+          description: Нет или неверный секрет пары серверов (HANDOFF_UNAUTHORIZED)
+        '404':
+          description: Переход выключен
+        '429':
+          description: Слишком много обменов
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/auth/workos/authorize:
     get:
       tags:
@@ -24010,6 +24133,12 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Short-lived access token из /api/v1/auth/login или /api/v1/auth/refresh.
+    taskBoardHandoffSecret:
+      type: http
+      scheme: bearer
+      description: >-
+        Общий секрет пары серверов ERP ↔ доска задач (BACKEND_TASK_BOARD_HANDOFF_SECRET), не access token ERP.
+        Только для POST /api/v1/auth/handoff-codes/exchange.
     refreshCookie:
       type: apiKey
       in: cookie
@@ -34908,6 +35037,13 @@ components:
         relatedProductionEventId:
           type: integer
           nullable: true
+        relatedUserId:
+          type: integer
+          nullable: true
+        relatedUserName:
+          type: string
+          nullable: true
+          description: Имя связанного пользователя (ФИО пользователя или сотрудника, иначе логин); в интерфейсе вместо ID
         statusField:
           type: string
           nullable: true

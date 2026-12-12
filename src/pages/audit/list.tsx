@@ -20,7 +20,7 @@ import { featureFlags } from '../../config/featureFlags';
 import { authSession } from '../../api/authSession';
 import { can } from '../../utils/permissions';
 import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../hooks/usePageSizePreference';
-import { auditObject, buildAuditReadableSummary } from './readableSummary';
+import { auditObject, buildAuditReadableSummary, ID_LESS_ENTITY_TYPES } from './readableSummary';
 import { auditEventOptions, auditEventTitle } from './eventLabels';
 import { TelegramWorkerAudit } from './TelegramWorkerAudit';
 import { Bitrix24Audit, AuditOrderLookup } from './Bitrix24Audit';
@@ -66,6 +66,7 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   deadline: 'Дедлайн',
   production_event: 'Производственное событие',
   user: 'Пользователь',
+  auth_handoff: 'Вход на доску задач',
 };
 
 const EMPTY_FILTER_OPTIONS: AuditFilterOptions = {
@@ -331,7 +332,7 @@ export function RelatedIds({ record }: { record: AuditLogEventDto }) {
   if (record.relatedUserId != null)
     parts.push(
       <Tag key="user" color="cyan">
-        Пользователь #{record.relatedUserId}
+        Пользователь {record.relatedUserName?.trim() || '—'}
       </Tag>
     );
   if (Array.isArray(record.relatedEntities)) {
@@ -429,6 +430,9 @@ export function AuditPrimaryEntity({ record }: { record: AuditLogEventDto }) {
   }
   if (record.entityType === 'order' && record.entityId) {
     return <Text style={{ fontSize: 12 }}>{orderLabel(record.entityId, record.entityName)}</Text>;
+  }
+  if (record.entityType && ID_LESS_ENTITY_TYPES.has(record.entityType)) {
+    return <Text style={{ fontSize: 12 }}>{auditObject(record)}</Text>;
   }
   return <div>
     <Text style={{ fontSize: 12 }}>{record.entityType ?? '—'}</Text>

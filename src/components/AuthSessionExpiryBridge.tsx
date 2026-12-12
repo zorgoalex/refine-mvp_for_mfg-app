@@ -19,8 +19,12 @@ const sessionStore = (): NoticeStorage | null => {
   }
 };
 
+/** Pages that handle a missing session themselves (the task board handoff shows its own «войдите в ERP»). */
+const SELF_HANDLED_EXPIRY_PATHS = new Set(['/task-board/handoff']);
+
 export function redirectExpiredAuthSession(location: ExpiryLocation): void {
-  if (location.pathname !== '/login') {
+  const path = location.pathname.replace(/\/+$/, '') || '/';
+  if (path !== '/login' && !SELF_HANDLED_EXPIRY_PATHS.has(path)) {
     location.replace('/login');
   }
 }

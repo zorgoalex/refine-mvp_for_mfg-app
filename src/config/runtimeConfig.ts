@@ -38,6 +38,13 @@ export interface FrontendUiRuntimeConfig {
   forceLegacy?: boolean;
   /** «Доска задач» address (new tab); validated by getTaskBoardUrl. */
   taskBoardUrl?: string | null;
+  /** «Доска задач» through the passwordless handoff (board /auth/erp/start); default off. */
+  taskBoardHandoff?: boolean;
+}
+
+/** The handoff gate of the menu and of /task-board/handoff (off unless the runtime config says true). */
+export function isTaskBoardHandoffEnabled(config: FrontendRuntimeConfig | null = loadedRuntimeConfig): boolean {
+  return config?.ui?.taskBoardHandoff === true;
 }
 
 export const DEFAULT_TASK_BOARD_URL = 'https://tasks.mebelkz.app';
@@ -213,7 +220,8 @@ function isRuntimeConfig(value: unknown): value is FrontendRuntimeConfig {
     (typeof config.ui === 'object' &&
       !Array.isArray(config.ui) &&
       (config.ui.evolutionEnabled === undefined || typeof config.ui.evolutionEnabled === 'boolean') &&
-      (config.ui.forceLegacy === undefined || typeof config.ui.forceLegacy === 'boolean'));
+      (config.ui.forceLegacy === undefined || typeof config.ui.forceLegacy === 'boolean') &&
+      (config.ui.taskBoardHandoff === undefined || typeof config.ui.taskBoardHandoff === 'boolean'));
   const observabilityIsValid =
     config.observability === undefined ||
     config.observability === null ||

@@ -515,6 +515,37 @@ export const envSchema = z
      */
     BACKEND_ENABLE_LABEL_PRINT_TRACKING: booleanFromEnv.default(false),
     /**
+     * «Доска задач»: passwordless handoff ERP → task board by a one-time code (POST /auth/handoff-codes and
+     * /auth/handoff-codes/exchange). Off — both answer 404. On requires BACKEND_ENABLE_AUTH and the secret below.
+     */
+    BACKEND_ENABLE_TASK_BOARD_HANDOFF: booleanFromEnv.default(false),
+    /** The task board origin the handoff code is sent to (absolute https; http only for localhost). */
+    BACKEND_TASK_BOARD_URL: z
+      .union([z.string().trim().url(), emptyTrimmedStringFromEnv])
+      .optional()
+      .transform((value) => value ?? 'https://tasks.mebelkz.app')
+      .refine((value) => {
+        try {
+          const url = new URL(value);
+          if (url.username || url.password) return false;
+          return url.protocol === 'https:'
+            || (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1'));
+        } catch {
+          return false;
+        }
+      }, 'BACKEND_TASK_BOARD_URL must be an https URL without credentials (http only for localhost)'),
+    /** The secret of the ERP ↔ task board server pair (Authorization: Bearer of the exchange), ≥ 32 characters. */
+    // one Bearer token on the board's side: no whitespace inside (bearerFrom() reads `Bearer \S+`)
+    BACKEND_TASK_BOARD_HANDOFF_SECRET: z.union([
+      z.string().trim().min(32).max(512).regex(/^\S+$/, 'BACKEND_TASK_BOARD_HANDOFF_SECRET must not contain whitespace'),
+      emptyTrimmedStringFromEnv,
+    ]).optional(),
+    /** Lifetime of a handoff code, seconds (10–120). */
+    BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS: z
+      .union([emptyTrimmedStringFromEnv, z.coerce.number().int().min(10).max(120)])
+      .optional()
+      .transform((value) => value ?? 30),
+    /**
      * «ЛДСП-работы»: the board of saw orders by production stage. It shows the orders of «Заказы Базис-распила»,
      * so it works only together with BACKEND_ENABLE_BAZIS_SAW_ORDERS. Off — its API answers 503.
      */
@@ -997,6 +1028,39 @@ export const envSchema = z
     }
     // BACKEND_ONEC_MONITOR_OWNER is ignored while BACKEND_ENABLE_ONEC_AGENT=false,
     // so a one-flag rollback never blocks backend startup.
+
+    if (env.BACKEND_ENABLE_TASK_BOARD_HANDOFF) {
+      if (!env.BACKEND_ENABLE_AUTH) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_ENABLE_AUTH is required when BACKEND_ENABLE_TASK_BOARD_HANDOFF is true',
+          path: ['BACKEND_ENABLE_AUTH'],
+        });
+      }
+      if (!env.BACKEND_TASK_BOARD_HANDOFF_SECRET) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_TASK_BOARD_HANDOFF_SECRET is required when BACKEND_ENABLE_TASK_BOARD_HANDOFF is true',
+          path: ['BACKEND_TASK_BOARD_HANDOFF_SECRET'],
+        });
+      } else if (
+        env.BACKEND_TASK_BOARD_HANDOFF_SECRET === env.JWT_ACCESS_SECRET
+        || env.BACKEND_TASK_BOARD_HANDOFF_SECRET === env.REFRESH_TOKEN_PEPPER
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_TASK_BOARD_HANDOFF_SECRET must differ from JWT_ACCESS_SECRET and REFRESH_TOKEN_PEPPER',
+          path: ['BACKEND_TASK_BOARD_HANDOFF_SECRET'],
+        });
+      }
+      if ((env.NODE_ENV === 'production' || env.NODE_ENV === 'staging') && new URL(env.BACKEND_TASK_BOARD_URL).protocol !== 'https:') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_TASK_BOARD_URL must be https in staging/production',
+          path: ['BACKEND_TASK_BOARD_URL'],
+        });
+      }
+    }
 
     if (env.BACKEND_ENABLE_WORKOS_AUTH) {
       if (!env.BACKEND_ENABLE_AUTH) {

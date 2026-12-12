@@ -3287,6 +3287,12 @@ probe_file() {
       "$(q_col ldsp_board_moves automation_rule_name)" \
       "$(q_tbl ldsp_board_rule_runs)" \
       "$(q_idx idx_ldsp_board_rule_runs_rule)" ;;
+    # 313: one-time handoff codes ERP → task board (new table with its unique hash and indexes).
+    313_auth_handoff_codes*) probe_all \
+      "$(q_tbl auth_handoff_codes)" \
+      "$(q_con_on auth_handoff_codes uq_auth_handoff_codes_code_hash)" \
+      "$(q_con_on auth_handoff_codes chk_auth_handoff_codes_target)" \
+      "$(q_idx idx_auth_handoff_codes_expires_at)" ;;
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;
@@ -3663,6 +3669,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     311_ldsp_board_automation*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    313_auth_handoff_codes*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     312_label_print_events_supersedes_index*)

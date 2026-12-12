@@ -234,7 +234,7 @@ describe('PgAuditLogRepository.list', () => {
   });
 
   it('maps order names, client names and detail position numbers for readable audit labels', async () => {
-    const { client } = db([
+    const { client, calls } = db([
       { rows: [{ total: 1 }] },
       {
         rows: [
@@ -256,7 +256,8 @@ describe('PgAuditLogRepository.list', () => {
             related_payment_id: null,
             related_deadline_id: null,
             related_production_event_id: null,
-            related_user_id: null,
+            related_user_id: 158,
+            related_user_name: 'Алиса Иванова',
             status_field: null,
             status_id: null,
             status_name: null,
@@ -289,6 +290,9 @@ describe('PgAuditLogRepository.list', () => {
       requestId: 'rq',
     });
 
+    const listSql = calls.map((call) => call.text).join('\n');
+    expect(listSql).toContain('LEFT JOIN users related_user ON related_user.user_id = audit_log.related_user_id');
+    expect(listSql).toContain('AS related_user_name');
     expect(res.data[0]).toMatchObject({
       auditId: 'a-labels',
       entityName: null,
@@ -297,6 +301,8 @@ describe('PgAuditLogRepository.list', () => {
       relatedOrderName: '2729',
       relatedClientId: 55,
       relatedClientName: 'Иван Петров',
+      relatedUserId: 158,
+      relatedUserName: 'Алиса Иванова',
       relatedEntities: [
         { entityType: 'order', entityId: 11472, entityName: '2729' },
         { entityType: 'client', entityId: 55, entityName: 'Иван Петров' },

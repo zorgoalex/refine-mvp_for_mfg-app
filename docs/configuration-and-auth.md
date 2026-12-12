@@ -116,6 +116,36 @@ token не попадают. `/api/v1/me` их не возвращает.
 Vercel `RUNTIME_CONFIG_TASK_BOARD_URL` (runtime config `ui.taskBoardUrl`, по умолчанию
 `https://tasks.mebelkz.app`; принимается только абсолютный http(s)-адрес без логина и пароля).
 
+### Вход на доску задач без пароля (одноразовый код)
+
+Включается двумя выключателями, по умолчанию оба выключены:
+
+| Где | Переменная | Значение |
+| --- | --- | --- |
+| backend | `BACKEND_ENABLE_TASK_BOARD_HANDOFF` | `true` — открывает два маршрута ниже; выключено — они отвечают 404. Требует `BACKEND_ENABLE_AUTH=true` |
+| backend | `BACKEND_TASK_BOARD_HANDOFF_SECRET` | общий секрет пары серверов ERP ↔ доска, 32–512 символов, не равен `JWT_ACCESS_SECRET` и `REFRESH_TOKEN_PEPPER`; обязателен при включении |
+| backend | `BACKEND_TASK_BOARD_URL` | адрес доски, куда ведёт код (по умолчанию `https://tasks.mebelkz.app`; в staging/production только https) |
+| backend | `BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS` | срок жизни кода, 10–120 с (по умолчанию 30) |
+| Vercel | `RUNTIME_CONFIG_TASK_BOARD_HANDOFF` | `true` — пункт меню ведёт на `<доска>/auth/erp/start?expect=<id пользователя>` вместо адреса доски |
+
+Порядок перехода:
+
+1. Пункт меню открывает `/auth/erp/start` доски. Доска кладёт `state` в свою HttpOnly-cookie и
+   возвращает браузер на страницу ERP `/task-board/handoff?state=…&expect=…`.
+2. Страница ERP восстанавливает сессию, сверяет `expect` с вошедшим пользователем и вызывает
+   `POST /api/v1/auth/handoff-codes` (`{target:"task-board", state, expect}`). В ответ приходит
+   адрес доски `/auth/erp?code=…&state=…`; страница переходит на него.
+3. Сервер доски вызывает `POST /api/v1/auth/handoff-codes/exchange` с заголовком
+   `Authorization: Bearer <секрет пары>` и `{code, state}`. Ответ —
+   `{user:{id, username, employeeId, fullName, role}}`. Токены и сессии ERP при этом не создаются.
+
+Код одноразовый и живёт заданный срок. В базе (`auth_handoff_codes`, миграция 313) хранятся
+только SHA-256 кода и `state`. Код выдаётся только для живой, неотозванной сессии активного
+пользователя. Выдача и обмен пишутся в аудит событиями `auth.handoff.*`.
+
+При ошибке страница ERP не переводит на доску сама. Она показывает причину и кнопки
+«Повторить» и «Открыть доску без входа».
+
 ## WorkOS AuthKit
 
 WorkOS даёт опциональный гибридный вход через hosted AuthKit: email/password,

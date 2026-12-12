@@ -20,6 +20,7 @@ export function setupSwagger(app: INestApplication, env: SwaggerEnv): void {
     .addServer(env.API_PREFIX, 'Current versioned API')
     .addBearerAuth(undefined, 'bearerAuth')
     .addBearerAuth()
+    .addBearerAuth({ type: 'http', scheme: 'bearer', description: 'Task board server-pair secret (handoff exchange only)' }, 'taskBoardHandoffSecret')
     .addCookieAuth(REFRESH_COOKIE_NAME, { type: 'apiKey' }, REFRESH_COOKIE_NAME)
     .build();
 

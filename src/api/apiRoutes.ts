@@ -32,6 +32,7 @@ export const apiRoutes = {
     refresh: backendApiPath('/auth/refresh'),
     logout: backendApiPath('/auth/logout'),
     me: backendApiPath('/me'),
+    handoffCodes: backendApiPath('/auth/handoff-codes'),
     workosAuthorize: backendApiPath('/auth/workos/authorize'),
     workosCallback: backendApiPath('/auth/workos/callback'),
     workosLinkStart: backendApiPath('/auth/workos/link/start'),

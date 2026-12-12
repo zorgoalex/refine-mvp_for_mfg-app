@@ -22,6 +22,13 @@ describe('AuthSessionExpiryBridge', () => {
 
     expect(replace).not.toHaveBeenCalled();
   });
+
+  it('leaves the task board handoff page alone (it explains a missing session itself)', () => {
+    const replace = vi.fn();
+    redirectExpiredAuthSession({ pathname: '/task-board/handoff', replace });
+    redirectExpiredAuthSession({ pathname: '/task-board/handoff/', replace });
+    expect(replace).not.toHaveBeenCalled();
+  });
 });
 
 describe('session-expired notice', () => {

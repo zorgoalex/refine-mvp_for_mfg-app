@@ -6,6 +6,7 @@ import type { BackendEnv } from '../../../config/env.validation';
 import type { RequestWithCurrentUser } from '../../../permissions/current-user';
 import { PermissionsService } from '../../../permissions/permissions.service';
 import { JwtAccessTokenIssuer } from '../adapters/jwt-access-token-issuer';
+import { DEFAULT_API_PREFIX, normalizeApiPrefix } from '../../../config/api-prefix';
 
 type AuthenticatedRequest = Request & RequestWithCurrentUser;
 
@@ -14,6 +15,20 @@ type AuthenticatedRequest = Request & RequestWithCurrentUser;
 // instead of 401 — otherwise refresh/logout die before the cookie is read
 // and the client force-logs-out a session whose cookie is still alive.
 const COOKIE_AUTHENTICATED_POSTS = new Set(['/api/v1/auth/refresh', '/api/v1/auth/logout']);
+
+/**
+ * The task board server calls the handoff exchange with `Authorization: Bearer <server-pair secret>` — not an ERP
+ * JWT. On exactly this path and method the middleware leaves the header alone (no JWT parsing, no 401); the
+ * controller checks the secret itself. Exact match only (one optional trailing slash), never a prefix match.
+ */
+export function isForeignBearerPost(request: Request, apiPrefix: string): boolean {
+  if (request.method !== 'POST') {
+    return false;
+  }
+  const path = (request.originalUrl ?? request.url ?? '').split('?')[0];
+  const exchangePath = `${normalizeApiPrefix(apiPrefix)}/auth/handoff-codes/exchange`;
+  return path === exchangePath || path === `${exchangePath}/`;
+}
 
 function isCookieAuthenticatedPost(request: Request): boolean {
   if (request.method !== 'POST') {
@@ -26,11 +41,13 @@ function isCookieAuthenticatedPost(request: Request): boolean {
 @Injectable()
 export class AccessTokenMiddleware implements NestMiddleware {
   private readonly verifier: JwtAccessTokenIssuer | null;
+  private readonly apiPrefix: string;
 
   constructor(
     @Inject(ConfigService) config: ConfigService<BackendEnv, true>,
     @Inject(PermissionsService) private readonly permissions: Pick<PermissionsService, 'getAuthorizationVersion'>,
   ) {
+    this.apiPrefix = config.get('API_PREFIX', { infer: true }) ?? DEFAULT_API_PREFIX;
     const secret = config.get('JWT_ACCESS_SECRET', { infer: true });
     this.verifier = secret
       ? new JwtAccessTokenIssuer(secret, config.get('ACCESS_TOKEN_TTL_SECONDS', { infer: true }))
@@ -40,7 +57,7 @@ export class AccessTokenMiddleware implements NestMiddleware {
   async use(request: AuthenticatedRequest, _response: Response, next: NextFunction): Promise<void> {
     const authorization = request.headers.authorization;
 
-    if (!authorization) {
+    if (!authorization || isForeignBearerPost(request, this.apiPrefix)) {
       next();
       return;
     }

@@ -9,6 +9,8 @@ export interface FrontendRuntimeConfigResponse {
     forceLegacy: boolean;
     /** «Доска задач» in the side menu opens this address in a new tab (RUNTIME_CONFIG_TASK_BOARD_URL). */
     taskBoardUrl: string;
+    /** «Доска задач» goes through the passwordless handoff (/auth/erp/start); off — the plain board address. */
+    taskBoardHandoff: boolean;
   };
   features: {
     backendAuth: boolean;
@@ -101,6 +103,7 @@ export function buildFrontendRuntimeConfig(
       evolutionEnabled: readBooleanEnv(env.RUNTIME_CONFIG_UI_EVOLUTION, false),
       forceLegacy: readBooleanEnv(env.RUNTIME_CONFIG_UI_FORCE_LEGACY, false),
       taskBoardUrl: normalizeTaskBoardUrl(env.RUNTIME_CONFIG_TASK_BOARD_URL),
+      taskBoardHandoff: readBooleanEnv(env.RUNTIME_CONFIG_TASK_BOARD_HANDOFF, false),
     },
     features: {
       backendAuth: readBooleanEnv(env.RUNTIME_CONFIG_BACKEND_AUTH, false),

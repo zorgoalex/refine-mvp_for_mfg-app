@@ -30,14 +30,28 @@ import {
 } from './workos/workos-auth.controller';
 import { WorkosAuthService } from './workos/workos-auth.service';
 import { PermissionsModule } from '../../permissions/permissions.module';
+import { TaskBoardHandoffController } from './handoff/task-board-handoff.controller';
+import { TaskBoardHandoffService } from './handoff/task-board-handoff.service';
 
 export const AUTH_SCHEMA_CAPABILITIES = Symbol('AUTH_SCHEMA_CAPABILITIES');
 
 @Module({
   imports: [DatabaseModule, PermissionsModule],
-  controllers: [AuthController, WorkosAuthController],
+  controllers: [AuthController, WorkosAuthController, TaskBoardHandoffController],
   providers: [
     AuthRuntimeConfigService,
+    {
+      provide: TaskBoardHandoffService,
+      useFactory: (config: ConfigService<BackendEnv, true>, database: DatabaseService, rateLimits: RateLimitService) =>
+        new TaskBoardHandoffService(database, rateLimits, {
+          enabled: config.get('BACKEND_ENABLE_TASK_BOARD_HANDOFF', { infer: true }) === true,
+          boardUrl: config.get('BACKEND_TASK_BOARD_URL', { infer: true }),
+          secret: config.get('BACKEND_TASK_BOARD_HANDOFF_SECRET', { infer: true }),
+          ttlSeconds: config.get('BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS', { infer: true }),
+          sessionTtlSeconds: config.get('AUTH_SESSION_TTL_SECONDS', { infer: true }),
+        }),
+      inject: [ConfigService, DatabaseService, RateLimitService],
+    },
     AccessTokenMiddleware,
     TokenService,
     {

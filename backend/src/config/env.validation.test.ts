@@ -792,6 +792,52 @@ describe('backend env validation', () => {
     ).toThrow(/WORKOS_API_KEY is required when BACKEND_ENABLE_WORKOS_AUTH is true/);
   });
 
+  it('keeps the task board handoff off by default; compose empty strings mean «not set»', () => {
+    expect(validateEnv({})).toMatchObject({
+      BACKEND_ENABLE_TASK_BOARD_HANDOFF: false,
+      BACKEND_TASK_BOARD_URL: 'https://tasks.mebelkz.app',
+      BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS: 30,
+    });
+    const parsed = validateEnv({
+      BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'false',
+      BACKEND_TASK_BOARD_URL: '',
+      BACKEND_TASK_BOARD_HANDOFF_SECRET: '',
+      BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS: '',
+    });
+    expect(parsed.BACKEND_TASK_BOARD_HANDOFF_SECRET).toBeUndefined();
+    expect(parsed.BACKEND_TASK_BOARD_URL).toBe('https://tasks.mebelkz.app');
+    expect(parsed.BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS).toBe(30);
+  });
+
+  it('validates the task board handoff settings when it is on', () => {
+    const auth = {
+      BACKEND_ENABLE_AUTH: 'true',
+      DATABASE_URL: 'postgres://erp_user:erp_password@localhost:5432/erp',
+      JWT_ACCESS_SECRET: 'x'.repeat(32),
+      REFRESH_TOKEN_PEPPER: 'y'.repeat(32),
+    };
+    expect(validateEnv({ ...auth, BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true', BACKEND_TASK_BOARD_HANDOFF_SECRET: 'z'.repeat(40) }))
+      .toMatchObject({ BACKEND_ENABLE_TASK_BOARD_HANDOFF: true });
+    expect(() => validateEnv({ BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true', BACKEND_TASK_BOARD_HANDOFF_SECRET: 'z'.repeat(40) }))
+      .toThrow(/BACKEND_ENABLE_AUTH is required when BACKEND_ENABLE_TASK_BOARD_HANDOFF/);
+    expect(() => validateEnv({ ...auth, BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true', BACKEND_TASK_BOARD_HANDOFF_SECRET: '' }))
+      .toThrow(/BACKEND_TASK_BOARD_HANDOFF_SECRET is required/);
+    expect(() => validateEnv({ ...auth, BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true', BACKEND_TASK_BOARD_HANDOFF_SECRET: 'short' }))
+      .toThrow();
+    expect(() => validateEnv({ ...auth, BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true', BACKEND_TASK_BOARD_HANDOFF_SECRET: 'x'.repeat(32) }))
+      .toThrow(/must differ from JWT_ACCESS_SECRET/);
+    expect(() => validateEnv({ BACKEND_TASK_BOARD_URL: 'https://user:pw@tasks.example' })).toThrow(/without credentials/);
+    expect(() => validateEnv({ BACKEND_TASK_BOARD_URL: 'http://tasks.example' })).toThrow(/https URL/);
+    expect(validateEnv({ BACKEND_TASK_BOARD_URL: 'http://localhost:4000' }).BACKEND_TASK_BOARD_URL).toBe('http://localhost:4000');
+    expect(() => validateEnv({ ...auth, BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true', BACKEND_TASK_BOARD_HANDOFF_SECRET: 'y'.repeat(32) }))
+      .toThrow(/REFRESH_TOKEN_PEPPER/);
+    expect(() => validateEnv({ BACKEND_TASK_BOARD_HANDOFF_SECRET: `${'a'.repeat(20)} ${'b'.repeat(20)}` })).toThrow(/whitespace/);
+    expect(() => validateEnv({ ...auth, NODE_ENV: 'production', BACKEND_ENABLE_TASK_BOARD_HANDOFF: 'true',
+      BACKEND_TASK_BOARD_HANDOFF_SECRET: 'z'.repeat(40), BACKEND_TASK_BOARD_URL: 'http://localhost:4000' })).toThrow('must be https in staging/production');
+    expect(() => validateEnv({ BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS: '5' })).toThrow();
+    expect(() => validateEnv({ BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS: '121' })).toThrow();
+  });
+
   it('keeps Telegram notifications fail-closed and requires complete bot configuration', () => {
     expect(validateEnv({})).toMatchObject({
       BACKEND_ENABLE_TELEGRAM_NOTIFICATIONS: false,

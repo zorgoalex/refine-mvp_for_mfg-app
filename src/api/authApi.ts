@@ -39,6 +39,16 @@ export const authApi = {
     return refreshAuthSession();
   },
 
+  // «Доска задач»: a one-time handoff code bound to the board's state. No refresh-and-replay: a replay could run as
+  // another user restored from the shared cookie (the backend also compares `expect` with the token user).
+  async issueHandoffCode(input: { state: string; expect: string }): Promise<{ url: string; expiresAt: string }> {
+    return httpClient.post<{ url: string; expiresAt: string }>(
+      apiRoutes.auth.handoffCodes,
+      { target: 'task-board', state: input.state, expect: input.expect },
+      { skipAuthRefresh: true },
+    );
+  },
+
   // Local state is cleared only on a CONFIRMED backend logout: on failure
   // the HttpOnly refresh cookie is still alive, so pretending to be logged
   // out (dropping the in-memory session) would be a lie on a shared machine.
