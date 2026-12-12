@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import { labelPrintSearch, type LabelPrintEvent } from '../../api/labelPrintApi';
 import {
-  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig, stateReasonText, folderLinks,
+  STATION_CODE_PATTERN, batchPosition, classifyLabelPrintFailure, clockDriftSeconds, clockDriftText, eventDetails, partSize, requestGate, settingsConfig, stateReasonText, folderLinks, xbirCheckView,
   settingsDraft, stationState,
 } from './labelPrintModel';
 
@@ -120,5 +120,24 @@ describe('label print screen model', () => {
     expect(STATION_CODE_PATTERN.test('KS828D-01')).toBe(true);
     expect(STATION_CODE_PATTERN.test('-01')).toBe(false);
     expect(STATION_CODE_PATTERN.test('станок')).toBe(false);
+  });
+});
+
+describe('xbirCheckView', () => {
+  it('names the check of the .xbir file of a printed label; nothing for other events', () => {
+    const text = (patch: Partial<LabelPrintEvent>) => xbirCheckView(event(patch))?.text ?? null;
+    expect(text({ type: 'job_without_label' })).toBeNull();
+    expect(text({ xbirCheck: { state: 'matched', orders: 1, active: true } })).toBe('совпадает с Базисом');
+    expect(xbirCheckView(event({ xbirCheck: { state: 'matched', orders: 2, active: true } }))?.hint).toContain('нескольких заказах распила (2)');
+    expect(text({ xbirCheck: { state: 'matched', orders: 1, active: false } })).toBe('недействующий раскрой');
+    expect(text({ xbirCheck: { state: 'mismatch' } })).toBe('не совпадает с Базисом');
+    expect(text({ xbirCheck: { state: 'cut_set', setName: 'БР-146' } })).toBe('набор БР-146');
+    expect(text({ xbirCheck: { state: 'no_order' } })).toBe('заказ не найден');
+    expect(text({ xbirCheck: { state: 'no_file' } })).toBe('файл .xbir не найден');
+    // An older backend: only whether the file was found.
+    expect(text({ hasXbirHash: false })).toBe('файл .xbir не найден');
+    expect(text({ hasXbirHash: true })).toBe('файл найден');
+    // A state a newer backend may add: neutral, never «не найден».
+    expect(text({ hasXbirHash: true, xbirCheck: { state: 'later' } as unknown as LabelPrintEvent['xbirCheck'] })).toBe('файл найден');
   });
 });

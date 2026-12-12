@@ -186,7 +186,7 @@ describe('status «Распилено» of a position', () => {
     expect(result.has(5)).toBe(false);
   });
 
-  it('without a saw order counts the different labels printed for the QR code of the position in the folders of the set', () => {
+  it('without a saw order counts the different labels of the folders of the set for the only position of their QR code and thickness', () => {
     const label = (position: string | null, labelNo: number | null, extra: Partial<{ thickness: number | null; mapFolder: string; occurredAt: string }> = {}) => ({
       orderFolder: 'БР-146-ХДФ', mapFolder: extra.mapFolder ?? 'ХДФ-2800-2070-3мм-черновой-3', labelNo, position,
       thickness: extra.thickness === undefined ? 3 : extra.thickness, occurredAt: extra.occurredAt ?? at,
@@ -194,29 +194,56 @@ describe('status «Распилено» of a position', () => {
     const later = '2026-12-10T06:00:00.000Z';
     const labels = [
       label('3291.3', 44), label('3291.3', 44, { occurredAt: later }), // a reprint is the same label
-      label('3291.4', 45), label('3291.4', 46, { mapFolder: 'ХДФ-2800-2070-3мм-черновой-4' }),
-      label('3291.5', 47, { thickness: 16 }), label('3291.6', null), label(null, 48), label('3291.8', 49, { thickness: null }),
+      label('3291.4', 45), label('3291.4', 46, { mapFolder: 'ХДФ-2800-2070-3мм-черновой-4' }), label('3291.4', 47),
+      label('3291.5', 53, { thickness: 16 }), label('3291.6', null), label(null, 48), label('3291.8', 49, { thickness: null }),
+      label('3291.9', 50), label('3132.8', 51, { thickness: null }), label('3291.7', 52),
     ];
     const sawOrder = { parts: [part('3291.9', [1])], pieces };
     const result = cutSetDetailsSawn([
-      { id: 1, key: '3291.3', thickness: 3, quantity: 1 },
-      { id: 2, key: '3291.3 ', thickness: 3, quantity: 2 },
+      { id: 1, key: '3291.3 ', thickness: 3, quantity: 2 },
       { id: 3, key: '3291.4', thickness: 3, quantity: 2 },
       { id: 4, key: '3291.5', thickness: 3, quantity: 1 },
       { id: 5, key: '3291.6', thickness: 3, quantity: 1 },
       { id: 6, key: '3291.8', thickness: 3, quantity: 1 },
       { id: 7, key: '3291.9', thickness: 16, quantity: 5 },
-      { id: 8, key: '3291.4', thickness: 3, quantity: 0 },
+      { id: 8, key: '3291.7', thickness: 3, quantity: 0 },
+      // One QR code, two thicknesses: a label without thickness is of neither.
+      { id: 9, key: '3132.8', thickness: 3, quantity: 1 },
+      { id: 10, key: '3132.8', thickness: 16, quantity: 1 },
     ], [sawOrder], labels);
-    expect(result.get(1)).toEqual({ pieces: 1, sawn: 1, lastAt: later });
-    expect(isSawn(result.get(1))).toBe(true);
-    expect(result.get(2)).toEqual({ pieces: 2, sawn: 1, lastAt: later });
+    expect(result.get(1)).toEqual({ pieces: 2, sawn: 1, lastAt: later });
+    expect(isSawn(result.get(1))).toBe(false);
+    // Three different labels for two pieces: never more than the pieces.
     expect(result.get(3)).toEqual({ pieces: 2, sawn: 2, lastAt: at });
+    expect(isSawn(result.get(3))).toBe(true);
     expect(result.has(4)).toBe(false);
     expect(result.has(5)).toBe(false);
     expect(result.get(6)).toEqual({ pieces: 1, sawn: 1, lastAt: at });
-    // The saw order tells about the position: its pieces, not the quantity of the set.
+    // The saw order tells about the position: its pieces, not the quantity of the set nor the labels.
     expect(result.get(7)).toEqual({ pieces: 1, sawn: 1, lastAt: at });
     expect(result.has(8)).toBe(false);
+    expect(result.has(9)).toBe(false);
+    expect(result.has(10)).toBe(false);
+  });
+
+  it('a label of a QR code two positions of the same thickness share goes to neither', () => {
+    const one = { orderFolder: 'БР-146-ХДФ', mapFolder: 'карта', labelNo: 1, position: '3291.3', thickness: 3, occurredAt: at };
+    const result = cutSetDetailsSawn([{ id: 1, key: '3291.3', thickness: 3, quantity: 1 }, { id: 2, key: '3291.3', thickness: null, quantity: 1 }], [], [one]);
+    expect(result.size).toBe(0);
+    // A label without thickness of a QR code of two thicknesses goes to neither, even when a saw order tells about one.
+    const sawOrder = { parts: [part('3132.8', [9])], pieces };
+    const noThickness = { ...one, position: '3132.8', thickness: null };
+    const told = cutSetDetailsSawn([{ id: 3, key: '3132.8', thickness: 3, quantity: 1 }, { id: 4, key: '3132.8', thickness: 16, quantity: 1 }], [sawOrder], [noThickness]);
+    expect(told.get(4)).toEqual({ pieces: 1, sawn: 0, lastAt: null });
+    expect(told.has(3)).toBe(false);
+    // A part of a saw order without label numbers (progress unknown), or of a cutting not in force: still not by labels.
+    const unknown = { parts: [part('3291.3', [null], { thickness: 3 })], pieces };
+    const inactive = { parts: [], pieces, known: [{ position: '3291.3', thickness: 3 }] };
+    for (const order of [unknown, inactive]) {
+      expect(cutSetDetailsSawn([{ id: 1, key: '3291.3', thickness: 3, quantity: 1 }], [order], [one]).size).toBe(0);
+    }
+    // One label (folder, map, number) whose prints name two positions counts for neither.
+    const twice = [one, { ...one, position: '3291.4' }];
+    expect(cutSetDetailsSawn([{ id: 1, key: '3291.3', thickness: 3, quantity: 1 }, { id: 2, key: '3291.4', thickness: 3, quantity: 1 }], [], twice).size).toBe(0);
   });
 });

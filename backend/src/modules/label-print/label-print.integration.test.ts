@@ -133,7 +133,8 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
       // The links of the journal read the tables of other modules: label-print-saw-orders.integration.test.ts.
       { journalLinks: async (keys: { stationId: number; eventId: string }[], scope: { sawOrders: boolean; cutSets: boolean }) => {
         linkCalls.push(scope);
-        return keys.slice(0, 1).map((key) => ({ ...key, sawOrderId: scope.sawOrders ? 61 : null, cutSet: scope.cutSets ? { cutSetId: 5, name: 'БР-137' } : null }));
+        return keys.slice(0, 1).map((key) => ({ ...key, sawOrderId: scope.sawOrders ? 61 : null, cutSet: scope.cutSets ? { cutSetId: 5, name: 'БР-137' } : null,
+          xbirCheck: { state: 'cut_set', setName: 'БР-137' } }));
       } } as unknown as PgLabelPrintSawOrdersRepository);
   });
 
@@ -524,19 +525,19 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     expect(utc.days.map((row) => [row.day, row.labelsPrinted])).toEqual([['2026-12-02', 2], ['2026-12-01', 2]]);
   });
 
-  it('the journal links a folder to its saw order and set only for a reader of those screens', async () => {
+  it('the journal links a folder to its saw order and set only for a reader of those screens; the file check for every reader', async () => {
     const { stationId, agent } = await station('LINKS-1');
     await send(agent, [printed(randomUUID(), { orderFolder: 'БР-137-МДФ', labelNo: 1 }), printed(randomUUID(), { orderFolder: 'БР-137-МДФ', labelNo: 2 })]);
     const base = { stationId: String(stationId) };
     linkCalls.length = 0;
     const plain = await screen.events({ ...base }, admin());
-    expect(plain.items.map((row) => [row.sawOrderId, row.cutSet])).toEqual([[null, null], [null, null]]);
-    expect(linkCalls).toEqual([]);
+    expect(plain.items.map((row) => [row.sawOrderId, row.cutSet, row.xbirCheck])).toEqual([[null, null, { state: 'cut_set', setName: 'БР-137' }], [null, null, null]]);
+    expect(linkCalls).toEqual([{ sawOrders: false, cutSets: false }]);
     const both = await screen.events({ ...base }, admin('req-links', ['bazis_saw_orders.view', 'cut.view']));
-    expect(linkCalls).toEqual([{ sawOrders: true, cutSets: true }]);
+    expect(linkCalls[1]).toEqual({ sawOrders: true, cutSets: true });
     expect(both.items.map((row) => [row.sawOrderId, row.cutSet])).toEqual([[61, { cutSetId: 5, name: 'БР-137' }], [null, null]]);
     await screen.events({ ...base }, admin('req-links-2', ['cut.view']));
-    expect(linkCalls[1]).toEqual({ sawOrders: false, cutSets: true });
+    expect(linkCalls[2]).toEqual({ sawOrders: false, cutSets: true });
   });
 
   it('a label recovered after the fact replaces its «job without a label» in the journal and the totals', async () => {

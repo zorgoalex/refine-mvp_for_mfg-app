@@ -7,6 +7,8 @@ import { LABEL_PRINT_SAW_ORDER_PRINTS_MAX, PgLabelPrintSawOrdersRepository } fro
 import { LabelPrintRuntimeConfigService } from '../label-print-runtime-config.service';
 
 export const LABEL_PRINT_SAW_ORDER_MARKS_MAX = 100;
+/** More labels than a set ever has. */
+export const LABEL_PRINT_CUT_SET_LABELS_MAX = 5000;
 
 const ID = /^[1-9]\d{0,14}$/;
 
@@ -53,6 +55,16 @@ export class LabelPrintSawOrdersController {
       const rows = await this.sawOrders.prints(id, tx);
       return { ...mark, truncated: rows.length > LABEL_PRINT_SAW_ORDER_PRINTS_MAX, prints: rows.slice(0, LABEL_PRINT_SAW_ORDER_PRINTS_MAX) };
     });
+  }
+
+  @ApiOperation({ summary: 'Labels printed in the folders of a «Базис-раскрой» set that have no saw order, oldest first' })
+  @Get('label-print/cut-sets/:setId/labels') @RequirePermissions(['label_print.view', 'cut.view'])
+  async cutSetLabels(@Param('setId') setId: string) {
+    this.requireEnabled();
+    if (!ID.test(setId)) throw new ApiError(404, 'NOT_FOUND', 'Набор не найден');
+    const rows = await this.sawOrders.cutSetLabels(Number(setId), LABEL_PRINT_CUT_SET_LABELS_MAX);
+    if (rows === null) throw new ApiError(404, 'NOT_FOUND', 'Набор не найден');
+    return { truncated: rows.length > LABEL_PRINT_CUT_SET_LABELS_MAX, labels: rows.slice(0, LABEL_PRINT_CUT_SET_LABELS_MAX) };
   }
 
   private requireEnabled(): void {

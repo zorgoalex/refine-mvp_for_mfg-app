@@ -1630,6 +1630,7 @@ paths:
       tags: [Label print]
       operationId: listLabelPrintEvents
       summary: 'Journal of label print events of the saw centre, newest first'
+      description: 'Each item also carries sawOrderId (the saw order of the folder or of the cutting file; only for a reader with bazis_saw_orders.view, else null), cutSet {cutSetId, name} (the «Базис-раскрой» set of a folder of the series «БР»; only with cut.view, else null) and xbirCheck (for label_printed, for every reader; null for other events): {state: no_file} — no hash of the .xbir file; {state: matched, orders, active} — the file is a cutting file of that many saw orders, active when of a cutting in force; {state: mismatch} — the folder has a saw order without this file; {state: cut_set, setName} — no saw order, the folder is of that set; {state: no_order}.'
       security: [{bearerAuth: []}]
       x-permissions: [label_print.view]
       parameters:
@@ -1674,6 +1675,22 @@ paths:
         - {name: orderId, in: path, required: true, schema: {type: integer, minimum: 1}}
       responses:
         '200': {description: 'Prints of the order', content: {application/json: {schema: {type: object, required: [orderId, orderVersion, pieceCount, printedCount, exact, lastPrintedAt, truncated, prints], properties: {orderId: {type: integer}, orderVersion: {type: integer}, pieceCount: {type: integer}, printedCount: {type: integer}, exact: {type: boolean, description: 'As in the marks: false when offcut labels may be counted in printedCount'}, lastPrintedAt: {type: string, format: date-time, nullable: true}, truncated: {type: boolean}, prints: {type: array, items: {type: object, additionalProperties: true}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'NOT_FOUND'}
+        '503': {description: 'LABEL_PRINT_DISABLED'}
+  /api/v1/label-print/cut-sets/{setId}/labels:
+    get:
+      tags: [Label print]
+      operationId: listLabelPrintCutSetLabels
+      summary: 'Labels printed in the folders of a «Базис-раскрой» set that has no saw order at all, oldest first'
+      description: 'Folders of the series «БР» with the number of the set («БР-146-ХДФ», «бр 0146» of «БР-146»), the set being the only one of its name «БР-N». Empty when the set has any saw order: an order of its number, a source folder (in force or replaced) of its series and number, a folder of it printed in being a source, a label of it printed from a cutting file of an order — then the set counts through its saw orders only. One row per label (folder, map, number), with the time of its last print. 5000 labels at most; truncated tells there are more.'
+      security: [{bearerAuth: []}]
+      x-permissions: [label_print.view, cut.view]
+      parameters:
+        - {name: setId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 'Labels', content: {application/json: {schema: {type: object, required: [truncated, labels], properties: {truncated: {type: boolean}, labels: {type: array, items: {type: object, required: [orderFolder, mapFolder, labelNo, position, thickness, occurredAt], properties: {orderFolder: {type: string, nullable: true}, mapFolder: {type: string, nullable: true}, labelNo: {type: integer}, position: {type: string, nullable: true, description: 'The position of the part on the label: the QR code of the set position'}, thickness: {nullable: true, description: 'As the utility sent it'}, occurredAt: {type: string, format: date-time}}}}}}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'NOT_FOUND'}

@@ -514,6 +514,7 @@ export const apiRoutes = {
     agent: (agentId: string) => backendApiPath(`/label-print/agents/${agentId}`),
     sawOrderMarks: backendApiPath('/label-print/saw-orders/marks'),
     sawOrderPrints: (orderId: number) => backendApiPath(`/label-print/saw-orders/${orderId}/prints`),
+    cutSetLabels: (setId: number) => backendApiPath(`/label-print/cut-sets/${setId}/labels`),
   },
   clientContacts: {
     list: backendApiPath('/client-contacts'),

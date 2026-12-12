@@ -56,15 +56,16 @@ export class LabelPrintController {
     const parsed = parseEventsQuery(query);
     const page = await this.reads.events(parsed);
     const user = actor(request).user;
-    // The folder of a row leads to its saw order and its «Базис-раскрой» set — only for a reader of those screens.
+    // The folder of a row leads to its saw order and its «Базис-раскрой» set — only for a reader of those screens;
+    // the check of the cutting file of a label is for every reader of the journal.
     const scope = { sawOrders: user.permissions.includes('bazis_saw_orders.view'), cutSets: user.permissions.includes('cut.view') };
-    const links = !scope.sawOrders && !scope.cutSets ? [] : await this.sawOrders.journalLinks(
+    const links = await this.sawOrders.journalLinks(
       page.items.map((row) => ({ stationId: row.stationId as number, eventId: row.eventId as string })),
       scope);
     const byKey = new Map(links.map((link) => [`${link.stationId}:${link.eventId}`, link]));
     const items = page.items.map((row) => {
       const link = byKey.get(`${row.stationId as number}:${row.eventId as string}`);
-      return { ...row, sawOrderId: link?.sawOrderId ?? null, cutSet: link?.cutSet ?? null };
+      return { ...row, sawOrderId: link?.sawOrderId ?? null, cutSet: link?.cutSet ?? null, xbirCheck: link?.xbirCheck ?? null };
     });
     return { ...page, items, page: parsed.page, pageSize: parsed.pageSize, rights: rights(user) };
   }
