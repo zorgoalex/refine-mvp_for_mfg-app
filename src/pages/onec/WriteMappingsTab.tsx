@@ -3,8 +3,8 @@ import { Alert, Button, Collapse, Select, Space, Spin, Tag, Typography, message 
 import { isApiError } from '../../api/apiError';
 import { formatDate } from '../../utils/dateFormat';
 import {
-  defaultWriteMappingAgent, onecValueLabel, onecWriteMappingsApi,
-  type OnecWriteMappingCandidate, type OnecWriteMappingItem, type OnecWriteMappingKindView,
+  defaultWriteMappingAgent, onecValueLabel, onecWriteMappingsApi, paymentTypeIdOf,
+  type OnecWriteMappingCandidate, type OnecWriteMappingItem, type OnecWriteMappingKindView, type PaymentSettlementKind,
 } from './onecWriteMappings';
 
 const { Text } = Typography;
@@ -31,7 +31,7 @@ function RefPicker({ agentId, kind, item, disabled, onPick }: {
   const mapped = item.mapping?.onecRef ?? null;
   const merged = useMemo(() => {
     const list = options.map((option) => ({ value: option.ref, label: `${option.name ?? '—'}${option.code ? ` (${option.code})` : ''}` }));
-    if (mapped && !list.some((option) => option.value === mapped)) list.unshift({ value: mapped, label: item.mapping?.onecName ?? mapped });
+    if (mapped && !list.some((option) => option.value === mapped)) list.unshift({ value: mapped, label: item.mapping?.onecName?.trim() || '—' }); // never the 1C UUID
     return list;
   }, [options, mapped, item.mapping?.onecName]);
 
@@ -68,6 +68,7 @@ function KindPanel({ agentId, kind, onSaved }: { agentId: string; kind: OnecWrit
     } catch (error) {
       if (isApiError(error, 'ONEC_MAPPING_CHANGED')) message.warning('Связь уже изменили — список обновлён');
       else if (isApiError(error, 'ONEC_MAPPING_REF_INVALID')) message.error('Этот объект 1С нельзя выбрать (удалён или другого вида)');
+      else if (isApiError(error, 'ONEC_MAPPING_ITEM_NOT_ELIGIBLE')) message.error(item.ineligibleNote ?? 'Этот элемент нельзя связать — связь можно только очистить');
       else message.error('Не удалось сохранить связь');
       onSaved();
     } finally {
@@ -75,17 +76,51 @@ function KindPanel({ agentId, kind, onSaved }: { agentId: string; kind: OnecWrit
     }
   };
 
+  const classify = async (item: OnecWriteMappingItem, settlementKind: PaymentSettlementKind) => {
+    const typePaidId = paymentTypeIdOf(item.erpKey);
+    if (typePaidId === null) return;
+    setSaving(item.erpKey);
+    try {
+      await onecWriteMappingsApi.setSettlementKind(typePaidId, { settlementKind, expectedSettlementKind: item.settlementKind ?? null });
+      message.success('Вид оплаты сохранён');
+    } catch (error) {
+      if (isApiError(error, 'PAYMENT_TYPE_SETTLEMENT_CHANGED')) message.warning('Вид оплаты уже изменили — список обновлён');
+      else message.error('Не удалось сохранить вид оплаты');
+    } finally {
+      setSaving(null);
+      onSaved();
+    }
+  };
+
   return (
     <Space direction="vertical" size="small" style={{ width: '100%' }}>
       {kind.pendingNote && <Alert type="info" showIcon message={kind.pendingNote} />}
+      {kind.kind === 'payment_type_account' && (
+        <Alert type="info" showIcon message="ERP создаёт в 1С только кассовые поступления. Отметьте у каждого вида оплаты, наличные это или безнал; связать с кассой можно только «наличные». Безнал приходит в 1С выпиской и сверяется." />
+      )}
       {kind.items.map((item) => {
         const value = item.mapping?.onecValue ?? null;
         const field = kind.valueOptions?.field;
         return (
           <div key={item.erpKey} style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
             <Text style={{ minWidth: 220 }}>{item.label}</Text>
+            {kind.kind === 'payment_type_account' && (
+              <Select<string>
+                style={{ minWidth: 150 }}
+                placeholder="Не указано"
+                disabled={saving === item.erpKey}
+                value={item.settlementKind ?? ''}
+                options={[
+                  { value: '', label: 'Не указано' },
+                  { value: 'cash', label: 'Наличные' },
+                  { value: 'bank', label: 'Безнал' },
+                ]}
+                onChange={(next) => void classify(item, next === '' ? null : (next as 'cash' | 'bank'))}
+              />
+            )}
             {kind.hasRef && (
-              <RefPicker key={`${agentId}:${item.erpKey}`} agentId={agentId} kind={kind.kind} item={item} disabled={saving === item.erpKey}
+              <RefPicker key={`${agentId}:${item.erpKey}`} agentId={agentId} kind={kind.kind} item={item}
+                disabled={saving === item.erpKey || (item.itemEligible === false && !item.mapping?.onecRef)}
                 onPick={(ref) => void save(item, { onecRef: ref, onecValue: ref === null ? null : value })} />
             )}
             {kind.valueOptions && field && (
@@ -107,7 +142,8 @@ function KindPanel({ agentId, kind, onSaved }: { agentId: string; kind: OnecWrit
               />
             )}
             {item.mapping?.onecRefStale && <Tag color="error">объект 1С недействителен (удалён, помечен или не подходит)</Tag>}
-            {!item.mapping && <Tag color="warning">не связано</Tag>}
+            {item.itemEligible === false && item.ineligibleNote && <Tag>{item.ineligibleNote}</Tag>}
+            {!item.mapping && item.itemEligible !== false && <Tag color="warning">не связано</Tag>}
             {item.mapping && (
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {item.mapping.updatedBy ?? '—'}, {formatDate(item.mapping.updatedAt)}
@@ -177,7 +213,7 @@ export function WriteMappingsTab({ agents }: { agents: ReadonlyArray<{ agentId: 
           {kinds.map((kind) => (
             <Collapse.Panel
               key={kind.kind}
-              header={<span>{kind.label} {kind.missing > 0 && <Tag color="warning">не связано: {kind.missing}</Tag>}{kind.invalid > 0 && <Tag color="error">недействительно: {kind.invalid}</Tag>}{kind.ready && <Tag color="success">готово</Tag>}</span>}
+              header={<span>{kind.label} {kind.missing > 0 && <Tag color="warning">не связано: {kind.missing}</Tag>}{kind.invalid > 0 && <Tag color="error">недействительно: {kind.invalid}</Tag>}{(kind.unclassified ?? 0) > 0 && <Tag color="warning">не указано, наличные или безнал: {kind.unclassified}</Tag>}{kind.ready && <Tag color="success">готово</Tag>}</span>}
             >
               <KindPanel key={`${agentId}:${kind.kind}`} agentId={agentId} kind={kind} onSaved={() => refreshAfterSave(agentId)} />
             </Collapse.Panel>

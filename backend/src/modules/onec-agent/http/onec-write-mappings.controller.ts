@@ -45,6 +45,14 @@ export class OnecWriteMappingsController {
     return this.mappings.candidates(agentId, kind, search);
   }
 
+  @ApiOperation({ summary: 'Classify a payment type as cash or bank (only cash types may become 1C cash receipts; audited)' })
+  @Put('payment-types/:typePaidId/settlement-kind')
+  @ApiBearerAuth('bearerAuth')
+  @RequirePermissions(['onec.view', 'onec.write.mappings'])
+  setSettlementKind(@Param('typePaidId') typePaidId: string, @Body() body: unknown, @Req() request: RequestWithCurrentUser) {
+    return this.mappings.setSettlementKind(user(request), typePaidId, body, context(request));
+  }
+
   @ApiOperation({ summary: 'Set or clear the mapping of one ERP item (optimistic on expectedVersion; audited)' })
   @Put(':kind/:erpKey')
   @ApiBearerAuth('bearerAuth')

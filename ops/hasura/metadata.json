@@ -23176,7 +23176,12 @@
                                 "set": {
                                     "created_by": "x-hasura-User-Id"
                                 },
-                                "columns": "*"
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ]
                             },
                             "comment": ""
                         },
@@ -23213,7 +23218,12 @@
                                 "set": {
                                     "created_by": "x-hasura-User-Id"
                                 },
-                                "columns": "*"
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ]
                             },
                             "comment": ""
                         },
@@ -23250,7 +23260,12 @@
                                 "set": {
                                     "created_by": "x-hasura-User-Id"
                                 },
-                                "columns": "*"
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ]
                             },
                             "comment": ""
                         },
@@ -23287,7 +23302,12 @@
                                 "set": {
                                     "created_by": "x-hasura-User-Id"
                                 },
-                                "columns": "*"
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ]
                             },
                             "comment": ""
                         },
@@ -23324,7 +23344,12 @@
                                 "set": {
                                     "created_by": "x-hasura-User-Id"
                                 },
-                                "columns": "*"
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ]
                             }
                         }
                     ],
@@ -23543,7 +23568,12 @@
                         {
                             "role": "manager",
                             "permission": {
-                                "columns": "*",
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ],
                                 "filter": {
                                     "_and": [
                                         {},
@@ -23607,7 +23637,12 @@
                         {
                             "role": "operator",
                             "permission": {
-                                "columns": "*",
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ],
                                 "filter": {
                                     "_and": [
                                         {},
@@ -23671,7 +23706,12 @@
                         {
                             "role": "superadmin",
                             "permission": {
-                                "columns": "*",
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ],
                                 "filter": {
                                     "_and": [
                                         {},
@@ -23735,7 +23775,12 @@
                         {
                             "role": "top_manager",
                             "permission": {
-                                "columns": "*",
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ],
                                 "filter": {
                                     "_and": [
                                         {},
@@ -23796,7 +23841,12 @@
                         {
                             "role": "erp_admin",
                             "permission": {
-                                "columns": "*",
+                                "columns": [
+                                    "type_paid_name",
+                                    "sort_order",
+                                    "is_active",
+                                    "ref_key_1c"
+                                ],
                                 "filter": {
                                     "_and": [
                                         {},

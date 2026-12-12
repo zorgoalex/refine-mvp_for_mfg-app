@@ -26,7 +26,9 @@ describe('«Связи для записи в 1С» guards', () => {
   });
   it('reads and writes only through the backend mappings API; sends nothing to 1C', () => {
     expect(api).toContain("backendApiPath(`/onec/write-mappings");
-    expect(api.match(/httpClient\.(post|put|patch|delete)/g)).toEqual(['httpClient.put']);
+    // Two writers: the mapping of an item and the cash/bank classification of a payment type — both under /onec/write-mappings.
+    expect(api.match(/httpClient\.(post|put|patch|delete)/g)).toEqual(['httpClient.put', 'httpClient.put']);
+    expect(api.match(/backendApiPath\(`[^`]*`/g)?.every((call) => call.startsWith('backendApiPath(`/onec/write-mappings'))).toBe(true);
     for (const source of [tab, api]) expect(source).not.toMatch(/useList|useMany|dataProvider|onecApi\.|\/commands|enqueue/);
     // Optimistic save: the version the user saw goes with every change.
     expect(tab).toContain('expectedVersion: item.mapping?.version ?? null');

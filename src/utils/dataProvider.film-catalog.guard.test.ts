@@ -17,4 +17,9 @@ describe('films backend-owned payload guard', () => {
     expect(source).toContain('if (ACTIVE_FILTERED_RESOURCES.includes(resource) && !isFilmIdLookup)');
   });
 
+  it('strips the backend-owned settlement kind from payment_types create/update payloads (migration 314)', () => {
+    expect(source).toContain('stripPaymentTypeOwned(resource, resource === "films" ? stripFilmCatalogOwnedFields(restVars) : restVars)');
+    expect(source).toContain('stripPaymentTypeOwned(resource, resource === "films" ? stripFilmCatalogOwnedFields(rest) : rest)');
+    expect(source).toMatch(/settlement_kind:\s*_settlementKind/);
+  });
 });

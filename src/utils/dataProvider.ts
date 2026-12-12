@@ -27,6 +27,16 @@ import { financialFieldPath, flattenFinancialRows, flattenFinancials, selectionW
 
 type AnyObject = Record<string, any>;
 
+/** Strip the backend-owned settlement kind of a payment type (migration 314; written only by the 1C write mappings). */
+export function stripPaymentTypeBackendOwnedFields(value: AnyObject): AnyObject {
+  const { settlement_kind: _settlementKind, ...rest } = value;
+  return rest;
+}
+
+function stripPaymentTypeOwned(resource: string, value: AnyObject): AnyObject {
+  return resource === "payment_types" ? stripPaymentTypeBackendOwnedFields(value) : value;
+}
+
 /** Strip columns whose values can only be written by catalog-import backend commands. */
 export function stripFilmCatalogOwnedFields(value: AnyObject): AnyObject {
   const { canonical_film_id: _canonicalFilmId, catalog_key: _catalogKey, ref_key_1c: _refKey1c, ...rest } = value;
@@ -2014,7 +2024,7 @@ export const dataProvider = (_apiUrl: string) => {
 
       // Sanitize and drop null/undefined to avoid NOT NULL violations on inserts
       const sanitized: AnyObject = sanitizeVariables(
-        resource === "films" ? stripFilmCatalogOwnedFields(restVars) : restVars,
+        stripPaymentTypeOwned(resource, resource === "films" ? stripFilmCatalogOwnedFields(restVars) : restVars),
         resource,
       );
       // console.log('[dataProvider.create] after sanitize:', sanitized);
@@ -2096,7 +2106,7 @@ export const dataProvider = (_apiUrl: string) => {
         shadow_of_sheet_material_type_id: _shadowOfU,
         ...rest
       } = variables || {};
-      const payloadForUpdate = resource === "films" ? stripFilmCatalogOwnedFields(rest) : rest;
+      const payloadForUpdate = stripPaymentTypeOwned(resource, resource === "films" ? stripFilmCatalogOwnedFields(rest) : rest);
       const { literal: setLiteral, varHeader, varValues } = buildGqlInput(
         sanitizeVariables(payloadForUpdate, resource),
       );

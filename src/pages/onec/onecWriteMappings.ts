@@ -12,10 +12,17 @@ export interface OnecWriteMappingView {
   updatedBy: string | null;
 }
 
+export type PaymentSettlementKind = 'cash' | 'bank' | null;
+
 export interface OnecWriteMappingItem {
   erpKey: string;
   label: string;
   mapping: OnecWriteMappingView | null;
+  /** False — the item cannot get a new mapping (e.g. a payment type not classified «cash»); an old one can be cleared. */
+  itemEligible?: boolean;
+  ineligibleNote?: string | null;
+  /** Payment types only: cash | bank | null (not classified). */
+  settlementKind?: PaymentSettlementKind;
 }
 
 export interface OnecWriteMappingKindView {
@@ -27,6 +34,8 @@ export interface OnecWriteMappingKindView {
   candidatesCount: number | null;
   pendingNote: string | null;
   missing: number;
+  /** Payment types only: active types not yet classified cash/bank (the kind is not ready while any). */
+  unclassified?: number;
   /** Mapped to a 1C object that is no longer eligible for the kind. */
   invalid: number;
   ready: boolean;
@@ -49,7 +58,20 @@ function agentQuery(agentId: string): string {
   return `agentId=${encodeURIComponent(agentId)}`;
 }
 
+const PAYMENT_TYPE_KEY = /^payment_type:(\d{1,10})$/;
+
+/** The payment type id of a `payment_type:<id>` item key, or null. */
+export function paymentTypeIdOf(erpKey: string): number | null {
+  const match = PAYMENT_TYPE_KEY.exec(erpKey);
+  return match ? Number(match[1]) : null;
+}
+
 export const onecWriteMappingsApi = {
+  setSettlementKind(typePaidId: number, body: { settlementKind: PaymentSettlementKind; expectedSettlementKind: PaymentSettlementKind }): Promise<unknown> {
+    if (!Number.isSafeInteger(typePaidId) || typePaidId <= 0) throw new Error('Invalid payment type id');
+    return httpClient.put(backendApiPath(`/onec/write-mappings/payment-types/${typePaidId}/settlement-kind`), body);
+  },
+
   list(agentId: string): Promise<{ sourceId: number; kinds: OnecWriteMappingKindView[] }> {
     return httpClient.get(backendApiPath(`/onec/write-mappings?${agentQuery(agentId)}`));
   },

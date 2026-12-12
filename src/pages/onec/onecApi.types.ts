@@ -24,6 +24,13 @@ export const ONEC_COMMAND_TYPES = [
   'create_material_receipt',
   'create_material_writeoff',
   'create_payment_document',
+  // ERP → 1C business commands, phase 1 (rc3): must match the backend allowlist, otherwise saving the configuration
+  // editor would silently drop them (onecCommandTypes.parity.test.ts).
+  'counterparty.ensure',
+  'nomenclature.create',
+  'customer_order.create',
+  'customer_order.set_state',
+  'customer_payment.create',
 ] as const;
 export type OnecCommandType = (typeof ONEC_COMMAND_TYPES)[number];
 

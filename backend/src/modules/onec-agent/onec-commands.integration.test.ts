@@ -64,6 +64,11 @@ suite('1C agent E2 command queue — isolated PostgreSQL', () => {
     for (const file of ['193_onec_agent_foundation.sql', '196_onec_agent_commands.sql', '247_onec_agent_expected_silence.sql', '250_onec_stock_snapshots.sql', '262_onec_alert_episodes.sql']) {
       await pool.query(readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), 'utf8'));
     }
+    // Migration 314, its queue part (the payment_types part needs a table this schema does not have).
+    const m314 = readFileSync(new URL('../../../db/migrations/314_onec_write_cash_only_and_command_names.sql', import.meta.url), 'utf8');
+    const queuePart = m314.slice(m314.indexOf('ALTER TABLE public.onec_agent_commands DROP CONSTRAINT'), m314.indexOf('ALTER TABLE public.payment_types'));
+    if (!queuePart.includes('counterparty.ensure')) throw new Error('migration 314 layout changed');
+    await pool.query(queuePart.replaceAll('public.onec_agent_commands', 'onec_agent_commands'));
     const values: Partial<BackendEnv> = { DATABASE_URL: url.toString(), DATABASE_QUERY_TIMEOUT_MS: 15000, DATABASE_POOL_MIN: 0, DATABASE_POOL_MAX: 6, DATABASE_SSL: false };
     db = new DatabaseService(
       { get: (key: keyof BackendEnv) => values[key] } as ConfigService<BackendEnv, true>,
@@ -506,5 +511,22 @@ suite('1C agent E2 command queue — isolated PostgreSQL', () => {
     const periods = (await pool.query(`SELECT (metadata_json->>'hourUtc')::int AS h FROM audit_log WHERE event = 'onec.nightly_full_sync.activated'
       AND entity_id = 'agent-a' ORDER BY created_at, audit_id`)).rows.map((row) => row.h);
     expect(periods).toEqual([(hour + 12) % 24, hour, (hour + 12) % 24, hour]);
+  });
+
+  it('the queue accepts the five rc3 dotted names (migration 314) once published; the operator can never send them', async () => {
+    // A published configuration is immutable: supersede it and publish the next version with the new type.
+    await pool.query(`UPDATE onec_agent_config_versions SET status = 'superseded' WHERE agent_id = 'agent-a';
+      INSERT INTO onec_agent_config_versions (agent_id, config_version, status, configuration_canonical, config_hash, published_from_revision)
+        VALUES ('agent-a', 2, 'published', '{"commandTypes":["integration_probe","counterparty.ensure"]}', 'h2', 2);`);
+    const queued = await enqueue({ commandType: 'counterparty.ensure', payload: { erpKey: 'client:1' } });
+    expect(queued.command).toMatchObject({ commandType: 'counterparty.ensure', commandKind: 'business', status: 'queued' });
+    const leased = await commandsRepo.leaseNext('agent-a', ['counterparty.ensure'], 60);
+    expect(leased).toMatchObject({ commandId: queued.command.commandId, status: 'leased' });
+    // Not published → refused before the database; an unlisted dotted name is refused by the database CHECK itself.
+    expect(await status(() => enqueue({ commandType: 'customer_payment.create', payload: { erpKey: 'payment:1' } }))).toMatch(/^422 /);
+    await expect(pool.query(`UPDATE onec_agent_commands SET command_type = 'drop.everything' WHERE command_id = $1`, [queued.command.commandId]))
+      .rejects.toMatchObject({ code: '23514' });
+    expect(await status(() => service.operatorEnqueue('agent-a', { commandType: 'counterparty.ensure', payload: { erpKey: 'client:1' } }, 'e2e-operator-rc3', actor, ctx('op-rc3'))))
+      .toBe('422 ONEC_COMMAND_NOT_ALLOWED');
   });
 });

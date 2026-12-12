@@ -3290,6 +3290,12 @@ probe_file() {
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;
+    # 314: slice C1 of the 1C business commands — dotted command names in the queue; payment_types.settlement_kind.
+    314_onec_write_cash_only_and_command_names*) probe_all \
+      "$(q_col payment_types settlement_kind)" \
+      "$(q_con ck_payment_types_settlement_kind)" \
+      "$(q_trg trg_payment_types_guard_settlement_kind)" \
+      "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'onec_agent_commands_command_type_check' AND conrelid = 'public.onec_agent_commands'::regclass AND convalidated AND pg_get_constraintdef(oid) LIKE '%counterparty.ensure%' AND pg_get_constraintdef(oid) LIKE '%nomenclature.create%' AND pg_get_constraintdef(oid) LIKE '%customer_order.create%' AND pg_get_constraintdef(oid) LIKE '%customer_order.set_state%' AND pg_get_constraintdef(oid) LIKE '%customer_payment.create%');" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3660,6 +3666,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     312_label_print_events_supersedes_index*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    314_onec_write_cash_only_and_command_names*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     298_bazis_milling_mappings*)

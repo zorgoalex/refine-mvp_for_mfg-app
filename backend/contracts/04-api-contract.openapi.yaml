@@ -22983,7 +22983,7 @@ paths:
       parameters:
         - {name: agentId, in: query, required: true, schema: {type: string}}
       responses:
-        '200': {description: "Kinds with ERP items, current mapping (1C ref/name/stale flag, fixed value, version), missing count, candidates count"}
+        '200': {description: "Kinds with ERP items, current mapping (1C ref/name/stale flag, fixed value, version), missing / invalid / unclassified counts, candidates count; per item itemEligible, ineligibleNote and — payment types — settlementKind (cash | bank | null)"}
         '401': {description: Authentication required}
         '403': {description: Permission denied}
         '404': {description: "ONEC_AGENT_NOT_FOUND"}
@@ -23037,7 +23037,37 @@ paths:
         '403': {description: Permission denied}
         '404': {description: "ONEC_MAPPING_ITEM_NOT_FOUND — no such ERP item of the kind"}
         '409': {description: "ONEC_MAPPING_CHANGED — the mapping changed since expectedVersion"}
-        '422': {description: "ONEC_MAPPING_REF_INVALID — not a live 1C object of the allowed kind"}
+        '422': {description: "ONEC_MAPPING_REF_INVALID — not a live 1C object of the allowed kind; ONEC_MAPPING_ITEM_NOT_ELIGIBLE — the item may not get a new mapping (a payment type not classified cash)"}
+  /api/v1/onec/write-mappings/payment-types/{typePaidId}/settlement-kind:
+    put:
+      tags:
+        - 1C integration
+      operationId: onecPaymentTypeSettlementKindPut
+      summary: "Classify a payment type as cash or bank (null — not classified). Only cash types may become 1C cash receipts; the only writer of payment_types.settlement_kind; optimistic on expectedSettlementKind; audited"
+      security:
+        - {bearerAuth: []}
+      x-permission: onec.view AND onec.write.mappings
+      parameters:
+        - {name: typePaidId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [settlementKind, expectedSettlementKind]
+              properties:
+                settlementKind: {type: string, enum: [cash, bank, null], nullable: true}
+                expectedSettlementKind: {type: string, enum: [cash, bank, null], nullable: true}
+      responses:
+        '200': {description: "{changed, typePaidId, settlementKind}"}
+        '400': {description: "VALIDATION_FAILED"}
+        '401': {description: Authentication required}
+        '403': {description: Permission denied}
+        '404': {description: "PAYMENT_TYPE_NOT_FOUND"}
+        '409': {description: "PAYMENT_TYPE_SETTLEMENT_CHANGED — the kind changed since expectedSettlementKind"}
+        '503': {description: "ONEC_AGENT_DISABLED — the 1C integration is switched off"}
   /api/v1/onec/etl/matching/items:
     get:
       tags:

@@ -17,6 +17,13 @@ export const ONEC_BUSINESS_COMMAND_TYPES = [
   'create_material_receipt',
   'create_material_writeoff',
   'create_payment_document',
+  // ERP → 1C business commands, phase 1 (contract rc3, to-erp/0235): accepted by the queue (migration 314), not enqueued
+  // by any ERP path yet — each is switched on separately after its stage proof.
+  'counterparty.ensure',
+  'nomenclature.create',
+  'customer_order.create',
+  'customer_order.set_state',
+  'customer_payment.create',
 ] as const;
 
 /** Configuration size limit (spec §9: configuration ≤ 1 MiB). */

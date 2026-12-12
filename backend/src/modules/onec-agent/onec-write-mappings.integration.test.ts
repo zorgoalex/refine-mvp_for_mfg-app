@@ -27,6 +27,15 @@ function tableDdl(): string {
   return sql.slice(start, end);
 }
 
+/** The settlement-kind guard of migration 314 (function + trigger), applied to the isolated payment_types. */
+function settlementGuardDdl(): string {
+  const sql = readFileSync(new URL('../../../db/migrations/314_onec_write_cash_only_and_command_names.sql', import.meta.url), 'utf8');
+  const start = sql.indexOf('CREATE OR REPLACE FUNCTION public.payment_types_guard_settlement_kind');
+  const end = sql.lastIndexOf('COMMIT;');
+  if (start < 0 || end < 0) throw new Error('migration 314 layout changed');
+  return sql.slice(start, end).replaceAll('public.payment_types', 'payment_types');
+}
+
 suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL', () => {
   const schema = `e2e_onec_wmap_${randomUUID().replaceAll('-', '')}`;
   let pool: Pool;
@@ -47,7 +56,8 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
       CREATE TABLE order_statuses(order_status_id int PRIMARY KEY, order_status_name text, sort_order int, is_active boolean DEFAULT true);
       CREATE TABLE production_statuses(production_status_id int PRIMARY KEY, production_status_name text, sort_order int, is_active boolean DEFAULT true);
       CREATE TABLE workshops(workshop_id int PRIMARY KEY, workshop_name text, sort_order int, is_active boolean DEFAULT true);
-      CREATE TABLE payment_types(type_paid_id int PRIMARY KEY, type_paid_name text, sort_order int, is_active boolean DEFAULT true);
+      CREATE TABLE payment_types(type_paid_id smallint PRIMARY KEY, type_paid_name text, sort_order int, is_active boolean DEFAULT true,
+        settlement_kind text CHECK (settlement_kind IS NULL OR settlement_kind IN ('cash', 'bank')), edited_by bigint, updated_at timestamptz);
       CREATE TABLE milling_types(milling_type_id int PRIMARY KEY, milling_type_name text, sort_order int, is_active boolean DEFAULT true);
       CREATE TABLE sheet_material_types(sheet_material_type_id int PRIMARY KEY, name text, is_active boolean DEFAULT true);
       CREATE TABLE audit_log(LIKE public.audit_log INCLUDING ALL);
@@ -56,6 +66,7 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
       await pool.query(`SET search_path = ${schema}, public; ${readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), 'utf8')}`);
     }
     await pool.query(`SET search_path = ${schema}, public; ${tableDdl()}`);
+    await pool.query(`SET search_path = ${schema}, public; ${settlementGuardDdl()}`);
     const values: Partial<BackendEnv> = { DATABASE_URL: url.toString(), DATABASE_QUERY_TIMEOUT_MS: 20000, DATABASE_POOL_MIN: 0, DATABASE_POOL_MAX: 4, DATABASE_SSL: false };
     db = new DatabaseService(
       { get: (key: keyof BackendEnv) => values[key] } as ConfigService<BackendEnv, true>,
@@ -77,7 +88,8 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
   });
 
   const R = { stateWork: randomUUID(), stateDone: randomUUID(), shift1: randomUUID(), user1C: randomUUID(), emp: randomUUID(),
-    cash: randomUUID(), bankOwn: randomUUID(), bankForeign: randomUUID(), item: randomUUID(), folder: randomUUID(), deletedItem: randomUUID() };
+    cash: randomUUID(), bankOwn: randomUUID(), bankForeign: randomUUID(), item: randomUUID(), folder: randomUUID(), deletedItem: randomUUID(),
+    whMilling: randomUUID(), whNoWorkshop: randomUUID(), workshop: randomUUID() };
   const run = randomUUID();
   const mirror = (entity: string, key: string, data: Record<string, unknown>, deleted = false) =>
     pool.query(
@@ -97,7 +109,9 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
       INSERT INTO order_statuses VALUES (1, 'Оформлен', 1, true), (2, 'Завершен', 2, true), (3, 'Старый', 3, false);
       INSERT INTO production_statuses VALUES (1, 'Новый', 1), (2, 'Распилен', 2);
       INSERT INTO workshops VALUES (3, 'Цех 3 ЧПУ', 1);
-      INSERT INTO payment_types VALUES (2, 'нал', 1), (64, 'Каспи ТОО', 2);
+      SET LOCAL erp.payment_settlement_kind = 'on';
+      INSERT INTO payment_types (type_paid_id, type_paid_name, sort_order, settlement_kind) VALUES (2, 'нал', 1, 'cash'), (64, 'Каспи ТОО', 2, NULL);
+      RESET erp.payment_settlement_kind;
       INSERT INTO milling_types VALUES (5, 'Модерн', 1);
       INSERT INTO sheet_material_types VALUES (11, 'МДФ 16');`);
     await mirror('order_states', R.stateWork, { Description: 'В работе', DeletionMark: false });
@@ -111,6 +125,8 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
     await mirror('items', R.item, { Description: 'Фрезировка 16 мм Модерн', Code: 'НФ-1', DeletionMark: false, IsFolder: false });
     await mirror('items', R.folder, { Description: 'Плёнка', Code: 'НФ-2', DeletionMark: false, IsFolder: true });
     await mirror('items', R.deletedItem, { Description: 'Удалённая услуга', DeletionMark: true, IsFolder: false });
+    await mirror('warehouses', R.whMilling, { Description: 'Склад фрезеровки', DeletionMark: false, Цех_Key: R.workshop });
+    await mirror('warehouses', R.whNoWorkshop, { Description: 'Основной склад', DeletionMark: false, Цех_Key: '00000000-0000-0000-0000-000000000000' });
   });
 
   const put = (kind: string, erpKey: string, body: unknown) => service.put(actor, 'agent-a', kind, erpKey, body, ctx);
@@ -122,14 +138,15 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
     expect(byKind.user_author.items.map((item) => item.erpKey)).toEqual(['user:7']);
     expect(byKind.shift_state.items.map((item) => item.erpKey)).toEqual(['shift:1', 'shift:2', 'shift:3']);
     expect(byKind.order_status.missing).toBe(2);
-    // «Цеха» are not mirrored yet: no candidates and the note says why.
-    expect([byKind.workshop.candidatesCount, typeof byKind.workshop.pendingNote]).toEqual([0, 'string']);
+    // The workshop comes from the warehouse (rc3): only warehouses with a non-empty «Цех» are candidates.
+    expect([byKind.workshop.candidatesCount, byKind.workshop.pendingNote]).toEqual([1, null]);
     expect(byKind.production_stage.hasRef).toBe(false);
   });
 
-  it('candidates are live mirror rows of the kind: own bank accounts only, no folders for services, no deleted rows', async () => {
+  it('candidates are live mirror rows of the kind: cash desks only, no folders for services, no deleted rows', async () => {
     const accounts = (await service.candidates('agent-a', 'payment_type_account', undefined)).data.map((row) => row.ref);
-    expect(accounts.sort()).toEqual([R.cash, R.bankOwn].sort());
+    expect(accounts).toEqual([R.cash]); // no bank account, own or foreign: ERP creates only cash receipts
+    expect((await service.candidates('agent-a', 'workshop', undefined)).data.map((row) => row.ref)).toEqual([R.whMilling]);
     const services = (await service.candidates('agent-a', 'milling_nomenclature', 'фрез')).data.map((row) => row.ref);
     expect(services).toEqual([R.item]);
     expect((await service.candidates('agent-a', 'film_group', undefined)).data.map((row) => row.ref)).toEqual([R.folder]);
@@ -155,8 +172,10 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
     expect(audit.rows[0]).toMatchObject({ event: 'onec.mapping.changed', entity_id: '1:order_status:order_status:2' });
   });
 
-  it('refuses refs outside the kind (foreign bank account, folder for a service, deleted item) and unknown ERP items', async () => {
-    await expect(put('payment_type_account', 'payment_type:64', { onecRef: R.bankForeign, onecValue: null, expectedVersion: null }))
+  it('refuses refs outside the kind (a bank account, a warehouse without workshop, a folder, a deleted item) and unknown ERP items', async () => {
+    await expect(put('payment_type_account', 'payment_type:2', { onecRef: R.bankOwn, onecValue: null, expectedVersion: null }))
+      .rejects.toMatchObject({ statusCode: 422, code: 'ONEC_MAPPING_REF_INVALID' });
+    await expect(put('workshop', 'workshop:3', { onecRef: R.whNoWorkshop, onecValue: null, expectedVersion: null }))
       .rejects.toMatchObject({ statusCode: 422, code: 'ONEC_MAPPING_REF_INVALID' });
     await expect(put('milling_nomenclature', 'milling_type:5', { onecRef: R.folder, onecValue: null, expectedVersion: null }))
       .rejects.toMatchObject({ statusCode: 422 });
@@ -233,5 +252,87 @@ suite('ERP → 1C write mappings (plan 2026-11-04 §8.2) — isolated PostgreSQL
     kind = (await service.list('agent-a')).kinds.find((k) => k.kind === 'user_author')!;
     expect([kind.missing, kind.invalid, kind.ready]).toEqual([0, 1, false]);
     expect(kind.items[0].mapping).toMatchObject({ onecRef: R.user1C, onecRefStale: true });
+  });
+
+  it('a payment type not classified «cash» cannot get a cash desk; bank and unclassified are listed but not missing', async () => {
+    await expect(put('payment_type_account', 'payment_type:64', { onecRef: R.cash, onecValue: null, expectedVersion: null }))
+      .rejects.toMatchObject({ statusCode: 422, code: 'ONEC_MAPPING_ITEM_NOT_ELIGIBLE' });
+    const kind = (await service.list('agent-a')).kinds.find((k) => k.kind === 'payment_type_account')!;
+    expect(kind.items.map((item) => [item.erpKey, item.itemEligible, item.settlementKind])).toEqual([
+      ['payment_type:2', true, 'cash'], ['payment_type:64', false, null]]);
+    expect(kind.missing).toBe(1); // only the cash type needs a mapping
+  });
+
+  it('the kind is ready only when every cash type is mapped AND no active type is unclassified', async () => {
+    await put('payment_type_account', 'payment_type:2', { onecRef: R.cash, onecValue: null, expectedVersion: null });
+    let kind = (await service.list('agent-a')).kinds.find((k) => k.kind === 'payment_type_account')!;
+    expect([kind.missing, kind.invalid, kind.unclassified, kind.ready]).toEqual([0, 0, 1, false]);
+    await service.setSettlementKind(actor, '64', { settlementKind: 'bank', expectedSettlementKind: null }, ctx);
+    kind = (await service.list('agent-a')).kinds.find((k) => k.kind === 'payment_type_account')!;
+    expect([kind.missing, kind.invalid, kind.unclassified, kind.ready]).toEqual([0, 0, 0, true]);
+  });
+
+  it('a deactivated payment type with a mapping stays listed (ineligible) and its mapping can be cleared', async () => {
+    const saved = await put('payment_type_account', 'payment_type:2', { onecRef: R.cash, onecValue: null, expectedVersion: null });
+    await pool.query(`UPDATE ${schema}.payment_types SET is_active = false WHERE type_paid_id = 2`);
+    const item = (await service.list('agent-a')).kinds.find((k) => k.kind === 'payment_type_account')!.items
+      .find((row) => row.erpKey === 'payment_type:2')!;
+    expect([item.itemEligible, item.mapping?.onecRefStale]).toEqual([false, true]);
+    // Another source never sees this type: its mapping belongs to source 1 only.
+    await pool.query(`INSERT INTO ${schema}.onec_sources (code, display_name) VALUES ('b', 'Тест Б');
+      INSERT INTO ${schema}.onec_agents (agent_id, source_id, site_id, display_name) VALUES ('agent-b', 2, 's', 'E2E Б');`);
+    const other = (await service.list('agent-b')).kinds.find((k) => k.kind === 'payment_type_account')!;
+    expect(other.items.map((row) => row.erpKey)).toEqual(['payment_type:64']);
+    await expect(put('payment_type_account', 'payment_type:2', { onecRef: null, onecValue: null, expectedVersion: saved.mapping!.version }))
+      .resolves.toEqual({ changed: true, mapping: null });
+  });
+
+  it('a mapping of a deleted payment type stays listed as invalid and can be cleared', async () => {
+    const saved = await put('payment_type_account', 'payment_type:2', { onecRef: R.cash, onecValue: null, expectedVersion: null });
+    await pool.query(`DELETE FROM ${schema}.payment_types WHERE type_paid_id = 2`);
+    const kind = (await service.list('agent-a')).kinds.find((k) => k.kind === 'payment_type_account')!;
+    const item = kind.items.find((row) => row.erpKey === 'payment_type:2')!;
+    expect([item.label, item.itemEligible, item.mapping?.onecRefStale]).toEqual(['Удалённый вид оплаты', false, true]);
+    expect(kind.invalid).toBe(1);
+    await expect(put('payment_type_account', 'payment_type:2', { onecRef: null, onecValue: null, expectedVersion: saved.mapping!.version }))
+      .resolves.toEqual({ changed: true, mapping: null });
+  });
+
+  it('a payment type id outside SMALLINT or not canonical is simply not found (no database error)', async () => {
+    for (const raw of ['40000', '1e2', '0x10', '-1', '0']) {
+      await expect(service.setSettlementKind(actor, raw, { settlementKind: 'cash', expectedSettlementKind: null }, ctx))
+        .rejects.toMatchObject({ statusCode: 404, code: 'PAYMENT_TYPE_NOT_FOUND' });
+    }
+  });
+
+  it('a cash type reclassified as bank keeps its mapping visible as invalid; it can be cleared, not re-set', async () => {
+    const saved = await put('payment_type_account', 'payment_type:2', { onecRef: R.cash, onecValue: null, expectedVersion: null });
+    await service.setSettlementKind(actor, '2', { settlementKind: 'bank', expectedSettlementKind: 'cash' }, ctx);
+    const kind = (await service.list('agent-a')).kinds.find((k) => k.kind === 'payment_type_account')!;
+    const item = kind.items.find((row) => row.erpKey === 'payment_type:2')!;
+    expect([item.itemEligible, item.settlementKind, item.mapping?.onecRefStale]).toEqual([false, 'bank', true]);
+    expect([kind.invalid, kind.ready]).toEqual([1, false]);
+    await expect(put('payment_type_account', 'payment_type:2', { onecRef: R.cash, onecValue: null, expectedVersion: saved.mapping!.version }))
+      .rejects.toMatchObject({ statusCode: 422, code: 'ONEC_MAPPING_ITEM_NOT_ELIGIBLE' }); // not even the same desk again …
+    await expect(put('payment_type_account', 'payment_type:2', { onecRef: null, onecValue: null, expectedVersion: saved.mapping!.version }))
+      .resolves.toEqual({ changed: true, mapping: null }); // … but clearing is always possible
+    await expect(put('payment_type_account', 'payment_type:2', { onecRef: R.cash, onecValue: null, expectedVersion: null }))
+      .rejects.toMatchObject({ statusCode: 422, code: 'ONEC_MAPPING_ITEM_NOT_ELIGIBLE' });
+  });
+
+  it('the settlement kind changes only through the command: optimistic, audited, a direct SQL write is refused', async () => {
+    const result = await service.setSettlementKind(actor, '64', { settlementKind: 'bank', expectedSettlementKind: null }, ctx);
+    expect(result).toEqual({ changed: true, typePaidId: 64, settlementKind: 'bank' });
+    await expect(service.setSettlementKind(actor, '64', { settlementKind: 'cash', expectedSettlementKind: null }, ctx))
+      .rejects.toMatchObject({ statusCode: 409, code: 'PAYMENT_TYPE_SETTLEMENT_CHANGED' });
+    await expect(service.setSettlementKind(actor, '999', { settlementKind: 'cash', expectedSettlementKind: null }, ctx))
+      .rejects.toMatchObject({ statusCode: 404 });
+    const audit = (await pool.query(
+      `SELECT event, entity_id, before_json, after_json, user_id::text FROM ${schema}.audit_log WHERE event = 'payment_type.settlement_kind_changed'`)).rows;
+    expect(audit).toEqual([{ event: 'payment_type.settlement_kind_changed', entity_id: '64', before_json: { settlementKind: null },
+      after_json: { settlementKind: 'bank' }, user_id: '7' }]);
+    await expect(pool.query(`UPDATE ${schema}.payment_types SET settlement_kind = 'cash' WHERE type_paid_id = 64`))
+      .rejects.toMatchObject({ code: '42501' });
+    await expect(pool.query(`UPDATE ${schema}.payment_types SET type_paid_name = 'Каспи' WHERE type_paid_id = 64`)).resolves.toBeDefined();
   });
 });

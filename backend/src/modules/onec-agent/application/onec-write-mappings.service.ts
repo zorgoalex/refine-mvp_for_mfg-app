@@ -26,7 +26,8 @@ export const ONEC_PRODUCTION_STATUS_VALUES = ['Запланирован', 'ВР�
 /** `ВариантыЗавершенияЗаказа` for the final order state. */
 export const ONEC_COMPLETION_VALUES = ['Успешно', 'Отменен'] as const;
 
-type CandidateFilter = 'all' | 'items' | 'item_folders' | 'own_bank_accounts' | 'active_users' | 'active_employees';
+type CandidateFilter = 'all' | 'items' | 'item_folders' | 'own_bank_accounts' | 'active_users' | 'active_employees'
+  | 'warehouses_with_workshop';
 
 interface KindSpec {
   label: string;
@@ -40,6 +41,13 @@ interface KindSpec {
   valueSchema: z.ZodType<Record<string, unknown> | null> | null;
   /** Shown when the mirror has no candidates yet (the 1C side has not published the catalog). */
   pendingNote?: string;
+  /**
+   * ERP items that may get a (new) mapping; the others stay listed with their mapping marked invalid and can only be
+   * cleared. Rows (erp_key). Absent — every item is eligible.
+   */
+  eligibleItemsSql?: string;
+  /** Why an item outside `eligibleItemsSql` cannot be mapped (shown on the item). */
+  ineligibleNote?: string;
 }
 
 const nullableObject = <T extends z.ZodRawShape>(shape: T) => z.object(shape).strict().nullable() as unknown as z.ZodType<Record<string, unknown> | null>;
@@ -64,12 +72,13 @@ const SPECS: Record<OnecWriteMappingKind, KindSpec> = {
     entities: [], filter: 'all', refRequired: false,
     valueSchema: z.object({ productionStatus: z.enum(ONEC_PRODUCTION_STATUS_VALUES).nullable() }).strict(),
   },
+  // «Цеха» are not published by 1C (rc3, to-erp/0233): the workshop of an order is the `Цех_Key` of the mapped warehouse.
   workshop: {
-    label: 'Цеха → справочник «Цеха» 1С',
+    label: 'Цеха → склад 1С (цех заказа берётся из склада)',
     erpItemsSql: `SELECT 'workshop:' || workshop_id AS erp_key, workshop_name AS label FROM workshops
                    WHERE is_active IS NOT FALSE ORDER BY sort_order, workshop_id`,
-    entities: ['workshops'], filter: 'all', refRequired: true, valueSchema: null,
-    pendingNote: 'Справочник «Цеха» 1С ещё не выгружается: сторона 1С публикует его в OData.',
+    entities: ['warehouses'], filter: 'warehouses_with_workshop', refRequired: true, valueSchema: null,
+    pendingNote: 'Склады 1С пока выгружаются без поля «Цех»: нужна новая версия конфигурации выгрузки складов.',
   },
   user_author: {
     label: 'Пользователи ERP → автор документа (пользователь 1С)',
@@ -83,11 +92,27 @@ const SPECS: Record<OnecWriteMappingKind, KindSpec> = {
                    WHERE is_active AND NOT COALESCE(is_service_account, false) ORDER BY 2, user_id`,
     entities: ['employees'], filter: 'active_employees', refRequired: true, valueSchema: null,
   },
+  // ERP creates only CASH receipts in 1C (owner 11.12): only payment types classified «cash», only cash desks.
+  // Bank payments come from the bank statement in 1C and are reconciled (slice B), never created by ERP.
   payment_type_account: {
-    label: 'Виды оплат → касса или банковский счёт 1С',
-    erpItemsSql: `SELECT 'payment_type:' || type_paid_id AS erp_key, type_paid_name AS label FROM payment_types
-                   WHERE is_active IS NOT FALSE ORDER BY sort_order, type_paid_id`,
-    entities: ['cash_desks', 'bank_accounts'], filter: 'own_bank_accounts', refRequired: true, valueSchema: null,
+    label: 'Виды оплат «наличные» → касса 1С',
+    // An inactive type that still has a mapping stays listed (ineligible) so the mapping can be seen and cleared.
+    erpItemsSql: `SELECT erp_key, label FROM (
+                    SELECT 'payment_type:' || type_paid_id AS erp_key, type_paid_name AS label, sort_order AS o1, type_paid_id AS o2
+                      FROM payment_types
+                     WHERE is_active IS NOT FALSE
+                        OR 'payment_type:' || type_paid_id IN (SELECT erp_key FROM onec_write_mappings
+                                                                WHERE kind = 'payment_type_account' AND source_id = $1)
+                    UNION ALL
+                    -- A mapping of a payment type deleted since: listed (invalid, clear-only) so it can be removed.
+                    SELECT w.erp_key, 'Удалённый вид оплаты', 2147483647, 2147483647 FROM onec_write_mappings w
+                     WHERE w.kind = 'payment_type_account' AND w.source_id = $1
+                       AND NOT EXISTS (SELECT 1 FROM payment_types p WHERE 'payment_type:' || p.type_paid_id = w.erp_key)
+                  ) items ORDER BY o1, o2, erp_key`,
+    entities: ['cash_desks'], filter: 'all', refRequired: true, valueSchema: null,
+    eligibleItemsSql: `SELECT 'payment_type:' || type_paid_id AS erp_key FROM payment_types
+                        WHERE settlement_kind = 'cash' AND is_active IS NOT FALSE`,
+    ineligibleNote: 'Вид оплаты не отмечен как «наличные» или выключен: ERP создаёт в 1С только кассовые поступления; прежнюю связь можно только очистить.',
   },
   milling_nomenclature: {
     label: 'Типы фрезеровки → номенклатура услуги «Фрезировка …»',
@@ -125,11 +150,21 @@ const FILTER_SQL: Record<CandidateFilter, string> = {
   own_bank_accounts: `(m.entity_code <> 'bank_accounts' OR m.data->>'Owner_Type' = 'StandardODATA.Catalog_Организации')`,
   active_users: `COALESCE((m.data->>'Служебный')::boolean, false) = false AND COALESCE((m.data->>'Недействителен')::boolean, false) = false`,
   active_employees: `COALESCE((m.data->>'IsFolder')::boolean, false) = false AND COALESCE((m.data->>'Недействителен')::boolean, false) = false`,
+  // A warehouse whose workshop is set: an empty reference of 1C is the all-zero UUID.
+  warehouses_with_workshop: `COALESCE(NULLIF(btrim(m.data->>'Цех_Key'), ''), '00000000-0000-0000-0000-000000000000') <> '00000000-0000-0000-0000-000000000000'`,
 };
 
 /** A live mirror row: not deleted in 1C, not marked for deletion, still present in the source. */
 const LIVE_MIRROR = `m.source_id = $1 AND m.entity_code = ANY($2::text[]) AND NOT m.deleted AND m.missing_in_source_at IS NULL
   AND COALESCE((m.data->>'DeletionMark')::boolean, false) = false`;
+
+type SettlementKind = 'cash' | 'bank' | null;
+const settlementKindValue = z.enum(['cash', 'bank']).nullable();
+const settlementSchema = z.object({
+  settlementKind: settlementKindValue,
+  /** The kind the client saw (null — not classified). */
+  expectedSettlementKind: settlementKindValue,
+}).strict();
 
 const putSchema = z.object({
   onecRef: z.string().uuid().nullable(),
@@ -175,7 +210,11 @@ export class OnecWriteMappingsService {
   /** Every kind with its ERP items and current mappings; `missing` counts unmapped items. */
   async list(agentId: string | undefined) {
     const sourceId = await this.sourceOf(agentId);
-    const db = this.database;
+    // One snapshot: mappings, classification and mirror rows are read at the same moment (no torn «готово»).
+    return this.database.readSnapshot((db) => this.listIn(db, sourceId));
+  }
+
+  private async listIn(db: DatabaseClient, sourceId: number) {
     const mappings = await db.query<MappingRow>(
       `SELECT w.kind, w.erp_key, w.onec_ref::text AS onec_ref, w.onec_value, w.version, w.updated_at,
               COALESCE(NULLIF(btrim(u.full_name), ''), u.username) AS updated_by_name,
@@ -191,7 +230,7 @@ export class OnecWriteMappingsService {
     const kinds = [];
     for (const kind of ONEC_WRITE_MAPPING_KINDS) {
       const spec = SPECS[kind];
-      const items = (await db.query<{ erp_key: string; label: string }>(spec.erpItemsSql)).rows;
+      const items = await erpItemsOf(db, spec, sourceId);
       const candidates = spec.entities.length
         ? Number((await db.query<{ n: string }>(
             `SELECT count(*) AS n FROM onec_etl_mirror_rows m WHERE ${LIVE_MIRROR} AND ${FILTER_SQL[spec.filter]}`,
@@ -205,12 +244,33 @@ export class OnecWriteMappingsService {
               WHERE ${LIVE_MIRROR} AND ${FILTER_SQL[spec.filter]} AND m.source_key = ANY($3::text[])`,
             [sourceId, spec.entities, refs])).rows.map((row) => row.ref)
         : []);
+      // Payment types: one read of the classification decides both the shown kind and the eligibility (no torn view).
+      const settlementKinds = kind === 'payment_type_account' ? await this.settlementKinds(db) : null;
+      const allowedItems = settlementKinds
+        ? new Set([...settlementKinds].filter(([, info]) => info.kind === 'cash' && info.active).map(([key]) => key))
+        : spec.eligibleItemsSql
+          ? new Set((await db.query<{ erp_key: string }>(spec.eligibleItemsSql)).rows.map((row) => row.erp_key))
+          : null;
       const views = items.map((item) => {
         const row = byKey.get(`${kind}|${item.erp_key}`);
-        return { erpKey: item.erp_key, label: item.label, mapping: row ? view(row, row.onec_ref === null || eligible.has(row.onec_ref)) : null };
+        const itemEligible = !allowedItems || allowedItems.has(item.erp_key);
+        return {
+          erpKey: item.erp_key,
+          label: item.label,
+          // An ineligible item keeps its mapping visible, marked invalid, so it can be cleared.
+          mapping: row ? view(row, itemEligible && (row.onec_ref === null || eligible.has(row.onec_ref))) : null,
+          itemEligible,
+          ineligibleNote: itemEligible ? null : spec.ineligibleNote ?? null,
+          ...(settlementKinds ? { settlementKind: settlementKinds.get(item.erp_key)?.kind ?? null } : {}),
+        };
       });
-      const missing = views.filter((item) => !item.mapping || (spec.refRequired && !item.mapping.onecRef)).length;
+      // Ineligible items need no mapping: only the eligible ones count as missing.
+      const missing = views.filter((item) => item.itemEligible && (!item.mapping || (spec.refRequired && !item.mapping.onecRef))).length;
       const invalid = views.filter((item) => item.mapping?.onecRefStale).length;
+      // Payment types not yet classified cash/bank: the kind is not ready until each active one is.
+      const unclassified = settlementKinds
+        ? items.filter((item) => { const info = settlementKinds.get(item.erp_key); return info?.active && info.kind === null; }).length
+        : 0;
       kinds.push({
         kind,
         label: spec.label,
@@ -221,7 +281,8 @@ export class OnecWriteMappingsService {
         pendingNote: candidates === 0 ? spec.pendingNote ?? null : null,
         missing,
         invalid,
-        ready: missing === 0 && invalid === 0,
+        unclassified,
+        ready: missing === 0 && invalid === 0 && unclassified === 0,
         items: views,
       });
     }
@@ -269,9 +330,17 @@ export class OnecWriteMappingsService {
     }
 
     return this.database.transaction(async (tx) => {
-      const items = (await tx.query<{ erp_key: string; label: string }>(spec.erpItemsSql)).rows;
+      const items = await erpItemsOf(tx, spec, sourceId);
       const item = items.find((row) => row.erp_key === erpKeyRaw);
       if (!item) throw new ApiError(404, 'ONEC_MAPPING_ITEM_NOT_FOUND', 'Такого элемента ERP нет');
+      if (!clearing && spec.eligibleItemsSql) {
+        // Read under the payment type's lock, so a concurrent reclassification cannot slip between check and write.
+        if (kind === 'payment_type_account') {
+          await tx.query('SELECT 1 FROM payment_types WHERE type_paid_id = $1 FOR SHARE', [Number(item.erp_key.split(':')[1])]);
+        }
+        const allowed = (await tx.query<{ erp_key: string }>(spec.eligibleItemsSql)).rows.some((row) => row.erp_key === item.erp_key);
+        if (!allowed) throw new ApiError(422, 'ONEC_MAPPING_ITEM_NOT_ELIGIBLE', spec.ineligibleNote ?? 'Этот элемент нельзя связать');
+      }
       if (onecRef !== null) await requireLiveCandidate(tx, sourceId, spec, onecRef);
 
       // Serialize every writer of this key before reading, so two first saves cannot both see «no row».
@@ -321,6 +390,53 @@ export class OnecWriteMappingsService {
     });
   }
 
+  private async settlementKinds(db: DatabaseClient | DatabaseService): Promise<Map<string, { kind: SettlementKind; active: boolean }>> {
+    const rows = (await db.query<{ erp_key: string; settlement_kind: SettlementKind; active: boolean }>(
+      `SELECT 'payment_type:' || type_paid_id AS erp_key, settlement_kind, is_active IS NOT FALSE AS active FROM payment_types`)).rows;
+    return new Map(rows.map((row) => [row.erp_key, { kind: row.settlement_kind, active: row.active }]));
+  }
+
+  /**
+   * Classify a payment type as cash or bank (or unclassify it). The only writer of `payment_types.settlement_kind`
+   * (migration 314 trigger: the transaction sets the GUC). Optimistic on `expectedSettlementKind`; audited. A type that
+   * stops being «cash» keeps its cash-desk mapping, which then shows as invalid and is never used for a receipt.
+   */
+  async setSettlementKind(user: CurrentUser, typePaidIdRaw: string, body: unknown, context: OnecRequestContext) {
+    this.runtime.requireEnabled();
+    // payment_types.type_paid_id is SMALLINT: a canonical decimal 1..32767, otherwise no such type.
+    if (!/^[1-9]\d{0,4}$/.test(typePaidIdRaw ?? '') || Number(typePaidIdRaw) > 32767) {
+      throw new ApiError(404, 'PAYMENT_TYPE_NOT_FOUND', 'Вид оплаты не найден');
+    }
+    const typePaidId = Number(typePaidIdRaw);
+    const parsed = settlementSchema.safeParse(body);
+    if (!parsed.success) throw new ApiError(400, 'VALIDATION_FAILED', 'Неверные данные', { issues: parsed.error.issues.slice(0, 5) });
+    const { settlementKind, expectedSettlementKind } = parsed.data;
+    return this.database.transaction(async (tx) => {
+      const current = (await tx.query<{ settlement_kind: SettlementKind }>(
+        'SELECT settlement_kind FROM payment_types WHERE type_paid_id = $1 FOR UPDATE', [typePaidId])).rows[0];
+      if (!current) throw new ApiError(404, 'PAYMENT_TYPE_NOT_FOUND', 'Вид оплаты не найден');
+      if (current.settlement_kind !== expectedSettlementKind) {
+        throw new ApiError(409, 'PAYMENT_TYPE_SETTLEMENT_CHANGED', 'Вид оплаты уже изменили; обновите страницу',
+          { currentSettlementKind: current.settlement_kind });
+      }
+      if (current.settlement_kind === settlementKind) return { changed: false, typePaidId, settlementKind };
+      await tx.query(`SELECT set_config('erp.payment_settlement_kind', 'on', true)`);
+      await tx.query('UPDATE payment_types SET settlement_kind = $2, edited_by = $3, updated_at = now() WHERE type_paid_id = $1',
+        [typePaidId, settlementKind, user.id]);
+      await this.audit.byUser(tx, user, context, {
+        event: 'payment_type.settlement_kind_changed',
+        entityType: 'payment_type',
+        entityId: typePaidId,
+        before: { settlementKind: current.settlement_kind },
+        after: { settlementKind },
+        diff: { settlementKind: { from: current.settlement_kind, to: settlementKind } },
+        metadata: { typePaidId },
+        relatedEntities: [{ entityType: 'payment_type', entityId: typePaidId }],
+      }, {});
+      return { changed: true, typePaidId, settlementKind };
+    });
+  }
+
   private async one(tx: DatabaseClient, sourceId: number, kind: string, erpKey: string): Promise<OnecWriteMappingView | null> {
     const row = (await tx.query<MappingRow>(
       `SELECT w.kind, w.erp_key, w.onec_ref::text AS onec_ref, w.onec_value, w.version, w.updated_at,
@@ -341,6 +457,11 @@ export class OnecWriteMappingsService {
           [sourceId, spec.entities, row.onec_ref])).rowCount;
     return view(row, eligible);
   }
+}
+
+/** ERP items of a kind; a query may use `$1` = the source (items listed because of a mapping of this source). */
+async function erpItemsOf(db: DatabaseClient | DatabaseService, spec: KindSpec, sourceId: number) {
+  return (await db.query<{ erp_key: string; label: string }>(spec.erpItemsSql, spec.erpItemsSql.includes('$1') ? [sourceId] : [])).rows;
 }
 
 async function requireLiveCandidate(tx: DatabaseClient, sourceId: number, spec: KindSpec, ref: string): Promise<void> {
