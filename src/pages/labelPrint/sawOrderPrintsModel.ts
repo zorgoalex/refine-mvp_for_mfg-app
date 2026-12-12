@@ -4,7 +4,7 @@ import type { SawOrderPrint, SawOrderPrintKind, SawOrderPrintMark, SawOrderPrint
 /** Why a print that belongs to the order is not counted as a sawn piece. */
 export const SAW_PRINT_KIND_LABELS: Record<Exclude<SawOrderPrintKind, 'counted'>, string> = {
   other_cutting: 'другой раскрой',
-  other_version: 'другая версия ведомости',
+  other_version: 'другая версия файла .xbir',
   unconfirmed: 'не подтверждено',
 };
 
@@ -254,6 +254,8 @@ export const isSawn = (value: PiecesSawn | null | undefined): boolean => Boolean
 export interface SawOrderPieces {
   parts: (LabelledPart & { position: string | null; thickness: number | null })[];
   pieces: Map<string, string>;
+  /** Every part of the document, of the cuttings not in force too: a position one of them is never sawn by labels. */
+  known?: { position: string | null; thickness: number | null }[];
 }
 
 /**
@@ -293,39 +295,58 @@ export function cutSetDetailsSawn(
     }
     if (best !== null) result.set(detail.id, best);
   }
-  // A position no saw order tells about: the labels printed for it in the folders of the set.
-  const byLabelPosition = new Map<string, SetPrintedLabel[]>();
+  // A position no saw order tells about: the labels printed for it in the folders of the set that have no saw order.
+  // A label goes to the only position of the set of its QR code and thickness, and counts only when no part of a saw
+  // order is that position (whether its progress is known or not); a label that fits two positions counts for neither,
+  // and so does a label (folder, map, number) whose prints name different positions.
+  const ofOrders = (detail: { key: string; thickness: number | null }) => orders.some((order) =>
+    [...order.parts, ...(order.known ?? [])].some((part) => part.position?.trim() === detail.key.trim() && sameThickness(part.thickness, detail.thickness)));
+  const all = new Map<string, { id: number; thickness: number | null; pieces: number | null }[]>();
+  for (const detail of details) {
+    const key = detail.key.trim();
+    if (!key) continue;
+    const pieces = typeof detail.quantity === 'number' && Number.isInteger(detail.quantity) && detail.quantity > 0 && !result.has(detail.id)
+      && !ofOrders(detail) ? detail.quantity : null;
+    const list = all.get(key) ?? [];
+    list.push({ id: detail.id, thickness: detail.thickness, pieces });
+    all.set(key, list);
+  }
+  const byLabel = new Map<string, { position: string; thickness: number | null; at: string; conflict: boolean }>();
   for (const label of labels) {
     const position = label.position?.trim();
     if (!position || label.labelNo === null) continue;
-    const list = byLabelPosition.get(position) ?? [];
-    list.push(label);
-    byLabelPosition.set(position, list);
+    const id = `${label.orderFolder ?? ''}\u0000${label.mapFolder ?? ''}\u0000${label.labelNo}`;
+    const known = byLabel.get(id);
+    if (!known) { byLabel.set(id, { position, thickness: label.thickness, at: label.occurredAt, conflict: false }); continue; }
+    if (known.position !== position || !sameThickness(known.thickness, label.thickness)) known.conflict = true;
+    if (label.occurredAt > known.at) known.at = label.occurredAt;
+    if (known.thickness === null) known.thickness = label.thickness;
   }
-  for (const detail of details) {
-    if (result.has(detail.id)) continue;
-    const key = detail.key.trim();
-    const pieces = detail.quantity;
-    if (!key || typeof pieces !== 'number' || !Number.isInteger(pieces) || pieces < 1) continue;
-    const printed = new Map<string, string>();
-    for (const label of byLabelPosition.get(key) ?? []) {
-      if (!sameThickness(label.thickness, detail.thickness)) continue;
-      const id = `${label.orderFolder ?? ''}\u0000${label.mapFolder ?? ''}\u0000${label.labelNo}`;
-      const known = printed.get(id);
-      if (known === undefined || label.occurredAt > known) printed.set(id, label.occurredAt);
+  const printed = new Map<number, Map<string, string>>();
+  for (const [id, label] of byLabel) {
+    if (label.conflict) continue;
+    const candidates = (all.get(label.position) ?? []).filter((detail) => sameThickness(label.thickness, detail.thickness));
+    if (candidates.length !== 1 || candidates[0].pieces === null) continue;
+    const own = printed.get(candidates[0].id) ?? new Map<string, string>();
+    own.set(id, label.at);
+    printed.set(candidates[0].id, own);
+  }
+  for (const list of all.values()) {
+    for (const detail of list) {
+      const own = printed.get(detail.id);
+      if (!own?.size || detail.pieces === null) continue;
+      let lastAt: string | null = null;
+      for (const at of own.values()) if (lastAt === null || at > lastAt) lastAt = at;
+      result.set(detail.id, { pieces: detail.pieces, sawn: Math.min(own.size, detail.pieces), lastAt });
     }
-    if (printed.size === 0) continue;
-    let lastAt: string | null = null;
-    for (const at of printed.values()) if (lastAt === null || at > lastAt) lastAt = at;
-    result.set(detail.id, { pieces, sawn: Math.min(printed.size, pieces), lastAt });
   }
   return result;
 }
 
 /**
- * A label printed in a folder of a «Базис-раскрой» set («БР-146-ХДФ» of «БР-146»). Without a saw order of the folder
- * the position of a set is sawn when as many different labels (folder, map, label number) of its QR code and thickness
- * were printed as the position has pieces; a reprint of a label is the same label.
+ * A label printed in a folder of a «Базис-раскрой» set («БР-146-ХДФ» of «БР-146») that has no saw order (the server
+ * picks them). A position of the set no saw order tells about is sawn when as many different labels (folder, map,
+ * label number) of its QR code and thickness were printed as the position has pieces; a reprint is the same label.
  */
 export interface SetPrintedLabel {
   orderFolder: string | null;

@@ -24,6 +24,8 @@ export interface LabelPrintEvent {
   sawOrderId?: number | null;
   /** The «Базис-раскрой» set of a folder of the «БР» series. */
   cutSet?: { cutSetId: number; name: string } | null;
+  /** What the `.xbir` file of a printed label is against Bazis; absent from an older backend, null for other events. */
+  xbirCheck?: LabelPrintXbirCheck | null;
   /** The utility found the label after the fact, by the time its file was last read; absent from an older backend. */
   recovered?: boolean;
   partName: string | null;
@@ -37,6 +39,16 @@ export interface LabelPrintEvent {
   indexInJob: unknown;
   level: string | null;
   shift: Record<string, unknown> | null;
+}
+
+export type LabelPrintXbirCheck =
+  | { state: 'no_file' | 'mismatch' | 'no_order' }
+  | { state: 'matched'; orders: number; active?: boolean }
+  | { state: 'cut_set'; setName: string };
+
+export interface CutSetLabels {
+  truncated: boolean;
+  labels: { orderFolder: string | null; mapFolder: string | null; labelNo: number; position: string | null; thickness: unknown; occurredAt: string }[];
 }
 
 export interface LabelPrintEventsPage {
@@ -200,6 +212,8 @@ export const labelPrintApi = {
   sawOrderMarks: (orderIds: number[]) =>
     httpClient.get<{ marks: SawOrderPrintMark[] }>(`${apiRoutes.labelPrint.sawOrderMarks}?orderIds=${orderIds.join(',')}`),
   sawOrderPrints: (orderId: number) => httpClient.get<SawOrderPrints>(apiRoutes.labelPrint.sawOrderPrints(orderId)),
+  /** Labels printed in the folders of a «Базис-раскрой» set that have no saw order. */
+  cutSetLabels: (setId: number) => httpClient.get<CutSetLabels>(apiRoutes.labelPrint.cutSetLabels(setId)),
   agents: () => httpClient.get<{ agents: LabelPrintAgent[]; pendingCodes: LabelPrintPendingCode[] }>(apiRoutes.labelPrint.agents),
   createStation: (body: { code: string; title: string }) => httpClient.post<LabelPrintStation>(apiRoutes.labelPrint.stations, body),
   /** `version` is the `configVersion` the form was opened with: a station changed meanwhile answers 409. */

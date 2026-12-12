@@ -8,14 +8,14 @@ import {
   type LabelPrintEventsQuery, type LabelPrintStation,
 } from '../../api/labelPrintApi';
 import { featureFlags } from '../../config/featureFlags';
-import { Table } from '../../ui/tooltipDelay';
+import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { formatDate, formatDateTime, formatDateTimeFull } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
 import { LabelPrintStations } from './LabelPrintStations';
 import {
   EVENT_TYPE_COLORS, EVENT_TYPE_LABELS, LABEL_PRINT_DISABLED_TEXT, LABEL_PRINT_EMPTY_TEXT, LABEL_PRINT_PAGE_SIZE,
-  STATION_STATE_COLORS, STATION_STATE_LABELS, batchPosition, classifyLabelPrintFailure, eventDetails, folderLinks, requestGate, stationState,
+  STATION_STATE_COLORS, STATION_STATE_LABELS, batchPosition, classifyLabelPrintFailure, eventDetails, folderLinks, requestGate, stationState, xbirCheckView,
 } from './labelPrintModel';
 
 const TYPE_OPTIONS = (Object.keys(EVENT_TYPE_LABELS) as LabelPrintEventType[]).map((type) => ({ value: type, label: EVENT_TYPE_LABELS[type] }));
@@ -162,9 +162,10 @@ function Journal({ period, filters }: { period: Period; filters: React.ReactNode
       },
     },
     {
-      title: 'Ведомость', width: 150, render: (_: unknown, row: LabelPrintEvent) => (row.type !== 'label_printed' ? null
-        : row.hasXbirHash ? <Tag color="green">проверяется</Tag>
-          : <Tag color="orange" title="Утилита не прислала контрольную сумму ведомости: бирка не будет засчитана в прогресс заказа">без контрольной суммы</Tag>),
+      title: 'Файл деталей .xbir', width: 170, render: (_: unknown, row: LabelPrintEvent) => {
+        const view = xbirCheckView(row);
+        return view ? <Tooltip title={view.hint}><Tag color={view.color} style={{ marginInlineEnd: 0 }}>{view.text}</Tag></Tooltip> : null;
+      },
     },
   ];
 

@@ -197,3 +197,35 @@ export function settingsConfig(draft: StationSettingsDraft): LabelPrintStationCo
     ...(draft.shiftIdleMinutes !== null ? { shift: { idleCloseMinutes: draft.shiftIdleMinutes } } : {}),
   };
 }
+
+/**
+ * The column «Файл деталей .xbir» of a printed label: the `.xbir` file of the map the label was printed from, against
+ * the files of the saw orders from Bazis. An older backend gives no check: only whether the file was found.
+ */
+export function xbirCheckView(event: Pick<LabelPrintEvent, 'type' | 'hasXbirHash' | 'xbirCheck'>): { text: string; color: string; hint: string } | null {
+  if (event.type !== 'label_printed') return null;
+  const check = event.xbirCheck ?? (event.hasXbirHash ? null : { state: 'no_file' as const });
+  if (!check) return { text: 'файл найден', color: 'default', hint: 'Утилита прислала контрольную сумму файла .xbir' };
+  switch (check.state) {
+    case 'matched':
+      if (check.active === false) {
+        return { text: 'недействующий раскрой', color: 'orange',
+          hint: 'Файл есть в заказах Базис-распила, но только в раскроях, которые сейчас не действуют: в прогресс заказа бирка не засчитана' };
+      }
+      return { text: 'совпадает с Базисом', color: 'green',
+        hint: check.orders > 1 ? `Файл тот же, что пришёл из Базиса, и он есть в нескольких заказах распила (${check.orders}): ссылка на заказ не показывается`
+          : 'Файл тот же, что пришёл из Базиса в заказ распила' };
+    case 'mismatch':
+      return { text: 'не совпадает с Базисом', color: 'red',
+        hint: 'У папки есть заказ Базис-распила, но файла с такой контрольной суммой в нём нет: файл изменили после выгрузки или печатали по другой версии. В прогресс заказа бирка не засчитана' };
+    case 'cut_set':
+      return { text: `набор ${check.setName}`, color: 'blue',
+        hint: `Заказа Базис-распила для папки нет; папка относится к набору «Базис-раскрой» ${check.setName}. Если у набора нет ни одного заказа распила, статус его позиций считается по биркам` };
+    case 'no_order':
+      return { text: 'заказ не найден', color: 'orange', hint: 'Для папки не найден заказ Базис-распила, и не удалось однозначно определить набор «Базис-раскрой» по её номеру' };
+    case 'no_file':
+      return { text: 'файл .xbir не найден', color: 'orange', hint: 'Утилита не прислала контрольную сумму файла .xbir (файл в папке карты не найден или не прочитан): бирка не будет засчитана в прогресс заказа' };
+    default:
+      return { text: 'файл найден', color: 'default', hint: 'Утилита прислала контрольную сумму файла .xbir' };
+  }
+}
