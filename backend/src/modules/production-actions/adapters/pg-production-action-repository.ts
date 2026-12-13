@@ -2475,7 +2475,7 @@ export async function changeDetailsProductionStatusFromAutomationInTransaction(
   const sawRows = bazisHeld.toSaw.size === 0 || bazisHeld.sawStatusId === null ? [] : (await tx.query<{ detail_id: string | number }>(
     `UPDATE order_details SET production_status_id = $1
       WHERE order_id = $2 AND detail_id = ANY($3::bigint[]) AND COALESCE(delete_flag, false) = false
-        AND production_status_id IS DISTINCT FROM $1
+        AND production_status_id IS DISTINCT FROM $1 AND COALESCE(production_round, 1) = 1
       RETURNING detail_id`,
     [bazisHeld.sawStatusId, order.orderId, [...bazisHeld.toSaw]],
   )).rows.map((row) => toNumber(row.detail_id)).sort((a, b) => a - b);
@@ -3355,6 +3355,9 @@ async function loadBazisHeldDetails(
        LEFT JOIN production_statuses ps ON ps.production_status_id = od.production_status_id
       WHERE od.detail_id = ANY($1::bigint[])
         AND ps.production_status_code IN ('new', 'drawn', 'saw')
+        -- «Переделка»: card membership of a round 2+ detail is evidence of round 1 — for the automation such a detail is
+        -- not «in a Bazis card» (not held, never set to «Базис»); the rule moves it like any detail of its round
+        AND COALESCE(od.production_round, 1) = 1
         AND EXISTS (SELECT 1 FROM bazis_cut_set_details bsd WHERE bsd.source_order_detail_id = od.detail_id)`,
     [[...detailIds]],
   )).rows;

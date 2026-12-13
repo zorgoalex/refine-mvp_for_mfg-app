@@ -47,6 +47,7 @@ interface DetailRouteRow {
   code: string | null;
   bazis_set_ids: string[] | null;
   cut_job_ids: string[] | null;
+  production_round: number | string | null;
 }
 
 export async function lockOrdersOfDetails(tx: TransactionClient, detailIds: readonly number[]): Promise<number[]> {
@@ -153,6 +154,12 @@ export async function sourceDetailIdsOfSetRows(tx: TransactionClient, rowIds: re
   return rows.map((row) => Number(row.detail_id));
 }
 
+/** Runs a status UPDATE … RETURNING detail_id; the transitions are recorded only for the rows it really changed. */
+async function updatedIds(tx: TransactionClient, sql: string, rows: readonly DetailRouteRow[]): Promise<Set<number>> {
+  const result = await tx.query<{ detail_id: string | number }>(sql, [rows.map((row) => Number(row.detail_id))]);
+  return new Set(result.rows.map((row) => Number(row.detail_id)));
+}
+
 export async function syncSawStatusForDetails(
   tx: TransactionClient,
   detailIds: readonly number[],
@@ -169,7 +176,7 @@ export async function syncSawStatusForDetails(
   }
   await lockOrdersOfDetails(tx, ids);
   const rows = (await tx.query<DetailRouteRow>(
-    `SELECT od.detail_id, od.order_id, ps.production_status_code AS code,
+    `SELECT od.detail_id, od.order_id, ps.production_status_code AS code, COALESCE(od.production_round, 1) AS production_round,
             (SELECT array_agg(DISTINCT bsd.bazis_cut_set_id::text) FROM bazis_cut_set_details bsd
               WHERE bsd.source_order_detail_id = od.detail_id) AS bazis_set_ids,
             (SELECT array_agg(DISTINCT cji.cut_job_id::text) FROM cut_job_item cji
@@ -187,6 +194,11 @@ export async function syncSawStatusForDetails(
   const toDrawn: DetailRouteRow[] = [];
   const warnings: SawSyncWarning[] = [];
   for (const row of rows) {
+    // «Переделка»: the steps of a detail of round 2+ are manual — the card sync never moves it, in either direction
+    // (rule of the rework rounds; the same as the CNC «распилено» sync). Round is per detail, not per order.
+    // No DETAIL_ALSO_IN_CNC for it either: cut_job_item has no round, so an active job of round 1 would raise a
+    // false conflict for the rework detail.
+    if (Number(row.production_round ?? 1) !== 1) continue;
     const inBazis = (row.bazis_set_ids ?? []).length > 0;
     const inCnc = (row.cut_job_ids ?? []).length > 0;
     if (inBazis && inCnc) {
@@ -201,28 +213,25 @@ export async function syncSawStatusForDetails(
 
   const changed: Array<{ row: DetailRouteRow; from: string; to: string }> = [];
   if (toSaw.length > 0) {
-    await tx.query(
+    const done = await updatedIds(tx,
       `UPDATE order_details SET production_status_id = (SELECT production_status_id FROM production_statuses WHERE production_status_code = 'saw')
-        WHERE detail_id = ANY($1::bigint[])`,
-      [toSaw.map((row) => Number(row.detail_id))],
-    );
-    for (const row of toSaw) changed.push({ row, from: row.code ?? 'new', to: 'saw' });
+        WHERE detail_id = ANY($1::bigint[]) AND COALESCE(production_round, 1) = 1 RETURNING detail_id`,
+      toSaw);
+    for (const row of toSaw) if (done.has(Number(row.detail_id))) changed.push({ row, from: row.code ?? 'new', to: 'saw' });
   }
   if (toNew.length > 0) {
-    await tx.query(
+    const done = await updatedIds(tx,
       `UPDATE order_details SET production_status_id = (SELECT production_status_id FROM production_statuses WHERE production_status_code = 'new')
-        WHERE detail_id = ANY($1::bigint[])`,
-      [toNew.map((row) => Number(row.detail_id))],
-    );
-    for (const row of toNew) changed.push({ row, from: 'saw', to: 'new' });
+        WHERE detail_id = ANY($1::bigint[]) AND COALESCE(production_round, 1) = 1 RETURNING detail_id`,
+      toNew);
+    for (const row of toNew) if (done.has(Number(row.detail_id))) changed.push({ row, from: 'saw', to: 'new' });
   }
   if (toDrawn.length > 0) {
-    await tx.query(
+    const done = await updatedIds(tx,
       `UPDATE order_details SET production_status_id = (SELECT production_status_id FROM production_statuses WHERE production_status_code = 'drawn')
-        WHERE detail_id = ANY($1::bigint[])`,
-      [toDrawn.map((row) => Number(row.detail_id))],
-    );
-    for (const row of toDrawn) changed.push({ row, from: 'saw', to: 'drawn' });
+        WHERE detail_id = ANY($1::bigint[]) AND COALESCE(production_round, 1) = 1 RETURNING detail_id`,
+      toDrawn);
+    for (const row of toDrawn) if (done.has(Number(row.detail_id))) changed.push({ row, from: 'saw', to: 'drawn' });
   }
 
   await recordSawTransitions(tx, changed.map((item) => ({
