@@ -50,7 +50,18 @@ function sheetsOf(totals: SawOrder['totals']): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** One list row: the order is one row, a copy on the new-workshop computer only adds marks. */
+/**
+ * Every workplace that holds the folder of the order, the main one first, each name once: an order is one row
+ * whichever computers sent it.
+ */
+export function workplaces(order: Pick<SawOrder, 'sources'>): string {
+  const primary = primarySource(order);
+  const names = [primary, ...order.sources.filter((source) => source !== primary)]
+    .flatMap((source) => (source?.machineName ? [source.machineName] : []));
+  return [...new Set(names)].join(', ');
+}
+
+/** One list row: the order is one row, whichever computers sent its folder; a copy only adds marks. */
 export function toRow(order: SawOrder): SawRow {
   const primary = primarySource(order);
   const copies = order.sources.filter((source) => source.role === 'workshop_copy');
@@ -68,11 +79,12 @@ export function toRow(order: SawOrder): SawRow {
     orderCreatedAt: order.orderCreatedAt ?? null,
     materialCount: order.materialCount,
     sheets: sheetsOf(order.activeTotals ?? order.totals),
-    machine: primary?.machineName ?? '—',
+    machine: workplaces(order) || '—',
     manager: primary?.managerName ?? null,
     workshopCopy: copies.length > 0,
     copyAmbiguous: copies.some((source) => source.pairingState === 'ambiguous'),
-    copyDiffers: copies.some((source) => source.copyState === 'differs'),
+    // Any source that is not the main one, a second original too: its parts are not those of the order any more.
+    copyDiffers: order.sources.some((source) => source !== primary && source.copyState === 'differs'),
     folderRemoved: primary?.folderState === 'removed',
     multipleCuttings: Boolean(order.activeTotals),
     onecText, onecState, amount,
@@ -83,6 +95,24 @@ export function toRow(order: SawOrder): SawRow {
 }
 
 export const ROLE_LABELS: Record<SawSource['role'], string> = { intake: 'приёмное рабочее место', workshop_copy: 'новый цех' };
+
+/** One workplace of an order in its card: which computer, in what role, when its files were made and reached ERP. */
+export interface WorkplaceLine { sourceId: number; text: string; revoked: boolean }
+
+/** Every working source of the order, the main one first: «BAZIS7 (приёмное место) · файлы 10.12.2026 11:16 · в ERP 13.12.2026 19:56». */
+export function workplaceLines(order: Pick<SawOrder, 'sources'>): WorkplaceLine[] {
+  const primary = primarySource(order);
+  return [primary, ...order.sources.filter((source) => source !== primary)].flatMap((source) => (source ? [{
+    sourceId: source.sourceId,
+    revoked: source.agentRevoked,
+    text: [
+      (ROLE_LABELS[source.role] ?? source.role).toLowerCase() === source.machineName.toLowerCase() ? source.machineName
+        : `${source.machineName} (${ROLE_LABELS[source.role] ?? source.role})`,
+      source.filesModifiedAt ? `дата файлов ${formatDateTime(source.filesModifiedAt)}` : null,
+      source.firstSeenAt ? `в ERP ${formatDateTime(source.firstSeenAt)}` : null,
+    ].filter(Boolean).join(' · '),
+  }] : []));
+}
 export const DATE_SOURCE_LABELS: Record<SawOrder['orderDateSource'], string> = { received: 'по дню получения', files: 'по файлам' };
 
 export interface HistoryItem { at: string; text: string; key: string }

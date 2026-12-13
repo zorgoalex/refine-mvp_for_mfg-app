@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import type { SawOrder, SawSource } from '../../api/bazisSawOrdersApi';
 import { sawOrdersSearch } from '../../api/bazisSawOrdersApi';
-import { agentState, buildHistory, classifyFailure, orderClients, toRow } from './bazisSawOrdersModel';
+import { agentState, buildHistory, classifyFailure, orderClients, toRow, workplaceLines } from './bazisSawOrdersModel';
 
 const source = (patch: Partial<SawSource>): SawSource => ({
   sourceId: 1, role: 'intake', primary: true, machineName: 'PC-1', managerName: 'Айгуль', rootId: 1, folderName: 'Ф', rootPath: null,
@@ -30,6 +30,30 @@ describe('toRow', () => {
       sources: [source({ folderState: 'removed' }), source({ sourceId: 2, role: 'workshop_copy', primary: false, pairingState: 'ambiguous', copyState: 'differs' })],
     }));
     expect(row).toMatchObject({ workshopCopy: true, copyAmbiguous: true, copyDiffers: true, folderRemoved: true, sheets: 12 });
+  });
+
+  it('lists every workplace of the order once, the main one first', () => {
+    const row = toRow(order({
+      sources: [
+        source({ sourceId: 1, role: 'workshop_copy', primary: false, machineName: 'новый цех' }),
+        source({ sourceId: 2, role: 'workshop_copy', primary: false, machineName: 'новый цех' }),
+        source({ sourceId: 3, role: 'intake', primary: true, machineName: 'BAZIS7' }),
+      ],
+    }));
+    expect(row.machine).toBe('BAZIS7, новый цех');
+  });
+
+  it('the card names every workplace with its role, when its files were made and when they reached ERP', () => {
+    const lines = workplaceLines(order({
+      sources: [
+        source({ sourceId: 1, role: 'workshop_copy', primary: false, machineName: 'новый цех', agentRevoked: true, firstSeenAt: '2026-12-10T06:23:00Z' }),
+        source({ sourceId: 3, role: 'intake', primary: true, machineName: 'BAZIS7', filesModifiedAt: '2026-12-10T06:16:00Z', firstSeenAt: '2026-12-13T14:56:00Z' }),
+      ],
+    }));
+    expect(lines.map((line) => line.sourceId)).toEqual([3, 1]);
+    expect(lines[0]!.text).toMatch(/^BAZIS7 \(приёмное рабочее место\) · дата файлов .+ · в ERP .+$/);
+    expect(lines[1]).toMatchObject({ revoked: true });
+    expect(lines[1]!.text).toMatch(/^новый цех · в ERP .+$/);
   });
 
   it('formats linked and not_in_onec 1C links and the amount only when present', () => {

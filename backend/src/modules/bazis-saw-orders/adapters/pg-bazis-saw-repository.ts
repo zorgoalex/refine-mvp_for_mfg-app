@@ -200,10 +200,14 @@ export class PgBazisSawRepository {
     if (ids.length === 0) return [];
     // One client, one query at a time.
     const sources = await this.activeSources(tx, ids);
+    // With the sources an earlier merge left on the orders merged into a live one: their history is that order's.
     const history = await tx.query<{ orderId: string; fingerprint: string }>(
-      `SELECT DISTINCT s.bazis_saw_order_id AS "orderId", r.part_fingerprint AS fingerprint
-         FROM bazis_saw_order_revisions r JOIN bazis_saw_order_sources s USING (bazis_saw_order_source_id)
-        WHERE s.bazis_saw_order_id = ANY($1::bigint[]) AND r.part_fingerprint IS NOT NULL`, [ids]);
+      `SELECT DISTINCT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS "orderId", r.part_fingerprint AS fingerprint
+         FROM bazis_saw_order_revisions r
+         JOIN bazis_saw_order_sources s USING (bazis_saw_order_source_id)
+         JOIN bazis_saw_orders o ON o.bazis_saw_order_id = s.bazis_saw_order_id
+        WHERE (o.bazis_saw_order_id = ANY($1::bigint[]) OR o.merged_into_order_id = ANY($1::bigint[]))
+          AND r.part_fingerprint IS NOT NULL`, [ids]);
     const manual = await tx.query<{ orderId: string }>(
       `SELECT bazis_saw_order_id AS "orderId" FROM bazis_saw_order_onec_links
         WHERE bazis_saw_order_id = ANY($1::bigint[]) AND removed_at IS NULL AND origin = 'manual'`, [ids]);
@@ -246,6 +250,13 @@ export class PgBazisSawRepository {
       [input.orderId, input.agentId, input.rootId, input.orderKey, input.role, input.attachBasis,
         input.pairingBasis ?? null, input.pairingState ?? null]);
     return mapSource(result.rows[0]!);
+  }
+
+  /** The receipt of a stored revision, as answered once the revision has settled in its order. */
+  async updateReceipt(tx: DatabaseClient, sourceId: number, revisionNo: number, receipt: Record<string, unknown>): Promise<void> {
+    await tx.query(
+      `UPDATE bazis_saw_order_revisions SET receipt = $3::jsonb WHERE bazis_saw_order_source_id = $1 AND revision_no = $2`,
+      [sourceId, revisionNo, JSON.stringify(receipt)]);
   }
 
   async markReplaced(tx: DatabaseClient, sourceId: number, replacedBy: number): Promise<void> {
@@ -343,7 +354,7 @@ export class PgBazisSawRepository {
 
   /** Order fields and materials from a document of its primary source. Returns what changed for the audit diff. */
   async applyPrimaryDocument(
-    tx: DatabaseClient, orderId: number, order: ParsedBazisOrder, primarySourceId: number,
+    tx: DatabaseClient, orderId: number, order: ParsedBazisOrder, primarySourceId: number, seen = true,
   ): Promise<{ before: Record<string, unknown>; after: Record<string, unknown> }> {
     const before = await this.orderSnapshot(tx, orderId);
     // The order date follows the file times once the agent sends them; a received-date order keeps its first day.
@@ -355,11 +366,11 @@ export class PgBazisSawRepository {
          order_date = COALESCE($10::date, order_date),
          order_date_source = CASE WHEN $10::date IS NULL THEN order_date_source ELSE 'files' END,
          order_created_at = COALESCE($12::timestamptz, order_created_at),
-         primary_source_id = $11, last_seen_at = now(), version = version + 1
+         primary_source_id = $11, last_seen_at = CASE WHEN $13::boolean THEN now() ELSE last_seen_at END, version = version + 1
        WHERE bazis_saw_order_id = $1`,
       [orderId, order.bazisOrderNumber, order.orderNumberBase, order.orderNumberSuffix, order.numberPrefix,
         order.numberValue, order.partFingerprint, JSON.stringify(order.totals), order.materials.length, filesDate,
-        primarySourceId, order.filesModifiedMin ? order.filesModifiedMin.toISOString() : null]);
+        primarySourceId, order.filesModifiedMin ? order.filesModifiedMin.toISOString() : null, seen]);
     await tx.query(`DELETE FROM bazis_saw_order_materials WHERE bazis_saw_order_id = $1`, [orderId]);
     let position = 0;
     for (const material of order.materials) {
@@ -508,10 +519,12 @@ export class PgBazisSawRepository {
     return { ...row, numberValue: toInt(row.numberValue), primarySourceId: toInt(row.primarySourceId) };
   }
 
-  async bumpOrderVersion(tx: DatabaseClient, orderId: number): Promise<number> {
+  /** `seen` false — a change ERP made itself (the periodic pass): the version moves, the time the order was last seen does not. */
+  async bumpOrderVersion(tx: DatabaseClient, orderId: number, seen = true): Promise<number> {
     const result = await tx.query<{ version: number }>(
-      `UPDATE bazis_saw_orders SET version = version + 1, last_seen_at = now() WHERE bazis_saw_order_id = $1
-       RETURNING version`, [orderId]);
+      `UPDATE bazis_saw_orders SET version = version + 1, last_seen_at = CASE WHEN $2::boolean THEN now() ELSE last_seen_at END
+        WHERE bazis_saw_order_id = $1
+       RETURNING version`, [orderId, seen]);
     return Number(result.rows[0]!.version);
   }
 
@@ -545,10 +558,57 @@ export class PgBazisSawRepository {
     return new Set(result.rows.map((row) => row.fingerprint));
   }
 
+  /**
+   * Every source of an order, replaced ones too (the history of a computer goes with it), moves to another order.
+   * The working ones are marked as joined by the set of parts; a copy's pairing is automatic and confirmed.
+   * Returns every source that moved, the replaced ones marked.
+   */
+  async moveAllSources(
+    tx: DatabaseClient, fromOrderId: number, toOrderId: number,
+  ): Promise<Array<{ sourceId: number; active: boolean; previousOrderId: number }>> {
+    const result = await tx.query<{ id: string; active: boolean; previous: string }>(
+      `UPDATE bazis_saw_order_sources s
+          SET bazis_saw_order_id = $2,
+              attach_basis = CASE WHEN s.replaced_by_source_id IS NULL THEN 'fingerprint' ELSE s.attach_basis END,
+              pairing_basis = CASE WHEN s.replaced_by_source_id IS NULL AND s.role = 'workshop_copy' THEN 'auto' ELSE s.pairing_basis END,
+              pairing_state = CASE WHEN s.replaced_by_source_id IS NULL AND s.role = 'workshop_copy' THEN 'confirmed' ELSE s.pairing_state END
+         FROM (SELECT p.bazis_saw_order_source_id AS id, p.bazis_saw_order_id AS previous FROM bazis_saw_order_sources p
+                -- With the order, the replaced sources an earlier merge left on the orders merged into it (that merge
+                -- moved only the working source): the whole history ends on the order that stays.
+                WHERE p.bazis_saw_order_id = $1
+                   OR (p.replaced_by_source_id IS NOT NULL AND p.bazis_saw_order_id IN (
+                         SELECT o.bazis_saw_order_id FROM bazis_saw_orders o WHERE o.merged_into_order_id = $1))
+                FOR UPDATE) prev
+        WHERE s.bazis_saw_order_source_id = prev.id
+        RETURNING s.bazis_saw_order_source_id AS id, s.replaced_by_source_id IS NULL AS active, prev.previous`, [fromOrderId, toOrderId]);
+    return result.rows.map((row) => ({ sourceId: Number(row.id), active: row.active, previousOrderId: Number(row.previous) }))
+      .sort((a, b) => a.sourceId - b.sourceId);
+  }
+
+  /**
+   * Lower-cased folder names the periodic pass looks at: more than one live order, or a live order with an automatic
+   * pairing the earlier rules left «не подтверждено».
+   */
+  async namesToReconcile(): Promise<string[]> {
+    const result = await this.db.query<{ name: string }>(
+      `SELECT lower(folder_name) AS name FROM bazis_saw_orders WHERE merged_into_order_id IS NULL
+        GROUP BY lower(folder_name) HAVING count(*) > 1
+       UNION
+       SELECT lower(o.folder_name) FROM bazis_saw_orders o
+         JOIN bazis_saw_order_sources s ON s.bazis_saw_order_id = o.bazis_saw_order_id AND s.replaced_by_source_id IS NULL
+        WHERE o.merged_into_order_id IS NULL AND s.pairing_basis = 'auto' AND s.pairing_state = 'ambiguous'
+        ORDER BY 1`);
+    return result.rows.map((row) => row.name);
+  }
+
   async markMerged(tx: DatabaseClient, orderId: number, intoOrderId: number): Promise<{ closedAutoLinkId: number | null }> {
     await tx.query(
       `UPDATE bazis_saw_orders SET merged_into_order_id = $2, merged_at = now(), primary_source_id = NULL,
                                    version = version + 1 WHERE bazis_saw_order_id = $1`, [orderId, intoOrderId]);
+    // Orders merged into this one earlier now point straight at the one that stays: everything that follows a merge
+    // (the card of the board, the runs of its rules, a redirect of the card) looks one step only.
+    await tx.query(
+      `UPDATE bazis_saw_orders SET merged_into_order_id = $2 WHERE merged_into_order_id = $1`, [orderId, intoOrderId]);
     const link = await tx.query<{ id: string }>(
       `UPDATE bazis_saw_order_onec_links SET removed_at = now(), removed_reason = 'merged'
         WHERE bazis_saw_order_id = $1 AND removed_at IS NULL AND origin = 'auto'
@@ -573,6 +633,16 @@ export class PgBazisSawRepository {
       `SELECT bazis_saw_order_id AS id FROM bazis_saw_orders
         WHERE part_fingerprint = $2 AND bazis_saw_order_id <> $1 AND merged_into_order_id IS NULL
         ORDER BY bazis_saw_order_id LIMIT 20`, [orderId, fingerprint]);
+    return result.rows.map((row) => String(row.id));
+  }
+
+  /** Of the given order ids, the live ones other than the order itself: a stored receipt answered again. */
+  async liveOthers(tx: DatabaseClient, orderId: number, ids: readonly string[]): Promise<string[]> {
+    if (ids.length === 0) return [];
+    const result = await tx.query<{ id: string }>(
+      `SELECT bazis_saw_order_id AS id FROM bazis_saw_orders
+        WHERE bazis_saw_order_id = ANY($1::bigint[]) AND bazis_saw_order_id <> $2 AND merged_into_order_id IS NULL
+        ORDER BY bazis_saw_order_id`, [ids.filter((id) => /^\d{1,18}$/.test(id)), orderId]);
     return result.rows.map((row) => String(row.id));
   }
 
