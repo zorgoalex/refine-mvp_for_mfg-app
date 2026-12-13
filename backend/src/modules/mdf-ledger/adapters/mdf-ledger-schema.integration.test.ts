@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { classifyMdfBazisRow, classifyMdfDetail, classifyMdfPacket, mdfBazisRowSql, mdfDetailSql, mdfPacketSql }
+import { classifyMdfBazisRow, classifyMdfDetail, classifyMdfPacket, classifyMdfPacketItem, mdfBazisRowSql, mdfDetailSql,
+  mdfPacketItemSql, mdfPacketSql }
   from '../domain/mdf-ledger-classification';
 import { PACKET_FIXTURES } from '../domain/mdf-ledger.test-helpers';
 
@@ -52,8 +53,22 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
       VALUES($1,$2,1,$3,$4,'reserved','E2E-cause') RETURNING allocation_id`, [progressId, detail, bath, qty])).rows[0].allocation_id);
   }
 
+  /** Waits until `blocked` waits on a lock held by `blocker` (proves the contention really happened). */
+  async function expectBlocked(blocked: Client, blocker: Client) {
+    const blockedPid = pids.get(blocked);
+    const blockerPid = pids.get(blocker);
+    for (let i = 0; i < 100; i++) {
+      const row = (await blocker.query('SELECT $2::int = ANY(pg_blocking_pids($1::int)) AS w', [blockedPid, blockerPid])).rows[0];
+      if (row.w === true) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('EXPECTED_LOCK_WAIT');
+  }
+  const pids = new Map<Client, number>();
+
   beforeAll(async () => {
     await a.connect(); await b.connect();
+    for (const c of [a, b]) pids.set(c, (await c.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
     await a.query(`CREATE SCHEMA ${schema}`);
     for (const c of [a, b]) await c.query(`SET search_path=${schema},public`);
     await a.query(migration);
@@ -114,6 +129,8 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
     await reserve(a, progress, 101);
     await b.query('BEGIN'); await asWriter(b, 'reconstructor');
     const second = reserve(b, progress, 102);
+    second.catch(() => undefined);
+    await expectBlocked(b, a);
     await a.query('COMMIT');
     await expect(second).rejects.toMatchObject({ code: '23514' });
     await b.query('ROLLBACK');
@@ -318,6 +335,8 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
       VALUES('packet','E2E-C',$1,'position',1,1,'cut',2)`, [D]);
     await b.query('BEGIN'); await asWriter(b, 'reconstructor', 'transfer');
     const transfer = b.query(`UPDATE mdf_card_membership SET order_id=2 WHERE card_id='E2E-C' AND detail_id=$1`, [D]);
+    transfer.catch(() => undefined);
+    await expectBlocked(b, a);
     await a.query('COMMIT');
     await transfer;
     await expect(b.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
@@ -424,5 +443,130 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
     await tx(a, 'reconstructor', () => a.query(`INSERT INTO mdf_signal_observations(observation_key,stage,detail_id,order_id,packet_id,observed_qty,packet_rework)
       VALUES('E2E-obs','cut',$1,1,'E2E',1,false)`, [D]));
     await expect(tx(a, 'reconstructor', () => a.query(`UPDATE mdf_signal_observations SET observed_qty=2 WHERE detail_id=$1`, [D]))).rejects.toMatchObject({ code: '55000' });
+  });
+  it('xhigh 1: a transfer covers the whole detail — a card added concurrently under the old owner cannot commit beside it', async () => {
+    await seedBalance(1, 'E2E-TA');
+    // T1 (a) transfers the detail; T2 (b) adds another card of the same detail under the old owner and waits.
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor', 'transfer');
+    await a.query(`UPDATE mdf_card_membership SET order_id=2 WHERE detail_id=$1`, [D]);
+    await a.query(`UPDATE mdf_card_progress SET order_id=2 WHERE detail_id=$1`, [D]);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor');
+    const add = b.query(`INSERT INTO mdf_card_membership(card_kind,card_id,detail_id,scope,membership_generation,order_id)
+      VALUES('packet','E2E-TB',$1,'position',1,1)`, [D]);
+    add.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await a.query('COMMIT');
+      await expect(add).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+    expect((await a.query(`SELECT DISTINCT order_id FROM mdf_card_membership WHERE detail_id=$1`, [D])).rows).toEqual([{ order_id: '2' }]);
+  });
+
+  it('xhigh 1: a transfer refuses at commit while another card of the detail stays with the old owner', async () => {
+    await seedBalance(1, 'E2E-TC');
+    await seedBalance(1, 'E2E-TD');
+    await expect(tx(a, 'reconstructor', async () => {
+      await a.query(`UPDATE mdf_card_membership SET order_id=2 WHERE detail_id=$1 AND card_id='E2E-TC'`, [D]);
+      await a.query(`UPDATE mdf_card_progress SET order_id=2 WHERE detail_id=$1 AND card_id='E2E-TC'`, [D]);
+    }, 'transfer')).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('xhigh 3: a held consumed row and a reattribution registration of its pair do not deadlock', async () => {
+    const progress = await seedBalance(1);
+    const id = await tx(a, 'reconstructor', () => reserve(a, progress, 101));
+    await tx(a, 'reconstructor', () => a.query(`UPDATE mdf_supply_allocations SET state='consumed' WHERE allocation_id=$1`, [id]), 'lamination_confirm');
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor', 'return');
+    await a.query('SELECT 1 FROM mdf_supply_allocations WHERE allocation_id=$1 FOR UPDATE', [id]);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor', 'reattribute', 'E2E-dl');
+    const register = b.query(`INSERT INTO mdf_reattribution_ops(op_key,bath_cut_result_id,detail_id,consumed_before) VALUES('E2E-dl',101,$1,0)`, [D]);
+    register.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await a.query(`UPDATE mdf_supply_allocations SET state='released' WHERE allocation_id=$1`, [id]);
+      await a.query('COMMIT');
+      await register; // baseline read after the wait: 0 consumed now
+      await b.query('COMMIT');
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+  });
+
+  it('xhigh 6: closing a membership waits for a concurrent reservation and then refuses', async () => {
+    const progress = await seedBalance(1);
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor');
+    await reserve(a, progress, 101);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor');
+    const close = b.query(`UPDATE mdf_card_membership SET closed_at=now(), close_reason='removed' WHERE detail_id=$1`, [D]);
+    close.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await a.query('COMMIT');
+      await close;
+      await expect(b.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+  });
+
+  it('xhigh 2: triggers use their own schema, not the caller\'s search_path', async () => {
+    const other = `${schema}_b`;
+    try {
+      await a.query(`CREATE SCHEMA ${other}`);
+      await a.query(`SET search_path=${other},public`);
+      await a.query(migration); // installed in `other`, mode legacy there
+      await a.query(`SET search_path=${schema},public`); // this schema is in shadow
+      await expect(tx(a, 'reconstructor', () => a.query(`INSERT INTO ${other}.mdf_card_states(card_kind,card_id) VALUES('packet','x')`)))
+        .rejects.toMatchObject({ code: '55000' });
+    } finally {
+      await a.query(`SET search_path=${schema},public`);
+      await a.query(`DROP SCHEMA IF EXISTS ${other} CASCADE`);
+    }
+  });
+
+  it('xhigh 8: every listed allocation transition, allowed and forbidden', async () => {
+    const progress = await seedBalance(3);
+    const insert = (state: string) => a.query(`INSERT INTO mdf_supply_allocations(progress_id,detail_id,order_id,bath_cut_result_id,qty,state,cause_key)
+      VALUES($1,$2,1,101,1,$3,'E2E') RETURNING allocation_id`, [progress, D, state]).then((r) => Number(r.rows[0].allocation_id));
+    const move = (id: number, state: string) => a.query(`UPDATE mdf_supply_allocations SET state=$2 WHERE allocation_id=$1`, [id, state]);
+    // insert: reserved ok; consumed only by seed (or a registered reattribution)
+    const r1 = await tx(a, 'reconstructor', () => insert('reserved'));
+    await expect(tx(a, 'reconstructor', () => insert('consumed'))).rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => insert('consumed'), 'lamination_confirm')).rejects.toMatchObject({ code: '55000' });
+    const seeded = await tx(a, 'seed', () => insert('consumed'), 'seed');
+    // reserved → consumed only under lamination_confirm
+    await expect(tx(a, 'reconstructor', () => move(r1, 'consumed'), 'return')).rejects.toMatchObject({ code: '55000' });
+    await tx(a, 'reconstructor', () => move(r1, 'consumed'), 'lamination_confirm');
+    // consumed → reserved / released only under return (released also by a registered reattribution)
+    await expect(tx(a, 'reconstructor', () => move(r1, 'reserved'))).rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => move(r1, 'released'))).rejects.toMatchObject({ code: '55000' });
+    await tx(a, 'reconstructor', () => move(r1, 'released'), 'return');
+    await tx(a, 'reconstructor', () => move(seeded, 'reserved'), 'return');
+    // qty and key fields are immutable; released is terminal
+    await expect(tx(a, 'reconstructor', () => a.query(`UPDATE mdf_supply_allocations SET qty=2 WHERE allocation_id=$1`, [seeded])))
+      .rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => move(r1, 'reserved'), 'return')).rejects.toMatchObject({ code: '55000' });
+  });
+
+  it('R2.1 / xhigh 8: 7 matched MDF pieces → 7 through TS and SQL; the same file named fanera → 0', async () => {
+    await a.query('CREATE TEMP TABLE e2e_packet(material text, program text, key text, comments jsonb) ON COMMIT PRESERVE ROWS');
+    await a.query('CREATE TEMP TABLE e2e_item(sheet text, material text, qty int) ON COMMIT PRESERVE ROWS');
+    try {
+      await a.query(`INSERT INTO e2e_item SELECT NULL, 'МДФ 16мм', 1 FROM generate_series(1, 7)`);
+      for (const [program, expected] of [['job_16.nc', 7], ['fanera_18.nc', 0]] as const) {
+        await a.query('TRUNCATE e2e_packet');
+        await a.query(`INSERT INTO e2e_packet VALUES('МДФ 16мм', $1, 'k1', '[]')`, [program]);
+        const sql = (await a.query(`SELECT coalesce(sum(i.qty), 0)::int AS n FROM e2e_packet p CROSS JOIN e2e_item i
+          WHERE ${mdfPacketSql('p.material', 'p.program', 'p.key', 'p.comments')} AND ${mdfPacketItemSql('i.sheet', 'i.material')}`)).rows[0].n;
+        const ts = classifyMdfPacket('МДФ 16мм', program, 'k1', []) ? Array.from({ length: 7 }).filter(() => classifyMdfPacketItem(null, 'МДФ 16мм')).length : 0;
+        expect([sql, ts]).toEqual([expected, expected]);
+      }
+    } finally {
+      await a.query('DROP TABLE IF EXISTS e2e_packet, e2e_item');
+    }
   });
 });

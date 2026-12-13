@@ -62,7 +62,8 @@ const MAX_PASSES = 1000;
 /** Deterministic plan to a fixed point (target plan §3.2):
  * 1. a bath releases `reserved` pieces above its open-order need (closed owners and a blocked bath need nothing;
  *    a row whose qty overshoots is released whole and the kept part is reserved again for the SAME bath from the
- *    same balance); `consumed` stays as historical excess (R2.2);
+ *    same balance); `consumed` stays as historical excess (R2.2); a set that cannot be completed from what is free
+ *    gives its reserved pieces back before step 2;
  * 2. oldest bath first, a bath reserves its whole missing open-order set or nothing (supply by ascending progress id);
  * 3. a bath that still misses part of its set gives its `reserved` pieces back (all-or-nothing), and the passes repeat.
  * Frozen baths and incomplete compositions are not touched. Re-planning the result changes nothing. The executor holds
@@ -136,6 +137,19 @@ export function planMdfAllocations(input: MdfAllocationInput): MdfAllocationPlan
           if (kept > 0) reserve(bath, row.progressId, row.orderId, detailId, kept);
           changed = true;
         }
+      }
+    }
+    // 1b. A set that cannot be completed with what is free now gives its reserved pieces back BEFORE new reservations,
+    //     so the freed pieces go to the oldest bath that can use them (not to whichever bath came next).
+    for (const bath of baths.filter(managed)) {
+      const needs = demandOf(bath).map((d) => ({ ...d, missing: Math.max(0, d.quantity - held(bath.bathId, d.detailId)) }));
+      if (needs.length && needs.every((n) => n.missing === 0)) continue;
+      const completable = !bath.autoReserveBlocked && needs.length > 0 && needs.every((n) => n.missing === 0
+        || (!input.quarantinedDetailIds.has(n.detailId) && n.missing <= available(n.detailId, n.orderId)));
+      if (completable) continue;
+      for (const row of rows.filter((r) => r.bathId === bath.bathId && r.state === 'reserved')) {
+        drop(row, bath.autoReserveBlocked ? 'AUTO_RESERVE_BLOCKED' : 'INCOMPLETE_SET');
+        changed = true;
       }
     }
     // 2. Whole sets, oldest bath first.
