@@ -206,4 +206,26 @@ describe('planMdfAllocations', () => {
     expect(result.releases).toMatchObject([{ allocationId: 1, bathId: 'C', reason: 'INCOMPLETE_SET' }]);
     expect(result.readyBathIds).toEqual(['A']);
   });
+  it('xhigh-r2 4: availability changing mid-plan still gives the oldest completable baths priority (D and A, not B)', () => {
+    const x = balance({ detailId: 1, doneQty: 1 });
+    const y = balance({ detailId: 2, doneQty: 1 });
+    const z = balance({ detailId: 3, doneQty: 1 });
+    const input: MdfAllocationInput = { balances: [x, y, z], quarantinedDetailIds: none, closedOrderIds: none,
+      allocations: [allocation({ allocationId: 1, progressId: y.progressId, detailId: 2, bathId: 'C', qty: 1 })],
+      baths: [bath('D', '2026-12-01T00:00:00Z', [[3, 1]]), bath('C', '2026-12-02T00:00:00Z', [[2, 1], [3, 1]]),
+        bath('A', '2026-12-03T00:00:00Z', [[1, 1], [2, 1]]), bath('B', '2026-12-04T00:00:00Z', [[1, 1]])] };
+    const result = planMdfAllocations(input);
+    expect(result.readyBathIds).toEqual(['D', 'A']);
+    const again = planMdfAllocations({ ...input, allocations: afterPlan(input, result) });
+    expect([again.releases, again.reservations]).toEqual([[], []]);
+  });
+
+  it('a partial set released and re-taken by the same bath from the same balance stays put (no churn)', () => {
+    const y = balance({ detailId: 2, doneQty: 1 });
+    const z = balance({ detailId: 3, doneQty: 1 });
+    const result = plan({ balances: [y, z], allocations: [allocation({ allocationId: 1, progressId: y.progressId, detailId: 2, bathId: 'C', qty: 1 })],
+      baths: [bath('C', '2026-12-01T00:00:00Z', [[2, 1], [3, 1]])] });
+    expect(result.releases).toEqual([]);
+    expect(result.reservations).toEqual([{ bathId: 'C', progressId: z.progressId, orderId: 1, detailId: 3, qty: 1 }]);
+  });
 });

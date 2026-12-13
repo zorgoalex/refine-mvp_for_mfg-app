@@ -33,8 +33,9 @@ export type MdfTransferPlan =
   };
 
 /** Detail transfer between orders (K11, R3.2/R4.8): refused (409) while any balance of the detail has a live
- * (reserved/consumed) allocation or a card holding it is frozen; otherwise the open generations move with their
- * balances. Closed generations stay with the historical owner. */
+ * (reserved/consumed) allocation, laminated work, an open hold or quarantine; otherwise the open generations move with
+ * their balances. Closed generations stay with the historical owner. Executor order (migration 315, op `transfer`):
+ * `mdf_ledger_detail_owners` first, then `moveMemberships`, then `moveProgressIds`, then close `closeWholeOrderCards`. */
 export function planMdfDetailTransfer(input: MdfTransferInput): MdfTransferPlan {
   if (input.fromOrderId === input.toOrderId) throw new Error('MDF_TRANSFER_SAME_ORDER');
   const own = input.balances.filter((b) => b.detailId === input.detailId && b.orderId === input.fromOrderId);

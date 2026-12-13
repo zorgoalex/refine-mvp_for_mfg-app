@@ -5,8 +5,9 @@
 --   реконструктор сравнения (режим 'shadow'), команды (режим 'active'), начальное заполнение (seed).
 -- Таблицы не ссылаются внешними ключами на живые таблицы ERP (заказы, детали, пакеты, раскрой): проверки таких ключей
 -- брали бы блокировки строк действующих писателей. Внутренние ключи между таблицами учёта — есть.
--- Additive, rerun-safe, unqualified names (tests apply it inside a disposable schema). Every trigger function keeps
--- the search_path of its installation (SET search_path FROM CURRENT): a caller's path never redirects its lookups.
+-- Additive, rerun-safe, unqualified names (tests apply it inside a disposable schema). Every function gets a fixed
+-- search_path at the end of this file: its installation schema, then pg_catalog, then pg_temp — neither a caller's
+-- search_path nor a same-named temporary table can redirect its lookups.
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
@@ -24,7 +25,7 @@ CREATE TABLE IF NOT EXISTS mdf_ledger_mode (
 );
 INSERT INTO mdf_ledger_mode (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING;
 
-CREATE OR REPLACE FUNCTION mdf_ledger_mode_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_mode_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
     RAISE EXCEPTION 'MDF_LEDGER_MODE_IMMUTABLE' USING ERRCODE = '55000';
@@ -60,7 +61,7 @@ CREATE TRIGGER mdf_ledger_mode_truncate_guard BEFORE TRUNCATE ON mdf_ledger_mode
 
 -- Запись в таблицы учёта: только с флагом транзакции, согласованным с режимом.
 --   set_config('mdf_ledger.writer', 'reconstructor' | 'command' | 'seed', true)
-CREATE OR REPLACE FUNCTION mdf_ledger_write_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_write_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   m text;
   opened timestamptz;
@@ -70,7 +71,8 @@ BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'MDF_LEDGER_ISOLATION_FORBIDDEN' USING ERRCODE = '55000', DETAIL = current_setting('transaction_isolation');
   END IF;
-  SELECT mode, write_opened_at INTO m, opened FROM mdf_ledger_mode WHERE singleton;
+  -- FOR SHARE: a mode change waits for every admitted writer; a writer that waited re-reads the new mode.
+  SELECT mode, write_opened_at INTO m, opened FROM mdf_ledger_mode WHERE singleton FOR SHARE;
   IF TG_OP = 'TRUNCATE' THEN
     IF m = 'shadow' AND w = 'seed' AND opened IS NULL THEN RETURN NULL; END IF;
     RAISE EXCEPTION 'MDF_LEDGER_TRUNCATE_FORBIDDEN' USING ERRCODE = '55000', DETAIL = TG_TABLE_NAME;
@@ -84,10 +86,40 @@ BEGIN
 END $$;
 
 -- Неизменяемость: таблица целиком или удаление строк.
-CREATE OR REPLACE FUNCTION mdf_ledger_forbid_change() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_forbid_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'MDF_LEDGER_IMMUTABLE' USING ERRCODE = '55000', DETAIL = format('%s %s', TG_OP, TG_TABLE_NAME);
 END $$;
+
+-- 1b. Владелец детали — одна строка на деталь, единственный источник владельца для всех её карточек (R3.2).
+--     Порядок блокировок везде: владелец детали → принадлежность → строка баланса → распределения.
+--     Перенос: сначала UPDATE владельца (op 'transfer'), затем принадлежности и балансы.
+CREATE TABLE IF NOT EXISTS mdf_ledger_detail_owners (
+  detail_id  bigint PRIMARY KEY,
+  order_id   bigint NOT NULL,
+  version    bigint NOT NULL DEFAULT 1,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION mdf_ledger_detail_owner_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'MDF_LEDGER_IMMUTABLE' USING ERRCODE = '55000', DETAIL = 'mdf_ledger_detail_owners delete';
+  END IF;
+  IF NEW.detail_id IS DISTINCT FROM OLD.detail_id THEN
+    RAISE EXCEPTION 'MDF_LEDGER_DETAIL_OWNER_KEY_IMMUTABLE' USING ERRCODE = '55000';
+  END IF;
+  IF NEW.order_id IS DISTINCT FROM OLD.order_id
+     AND coalesce(current_setting('mdf_ledger.op', true), '') <> 'transfer' THEN
+    RAISE EXCEPTION 'MDF_LEDGER_OWNER_CHANGE_REQUIRES_TRANSFER' USING ERRCODE = '55000';
+  END IF;
+  NEW.version := OLD.version + 1;
+  NEW.updated_at := now();
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS mdf_ledger_detail_owner_guard ON mdf_ledger_detail_owners;
+CREATE TRIGGER mdf_ledger_detail_owner_guard BEFORE UPDATE OR DELETE ON mdf_ledger_detail_owners
+  FOR EACH ROW EXECUTE FUNCTION mdf_ledger_detail_owner_guard();
 
 -- 2. Принадлежность позиции карточке, по поколениям. Позиция — detail_id; заказ — изменяемый атрибут (перенос детали).
 --    scope 'position' — обычная строка состава; 'whole_order' — декларация «весь заказ» файла.
@@ -110,20 +142,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mdf_ledger_membership_open
   ON mdf_card_membership (card_kind, card_id, detail_id, scope) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_mdf_ledger_membership_detail ON mdf_card_membership (detail_id);
 
-CREATE OR REPLACE FUNCTION mdf_ledger_membership_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_membership_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE owner bigint;
 BEGIN
-  -- Владелец детали — один на все её карточки: новая позиционная принадлежность берёт разделяемую блокировку детали,
-  -- перенос (смена владельца) — исключительную; поэтому перенос видит все принадлежности детали (R3.2).
+  -- Новая принадлежность: владелец детали устанавливается первой карточкой (одновременная вторая ждёт её по
+  -- первичному ключу) и держится FOR SHARE до конца транзакции; принадлежность другого владельца — ошибка.
   IF TG_OP = 'INSERT' THEN
-    IF NEW.scope = 'position' AND NEW.card_kind <> 'order' THEN
-      PERFORM pg_advisory_xact_lock_shared(hashtextextended(format('mdf_ledger_detail:%s', NEW.detail_id), 0));
-      -- После блокировки — свежий взгляд: владелец новой принадлежности совпадает с остальными открытыми (перенос,
-      -- завершившийся во время ожидания, делает устаревшего владельца ошибкой, а не второй правдой).
-      IF EXISTS (SELECT 1 FROM mdf_card_membership m
-                  WHERE m.detail_id = NEW.detail_id AND m.scope = 'position' AND m.card_kind <> 'order'
-                    AND m.closed_at IS NULL AND m.order_id <> NEW.order_id) THEN
-        RAISE EXCEPTION 'MDF_LEDGER_DETAIL_OWNER_MISMATCH' USING ERRCODE = '23514';
-      END IF;
+    INSERT INTO mdf_ledger_detail_owners (detail_id, order_id) VALUES (NEW.detail_id, NEW.order_id)
+      ON CONFLICT (detail_id) DO NOTHING;
+    SELECT order_id INTO owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
+    IF owner IS DISTINCT FROM NEW.order_id THEN
+      RAISE EXCEPTION 'MDF_LEDGER_DETAIL_OWNER_MISMATCH' USING ERRCODE = '23514',
+        DETAIL = format('detail=%s owner=%s membership=%s', NEW.detail_id, owner, NEW.order_id);
     END IF;
     RETURN NEW;
   END IF;
@@ -146,7 +176,14 @@ BEGIN
     RAISE EXCEPTION 'MDF_LEDGER_OWNER_CHANGE_REQUIRES_TRANSFER' USING ERRCODE = '55000';
   END IF;
   IF NEW.order_id IS DISTINCT FROM OLD.order_id THEN
-    PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_detail:%s', NEW.detail_id), 0));
+    -- «Весь заказ» и строка заказа не переносятся: их закрывают / пересчитывают (R3.2).
+    IF NEW.scope = 'whole_order' OR NEW.card_kind = 'order' THEN
+      RAISE EXCEPTION 'MDF_LEDGER_TRANSFER_SCOPE' USING ERRCODE = '55000';
+    END IF;
+    SELECT order_id INTO owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
+    IF owner IS DISTINCT FROM NEW.order_id THEN
+      RAISE EXCEPTION 'MDF_LEDGER_TRANSFER_OWNER_FIRST' USING ERRCODE = '55000';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
@@ -184,7 +221,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mdf_ledger_progress_round
   WHERE round_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_mdf_ledger_progress_position ON mdf_card_progress (order_id, detail_id);
 
-CREATE OR REPLACE FUNCTION mdf_ledger_progress_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_progress_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE owner bigint; member_rework boolean;
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -304,7 +341,7 @@ CREATE TABLE IF NOT EXISTS mdf_reattribution_ops (
   PRIMARY KEY (op_key, bath_cut_result_id, detail_id)
 );
 -- Регистрация действует только в своей транзакции, а исходная сумма сверяется с фактом под блокировкой строк пары.
-CREATE OR REPLACE FUNCTION mdf_ledger_reattribution_register() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_reattribution_register() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE actual integer;
 BEGIN
   NEW.xact_id := txid_current();
@@ -328,12 +365,13 @@ DROP TRIGGER IF EXISTS mdf_ledger_reattribution_immutable ON mdf_reattribution_o
 CREATE TRIGGER mdf_ledger_reattribution_immutable BEFORE UPDATE OR DELETE ON mdf_reattribution_ops
   FOR EACH ROW EXECUTE FUNCTION mdf_ledger_forbid_change();
 
-CREATE OR REPLACE FUNCTION mdf_ledger_allocation_guard() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_allocation_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   op text := coalesce(current_setting('mdf_ledger.op', true), '');
   v_op_key text := coalesce(current_setting('mdf_ledger.op_key', true), '');
   p record;
   k record;
+  owner bigint;
   open_membership boolean;
   used integer;
 BEGIN
@@ -379,15 +417,17 @@ BEGIN
   END IF;
   IF NEW.state = 'released' THEN RETURN NEW; END IF;
   -- Источник поставки и лимит: сериализация конкурентных резервов на строке баланса.
-  -- Порядок блокировок как у переноса: принадлежность (FOR SHARE), затем строка баланса (FOR NO KEY UPDATE).
+  -- Порядок блокировок как у переноса: владелец детали, принадлежность (FOR SHARE), строка баланса (FOR NO KEY UPDATE).
+  SELECT order_id INTO owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
+  IF owner IS DISTINCT FROM NEW.order_id THEN
+    RAISE EXCEPTION 'MDF_LEDGER_ALLOCATION_OWNER_MISMATCH' USING ERRCODE = '23514';
+  END IF;
   SELECT card_kind, card_id, detail_id, scope, membership_generation INTO k FROM mdf_card_progress WHERE progress_id = NEW.progress_id;
   SELECT closed_at IS NULL INTO open_membership FROM mdf_card_membership
    WHERE (card_kind, card_id, detail_id, scope, membership_generation)
        = (k.card_kind, k.card_id, k.detail_id, k.scope, k.membership_generation)
    FOR SHARE;
   SELECT * INTO p FROM mdf_card_progress WHERE progress_id = NEW.progress_id FOR NO KEY UPDATE;
-  -- Живое распределение детали несовместимо с её одновременным переносом (после строковых блокировок, как у переноса).
-  PERFORM pg_advisory_xact_lock_shared(hashtextextended(format('mdf_ledger_detail:%s', NEW.detail_id), 0));
   IF p.stage <> 'cut' OR p.round_id IS NOT NULL OR p.is_rework THEN
     RAISE EXCEPTION 'MDF_LEDGER_ALLOCATION_SOURCE_NOT_SUPPLY' USING ERRCODE = '55000';
   END IF;
@@ -411,7 +451,7 @@ CREATE TRIGGER mdf_ledger_allocation_guard BEFORE INSERT OR UPDATE OR DELETE ON 
 
 -- К концу транзакции: баланс не меньше выделенного; закрытое поколение принадлежности — без живых распределений;
 -- переатрибуция сохранила сумму списаний по каждой зарегистрированной паре.
-CREATE OR REPLACE FUNCTION mdf_ledger_progress_deferred_check() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_progress_deferred_check() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE used integer; done integer;
 BEGIN
   SELECT done_qty INTO done FROM mdf_card_progress WHERE progress_id = NEW.progress_id;
@@ -427,24 +467,19 @@ DROP TRIGGER IF EXISTS mdf_ledger_progress_deferred_check ON mdf_card_progress;
 CREATE CONSTRAINT TRIGGER mdf_ledger_progress_deferred_check AFTER UPDATE OF done_qty ON mdf_card_progress
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdf_ledger_progress_deferred_check();
 
-CREATE OR REPLACE FUNCTION mdf_ledger_membership_deferred_check() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_membership_deferred_check() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE cur record;
 BEGIN
   SELECT order_id, closed_at INTO cur FROM mdf_card_membership
    WHERE (card_kind, card_id, detail_id, scope, membership_generation)
        = (NEW.card_kind, NEW.card_id, NEW.detail_id, NEW.scope, NEW.membership_generation);
-  -- Перенос (R3.2), по всей детали: к концу транзакции все открытые позиционные принадлежности детали и их строки
-  -- баланса — у нового владельца, и ни одного живого распределения детали у другого владельца.
-  IF NEW.order_id IS DISTINCT FROM OLD.order_id AND (
-    EXISTS (SELECT 1 FROM mdf_card_membership m
-             WHERE m.detail_id = NEW.detail_id AND m.scope = 'position' AND m.card_kind <> 'order' AND m.closed_at IS NULL
-               AND m.order_id IS DISTINCT FROM cur.order_id)
-    OR EXISTS (SELECT 1 FROM mdf_card_progress p JOIN mdf_card_membership m
-                 USING (card_kind, card_id, detail_id, scope, membership_generation)
-             WHERE p.detail_id = NEW.detail_id AND m.scope = 'position' AND m.card_kind <> 'order' AND m.closed_at IS NULL
-               AND p.order_id IS DISTINCT FROM cur.order_id)
-    OR EXISTS (SELECT 1 FROM mdf_supply_allocations a
-             WHERE a.detail_id = NEW.detail_id AND a.state <> 'released' AND a.order_id IS DISTINCT FROM cur.order_id)) THEN
+  -- Перенос: к концу транзакции КАЖДАЯ строка баланса этой принадлежности (любой scope) — у её владельца.
+  -- Проверка по всей детали — в отложенной проверке владельца детали.
+  IF NEW.order_id IS DISTINCT FROM OLD.order_id AND EXISTS (
+    SELECT 1 FROM mdf_card_progress p
+     WHERE (p.card_kind, p.card_id, p.detail_id, p.scope, p.membership_generation)
+         = (NEW.card_kind, NEW.card_id, NEW.detail_id, NEW.scope, NEW.membership_generation)
+       AND p.order_id IS DISTINCT FROM cur.order_id) THEN
     RAISE EXCEPTION 'MDF_LEDGER_TRANSFER_INCOMPLETE' USING ERRCODE = '23514';
   END IF;
   IF cur.closed_at IS NOT NULL AND EXISTS (
@@ -460,9 +495,32 @@ DROP TRIGGER IF EXISTS mdf_ledger_membership_deferred_check ON mdf_card_membersh
 CREATE CONSTRAINT TRIGGER mdf_ledger_membership_deferred_check AFTER UPDATE OF closed_at, order_id ON mdf_card_membership
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdf_ledger_membership_deferred_check();
 
+-- Перенос детали (R3.2), по всей детали: к концу транзакции все открытые позиционные принадлежности, их строки баланса
+-- и все живые распределения детали — у нового владельца.
+CREATE OR REPLACE FUNCTION mdf_ledger_detail_owner_deferred_check() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE owner bigint;
+BEGIN
+  SELECT order_id INTO owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id;
+  IF EXISTS (SELECT 1 FROM mdf_card_membership m
+              WHERE m.detail_id = NEW.detail_id AND m.scope = 'position' AND m.card_kind <> 'order' AND m.closed_at IS NULL
+                AND m.order_id IS DISTINCT FROM owner)
+     OR EXISTS (SELECT 1 FROM mdf_card_progress p JOIN mdf_card_membership m
+                  USING (card_kind, card_id, detail_id, scope, membership_generation)
+              WHERE p.detail_id = NEW.detail_id AND m.scope = 'position' AND m.card_kind <> 'order' AND m.closed_at IS NULL
+                AND p.order_id IS DISTINCT FROM owner)
+     OR EXISTS (SELECT 1 FROM mdf_supply_allocations a
+              WHERE a.detail_id = NEW.detail_id AND a.state <> 'released' AND a.order_id IS DISTINCT FROM owner) THEN
+    RAISE EXCEPTION 'MDF_LEDGER_TRANSFER_INCOMPLETE' USING ERRCODE = '23514', DETAIL = format('detail=%s', NEW.detail_id);
+  END IF;
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS mdf_ledger_detail_owner_deferred_check ON mdf_ledger_detail_owners;
+CREATE CONSTRAINT TRIGGER mdf_ledger_detail_owner_deferred_check AFTER UPDATE OF order_id ON mdf_ledger_detail_owners
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdf_ledger_detail_owner_deferred_check();
+
 -- Сохранение суммы списаний по паре, зарегистрированной в ЭТОЙ транзакции. Срабатывает и от регистрации, и от
 -- каждого изменения распределений пары: досрочная проверка (SET CONSTRAINTS ... IMMEDIATE) не «гасит» последующие.
-CREATE OR REPLACE FUNCTION mdf_ledger_reattribution_deferred_check() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE OR REPLACE FUNCTION mdf_ledger_reattribution_deferred_check() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE now_consumed integer; reg record;
 BEGIN
   FOR reg IN SELECT consumed_before FROM mdf_reattribution_ops
@@ -566,7 +624,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mdf_ledger_quarantine_open ON mdf_quarantin
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['mdf_card_membership', 'mdf_card_progress', 'mdf_card_evidence', 'mdf_signal_observations',
+  FOREACH t IN ARRAY ARRAY['mdf_ledger_detail_owners', 'mdf_card_membership', 'mdf_card_progress', 'mdf_card_evidence', 'mdf_signal_observations',
     'mdf_supply_allocations', 'mdf_reattribution_ops', 'mdf_card_states', 'mdf_card_hold_episodes',
     'mdf_card_hold_reasons', 'mdf_work_items', 'mdf_quarantine']
   LOOP
@@ -576,6 +634,19 @@ BEGIN
     EXECUTE format('DROP TRIGGER IF EXISTS mdf_ledger_truncate_guard ON %I', t);
     EXECUTE format('CREATE TRIGGER mdf_ledger_truncate_guard BEFORE TRUNCATE ON %I '
       || 'FOR EACH STATEMENT EXECUTE FUNCTION mdf_ledger_write_guard()', t);
+  END LOOP;
+END $$;
+
+-- Фиксированный search_path всех функций учёта: схема установки, pg_catalog, pg_temp — последним.
+DO $$
+DECLARE f text;
+BEGIN
+  FOREACH f IN ARRAY ARRAY['mdf_ledger_mode_guard', 'mdf_ledger_write_guard', 'mdf_ledger_forbid_change',
+    'mdf_ledger_detail_owner_guard', 'mdf_ledger_detail_owner_deferred_check', 'mdf_ledger_membership_guard',
+    'mdf_ledger_progress_guard', 'mdf_ledger_reattribution_register', 'mdf_ledger_allocation_guard',
+    'mdf_ledger_progress_deferred_check', 'mdf_ledger_membership_deferred_check', 'mdf_ledger_reattribution_deferred_check']
+  LOOP
+    EXECUTE format('ALTER FUNCTION %I.%I() SET search_path = %I, pg_catalog, pg_temp', current_schema(), f, current_schema());
   END LOOP;
 END $$;
 

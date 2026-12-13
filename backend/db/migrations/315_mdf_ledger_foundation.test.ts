@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const sql = readFileSync(resolve(__dirname, '315_mdf_ledger_foundation.sql'), 'utf8');
 const code = sql.replace(/--.*$/gm, '');
 const runner = readFileSync(resolve(__dirname, '../../../ops/apply-migrations.sh'), 'utf8');
-const LEDGER_TABLES = ['mdf_ledger_mode', 'mdf_card_membership', 'mdf_card_progress', 'mdf_card_evidence',
+const LEDGER_TABLES = ['mdf_ledger_mode', 'mdf_ledger_detail_owners', 'mdf_card_membership', 'mdf_card_progress', 'mdf_card_evidence',
   'mdf_signal_observations', 'mdf_supply_allocations', 'mdf_reattribution_ops', 'mdf_card_states',
   'mdf_card_hold_episodes', 'mdf_card_hold_reasons', 'mdf_work_items', 'mdf_quarantine'];
 
@@ -22,7 +22,7 @@ describe('migration 315: MDF ledger foundation', () => {
     expect(created.sort()).toEqual([...LEDGER_TABLES].sort());
     expect(code).not.toMatch(/\bALTER\s+TABLE\b/i);
     expect(code).not.toMatch(/\bDROP\s+TABLE\b/i);
-    expect([...code.matchAll(/\bINSERT INTO (\w+)/g)].map((match) => match[1])).toEqual(['mdf_ledger_mode']);
+    expect([...code.matchAll(/\bINSERT INTO (\w+)/g)].map((match) => match[1])).toEqual(['mdf_ledger_mode', 'mdf_ledger_detail_owners']);
     expect(code).not.toMatch(/\bUPDATE\s+(?!OF\b)\w+\s+SET\b/i);
   });
 
