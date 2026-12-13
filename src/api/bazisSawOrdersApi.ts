@@ -25,6 +25,8 @@ export interface SawSource {
   folderState: 'present' | 'removed';
   folderStateAt: string | null;
   agentRevoked: boolean;
+  /** Card only: when the files of the folder were made on its computer (earliest file time of its first upload). */
+  filesModifiedAt?: string | null;
 }
 
 export interface SawOnec {

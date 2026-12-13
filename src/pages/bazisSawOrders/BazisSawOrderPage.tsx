@@ -22,6 +22,7 @@ import {
 } from './bazisSawOrderDocument';
 import {
   DATE_SOURCE_LABELS, DISABLED_TEXT, ROLE_LABELS, buildHistory, classifyFailure, onecStateText, orderDateParts, primarySource, requestGate, toRow,
+  workplaceLines, workplaces,
 } from './bazisSawOrdersModel';
 
 const DASH = '—';
@@ -405,7 +406,15 @@ export function BazisSawOrderPage() {
             <Descriptions.Item label="Папка">{card.folderName}</Descriptions.Item>
             <Descriptions.Item label="Номер в Базисе">{text(card.bazisOrderNumber)}</Descriptions.Item>
             <Descriptions.Item label="Дата">{orderDateNode}&nbsp;<Typography.Text type="secondary">({DATE_SOURCE_LABELS[card.orderDateSource]})</Typography.Text></Descriptions.Item>
-            <Descriptions.Item label="Рабочее место">{primary ? `${primary.machineName} (${ROLE_LABELS[primary.role] ?? primary.role})` : DASH}</Descriptions.Item>
+            <Descriptions.Item label="Рабочие места" span={2}>
+              {card.sources.length ? (
+                <Space direction="vertical" size={0}>
+                  {workplaceLines(card).map((line) => (
+                    <span key={line.sourceId}>{line.text}{line.revoked ? <Tag style={{ marginLeft: 6 }}>отключено</Tag> : null}</span>
+                  ))}
+                </Space>
+              ) : DASH}
+            </Descriptions.Item>
             <Descriptions.Item label="Менеджер">{text(primary?.managerName)}</Descriptions.Item>
             <Descriptions.Item label="Модель">{modelFiles || DASH}</Descriptions.Item>
             <Descriptions.Item label="Версия загрузки">{whole?.revisionNo ?? DASH}{whole?.receivedAt ? ` от ${formatDateTime(whole.receivedAt)}` : ''}</Descriptions.Item>
@@ -516,13 +525,16 @@ export function BazisSawOrderPage() {
               { title: 'Роль', render: (_: unknown, source) => ROLE_LABELS[source.role] ?? source.role },
               { title: 'Папка', render: (_: unknown, source) => [source.rootPath, source.folderName].filter(Boolean).join(' / ') },
               { title: 'Версия', dataIndex: 'latestRevisionNo', align: 'right', render: (value: number | null) => value ?? DASH },
+              { title: <Tooltip title="Самое раннее время изменения файлов папки на этом компьютере (копирование его сохраняет)">Дата файлов</Tooltip>, dataIndex: 'filesModifiedAt', render: (value: string | null | undefined) => (value ? formatDateTime(value) : DASH) },
+              { title: 'Поступила в ERP', dataIndex: 'firstSeenAt', render: (value: string | null) => (value ? formatDateTime(value) : DASH) },
               { title: 'Последняя загрузка', dataIndex: 'lastSeenAt', render: (value: string | null) => (value ? formatDateTime(value) : DASH) },
               {
                 title: 'Состояние', render: (_: unknown, source) => (
                   <Space size={4} wrap>
                     <Tag color={source.folderState === 'removed' ? 'red' : 'green'}>{source.folderState === 'removed' ? 'папка удалена' : 'на месте'}</Tag>
+                    {source.agentRevoked ? <Tag>рабочее место отключено</Tag> : null}
                     {source.role === 'workshop_copy' && source.pairingState === 'ambiguous' ? <Tag color="orange">требуется проверка</Tag> : null}
-                    {source.role === 'workshop_copy' && source.copyState === 'differs' ? <Tag color="gold">копия отличается</Tag> : null}
+                    {!source.primary && source.copyState === 'differs' ? <Tag color="gold">состав отличается</Tag> : null}
                   </Space>
                 ),
               },
@@ -557,7 +569,7 @@ export function BazisSawOrderPage() {
         <Typography.Title level={4} style={{ margin: 0 }}>{card?.folderName ?? 'Заказ Базис-распила'}</Typography.Title>
         {row?.workshopCopy ? <Tag color="blue">передан в новый цех</Tag> : null}
         {row?.folderRemoved ? <Tag color="red">папка удалена</Tag> : null}
-        {row?.copyDiffers ? <Tag color="gold">копия отличается</Tag> : null}
+        {row?.copyDiffers ? <Tag color="gold">состав отличается</Tag> : null}
         {row?.copyAmbiguous ? <Tag color="orange">требуется проверка</Tag> : null}
         <Button icon={<ReloadOutlined />} aria-label="Обновить" onClick={() => setReloadTick((tick) => tick + 1)} />
         {loading ? <Spin size="small" /> : null}
@@ -575,7 +587,7 @@ export function BazisSawOrderPage() {
           <div style={SUMMARY_STYLE} aria-label="Сводка заказа">
             <Fact main={row?.clients.length ? <ClientLinks clients={row.clients} /> : text(onec?.counterpartyName)} sub={onec ? `Заказ 1С № ${onec.number ?? DASH}` : onecStateText(card.onecState ?? (notInOnec ? 'not_in_onec' : 'not_found'))} />
             {row?.cutSet || row?.cutSetTwins ? <Fact main={<CutSetLink cutSet={row.cutSet} twins={row.cutSetTwins} />} sub="Базис-раскрой" /> : null}
-            <Fact main={orderDateNode} sub={primary ? [primary.machineName, primary.managerName].filter(Boolean).join(' · ') : DASH} />
+            <Fact main={orderDateNode} sub={[workplaces(card), primary?.managerName].filter(Boolean).join(' · ') || DASH} />
             <Fact main={`${formatNumber(card.materialCount)} матер. · ${total('sheetCount')} лист.`}
               sub={`${total('partCount')} поз. · ${total('pieceCount')} шт. · ${total('partsAreaM2', 2)} м²`} />
             {card.canViewFinancials ? <Fact right main={row?.amount ?? DASH} sub={`Оплачено ${card.onecPayments?.paid ? formatNumber(Number(card.onecPayments.paid), 2) : DASH}`} /> : null}

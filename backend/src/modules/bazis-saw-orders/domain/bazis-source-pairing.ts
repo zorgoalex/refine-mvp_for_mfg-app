@@ -1,10 +1,8 @@
 /**
- * Which order a folder belongs to when the same order is seen from two computers (plan §4.9).
- *
- * An order made on an intake computer is copied, whole and under the same name, to the new-workshop computer.
- * ERP must show one order with two sources, never two orders. The copy is recognised only by its set of parts
- * (`partFingerprint`) being found in the history of the original — never by the folder name alone: two managers
- * can name folders alike, and one of the originals may arrive late.
+ * Which order a folder belongs to. An order is its content, not the computer it came from: a folder of the same name
+ * whose set of parts (`partFingerprint`) is found in the history of an order is that order, whichever computer sent
+ * it, whether it is an original or a copy of the new workshop, however many computers hold it and however often
+ * they are replaced. Never by the folder name alone: two managers can name folders alike with different parts.
  *
  * Everything here is pure: the caller loads every non-merged order of one folder name under the name lock, asks
  * these functions what to do and writes the answer in the same transaction.
@@ -32,107 +30,95 @@ export interface PairingOrder {
   hasManualOnecDecision: boolean;
 }
 
+/** Two folders of one name and one set of parts further apart than this are two orders (a name used again). */
 export const PAIRING_WINDOW_DAYS = 60;
 
-const active = (order: PairingOrder, role: SourceRole, exceptSourceId?: number): PairingSource[] =>
-  order.sources.filter((source) => source.role === role && source.sourceId !== exceptSourceId);
+const hasIntake = (order: PairingOrder): boolean => order.sources.some((source) => source.role === 'intake');
 
-/** An order whose only working source is a workshop copy: «копия, оригинал не опознан». */
-export const isStandaloneCopy = (order: PairingOrder): boolean =>
-  order.sources.length === 1 && order.sources[0]!.role === 'workshop_copy';
+const currentPrints = (order: PairingOrder): string[] =>
+  order.sources.flatMap((source) => (source.fingerprint ? [source.fingerprint] : []));
+
+const withinWindow = (a: number, b: number): boolean => Math.abs(a - b) <= PAIRING_WINDOW_DAYS;
 
 /**
- * The one predicate of a «copy — original» pair: the original has a working intake source and no working workshop
- * copy (other than this one), the copy's set of parts is in the original's history, the dates are within the window.
+ * An order that may be brought together with another by its parts: every working source has a set of parts now.
+ * A source whose current revision has a part without a GUID (no set of parts) keeps its order apart, whatever its
+ * earlier revisions were.
  */
-export function validOriginals(
-  copy: { fingerprint: string | null; day: number; sourceId?: number; ownOrderId?: number; includeOwnOrder?: boolean },
-  orders: readonly PairingOrder[],
-): PairingOrder[] {
-  if (!copy.fingerprint) return [];
-  return orders.filter((order) => {
-    const own = order.orderId === copy.ownOrderId;
-    if (own && !copy.includeOwnOrder) return false;
-    return active(order, 'intake').length > 0
-      && active(order, 'workshop_copy', copy.sourceId).length === 0
-      && order.history.has(copy.fingerprint!)
-      && (own || Math.abs(order.orderDay - copy.day) <= PAIRING_WINDOW_DAYS);
-  });
-}
+const reliable = (order: PairingOrder): boolean =>
+  order.sources.length > 0 && order.sources.every((source) => source.fingerprint !== null);
 
-/** Standalone copy orders for which `original` is a valid original. */
-function validCopiesOf(original: PairingOrder, orders: readonly PairingOrder[]): PairingOrder[] {
-  return orders.filter((order) => order.orderId !== original.orderId && isStandaloneCopy(order)
-    && validOriginals({ fingerprint: order.sources[0]!.fingerprint, day: order.orderDay,
-      sourceId: order.sources[0]!.sourceId, ownOrderId: order.orderId }, orders)
-      .some((candidate) => candidate.orderId === original.orderId));
+/** The same order: a current set of parts of one is in the history of the other, the dates within the window. */
+export function sameOrder(a: PairingOrder, b: PairingOrder): boolean {
+  if (!reliable(a) || !reliable(b) || !withinWindow(a.orderDay, b.orderDay)) return false;
+  return currentPrints(a).some((print) => b.history.has(print)) || currentPrints(b).some((print) => a.history.has(print));
 }
 
 /**
- * Where the first revision of a new key goes: the id of the order to attach to, or null — a new order.
- * Attached only when the pair is unique from both sides.
+ * The order that stays when several are one: the one with a person's 1C decision, else one with an original, else
+ * the oldest. Null when two of them carry a person's 1C decision — they are never merged automatically.
  */
-export function resolveNewSource(
-  incoming: { role: SourceRole; fingerprint: string | null; day: number },
-  orders: readonly PairingOrder[],
-): number | null {
+export function chooseKeeper(orders: readonly PairingOrder[]): PairingOrder | null {
+  const manual = orders.filter((order) => order.hasManualOnecDecision);
+  if (manual.length > 1) return null;
+  if (manual.length === 1) return manual[0]!;
+  return [...orders].sort((a, b) => Number(hasIntake(b)) - Number(hasIntake(a)) || a.orderId - b.orderId)[0] ?? null;
+}
+
+/** Where the first revision of a new key goes: the id of the order with the same content, or null — a new order. */
+export function resolveNewSource(incoming: { fingerprint: string | null; day: number }, orders: readonly PairingOrder[]): number | null {
   if (!incoming.fingerprint) return null;
-  if (incoming.role === 'workshop_copy') {
-    const originals = validOriginals({ fingerprint: incoming.fingerprint, day: incoming.day }, orders);
-    if (originals.length !== 1) return null;
-    // Another copy already waits for the same original: neither is attached, a person decides.
-    return validCopiesOf(originals[0]!, orders).length === 0 ? originals[0]!.orderId : null;
-  }
-  // The original arrives after its copy: the copy must be the only one with this set of parts, and no order
-  // already known may also be its original.
-  const copies = orders.filter((order) => isStandaloneCopy(order)
-    && order.sources[0]!.fingerprint === incoming.fingerprint
-    && Math.abs(order.orderDay - incoming.day) <= PAIRING_WINDOW_DAYS);
-  if (copies.length !== 1) return null;
-  const copy = copies[0]!;
-  const others = validOriginals({ fingerprint: copy.sources[0]!.fingerprint, day: copy.orderDay,
-    sourceId: copy.sources[0]!.sourceId, ownOrderId: copy.orderId }, orders);
-  return others.length === 0 ? copy.orderId : null;
+  const matches = orders.filter((order) => reliable(order) && withinWindow(order.orderDay, incoming.day)
+    && order.history.has(incoming.fingerprint!));
+  // Several matches are one order too: the source goes to the one that stays, the rest join it right after. Two
+  // orders with a person's 1C decision each: neither is guessed, the folder makes its own order.
+  return matches.length === 0 ? null : chooseKeeper(matches)?.orderId ?? null;
 }
 
 export interface PairingPlan {
-  /** Standalone copies to move into their original (rule 4). */
-  moves: Array<{ sourceId: number; fromOrderId: number; toOrderId: number }>;
-  /** Automatic pairings whose uniqueness changed (rule 5). */
-  states: Array<{ sourceId: number; orderId: number; state: 'confirmed' | 'ambiguous'; candidateOrderIds: number[] }>;
+  /** Orders to merge into the one that stays: all their sources go there. */
+  merges: Array<{ fromOrderId: number; toOrderId: number }>;
+  /** Automatic pairings left «не подтверждено» by the earlier rules: confirmed now. */
+  states: Array<{ sourceId: number; orderId: number }>;
 }
 
 /**
- * Run after every accepted revision of a folder name: brings together a copy and an original that arrived in any
- * order, and re-checks every pairing ERP made itself — a second valid original turns it into «не подтверждено»
- * for a person to decide. Nothing is ever detached or moved away from an order automatically except a standalone
- * copy joining its only original.
+ * Run after every accepted revision of a folder name and by the periodic pass: every group of orders of the same
+ * content becomes one order. Orders are grouped transitively (A is B, B is C — one order). A group with two manual
+ * 1C decisions is left as it is for a person.
  */
 export function planPairing(orders: readonly PairingOrder[]): PairingPlan {
-  const plan: PairingPlan = { moves: [], states: [] };
-  const taken = new Set<number>();
-  for (const copy of orders) {
-    if (!isStandaloneCopy(copy) || copy.hasManualOnecDecision) continue;
-    const source = copy.sources[0]!;
-    const originals = validOriginals({ fingerprint: source.fingerprint, day: copy.orderDay, sourceId: source.sourceId,
-      ownOrderId: copy.orderId }, orders);
-    if (originals.length !== 1) continue;
-    const original = originals[0]!;
-    if (taken.has(original.orderId) || validCopiesOf(original, orders).length !== 1) continue;
-    taken.add(original.orderId);
-    plan.moves.push({ sourceId: source.sourceId, fromOrderId: copy.orderId, toOrderId: original.orderId });
+  const plan: PairingPlan = { merges: [], states: [] };
+  const sorted = [...orders].sort((a, b) => a.orderId - b.orderId);
+  const group = new Map<number, number>(sorted.map((order) => [order.orderId, order.orderId]));
+  const root = (id: number): number => {
+    let current = id;
+    while (group.get(current) !== current) current = group.get(current)!;
+    return current;
+  };
+  for (let i = 0; i < sorted.length; i += 1) {
+    for (let j = i + 1; j < sorted.length; j += 1) {
+      if (!sameOrder(sorted[i]!, sorted[j]!)) continue;
+      const [a, b] = [root(sorted[i]!.orderId), root(sorted[j]!.orderId)];
+      if (a !== b) group.set(Math.max(a, b), Math.min(a, b));
+    }
   }
-  for (const order of orders) {
-    if (active(order, 'intake').length === 0) continue;
-    for (const source of active(order, 'workshop_copy')) {
-      if (source.pairingBasis !== 'auto') continue;
-      const candidates = validOriginals({ fingerprint: source.fingerprint, day: order.orderDay,
-        sourceId: source.sourceId, ownOrderId: order.orderId, includeOwnOrder: true }, orders);
-      const state = candidates.length > 1 ? 'ambiguous' : 'confirmed';
-      if (state !== source.pairingState) {
-        plan.states.push({ sourceId: source.sourceId, orderId: order.orderId, state,
-          candidateOrderIds: candidates.map((candidate) => candidate.orderId) });
-      }
+  const groups = new Map<number, PairingOrder[]>();
+  for (const order of sorted) groups.set(root(order.orderId), [...(groups.get(root(order.orderId)) ?? []), order]);
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const keeper = chooseKeeper(members);
+    if (!keeper) continue;
+    for (const member of members) {
+      if (member.orderId !== keeper.orderId) plan.merges.push({ fromOrderId: member.orderId, toOrderId: keeper.orderId });
+    }
+  }
+  // The sources of a merged order are confirmed by the move itself; those already on the one that stays are not.
+  const mergedAway = new Set(plan.merges.map((merge) => merge.fromOrderId));
+  for (const order of sorted) {
+    if (mergedAway.has(order.orderId)) continue;
+    for (const source of order.sources) {
+      if (source.pairingBasis === 'auto' && source.pairingState === 'ambiguous') plan.states.push({ sourceId: source.sourceId, orderId: order.orderId });
     }
   }
   return plan;

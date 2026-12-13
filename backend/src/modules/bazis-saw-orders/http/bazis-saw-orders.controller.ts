@@ -116,12 +116,12 @@ export class BazisSawOrdersController {
   async onecSearch(@Param('orderId') orderId: string, @Query('q') q: unknown, @Req() request: RequestWithCurrentUser) {
     this.requireEnabled();
     const user = actor(request).user;
-    const card = await this.reads.card(parseId(orderId), false);
-    if (!card || !('numberPrefix' in card)) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
+    const prefix = await this.reads.numberPrefix(parseId(orderId));
+    if (prefix === null) throw new ApiError(404, 'BAZIS_SAW_ORDER_NOT_FOUND', 'Заказ не найден');
     const text = typeof q === 'string' ? q.trim().slice(0, 50) : '';
     if (text.length < 2) throw new ApiError(422, 'VALIDATION_ERROR', 'Введите не меньше двух знаков номера');
     const found = await this.onec.search(text);
-    return { items: found.map((item) => candidateView(item, (card as Record<string, unknown>).numberPrefix as string, canSeeFinancials(user))) };
+    return { items: found.map((item) => candidateView(item, prefix, canSeeFinancials(user))) };
   }
 
   @ApiOperation({ summary: 'Link the order to a 1C customer order by hand (the automatic matching leaves it alone afterwards)' })
