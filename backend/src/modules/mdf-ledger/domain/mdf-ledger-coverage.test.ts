@@ -67,4 +67,10 @@ describe('computeCoverage — T7 «сумма» on business examples', () => {
     const coverage = computeCoverage({ detailId: 1, required: 2, balances: [], wholeOrder: [], quarantined: false, detailStageReached: true });
     expect(coverage).toMatchObject({ remaining: 2, displayRemaining: 0, creditedCut: 0 });
   });
+  it('xhigh 5: lamination recorded for a round is statistics, not ordinary coverage', () => {
+    const coverage = computeCoverage({ detailId: 1, required: 1, wholeOrder: [], quarantined: false, balances: [
+      balance({ detailId: 1, doneQty: 1 }),
+      balance({ detailId: 1, doneQty: 1, cardKind: 'bath', cardId: 'B', stage: 'laminated', roundId: 7 })] });
+    expect(coverage).toMatchObject({ totalRolled: 0, creditedCut: 1, remaining: 0 });
+  });
 });

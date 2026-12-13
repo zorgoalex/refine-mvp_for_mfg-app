@@ -62,7 +62,8 @@ export function computeCoverage(input: MdfCoverageInput): MdfCoverage {
     .reduce((sum, b) => sum + assertPieces(b.doneQty), 0);
   const cut = input.quarantined ? 0
     : Math.max(positionalCut(input.balances, input.detailId), activeWholeOrderQty(input.wholeOrder, input.detailId));
-  const rolled = input.quarantined ? 0 : own.filter((b) => b.stage === 'laminated' && b.cardKind === 'bath' && !b.isRework)
+  const rolled = input.quarantined ? 0 : own.filter((b) => b.stage === 'laminated' && b.cardKind === 'bath' && !b.isRework
+    && b.roundId === null)
     .reduce((sum, b) => sum + assertPieces(b.doneQty), 0);
   const creditedRolled = Math.min(required, rolled);
   const creditedCut = Math.min(required - creditedRolled, Math.max(cut - rolled, 0));

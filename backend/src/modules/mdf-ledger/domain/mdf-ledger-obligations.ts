@@ -283,7 +283,7 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
       && !input.quarantinedDetailIds.has(i.detailId)).map((i) => [i.detailId, i])).values()].sort((a, b) => a.detailId - b.detailId);
     for (const item of items) {
       const lam = balances.filter((b) => b.cardKind === 'bath' && b.cardId === bath.bathId && b.detailId === item.detailId
-        && b.stage === 'laminated' && b.membershipOpen && !b.isRework).reduce((s, b) => s + b.doneQty, 0);
+        && b.stage === 'laminated' && b.membershipOpen && !b.isRework && b.roundId === null).reduce((s, b) => s + b.doneQty, 0);
       let gap = lam - rows.filter((r) => r.bathId === bath.bathId && r.detailId === item.detailId && r.state === 'consumed')
         .reduce((s, r) => s + r.qty, 0);
       if (gap <= 0) continue;
@@ -341,13 +341,13 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
   for (const bath of selected) {
     const details = new Set([...rows.filter((r) => r.bathId === bath.bathId && r.state === 'consumed').map((r) => r.detailId),
       ...balances.filter((b) => b.cardKind === 'bath' && b.cardId === bath.bathId && b.stage === 'laminated' && b.membershipOpen
-        && !b.isRework && b.doneQty > 0).map((b) => b.detailId)]);
+        && !b.isRework && b.roundId === null && b.doneQty > 0).map((b) => b.detailId)]);
     const closedItems = new Set(bath.items.filter((i) => !i.orderOpen || input.closedOrderIds.has(i.orderId)).map((i) => i.detailId));
     for (const detailId of [...details].sort((a, b) => a - b)) {
       if (input.quarantinedDetailIds.has(detailId)) continue;
       const consumed = rows.filter((r) => r.bathId === bath.bathId && r.detailId === detailId && r.state === 'consumed').reduce((s, r) => s + r.qty, 0);
       const laminated = balances.filter((b) => b.cardKind === 'bath' && b.cardId === bath.bathId && b.detailId === detailId
-        && b.stage === 'laminated' && b.membershipOpen && !b.isRework).reduce((s, b) => s + b.doneQty, 0);
+        && b.stage === 'laminated' && b.membershipOpen && !b.isRework && b.roundId === null).reduce((s, b) => s + b.doneQty, 0);
       // A closed co-owner's position supplies nothing (R4.5): its lamination may be historical, only overspend is wrong.
       if (closedItems.has(detailId) ? consumed > laminated : consumed !== laminated) conflicts.push({ code: 'LAMINATION_INCONSISTENT', bathId: bath.bathId, detailId, consumed, laminated });
     }

@@ -195,4 +195,15 @@ describe('planMdfAllocations', () => {
     expect(first.bathProgress.find((p) => p.bathId === 'old')).toEqual({ bathId: 'old', cut: 0, required: 2, ready: false });
     expect(planMdfAllocations({ ...input, allocations: afterPlan(input, first) }).bathProgress).toEqual(first.bathProgress);
   });
+  it('xhigh 4: a set that cannot be completed releases first, so the older bath A (not the younger B) gets the pieces', () => {
+    const x = balance({ detailId: 1, doneQty: 1 });
+    const y = balance({ detailId: 2, doneQty: 1 });
+    const z = balance({ detailId: 3, doneQty: 0 });
+    const result = plan({ balances: [x, y, z],
+      allocations: [allocation({ allocationId: 1, progressId: y.progressId, detailId: 2, bathId: 'C', qty: 1 })],
+      baths: [bath('C', '2026-12-01T00:00:00Z', [[2, 1], [3, 1]]), bath('A', '2026-12-02T00:00:00Z', [[1, 1], [2, 1]]),
+        bath('B', '2026-12-03T00:00:00Z', [[1, 1]])] });
+    expect(result.releases).toMatchObject([{ allocationId: 1, bathId: 'C', reason: 'INCOMPLETE_SET' }]);
+    expect(result.readyBathIds).toEqual(['A']);
+  });
 });

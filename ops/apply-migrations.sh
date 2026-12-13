@@ -3322,19 +3322,7 @@ probe_file() {
       "$(q_idx uq_mdf_ledger_hold_open)" \
       "$(q_idx uq_mdf_ledger_work_items_pending)" \
       "$(q_idx uq_mdf_ledger_quarantine_open)" \
-      "$(q_trg mdf_ledger_mode_guard)" \
-      "$(q_trg mdf_ledger_allocation_guard)" \
-      "$(q_trg mdf_ledger_progress_guard)" \
-      "$(q_trg mdf_ledger_progress_deferred_check)" \
-      "$(q_trg mdf_ledger_membership_deferred_check)" \
-      "$(q_trg mdf_ledger_reattribution_deferred_check)" \
-      "$(q_trg mdf_ledger_mode_truncate_guard)" \
-      "$(q_trg mdf_ledger_membership_guard)" \
-      "$(q_trg mdf_ledger_reattribution_register)" \
-      "$(q_trg mdf_ledger_allocation_conservation_check)" \
-      "$(q_trg mdf_ledger_evidence_immutable)" \
-      "$(q_trg mdf_ledger_observations_immutable)" \
-      "$(q_trg mdf_ledger_reattribution_immutable)" \
+      "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc f ON f.oid = t.tgfoid WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND (t.tgname, c.relname, f.proname) IN (('mdf_ledger_mode_guard','mdf_ledger_mode','mdf_ledger_mode_guard'), ('mdf_ledger_mode_truncate_guard','mdf_ledger_mode','mdf_ledger_mode_guard'), ('mdf_ledger_membership_guard','mdf_card_membership','mdf_ledger_membership_guard'), ('mdf_ledger_membership_deferred_check','mdf_card_membership','mdf_ledger_membership_deferred_check'), ('mdf_ledger_progress_guard','mdf_card_progress','mdf_ledger_progress_guard'), ('mdf_ledger_progress_deferred_check','mdf_card_progress','mdf_ledger_progress_deferred_check'), ('mdf_ledger_evidence_immutable','mdf_card_evidence','mdf_ledger_forbid_change'), ('mdf_ledger_observations_immutable','mdf_signal_observations','mdf_ledger_forbid_change'), ('mdf_ledger_allocation_guard','mdf_supply_allocations','mdf_ledger_allocation_guard'), ('mdf_ledger_allocation_conservation_check','mdf_supply_allocations','mdf_ledger_reattribution_deferred_check'), ('mdf_ledger_reattribution_immutable','mdf_reattribution_ops','mdf_ledger_forbid_change'), ('mdf_ledger_reattribution_register','mdf_reattribution_ops','mdf_ledger_reattribution_register'), ('mdf_ledger_reattribution_deferred_check','mdf_reattribution_ops','mdf_ledger_reattribution_deferred_check')) AND (t.tgname NOT IN ('mdf_ledger_progress_deferred_check', 'mdf_ledger_membership_deferred_check', 'mdf_ledger_allocation_conservation_check', 'mdf_ledger_reattribution_deferred_check') OR (t.tgdeferrable AND t.tginitdeferred))) = 13;" \
       "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND t.tgname = 'mdf_ledger_write_guard' AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()')) = 11;" \
       "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND t.tgname = 'mdf_ledger_truncate_guard' AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()')) = 11;" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
