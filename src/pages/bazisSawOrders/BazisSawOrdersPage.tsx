@@ -101,7 +101,7 @@ export function BazisSawOrdersPage() {
         <Space size={4} wrap>
           {row.workshopCopy ? <Tag color="blue">передан в новый цех</Tag> : null}
           {row.copyAmbiguous ? <Tag color="orange">копия: требуется проверка</Tag> : null}
-          {row.copyDiffers ? <Tag color="gold">копия отличается</Tag> : null}
+          {row.copyDiffers ? <Tag color="gold">состав отличается</Tag> : null}
           {row.multipleCuttings ? <Tag color="purple">несколько раскроев</Tag> : null}
         </Space>
       ),

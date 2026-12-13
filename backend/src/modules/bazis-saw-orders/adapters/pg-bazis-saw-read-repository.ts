@@ -1,6 +1,30 @@
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip, gunzipSync } from 'node:zlib';
 import { Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../../database/database.service';
+import { BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES } from '../bazis-saw-runtime-config.service';
+
+const gunzipAsync = promisify(gunzip);
+/** The one field of the header the card needs; the agent writes it once, in the header. */
+const FILES_MODIFIED_MIN = /"sourceFilesModifiedMinUtc"\s*:\s*"([^"\\]{1,100})"/;
+
+/**
+ * When the files of a folder were made on its computer: the earliest modification time of the source files the
+ * agent sent with the first revision of that source (`header.sourceFilesModifiedMinUtc`). Unpacked off the main
+ * thread and found by the field itself, without parsing the whole document. Null when it is not there or the stored
+ * document cannot be read.
+ */
+export async function filesModifiedAtOfBody(body: Buffer): Promise<string | null> {
+  try {
+    const text = (await gunzipAsync(body, { maxOutputLength: BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES })).toString('utf8');
+    const value = FILES_MODIFIED_MIN.exec(text)?.[1];
+    if (!value) return null;
+    const time = new Date(value);
+    return Number.isNaN(time.getTime()) ? null : time.toISOString();
+  } catch {
+    return null;
+  }
+}
 
 export interface BazisSawListQuery {
   q: string | null;
@@ -211,6 +235,13 @@ export class PgBazisSawReadRepository {
     return { items: rows.rows.map(mapOrder), total: Number(total.rows[0]?.total ?? 0) };
   }
 
+  /** The series of a live order's number (the manual 1C search needs only it); null when there is no such live order. */
+  async numberPrefix(orderId: number): Promise<string | null> {
+    const result = await this.db.query<{ prefix: string }>(
+      `SELECT number_prefix AS prefix FROM bazis_saw_orders WHERE bazis_saw_order_id = $1 AND merged_into_order_id IS NULL`, [orderId]);
+    return result.rows[0] ? result.rows[0].prefix : null;
+  }
+
   /** `{ mergedIntoOrderId }` for an order that was joined to another one; `null` when there is no such order. */
   async card(orderId: number, readScope: boolean | BazisSawReadScope): Promise<Record<string, unknown> | { mergedIntoOrderId: number } | null> {
     const head = await this.db.query<{ mergedIntoOrderId: string | null }>(
@@ -239,15 +270,31 @@ export class PgBazisSawReadRepository {
          FROM bazis_saw_order_revisions r
          JOIN bazis_saw_order_sources s USING (bazis_saw_order_source_id)
          JOIN bazis_agents a USING (agent_id)
-        WHERE s.bazis_saw_order_id = $1 ORDER BY r.received_at DESC, r.bazis_saw_order_revision_id DESC LIMIT 200`, [orderId]);
+        WHERE s.bazis_saw_order_id = $1
+           OR s.bazis_saw_order_id IN (SELECT m.bazis_saw_order_id FROM bazis_saw_orders m WHERE m.merged_into_order_id = $1)
+        ORDER BY r.received_at DESC, r.bazis_saw_order_revision_id DESC LIMIT 200`, [orderId]);
     const events = await this.db.query(
       `SELECT e.event_type AS "eventType", e.occurred_at AS "occurredAt", e.received_at AS "receivedAt",
               e.error_code AS "errorCode", e.applied, ${SHOWN_NAME} AS "machineName", s.bazis_saw_order_source_id AS "sourceId"
          FROM bazis_saw_order_sources s
          JOIN bazis_saw_order_events e ON e.agent_id = s.agent_id AND e.root_id = s.root_id AND e.order_key = s.order_key
          JOIN bazis_agents a ON a.agent_id = s.agent_id
-        WHERE s.bazis_saw_order_id = $1 ORDER BY e.occurred_at DESC, e.bazis_saw_order_event_id DESC LIMIT 200`, [orderId]);
-    return { ...mapOrder(order.rows[0]), materials: materials.rows,
+        WHERE s.bazis_saw_order_id = $1
+           OR s.bazis_saw_order_id IN (SELECT m.bazis_saw_order_id FROM bazis_saw_orders m WHERE m.merged_into_order_id = $1)
+        ORDER BY e.occurred_at DESC, e.bazis_saw_order_event_id DESC LIMIT 200`, [orderId]);
+    // Every working source with the time its files were made on its computer (from its first revision).
+    const firstBodies = await this.db.query<{ sourceId: string; body: Buffer }>(
+      `SELECT DISTINCT ON (s.bazis_saw_order_source_id) s.bazis_saw_order_source_id AS "sourceId", r.body_gzip AS body
+         FROM bazis_saw_order_sources s
+         JOIN bazis_saw_order_revisions r USING (bazis_saw_order_source_id)
+        WHERE s.bazis_saw_order_id = $1 AND s.replaced_by_source_id IS NULL
+        ORDER BY s.bazis_saw_order_source_id, r.revision_no`, [orderId]);
+    const madeAt = new Map<number, string | null>();
+    for (const row of firstBodies.rows) madeAt.set(Number(row.sourceId), await filesModifiedAtOfBody(row.body));
+    const base = mapOrder(order.rows[0]);
+    const sources = (Array.isArray(base.sources) ? base.sources as Record<string, unknown>[] : [])
+      .map((source) => ({ ...source, filesModifiedAt: madeAt.get(Number(source.sourceId)) ?? null }));
+    return { ...base, sources, materials: materials.rows,
       revisions: revisions.rows.map((row) => ({ ...row, sourceId: Number(row.sourceId) })),
       events: events.rows.map((row) => ({ ...row, sourceId: Number(row.sourceId) })) };
   }

@@ -1,15 +1,32 @@
-import { gunzipSync } from 'node:zlib';
+import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { Inject, Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { ApiError } from '../../../common/errors/api-error';
-import type { TransactionClient } from '../../../database/database.types';
+import type { DatabaseClient, TransactionClient } from '../../../database/database.types';
 import {
-  agentEnvelope, BAZIS_AGENT_AUDIT_SOURCE, dayNumber, PgBazisSawRepository, type BazisAgentContext, type OrderRow, type SourceRow,
+  agentEnvelope, BAZIS_AGENT_AUDIT_SOURCE, dayNumber, PgBazisSawRepository, type AuditInput, type BazisAgentContext, type OrderRow,
+  type OutboxEnvelope, type SourceRow,
 } from '../adapters/pg-bazis-saw-repository';
 import { BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES, BazisSawRuntimeConfigService } from '../bazis-saw-runtime-config.service';
 import {
   BazisChecksumMismatch, BazisOrderInvalid, parseBazisOrder, unpackRevisionBody, xbirFilesOfStoredBody, type ParsedBazisOrder,
 } from '../domain/bazis-order-document';
 import { choosePrimary, planPairing, resolveNewSource, type SourceRole } from '../domain/bazis-source-pairing';
+
+const gunzipAsync = promisify(gunzip);
+
+/**
+ * Who caused a change of the intake: an agent request, or the periodic pass that brings orders of one content
+ * together (`seen` false: the pass does not count as the order being seen).
+ */
+interface IntakeActor { audit: AuditInput['actor']; envelope: OutboxEnvelope; requestId: string; source: string; seen: boolean }
+
+const agentActor = (agent: BazisAgentContext): IntakeActor =>
+  ({ audit: { kind: 'agent', agent }, envelope: agentEnvelope(agent), requestId: agent.requestId, source: BAZIS_AGENT_AUDIT_SOURCE, seen: true });
+
+/** Audit and outbox source of the periodic pass. */
+export const BAZIS_SAW_RECONCILE_SOURCE = 'bazis_saw_reconcile';
 
 export interface RevisionAck {
   orderKey: string;
@@ -48,12 +65,15 @@ const SOURCE_FILES_BACKFILL_PAUSE_MS = 500;
 const SOURCE_FILES_BACKFILL_INTERVAL_MS = 60 * 60_000;
 /** 20 sources a batch: enough for 100 000 sources in one start, and a bound for a loop that would not end. */
 const SOURCE_FILES_BACKFILL_MAX_BATCHES = 5000;
+const RECONCILE_DELAY_MS = 90_000;
+const RECONCILE_INTERVAL_MS = 60 * 60_000;
 
 @Injectable()
 export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BazisSawIngestService.name);
   private backfillTimers: NodeJS.Timeout[] = [];
   private backfilling = false;
+  private reconciling = false;
   private stopped = false;
 
   constructor(
@@ -69,6 +89,9 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
     this.backfillTimers = [
       setTimeout(() => { void this.backfillAllSourceFiles(); }, SOURCE_FILES_BACKFILL_DELAY_MS),
       setInterval(() => { void this.backfillAllSourceFiles(); }, SOURCE_FILES_BACKFILL_INTERVAL_MS),
+      // Orders of one content left apart by the earlier rules (two copies, a replaced computer) become one order.
+      setTimeout(() => { void this.reconcileAllNames(); }, RECONCILE_DELAY_MS),
+      setInterval(() => { void this.reconcileAllNames(); }, RECONCILE_INTERVAL_MS),
     ];
     for (const timer of this.backfillTimers) timer.unref?.();
   }
@@ -127,6 +150,41 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
     return { seen: ids.length, failed };
   }
 
+  /**
+   * The periodic pass: every folder name with more than one live order is looked at again, each in its own
+   * transaction under the name lock (the same lock order as an upload). Returns how many orders were merged away.
+   */
+  async reconcileAllNames(): Promise<number> {
+    if (this.reconciling) return 0;
+    this.reconciling = true;
+    let merged = 0;
+    try {
+      const requestId = `bazis-saw-reconcile-${randomUUID()}`;
+      const actor: IntakeActor = {
+        audit: { kind: 'service', userId: null, requestId },
+        envelope: { requestId, actor: 'service', actorUserId: null, source: BAZIS_SAW_RECONCILE_SOURCE },
+        requestId, source: BAZIS_SAW_RECONCILE_SOURCE, seen: false,
+      };
+      for (const name of await this.repository.namesToReconcile()) {
+        if (this.stopped) break;
+        try {
+          merged += await this.repository.transaction(async (tx) => {
+            await this.repository.lockFolderName(tx, name);
+            return this.reconcileName(tx, actor, name);
+          });
+        } catch (error) {
+          this.logger.warn(`orders of one folder name not brought together: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (merged > 0) this.logger.log(`orders of the same content merged: ${merged}`);
+    } catch (error) {
+      this.logger.warn(`orders of the same content pass failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.reconciling = false;
+    }
+    return merged;
+  }
+
   async storeRevision(agent: BazisAgentContext, input: StoreRevisionInput): Promise<{ created: boolean; ack: RevisionAck }> {
     if (!ROOT_ID.test(input.rootId) || !Number.isInteger(input.revisionNo) || input.revisionNo < 1) {
       throw new ApiError(422, 'ORDER_INVALID', 'Некорректный адрес ревизии', { fields: ['rootId', 'revisionNo'] });
@@ -156,8 +214,7 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
         if (input.revisionNo === source.latestRevisionNo) {
           const stored = await this.repository.findRevision(tx, source.sourceId, input.revisionNo);
           if (stored && stored.revisionHash === unpacked.revisionHash) {
-            return { created: false, ack: { ...(stored.receipt as unknown as RevisionAck), status: 'duplicate' as const,
-              erpOrderId: String(source.orderId) } };
+            return { created: false, ack: { ...(await this.answered(tx, stored.receipt, source.orderId)), status: 'duplicate' as const } };
           }
           throw new ApiError(409, 'REVISION_HASH_CONFLICT', 'Ревизия с этим номером уже сохранена с другим содержимым',
             { latestRevisionNo: source.latestRevisionNo });
@@ -192,7 +249,7 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
           if (located.becamePrimary && !located.createdOrder) {
             // A successor has already taken the primary place of the source it replaced.
             const previous = located.attach === 'successor' ? located.replacedSourceId : current.primarySourceId;
-            await this.recordPrimaryChange(tx, agent, source.orderId, previous, source.sourceId,
+            await this.recordPrimaryChange(tx, agentActor(agent), source.orderId, previous, source.sourceId,
               located.attach === 'successor' ? 'successor' : 'intake_arrived', Number(change.after.version));
           }
         } else {
@@ -203,9 +260,16 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
           await this.recordAttached(tx, agent, source, located.attach, located.replacedSourceId);
         }
         await this.refreshCopyStates(tx, source.orderId);
-        await this.reconcileName(tx, agent, input.orderKey);
-        // A copy that has just been brought to its original answers with the original's order id.
-        ack.erpOrderId = String(await this.repository.currentOrderIdOfSource(tx, source.sourceId));
+        await this.reconcileName(tx, agentActor(agent), input.orderKey);
+        // A folder that has just joined the order of its content answers with that order, and its other orders are
+        // counted against it; the stored receipt says the same to a repeat or a lost answer.
+        const settledOrderId = await this.repository.currentOrderIdOfSource(tx, source.sourceId);
+        const duplicates = await this.repository.possibleDuplicates(tx, settledOrderId, order.partFingerprint);
+        if (settledOrderId !== source.orderId || duplicates.join() !== ack.possibleDuplicates.join()) {
+          ack.erpOrderId = String(settledOrderId);
+          ack.possibleDuplicates = duplicates;
+          await this.repository.updateReceipt(tx, source.sourceId, input.revisionNo, ack as unknown as Record<string, unknown>);
+        }
         return { created: true, ack };
       });
     } catch (error) {
@@ -223,7 +287,17 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
     if (!source) return null;
     const stored = await this.repository.findRevision(this.repository.db, source.sourceId, revisionNo);
     if (!stored) return null;
-    return { ...(stored.receipt as unknown as RevisionAck), erpOrderId: String(source.orderId) };
+    return this.answered(this.repository.db, stored.receipt, source.orderId);
+  }
+
+  /**
+   * A stored receipt answered again: with the order the folder is in now, and only the duplicates that are still
+   * other live orders (a receipt stored before a merge may name the order itself or an order merged away since).
+   */
+  private async answered(tx: DatabaseClient, receipt: Record<string, unknown>, orderId: number): Promise<RevisionAck> {
+    const ack = receipt as unknown as RevisionAck;
+    const listed = Array.isArray(ack.possibleDuplicates) ? ack.possibleDuplicates.map(String) : [];
+    return { ...ack, erpOrderId: String(orderId), possibleDuplicates: await this.repository.liveOthers(tx, orderId, listed) };
   }
 
   /**
@@ -261,22 +335,25 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
       ? { date: order.filesModifiedMin.toISOString().slice(0, 10), source: 'files' as const }
       : { date: new Date().toISOString().slice(0, 10), source: 'received' as const };
     const targetId = resolveNewSource(
-      { role, fingerprint: order.partFingerprint, day: dayNumber(orderDate.date) },
+      { fingerprint: order.partFingerprint, day: dayNumber(orderDate.date) },
       await this.repository.pairingState(tx, sameName));
     if (targetId !== null) {
+      const targetSources = await this.repository.activeSources(tx, [targetId]);
+      // An original takes the order fields only from an order that has no original yet (an order of copies).
+      const becamePrimary = role === 'intake' && !targetSources.some((row) => row.role === 'intake');
       const source = await this.repository.insertSource(tx, {
         orderId: targetId, agentId: agent.agentId, rootId: input.rootId, orderKey: input.orderKey, role,
         attachBasis: 'fingerprint',
         pairingBasis: role === 'workshop_copy' ? 'auto' : null, pairingState: role === 'workshop_copy' ? 'confirmed' : null,
       });
-      if (role === 'intake') {
-        // The copy came first and made the order; the original now owns the order fields. The pairing of the copy
-        // is automatic all the same and is checked again like any other.
-        for (const copy of (await this.repository.activeSources(tx, [targetId])).filter((row) => row.role === 'workshop_copy')) {
+      if (becamePrimary) {
+        // The copies came first and made the order; the original now owns the order fields and the copies are
+        // paired with it automatically.
+        for (const copy of targetSources.filter((row) => row.role === 'workshop_copy' && row.pairingBasis === null)) {
           await this.repository.updateSourcePairing(tx, copy.sourceId, { pairingBasis: 'auto', pairingState: 'confirmed' });
         }
       }
-      return { source, createdOrder: false, becamePrimary: role === 'intake', attach: 'fingerprint', replacedSourceId: null };
+      return { source, createdOrder: false, becamePrimary, attach: 'fingerprint', replacedSourceId: null };
     }
 
     const orderId = await this.repository.insertOrder(tx, order, orderDate);
@@ -300,85 +377,94 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * After every accepted revision: a standalone copy joins its only original, and every pairing ERP made itself is
-   * checked again (plan §4.9, rules 4 and 5).
+   * After every accepted revision and in the periodic pass: every group of live orders of this folder name with the
+   * same content becomes one order. Returns how many orders were merged away.
    */
-  private async reconcileName(tx: TransactionClient, agent: BazisAgentContext, folderName: string): Promise<void> {
+  private async reconcileName(tx: TransactionClient, actor: IntakeActor, folderName: string): Promise<number> {
     const orders = await this.repository.lockOrdersOfName(tx, folderName);
     const plan = planPairing(await this.repository.pairingState(tx, orders));
-    for (const move of plan.moves) {
-      await this.moveSource(tx, agent, move.sourceId, move.fromOrderId, move.toOrderId);
-    }
+    const groups = new Map<number, number[]>();
+    for (const merge of plan.merges) groups.set(merge.toOrderId, [...(groups.get(merge.toOrderId) ?? []), merge.fromOrderId]);
+    for (const [toOrderId, fromOrderIds] of groups) await this.mergeGroup(tx, actor, toOrderId, fromOrderIds);
     for (const change of plan.states) {
-      // A move above may have changed the picture for this source; states are settled on the next revision then.
-      if (plan.moves.some((move) => move.toOrderId === change.orderId || move.fromOrderId === change.orderId)) continue;
-      await this.repository.updateSourcePairing(tx, change.sourceId, { pairingBasis: 'auto', pairingState: change.state });
-      const version = await this.repository.bumpOrderVersion(tx, change.orderId);
-      const event = change.state === 'ambiguous' ? 'source_pairing_ambiguous' : 'source_pairing_confirmed';
+      await this.repository.updateSourcePairing(tx, change.sourceId, { pairingBasis: 'auto', pairingState: 'confirmed' });
+      const version = await this.repository.bumpOrderVersion(tx, change.orderId, actor.seen);
       await this.repository.audit(tx, {
-        event: `bazis_saw.${event}`, entityId: change.orderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
-        after: { pairingBasis: 'auto', pairingState: change.state, candidateOrderIds: change.candidateOrderIds },
+        event: 'bazis_saw.source_pairing_confirmed', entityId: change.orderId, actor: actor.audit, source: actor.source,
+        after: { pairingBasis: 'auto', pairingState: 'confirmed' },
         dims: { orderId: change.orderId, sourceId: change.sourceId, cause: { reason: 'pairing_recheck' } },
       });
-      await this.repository.outbox(tx, `bazis_saw.${event}`, `bazis_saw_source:${change.sourceId}:pairing:v${version}`,
-        change.orderId, { sourceId: change.sourceId, pairingState: change.state, candidateOrderIds: change.candidateOrderIds },
-        agentEnvelope(agent));
+      await this.repository.outbox(tx, 'bazis_saw.source_pairing_confirmed', `bazis_saw_source:${change.sourceId}:pairing:v${version}`,
+        change.orderId, { sourceId: change.sourceId, pairingState: 'confirmed' }, actor.envelope);
     }
+    return plan.merges.length;
   }
 
-  /** A standalone copy joins its original: the copy's order has no working source left and is merged away. */
-  private async moveSource(tx: TransactionClient, agent: BazisAgentContext, sourceId: number, fromOrderId: number, toOrderId: number): Promise<void> {
-    await this.repository.updateSourcePairing(tx, sourceId, {
-      orderId: toOrderId, attachBasis: 'fingerprint', pairingBasis: 'auto', pairingState: 'confirmed',
-    });
-    const remaining = await this.repository.activeSources(tx, [fromOrderId]);
-    let merged = false;
-    let closedAutoLinkId: number | null = null;
-    if (remaining.length === 0) {
-      ({ closedAutoLinkId } = await this.repository.markMerged(tx, fromOrderId, toOrderId));
-      merged = true;
-    } else {
-      await this.reassignPrimary(tx, agent, fromOrderId, 'moved');
+  /**
+   * Orders of the same content join the one that stays, in two steps so the result does not depend on their order:
+   * first every source moves and the orders are merged away, the main source and the copy states are settled on the
+   * final set of sources; then the manual cutting choices of the merged orders are carried over against that final
+   * composition. Their automatic 1C links are closed and the one that stays is matched again. Its card on
+   * «ЛДСП-работы» and the runs of the board rules are read through the merge (see the board repository).
+   */
+  private async mergeGroup(tx: TransactionClient, actor: IntakeActor, toOrderId: number, fromOrderIds: readonly number[]): Promise<void> {
+    const merged: Array<{ fromOrderId: number; moved: Array<{ sourceId: number; active: boolean; previousOrderId: number }>; closedAutoLinkId: number | null }> = [];
+    for (const fromOrderId of fromOrderIds) {
+      const moved = await this.repository.moveAllSources(tx, fromOrderId, toOrderId);
+      const { closedAutoLinkId } = await this.repository.markMerged(tx, fromOrderId, toOrderId);
+      merged.push({ fromOrderId, moved, closedAutoLinkId });
     }
-    await this.reassignPrimary(tx, agent, toOrderId, 'moved');
+    await this.reassignPrimary(tx, actor, toOrderId, 'moved');
     await this.refreshCopyStates(tx, toOrderId);
-    // A manual cutting choice made on the copy's order goes with it; the original keeps its own choice for a folder.
-    const cuttingChoices = merged ? await this.repository.carryCuttingChoices(tx, fromOrderId, toOrderId) : { carried: [], dropped: [] };
-    const version = await this.repository.bumpOrderVersion(tx, toOrderId);
-    await this.repository.enqueueMatch(tx, 'order', String(toOrderId), { reason: 'source_moved', sourceId, requestId: agent.requestId });
-    await this.repository.audit(tx, {
-      event: 'bazis_saw.source_moved', entityId: toOrderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
-      before: { orderId: fromOrderId }, after: { orderId: toOrderId, basis: 'fingerprint', merged, closedAutoLinkId },
-      dims: { orderId: toOrderId, relatedOrderId: fromOrderId, sourceId, linkId: closedAutoLinkId, cause: { reason: 'pairing_reconcile' } },
-    });
-    await this.repository.outbox(tx, 'bazis_saw.source_moved', `bazis_saw_source:${sourceId}:moved:${toOrderId}:v${version}`,
-      toOrderId, { sourceId, fromOrderId, basis: 'fingerprint' }, agentEnvelope(agent));
-    if (merged) {
+    const choices = new Map<number, Awaited<ReturnType<PgBazisSawRepository['carryCuttingChoices']>>>();
+    // A manual cutting choice made on a merged order goes with it; the one that stays keeps its own for a folder.
+    for (const { fromOrderId } of merged) choices.set(fromOrderId, await this.repository.carryCuttingChoices(tx, fromOrderId, toOrderId));
+    const version = await this.repository.bumpOrderVersion(tx, toOrderId, actor.seen);
+    const movedIds = merged.flatMap((entry) => entry.moved.filter((source) => source.active).map((source) => source.sourceId));
+    await this.repository.enqueueMatch(tx, 'order', String(toOrderId), { reason: 'source_moved', sourceIds: movedIds, requestId: actor.requestId });
+    for (const { fromOrderId, moved, closedAutoLinkId } of merged) {
+      // Every source that moved, a replaced one too: its history now belongs to the order that stays.
+      for (const { sourceId, active, previousOrderId } of moved) {
+        // The order the source actually left; for a replaced source of an order merged earlier it is that order.
+        await this.repository.audit(tx, {
+          event: 'bazis_saw.source_moved', entityId: toOrderId, actor: actor.audit, source: actor.source,
+          before: { orderId: previousOrderId }, after: { orderId: toOrderId, basis: 'fingerprint', merged: true, replaced: !active,
+            mergedOrderId: fromOrderId, closedAutoLinkId },
+          dims: { orderId: toOrderId, relatedOrderId: previousOrderId, sourceId, linkId: closedAutoLinkId, cause: { reason: 'pairing_reconcile' } },
+        });
+        await this.repository.outbox(tx, 'bazis_saw.source_moved', `bazis_saw_source:${sourceId}:moved:${toOrderId}:v${version}`,
+          toOrderId, { sourceId, fromOrderId: previousOrderId, mergedOrderId: fromOrderId, basis: 'fingerprint', replaced: !active }, actor.envelope);
+      }
+      const cuttingChoices = choices.get(fromOrderId)!;
+      const sourceIds = moved.map((source) => source.sourceId);
       await this.repository.audit(tx, {
-        event: 'bazis_saw.order_merged', entityId: fromOrderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
-        after: { mergedIntoOrderId: toOrderId, closedAutoLinkId, cuttingChoicesCarried: cuttingChoices.carried,
+        event: 'bazis_saw.order_merged', entityId: fromOrderId, actor: actor.audit, source: actor.source,
+        after: { mergedIntoOrderId: toOrderId, sourceIds, closedAutoLinkId, cuttingChoicesCarried: cuttingChoices.carried,
           cuttingChoicesDropped: cuttingChoices.dropped },
-        dims: { orderId: fromOrderId, relatedOrderId: toOrderId, sourceId, linkId: closedAutoLinkId },
+        dims: { orderId: fromOrderId, relatedOrderId: toOrderId, sourceId: sourceIds[0] ?? null, linkId: closedAutoLinkId },
       });
       await this.repository.outbox(tx, 'bazis_saw.order_merged', `bazis_saw_order:${fromOrderId}:merged:${toOrderId}`,
-        fromOrderId, { mergedIntoOrderId: toOrderId }, agentEnvelope(agent));
+        fromOrderId, { mergedIntoOrderId: toOrderId, sourceIds }, actor.envelope);
       if (closedAutoLinkId !== null) {
-        // The automatic link of the merged copy is closed with it: whoever follows the links hears of it too.
+        // The automatic link of the merged order is closed with it: whoever follows the links hears of it too.
         await this.repository.audit(tx, {
-          event: 'bazis_saw.onec_link_removed', entityId: fromOrderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
+          event: 'bazis_saw.onec_link_removed', entityId: fromOrderId, actor: actor.audit, source: actor.source,
           before: { linkId: closedAutoLinkId, kind: 'linked', origin: 'auto' }, after: null, metadata: { reason: 'merged', mergedIntoOrderId: toOrderId },
           dims: { orderId: fromOrderId, relatedOrderId: toOrderId, linkId: closedAutoLinkId, cause: { reason: 'merged' } },
         });
         await this.repository.outbox(tx, 'bazis_saw.onec_unlinked', `bazis_saw_link:${closedAutoLinkId}:removed`, fromOrderId,
-          { linkId: closedAutoLinkId, kind: 'linked', origin: 'auto', reason: 'merged' }, agentEnvelope(agent));
+          { linkId: closedAutoLinkId, kind: 'linked', origin: 'auto', reason: 'merged' }, actor.envelope);
       }
     }
   }
 
   /** Chooses the primary source again and, when it changed, reads the order fields from its current revision. */
-  private async reassignPrimary(tx: TransactionClient, agent: BazisAgentContext, orderId: number, reason: string): Promise<void> {
+  private async reassignPrimary(tx: TransactionClient, actor: IntakeActor, orderId: number, reason: string): Promise<void> {
     const order = (await this.repository.lockOrder(tx, orderId))!;
     const sources = await this.repository.activeSources(tx, [orderId]);
+    const current = sources.find((row) => row.sourceId === order.primarySourceId);
+    // A working original stays the main source: another original that joined does not take the order fields over.
+    if (current && (current.role === 'intake' || !sources.some((row) => row.role === 'intake'))) return;
     const primary = choosePrimary(sources);
     if (primary === null || primary === order.primarySourceId) return;
     const source = sources.find((row) => row.sourceId === primary)!;
@@ -387,10 +473,11 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
       await this.repository.setPrimary(tx, orderId, primary);
       return;
     }
-    const document = parseBazisOrder(gunzipSync(body, { maxOutputLength: BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES }), source.orderKey);
-    const change = await this.repository.applyPrimaryDocument(tx, orderId, document, primary);
-    await this.repository.enqueueMatch(tx, 'order', String(orderId), { reason: 'primary_changed', sourceId: primary, requestId: agent.requestId });
-    await this.recordPrimaryChange(tx, agent, orderId, order.primarySourceId, primary, reason, Number(change.after.version), change);
+    // Unpacked off the main thread: the periodic pass runs this while it holds the locks of a folder name.
+    const document = parseBazisOrder(await gunzipAsync(body, { maxOutputLength: BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES }), source.orderKey);
+    const change = await this.repository.applyPrimaryDocument(tx, orderId, document, primary, actor.seen);
+    await this.repository.enqueueMatch(tx, 'order', String(orderId), { reason: 'primary_changed', sourceId: primary, requestId: actor.requestId });
+    await this.recordPrimaryChange(tx, actor, orderId, order.primarySourceId, primary, reason, Number(change.after.version), change);
   }
 
   private async recordOrderChange(
@@ -438,16 +525,16 @@ export class BazisSawIngestService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async recordPrimaryChange(
-    tx: TransactionClient, agent: BazisAgentContext, orderId: number, before: number | null, after: number, reason: string,
+    tx: TransactionClient, actor: IntakeActor, orderId: number, before: number | null, after: number, reason: string,
     version: number, change?: { before: Record<string, unknown>; after: Record<string, unknown> },
   ): Promise<void> {
     await this.repository.audit(tx, {
-      event: 'bazis_saw.primary_source_changed', entityId: orderId, actor: { kind: 'agent', agent }, source: BAZIS_AGENT_AUDIT_SOURCE,
+      event: 'bazis_saw.primary_source_changed', entityId: orderId, actor: actor.audit, source: actor.source,
       before: { primarySourceId: before, ...(change ? { order: change.before } : {}) },
       after: { primarySourceId: after, reason, ...(change ? { order: change.after } : {}) },
       dims: { orderId, sourceId: after },
     });
     await this.repository.outbox(tx, 'bazis_saw.primary_source_changed', `bazis_saw_order:${orderId}:primary:v${version}`,
-      orderId, { previousSourceId: before, sourceId: after, reason }, agentEnvelope(agent));
+      orderId, { previousSourceId: before, sourceId: after, reason }, actor.envelope);
   }
 }
