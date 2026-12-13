@@ -3127,6 +3127,41 @@ probe_file() {
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;
+    # 315: MDF ledger foundation (new backend-only tables, write guard by ledger mode, invariant triggers).
+    315_mdf_ledger_foundation*) probe_all \
+      "$(q_tbl mdf_ledger_mode)" \
+      "$(q_tbl mdf_card_membership)" \
+      "$(q_tbl mdf_card_progress)" \
+      "$(q_tbl mdf_card_evidence)" \
+      "$(q_tbl mdf_signal_observations)" \
+      "$(q_tbl mdf_supply_allocations)" \
+      "$(q_tbl mdf_reattribution_ops)" \
+      "$(q_tbl mdf_card_states)" \
+      "$(q_tbl mdf_card_hold_episodes)" \
+      "$(q_tbl mdf_card_hold_reasons)" \
+      "$(q_tbl mdf_work_items)" \
+      "$(q_tbl mdf_quarantine)" \
+      "$(q_idx uq_mdf_ledger_membership_open)" \
+      "$(q_idx uq_mdf_ledger_progress_ordinary)" \
+      "$(q_idx uq_mdf_ledger_progress_round)" \
+      "$(q_idx uq_mdf_ledger_hold_open)" \
+      "$(q_idx uq_mdf_ledger_work_items_pending)" \
+      "$(q_idx uq_mdf_ledger_quarantine_open)" \
+      "$(q_trg mdf_ledger_mode_guard)" \
+      "$(q_trg mdf_ledger_allocation_guard)" \
+      "$(q_trg mdf_ledger_progress_guard)" \
+      "$(q_trg mdf_ledger_progress_deferred_check)" \
+      "$(q_trg mdf_ledger_membership_deferred_check)" \
+      "$(q_trg mdf_ledger_reattribution_deferred_check)" \
+      "$(q_trg mdf_ledger_mode_truncate_guard)" \
+      "$(q_trg mdf_ledger_membership_guard)" \
+      "$(q_trg mdf_ledger_reattribution_register)" \
+      "$(q_trg mdf_ledger_allocation_conservation_check)" \
+      "$(q_trg mdf_ledger_evidence_immutable)" \
+      "$(q_trg mdf_ledger_observations_immutable)" \
+      "$(q_trg mdf_ledger_reattribution_immutable)" \
+      "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND t.tgname = 'mdf_ledger_write_guard' AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()')) = 11;" \
+      "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND t.tgname = 'mdf_ledger_truncate_guard' AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()')) = 11;" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3369,6 +3404,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     312_label_print_events_supersedes_index*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    315_mdf_ledger_foundation*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     304_label_print_tracking*)
