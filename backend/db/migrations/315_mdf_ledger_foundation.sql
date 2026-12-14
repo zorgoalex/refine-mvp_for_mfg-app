@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS mdf_card_membership (
   card_kind             text NOT NULL CHECK (card_kind IN ('packet', 'bazisCutSet', 'bath', 'order')),
   card_id               text NOT NULL CHECK (char_length(card_id) BETWEEN 1 AND 200),
   -- Владелец детали обязателен: сброс одной таблицы владельцев без принадлежностей невозможен.
-  detail_id             bigint NOT NULL REFERENCES mdf_ledger_detail_owners (detail_id),
+  detail_id             bigint NOT NULL CONSTRAINT mdf_ledger_membership_detail_owner_fk REFERENCES mdf_ledger_detail_owners (detail_id),
   scope                 text NOT NULL CHECK (scope IN ('position', 'whole_order')),
   membership_generation integer NOT NULL CHECK (membership_generation >= 1),
   order_id              bigint NOT NULL,
@@ -139,6 +139,15 @@ CREATE TABLE IF NOT EXISTS mdf_card_membership (
   PRIMARY KEY (card_kind, card_id, detail_id, scope, membership_generation),
   CHECK ((closed_at IS NULL) = (close_reason IS NULL))
 );
+-- Установка, начатая ранней ревизией без этой связи, получает её здесь (CREATE TABLE IF NOT EXISTS её не добавит).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'mdf_ledger_membership_detail_owner_fk'
+                  AND conrelid = 'mdf_card_membership'::regclass) THEN
+    ALTER TABLE mdf_card_membership ADD CONSTRAINT mdf_ledger_membership_detail_owner_fk
+      FOREIGN KEY (detail_id) REFERENCES mdf_ledger_detail_owners (detail_id);
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_mdf_ledger_membership_open
   ON mdf_card_membership (card_kind, card_id, detail_id, scope) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_mdf_ledger_membership_detail ON mdf_card_membership (detail_id);
@@ -223,7 +232,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mdf_ledger_progress_round
 CREATE INDEX IF NOT EXISTS idx_mdf_ledger_progress_position ON mdf_card_progress (order_id, detail_id);
 
 CREATE OR REPLACE FUNCTION mdf_ledger_progress_guard() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE owner bigint; member_rework boolean; member_closed boolean;
+DECLARE owner bigint; detail_owner bigint; member_rework boolean; member_closed boolean;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'MDF_LEDGER_IMMUTABLE' USING ERRCODE = '55000', DETAIL = 'mdf_card_progress delete';
@@ -248,7 +257,7 @@ BEGIN
     NEW.updated_at := now();
   END IF;
   -- Порядок блокировок: владелец детали, затем принадлежность (FOR SHARE: перенос и закрытие ждут эту транзакцию).
-  PERFORM 1 FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
+  SELECT order_id INTO detail_owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
   SELECT order_id, is_rework, closed_at IS NOT NULL INTO owner, member_rework, member_closed FROM mdf_card_membership
    WHERE (card_kind, card_id, detail_id, scope, membership_generation)
        = (NEW.card_kind, NEW.card_id, NEW.detail_id, NEW.scope, NEW.membership_generation)
@@ -259,6 +268,13 @@ BEGIN
   END IF;
   IF owner IS DISTINCT FROM NEW.order_id THEN
     RAISE EXCEPTION 'MDF_LEDGER_PROGRESS_OWNER_MISMATCH' USING ERRCODE = '23514';
+  END IF;
+  -- Устаревшая запись после переноса детали: работа карточек и поставка «весь заказ» — только у текущего владельца
+  -- детали (строку прежнего владельца можно лишь обнулить).
+  IF NEW.order_id IS DISTINCT FROM detail_owner AND (NEW.scope = 'position' AND NEW.card_kind <> 'order'
+       OR (NEW.card_kind = 'order' AND NEW.done_qty > 0)) THEN
+    RAISE EXCEPTION 'MDF_LEDGER_PROGRESS_NOT_DETAIL_OWNER' USING ERRCODE = '23514',
+      DETAIL = format('detail=%s owner=%s row=%s', NEW.detail_id, detail_owner, NEW.order_id);
   END IF;
   -- Учётный режим строки = режим поколения принадлежности (файл «переделка» не снабжает обычную работу).
   IF member_rework IS DISTINCT FROM NEW.is_rework THEN
@@ -410,23 +426,29 @@ BEGIN
         DETAIL = format('state=%s op=%s', NEW.state, op);
     END IF;
   END IF;
-  -- Любое изменение списаний пары (закатка, возврат, переатрибуция, seed) сериализуется по паре (ванна, деталь):
-  -- чужое подтверждение не может «восполнить» потерю в незавершённой переатрибуции.
-  IF NEW.state = 'consumed' OR (TG_OP = 'UPDATE' AND OLD.state = 'consumed') THEN
-    PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
+  -- Порядок блокировок: (строка распределения) → владелец детали → пара (ванна, деталь) → принадлежность → баланс.
+  -- Пара сериализует всё, что меняет списания или резервы пары (закатка, возврат, переатрибуция, seed, новый резерв):
+  -- чужое подтверждение не может «восполнить» потерю в незавершённой переатрибуции и не держит баланс в ожидании пары.
+  IF NEW.state = 'released' THEN
+    IF TG_OP = 'UPDATE' AND OLD.state = 'consumed' THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
+      IF op = 'reattribute' AND NOT EXISTS (SELECT 1 FROM mdf_reattribution_ops r WHERE r.op_key = v_op_key
+           AND r.xact_id = txid_current() AND r.bath_cut_result_id = NEW.bath_cut_result_id AND r.detail_id = NEW.detail_id) THEN
+        RAISE EXCEPTION 'MDF_LEDGER_REATTRIBUTION_PAIR_NOT_REGISTERED' USING ERRCODE = '55000';
+      END IF;
+    END IF;
+    RETURN NEW;
   END IF;
+  SELECT order_id INTO owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
+  IF owner IS DISTINCT FROM NEW.order_id THEN
+    RAISE EXCEPTION 'MDF_LEDGER_ALLOCATION_OWNER_MISMATCH' USING ERRCODE = '23514';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
   -- Изменение списаний при переатрибуции — только по зарегистрированной паре.
   IF op = 'reattribute' AND (NEW.state = 'consumed' OR (TG_OP = 'UPDATE' AND OLD.state = 'consumed'))
      AND NOT EXISTS (SELECT 1 FROM mdf_reattribution_ops r WHERE r.op_key = v_op_key AND r.xact_id = txid_current()
                       AND r.bath_cut_result_id = NEW.bath_cut_result_id AND r.detail_id = NEW.detail_id) THEN
     RAISE EXCEPTION 'MDF_LEDGER_REATTRIBUTION_PAIR_NOT_REGISTERED' USING ERRCODE = '55000';
-  END IF;
-  IF NEW.state = 'released' THEN RETURN NEW; END IF;
-  -- Источник поставки и лимит: сериализация конкурентных резервов на строке баланса.
-  -- Порядок блокировок как у переноса: владелец детали, принадлежность (FOR SHARE), строка баланса (FOR NO KEY UPDATE).
-  SELECT order_id INTO owner FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
-  IF owner IS DISTINCT FROM NEW.order_id THEN
-    RAISE EXCEPTION 'MDF_LEDGER_ALLOCATION_OWNER_MISMATCH' USING ERRCODE = '23514';
   END IF;
   SELECT card_kind, card_id, detail_id, scope, membership_generation INTO k FROM mdf_card_progress WHERE progress_id = NEW.progress_id;
   SELECT closed_at IS NULL INTO open_membership FROM mdf_card_membership

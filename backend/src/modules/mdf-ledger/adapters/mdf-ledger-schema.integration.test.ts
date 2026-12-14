@@ -676,9 +676,9 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
     const runner = readFileSync(new URL('../../../../../ops/apply-migrations.sh', import.meta.url), 'utf8');
     const block = runner.slice(runner.indexOf('315_mdf_ledger_foundation*) probe_all'), runner.indexOf(';;', runner.indexOf('315_mdf_ledger_foundation*) probe_all')));
     const probes = [...block.matchAll(/"(SELECT \(SELECT count[^"]*)"/g)].map((m) => m[1]!.replaceAll('public', schema));
-    expect(probes).toHaveLength(4);
+    expect(probes).toHaveLength(5);
     const all = async () => Promise.all(probes.map(async (sql) => Object.values((await a.query(sql)).rows[0])[0]));
-    expect(await all()).toEqual([true, true, true, true]);
+    expect(await all()).toEqual([true, true, true, true, true]);
     try {
       await a.query('ALTER TABLE mdf_supply_allocations ENABLE REPLICA TRIGGER mdf_ledger_allocation_guard');
       expect((await all())[0]).toBe(false);
@@ -690,12 +690,15 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
       await a.query(`CREATE CONSTRAINT TRIGGER mdf_ledger_progress_deferred_check AFTER UPDATE OF order_id ON mdf_card_progress
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdf_ledger_progress_deferred_check()`);
       expect((await all())[0]).toBe(false);
+      // xhigh-r4 4: an installation without the membership → owner FK is not PRESENT; re-running repairs it.
+      await a.query('ALTER TABLE mdf_card_membership DROP CONSTRAINT mdf_ledger_membership_detail_owner_fk');
+      expect((await all())[4]).toBe(false);
     } finally {
       await a.query('ALTER TABLE mdf_supply_allocations ENABLE TRIGGER mdf_ledger_allocation_guard');
       await setMode('legacy');
       await a.query(migration);
     }
-    expect(await all()).toEqual([true, true, true, true]);
+    expect(await all()).toEqual([true, true, true, true, true]);
   });
   it('xhigh-r3 1: a transfer must close the old owner\'s «весь заказ» and zero its supply row of the detail', async () => {
     const progress = await seedBalance(1);
@@ -772,5 +775,46 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
   it('xhigh-r3 6: the owner table cannot be reset alone under memberships', async () => {
     await seedBalance(1);
     await expect(tx(a, 'seed', () => a.query('TRUNCATE mdf_ledger_detail_owners'))).rejects.toMatchObject({ code: '0A000' });
+  });
+  it('xhigh-r4 1: after a transfer a stale write cannot revive the old owner\'s supply or card work', async () => {
+    const progress = await seedBalance(1);
+    const orderRow = await seedRow('1', { cardKind: 'order', done: 2 });
+    await tx(a, 'reconstructor', async () => {
+      await a.query('UPDATE mdf_ledger_detail_owners SET order_id=2 WHERE detail_id=$1', [D]);
+      await a.query(`UPDATE mdf_card_membership SET order_id=2 WHERE detail_id=$1 AND scope='position' AND card_kind<>'order'`, [D]);
+      await a.query('UPDATE mdf_card_progress SET order_id=2 WHERE progress_id=$1', [progress]);
+      await a.query('UPDATE mdf_card_progress SET done_qty=0 WHERE progress_id=$1', [orderRow]);
+    }, 'transfer');
+    await expect(tx(a, 'reconstructor', () => a.query('UPDATE mdf_card_progress SET done_qty=2 WHERE progress_id=$1', [orderRow])))
+      .rejects.toMatchObject({ code: '23514' });
+    await expect(tx(a, 'reconstructor', () => a.query(`INSERT INTO mdf_card_progress(card_kind,card_id,detail_id,scope,membership_generation,order_id,stage,done_qty)
+      VALUES('order','1',$1,'position',1,1,'laminated',1)`, [D]))).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('xhigh-r4 3: a reservation created after a registration waits on the pair before it locks a balance — no deadlock', async () => {
+    const source = await seedBalance(1, 'E2E-S');
+    const spare = await seedBalance(2, 'E2E-F');
+    const consumedId = await tx(a, 'reconstructor', () => reserve(a, source, 101));
+    await tx(a, 'reconstructor', () => a.query(`UPDATE mdf_supply_allocations SET state='consumed' WHERE allocation_id=$1`, [consumedId]), 'lamination_confirm');
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor', 'reattribute', 'E2E-r4');
+    await a.query(`INSERT INTO mdf_reattribution_ops(op_key,bath_cut_result_id,detail_id,consumed_before) VALUES('E2E-r4',101,$1,1)`, [D]);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor');
+    const reservation = reserve(b, spare, 101);
+    reservation.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await a.query(`UPDATE mdf_supply_allocations SET state='released' WHERE allocation_id=$1`, [consumedId]);
+      await a.query(`INSERT INTO mdf_supply_allocations(progress_id,detail_id,order_id,bath_cut_result_id,qty,state,cause_key)
+        VALUES($1,$2,1,101,1,'consumed','E2E-move')`, [spare, D]);
+      await a.query('COMMIT');
+      await reservation;
+      await b.query('COMMIT');
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await reservation.catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+    expect((await a.query(`SELECT state, sum(qty)::int AS n FROM mdf_supply_allocations WHERE detail_id=$1 AND state<>'released' GROUP BY state ORDER BY state`, [D])).rows)
+      .toEqual([{ state: 'consumed', n: 1 }, { state: 'reserved', n: 1 }]);
   });
 });

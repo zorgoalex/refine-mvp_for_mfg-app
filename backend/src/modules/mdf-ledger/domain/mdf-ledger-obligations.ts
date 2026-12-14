@@ -387,8 +387,10 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
   const boundary = new Set([...(input.statusChangedOrderIds ?? []), ...(input.reopenedOrderIds ?? [])]);
   // Details whose supply changed in this command: a bath holding them may change its displayed progress even when its
   // readiness does not (all-or-nothing), so all its co-owners are affected.
+  // Allocation moves change free supply too (a release in one bath shows as progress in another).
   const changedDetails = new Set([...input.balanceChanges.map((c) => byId.get(c.progressId)?.detailId),
-    ...balanceUpdates.map((u) => byId.get(u.progressId)?.detailId), ...balanceCreates.map((c) => c.detailId)]
+    ...balanceUpdates.map((u) => byId.get(u.progressId)?.detailId), ...balanceCreates.map((c) => c.detailId),
+    ...inserts.map((i) => i.detailId), ...[...transitions.values()].map((c) => rowOf(c.allocationId).detailId)]
     .filter((id): id is number => id !== undefined));
   for (const bath of selected) {
     if (wasReady.has(bath.bathId) !== allocation.readyBathIds.includes(bath.bathId)
