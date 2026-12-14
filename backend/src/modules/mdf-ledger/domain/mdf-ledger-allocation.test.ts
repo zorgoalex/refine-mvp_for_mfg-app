@@ -140,17 +140,21 @@ describe('planMdfAllocations', () => {
   });
 
   it('property: Σ allocations of a balance never exceeds it, one piece goes to one bath', () => {
+    let exercised = 0;
     for (let seed = 1; seed <= 60; seed++) {
       let state = seed;
-      const random = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return state % n; };
+      // Integer-safe LCG; the high bits are the random part.
+      const random = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 16) % n; };
       const balances = [1, 2, 3].map((detailId) => balance({ detailId, doneQty: random(4) }));
       const baths = Array.from({ length: 4 }, (_, i) => bath(`b${i}`, `2026-12-0${1 + random(3)}T00:00:00Z`,
         [1, 2, 3].filter(() => random(2) === 1).map((d) => [d, 1 + random(2)] as [number, number])));
       const result = plan({ balances, baths: baths.filter((b) => b.items.length) });
+      exercised += result.reservations.length;
       for (const supply of balances) {
         expect(result.reservations.filter((r) => r.progressId === supply.progressId).reduce((s, r) => s + r.qty, 0)).toBeLessThanOrEqual(supply.doneQty);
       }
     }
+    expect(exercised).toBeGreaterThan(20);
   });
   it('agy 2.1: a bath that lost part of its set gives back its other reserved pieces; an older or younger bath may take them', () => {
     const d1 = balance({ detailId: 1, doneQty: 1 });

@@ -126,7 +126,8 @@ CREATE TRIGGER mdf_ledger_detail_owner_guard BEFORE UPDATE OR DELETE ON mdf_ledg
 CREATE TABLE IF NOT EXISTS mdf_card_membership (
   card_kind             text NOT NULL CHECK (card_kind IN ('packet', 'bazisCutSet', 'bath', 'order')),
   card_id               text NOT NULL CHECK (char_length(card_id) BETWEEN 1 AND 200),
-  detail_id             bigint NOT NULL,
+  -- Владелец детали обязателен: сброс одной таблицы владельцев без принадлежностей невозможен.
+  detail_id             bigint NOT NULL REFERENCES mdf_ledger_detail_owners (detail_id),
   scope                 text NOT NULL CHECK (scope IN ('position', 'whole_order')),
   membership_generation integer NOT NULL CHECK (membership_generation >= 1),
   order_id              bigint NOT NULL,
@@ -222,7 +223,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mdf_ledger_progress_round
 CREATE INDEX IF NOT EXISTS idx_mdf_ledger_progress_position ON mdf_card_progress (order_id, detail_id);
 
 CREATE OR REPLACE FUNCTION mdf_ledger_progress_guard() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE owner bigint; member_rework boolean;
+DECLARE owner bigint; member_rework boolean; member_closed boolean;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'MDF_LEDGER_IMMUTABLE' USING ERRCODE = '55000', DETAIL = 'mdf_card_progress delete';
@@ -246,11 +247,16 @@ BEGIN
     NEW.version := OLD.version + 1;
     NEW.updated_at := now();
   END IF;
-  -- FOR SHARE: перенос и закрытие принадлежности ждут конца этой транзакции (и наоборот).
-  SELECT order_id, is_rework INTO owner, member_rework FROM mdf_card_membership
+  -- Порядок блокировок: владелец детали, затем принадлежность (FOR SHARE: перенос и закрытие ждут эту транзакцию).
+  PERFORM 1 FROM mdf_ledger_detail_owners WHERE detail_id = NEW.detail_id FOR SHARE;
+  SELECT order_id, is_rework, closed_at IS NOT NULL INTO owner, member_rework, member_closed FROM mdf_card_membership
    WHERE (card_kind, card_id, detail_id, scope, membership_generation)
        = (NEW.card_kind, NEW.card_id, NEW.detail_id, NEW.scope, NEW.membership_generation)
    FOR SHARE;
+  -- Закрытое поколение — история: его балансы не создаются и не меняются (R2.4).
+  IF member_closed THEN
+    RAISE EXCEPTION 'MDF_LEDGER_MEMBERSHIP_CLOSED' USING ERRCODE = '55000', DETAIL = 'mdf_card_progress';
+  END IF;
   IF owner IS DISTINCT FROM NEW.order_id THEN
     RAISE EXCEPTION 'MDF_LEDGER_PROGRESS_OWNER_MISMATCH' USING ERRCODE = '23514';
   END IF;
@@ -347,7 +353,7 @@ BEGIN
   NEW.xact_id := txid_current();
   -- Порядок как у любого изменения распределения: сначала строки, затем блокировка пары.
   PERFORM 1 FROM mdf_supply_allocations
-   WHERE bath_cut_result_id = NEW.bath_cut_result_id AND detail_id = NEW.detail_id AND state = 'consumed'
+   WHERE bath_cut_result_id = NEW.bath_cut_result_id AND detail_id = NEW.detail_id AND state <> 'released'
    ORDER BY allocation_id FOR UPDATE;
   PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
   SELECT coalesce(sum(qty), 0) INTO actual FROM mdf_supply_allocations
@@ -509,7 +515,15 @@ BEGIN
               WHERE p.detail_id = NEW.detail_id AND m.scope = 'position' AND m.card_kind <> 'order' AND m.closed_at IS NULL
                 AND p.order_id IS DISTINCT FROM owner)
      OR EXISTS (SELECT 1 FROM mdf_supply_allocations a
-              WHERE a.detail_id = NEW.detail_id AND a.state <> 'released' AND a.order_id IS DISTINCT FROM owner) THEN
+              WHERE a.detail_id = NEW.detail_id AND a.state <> 'released' AND a.order_id IS DISTINCT FROM owner)
+     -- «Весь заказ» прежнего владельца: его декларации по детали закрыты, его строка поставки по детали — 0 (R3.2).
+     OR EXISTS (SELECT 1 FROM mdf_card_membership m
+              WHERE m.detail_id = NEW.detail_id AND m.scope = 'whole_order' AND m.closed_at IS NULL
+                AND m.order_id IS DISTINCT FROM owner)
+     OR EXISTS (SELECT 1 FROM mdf_card_progress p JOIN mdf_card_membership m
+                  USING (card_kind, card_id, detail_id, scope, membership_generation)
+              WHERE p.detail_id = NEW.detail_id AND p.card_kind = 'order' AND m.closed_at IS NULL AND p.done_qty > 0
+                AND p.order_id IS DISTINCT FROM owner) THEN
     RAISE EXCEPTION 'MDF_LEDGER_TRANSFER_INCOMPLETE' USING ERRCODE = '23514', DETAIL = format('detail=%s', NEW.detail_id);
   END IF;
   RETURN NULL;

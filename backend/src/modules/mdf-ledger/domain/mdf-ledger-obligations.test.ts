@@ -346,4 +346,11 @@ describe('planMdfObligations', () => {
     expect(forward.conflicts.length).toBeGreaterThan(1);
     expect(reversed.digest).toBe(forward.digest);
   });
+  it('xhigh-r3 5: supply of one owner changing in a mixed bath makes the co-owner affected, though the bath stays not ready', () => {
+    const a = balance({ detailId: 1, doneQty: 1, orderId: 1 });
+    const result = plan({ balances: [a], balanceChanges: [{ progressId: a.progressId, orderId: 1, previousDone: 0 }],
+      baths: [bath('m', '2026-12-01T00:00:00Z', [[1, 1, 1], [2, 1, 2]])] });
+    expect(result.readyBathIds).toEqual([]);
+    expect(result.affectedOrderIds).toEqual([1, 2]);
+  });
 });

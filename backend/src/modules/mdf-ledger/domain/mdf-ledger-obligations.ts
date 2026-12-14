@@ -385,9 +385,16 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
   // Readiness changed without any row moving (e.g. a co-owner reopened into quarantine): all owners of that bath.
   const wasReady = new Set(input.previouslyReadyBathIds);
   const boundary = new Set([...(input.statusChangedOrderIds ?? []), ...(input.reopenedOrderIds ?? [])]);
+  // Details whose supply changed in this command: a bath holding them may change its displayed progress even when its
+  // readiness does not (all-or-nothing), so all its co-owners are affected.
+  const changedDetails = new Set([...input.balanceChanges.map((c) => byId.get(c.progressId)?.detailId),
+    ...balanceUpdates.map((u) => byId.get(u.progressId)?.detailId), ...balanceCreates.map((c) => c.detailId)]
+    .filter((id): id is number => id !== undefined));
   for (const bath of selected) {
     if (wasReady.has(bath.bathId) !== allocation.readyBathIds.includes(bath.bathId)
-      || bath.items.some((i) => boundary.has(i.orderId))) for (const item of bath.items) owners.add(item.orderId);
+      || bath.items.some((i) => boundary.has(i.orderId) || changedDetails.has(i.detailId))) {
+      for (const item of bath.items) owners.add(item.orderId);
+    }
   }
 
   const plan = {
