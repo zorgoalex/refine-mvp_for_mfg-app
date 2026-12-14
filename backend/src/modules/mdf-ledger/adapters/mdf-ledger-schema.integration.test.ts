@@ -347,13 +347,14 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
     await a.query(`INSERT INTO mdf_card_progress(card_kind,card_id,detail_id,scope,membership_generation,order_id,stage,done_qty)
       VALUES('packet','E2E-C',$1,'position',1,1,'cut',2)`, [D]);
     await b.query('BEGIN'); await asWriter(b, 'reconstructor', 'transfer');
-    await b.query('UPDATE mdf_ledger_detail_owners SET order_id=2 WHERE detail_id=$1', [D]);
-    const transfer = b.query(`UPDATE mdf_card_membership SET order_id=2 WHERE card_id='E2E-C' AND detail_id=$1`, [D]);
+    // The transfer starts with the detail owner, which the balance insert holds FOR SHARE: it waits there.
+    const transfer = b.query('UPDATE mdf_ledger_detail_owners SET order_id=2 WHERE detail_id=$1', [D]);
     transfer.catch(() => undefined);
     try {
       await expectBlocked(b, a);
       await a.query('COMMIT');
       await transfer;
+      await b.query(`UPDATE mdf_card_membership SET order_id=2 WHERE card_id='E2E-C' AND detail_id=$1`, [D]);
       await expect(b.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
     } finally {
       await a.query('ROLLBACK').catch(() => undefined);
@@ -684,11 +685,92 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
       await a.query('ALTER TABLE mdf_supply_allocations ENABLE TRIGGER mdf_ledger_allocation_guard');
       await a.query('ALTER FUNCTION mdf_ledger_write_guard() RESET search_path');
       expect((await all())[3]).toBe(false);
+      // xhigh-r3 7: a deferred check bound to the wrong UPDATE OF column is caught.
+      await a.query('DROP TRIGGER mdf_ledger_progress_deferred_check ON mdf_card_progress');
+      await a.query(`CREATE CONSTRAINT TRIGGER mdf_ledger_progress_deferred_check AFTER UPDATE OF order_id ON mdf_card_progress
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mdf_ledger_progress_deferred_check()`);
+      expect((await all())[0]).toBe(false);
     } finally {
       await a.query('ALTER TABLE mdf_supply_allocations ENABLE TRIGGER mdf_ledger_allocation_guard');
       await setMode('legacy');
       await a.query(migration);
     }
     expect(await all()).toEqual([true, true, true, true]);
+  });
+  it('xhigh-r3 1: a transfer must close the old owner\'s «весь заказ» and zero its supply row of the detail', async () => {
+    const progress = await seedBalance(1);
+    await seedRow('E2E-WD', { scope: 'whole_order', stage: 'whole_order', done: 3 });
+    const orderRow = await seedRow('1', { cardKind: 'order', done: 2 });
+    const move = async () => {
+      await a.query('UPDATE mdf_ledger_detail_owners SET order_id=2 WHERE detail_id=$1', [D]);
+      await a.query(`UPDATE mdf_card_membership SET order_id=2 WHERE detail_id=$1 AND scope='position' AND card_kind<>'order'`, [D]);
+      await a.query('UPDATE mdf_card_progress SET order_id=2 WHERE progress_id=$1', [progress]);
+    };
+    await expect(tx(a, 'reconstructor', move, 'transfer')).rejects.toMatchObject({ code: '23514' });
+    await tx(a, 'reconstructor', async () => {
+      await move();
+      await a.query(`UPDATE mdf_card_membership SET closed_at=now(), close_reason='transferred' WHERE detail_id=$1 AND scope='whole_order'`, [D]);
+      await a.query('UPDATE mdf_card_progress SET done_qty=0 WHERE progress_id=$1', [orderRow]);
+    }, 'transfer');
+    // A declaration added later under the old owner is refused.
+    await expect(seedRow('E2E-WD2', { scope: 'whole_order', stage: 'whole_order' })).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('xhigh-r3 2: creating a balance and reserving it while a transfer waits does not deadlock', async () => {
+    await tx(a, 'reconstructor', () => a.query(`INSERT INTO mdf_card_membership(card_kind,card_id,detail_id,scope,membership_generation,order_id)
+      VALUES('packet','E2E-N',$1,'position',1,1)`, [D]));
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor');
+    const progress = Number((await a.query(`INSERT INTO mdf_card_progress(card_kind,card_id,detail_id,scope,membership_generation,order_id,stage,done_qty)
+      VALUES('packet','E2E-N',$1,'position',1,1,'cut',1) RETURNING progress_id`, [D])).rows[0].progress_id);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor', 'transfer');
+    const transfer = b.query('UPDATE mdf_ledger_detail_owners SET order_id=2 WHERE detail_id=$1', [D]);
+    transfer.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await reserve(a, progress, 101);
+      await a.query('COMMIT');
+      await transfer;
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await transfer.catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+  });
+
+  it('xhigh-r3 3: a registration locks the reserved rows of its pair too — a concurrent confirmation waits, no deadlock', async () => {
+    const first = await seedBalance(1, 'E2E-G1');
+    const second = await seedBalance(1, 'E2E-G2');
+    const consumedId = await tx(a, 'reconstructor', () => reserve(a, first, 101));
+    await tx(a, 'reconstructor', () => a.query(`UPDATE mdf_supply_allocations SET state='consumed' WHERE allocation_id=$1`, [consumedId]), 'lamination_confirm');
+    const reservedId = await tx(a, 'reconstructor', () => reserve(a, second, 101));
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor', 'reattribute', 'E2E-r3');
+    await a.query(`INSERT INTO mdf_reattribution_ops(op_key,bath_cut_result_id,detail_id,consumed_before) VALUES('E2E-r3',101,$1,1)`, [D]);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor', 'lamination_confirm');
+    const confirm = b.query(`UPDATE mdf_supply_allocations SET state='consumed' WHERE allocation_id=$1`, [reservedId]);
+    confirm.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await a.query(`UPDATE mdf_supply_allocations SET state='released' WHERE allocation_id=$1`, [reservedId]);
+      await a.query('COMMIT');
+      await expect(confirm).rejects.toMatchObject({ code: '55000' }); // the row it waited for is released (terminal)
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await confirm.catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+  });
+
+  it('xhigh-r3 4: balances of a closed membership generation are history (no update, no new row)', async () => {
+    const progress = await seedBalance(5);
+    await tx(a, 'reconstructor', () => a.query(`UPDATE mdf_card_membership SET closed_at=now(), close_reason='removed' WHERE detail_id=$1`, [D]));
+    await expect(tx(a, 'reconstructor', () => a.query('UPDATE mdf_card_progress SET done_qty=0 WHERE progress_id=$1', [progress])))
+      .rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => a.query(`INSERT INTO mdf_card_progress(card_kind,card_id,detail_id,scope,membership_generation,order_id,stage,done_qty)
+      VALUES('packet','E2E-P',$1,'position',1,1,'laminated',1)`, [D]))).rejects.toMatchObject({ code: '55000' });
+  });
+
+  it('xhigh-r3 6: the owner table cannot be reset alone under memberships', async () => {
+    await seedBalance(1);
+    await expect(tx(a, 'seed', () => a.query('TRUNCATE mdf_ledger_detail_owners'))).rejects.toMatchObject({ code: '0A000' });
   });
 });
