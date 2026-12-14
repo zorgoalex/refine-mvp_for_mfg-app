@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planMdfObligations, type MdfObligationInput } from './mdf-ledger-obligations';
+import { applyConfirmation } from './mdf-ledger-progress';
 import { allocation, balance, bath, none } from './mdf-ledger.test-helpers';
 
 const plan = (input: Partial<MdfObligationInput>) => planMdfObligations({
@@ -352,5 +353,36 @@ describe('planMdfObligations', () => {
       baths: [bath('m', '2026-12-01T00:00:00Z', [[1, 1, 1], [2, 1, 2]])] });
     expect(result.readyBathIds).toEqual([]);
     expect(result.affectedOrderIds).toEqual([1, 2]);
+  });
+  it('xhigh-r4 2: a release in one bath that changes another mixed bath\'s progress makes its co-owner affected', () => {
+    const x = balance({ detailId: 1, doneQty: 1, orderId: 1 });
+    const result = plan({ balances: [x],
+      allocations: [allocation({ allocationId: 1, progressId: x.progressId, detailId: 1, bathId: 'A', qty: 1 })],
+      baths: [bath('A', '2026-12-01T00:00:00Z', [[1, 1, 1]], { autoReserveBlocked: true }),
+        bath('B', '2026-12-02T00:00:00Z', [[1, 1, 1], [2, 1, 2]])] });
+    expect(result.bathProgress.find((p) => p.bathId === 'B')).toMatchObject({ cut: 1, required: 2, ready: false });
+    expect(result.affectedOrderIds).toEqual([1, 2]);
+  });
+
+  it('xhigh-r4 5 / §11: manual confirmation and 👍 in both orders, with a reservation or lamination between → one balance, nothing moves', () => {
+    for (const lamination of [false, true]) {
+      for (const order of [['manual', 'cnc'], ['cnc', 'manual']]) {
+        // First proof → balance 1.
+        const first = applyConfirmation({ rows: [], membership: { open: true, generation: 1, balanceGeneration: 1 },
+          asserted: 1, registeredRound: null, cardIsRework: false });
+        expect(first, order.join('→')).toMatchObject({ kind: 'increment', newDone: 1 });
+        const supply = balance({ detailId: 1, doneQty: 1 });
+        const baths = [bath('b', '2026-12-01T00:00:00Z', [[1, 1]])];
+        const planned = plan({ balances: [supply, laminated('b', 1, 0)], baths });
+        const inserted = planned.inserts[0]!;
+        const allocations = [allocation({ allocationId: 1, progressId: inserted.progressId, detailId: 1, bathId: 'b', qty: 1,
+          state: lamination ? 'consumed' : 'reserved' })];
+        // Second proof of the same quantity → nothing.
+        expect(applyConfirmation({ rows: [supply], membership: { open: true, generation: 1, balanceGeneration: 1 },
+          asserted: 1, registeredRound: null, cardIsRework: false })).toMatchObject({ kind: 'noop', reason: 'ALREADY_COVERED' });
+        const replan = plan({ balances: [supply, laminated('b', 1, lamination ? 1 : 0)], baths, allocations });
+        expect(replan).toMatchObject({ transitions: [], inserts: [], conflicts: [], readyBathIds: ['b'] });
+      }
+    }
   });
 });

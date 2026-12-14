@@ -20,7 +20,10 @@ describe('migration 315: MDF ledger foundation', () => {
   it('only creates its own ledger objects: no ALTER/DROP of existing tables, no data change outside the mode row', () => {
     const created = [...code.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((match) => match[1]);
     expect(created.sort()).toEqual([...LEDGER_TABLES].sort());
-    expect(code).not.toMatch(/\bALTER\s+TABLE\b/i);
+    // The only ALTER TABLE: the idempotent repair of the ledger's own membership → owner FK.
+    expect([...code.matchAll(/\bALTER\s+TABLE\s+(\w+)\s+ADD\s+CONSTRAINT\s+(\w+)/gi)].map((m) => `${m[1]}.${m[2]}`))
+      .toEqual(['mdf_card_membership.mdf_ledger_membership_detail_owner_fk']);
+    expect(code.match(/\bALTER\s+TABLE\b/gi)).toHaveLength(1);
     expect(code).not.toMatch(/\bDROP\s+TABLE\b/i);
     expect([...code.matchAll(/\bINSERT INTO (\w+)/g)].map((match) => match[1])).toEqual(['mdf_ledger_mode', 'mdf_ledger_detail_owners']);
     expect(code).not.toMatch(/\bUPDATE\s+(?!OF\b)\w+\s+SET\b/i);
