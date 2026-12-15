@@ -515,6 +515,16 @@ export const envSchema = z
      */
     BACKEND_ENABLE_LABEL_PRINT_TRACKING: booleanFromEnv.default(false),
     /**
+     * DB reader (read-only access to the hot-standby replica; plan spec_erp/plans/db-reader). The shared internal
+     * executor ERP modules (CorelDRAW) read through; off — every run answers 503 Disabled. Independent of the
+     * agents' HTTP entry below; the pauses and the disk watchdog close both.
+     */
+    BACKEND_ENABLE_DB_READER_INTERNAL: booleanFromEnv.default(false),
+    /** DB reader: the HTTP entry of analytic agents (own listener behind a Tailscale-only router). */
+    BACKEND_ENABLE_DB_READER_HTTP: booleanFromEnv.default(false),
+    /** DB reader: reserve one of the three replica connections for interactive ERP reads (CorelDRAW). */
+    DB_READER_INTERACTIVE_LANE: booleanFromEnv.default(false),
+    /**
      * «Доска задач»: passwordless handoff ERP → task board by a one-time code (POST /auth/handoff-codes and
      * /auth/handoff-codes/exchange). Off — both answer 404. On requires BACKEND_ENABLE_AUTH and the secret below.
      */

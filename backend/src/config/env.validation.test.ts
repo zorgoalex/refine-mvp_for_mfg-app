@@ -153,6 +153,19 @@ describe('backend env validation', () => {
     });
   });
 
+  it('DB reader flags are off by default and parse independently', () => {
+    expect(validateEnv({})).toMatchObject({
+      BACKEND_ENABLE_DB_READER_INTERNAL: false,
+      BACKEND_ENABLE_DB_READER_HTTP: false,
+      DB_READER_INTERACTIVE_LANE: false,
+    });
+    expect(validateEnv({ BACKEND_ENABLE_DB_READER_INTERNAL: 'true', DB_READER_INTERACTIVE_LANE: 'true' })).toMatchObject({
+      BACKEND_ENABLE_DB_READER_INTERNAL: true,
+      BACKEND_ENABLE_DB_READER_HTTP: false,
+      DB_READER_INTERACTIVE_LANE: true,
+    });
+  });
+
   it('requires explicit frontend origin in production', () => {
     expect(() => validateEnv({ NODE_ENV: 'production' })).toThrow(
       /FRONTEND_ORIGIN is required in production/,
