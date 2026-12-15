@@ -66,6 +66,7 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   deadline: 'Дедлайн',
   production_event: 'Производственное событие',
   user: 'Пользователь',
+  corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
 };
 
@@ -124,26 +125,26 @@ function numberSelectOptions(values: readonly number[], prefix: string): FilterS
   return values.map((value) => ({ value, label: `${prefix} #${value}` }));
 }
 
-function userSelectOptions(values: readonly AuditUserFilterOption[]): FilterSelectOption[] {
+export function userSelectOptions(values: readonly AuditUserFilterOption[]): FilterSelectOption[] {
   return values.map((value) => {
-    const name = value.username?.trim() || `Пользователь #${value.userId}`;
+    const name = value.username?.trim() || '—';
     const role = value.role ? ` · ${value.role}` : '';
-    return { value: value.userId, label: `${name} (#${value.userId})${role}` };
+    return { value: value.userId, label: `${name}${role}` };
   });
 }
 
-function orderLookupSelectOptions(values: readonly AuditOrderFilterOption[]): FilterSelectOption[] {
+export function orderLookupSelectOptions(values: readonly AuditOrderFilterOption[]): FilterSelectOption[] {
   return values.map((value) => ({
     value: value.orderId,
-    label: orderLabel(value.orderId, value.orderName),
+    label: 'Заказ ' + (value.orderName?.trim() || '—'),
   }));
 }
 
-function participantLookupSelectOptions(values: readonly AuditParticipantFilterOption[]): FilterSelectOption[] {
+export function participantLookupSelectOptions(values: readonly AuditParticipantFilterOption[]): FilterSelectOption[] {
   return values.map((value) => {
-    const name = value.username?.trim() || `Пользователь #${value.userId}`;
+    const name = value.username?.trim() || '—';
     const role = value.role ? ` · ${value.role}` : '';
-    return { value: value.userId, label: `${name} (#${value.userId})${role}` };
+    return { value: value.userId, label: `${name}${role}` };
   });
 }
 
@@ -299,10 +300,12 @@ export function isRowExpandable(record: AuditLogEventDto): boolean {
 
 export function RelatedIds({ record }: { record: AuditLogEventDto }) {
   const parts: React.ReactNode[] = [];
-  if (record.relatedOrderId != null)
+  if (record.relatedOrderId != null || (record.entityType === 'corel_connection' && record.relatedOrderName))
     parts.push(
       <Tag key="order" color="blue">
-        {orderLabel(record.relatedOrderId, record.relatedOrderName)}
+        {record.entityType === 'corel_connection'
+          ? 'Заказ ' + (record.relatedOrderName?.trim() || '—')
+          : orderLabel(record.relatedOrderId, record.relatedOrderName)}
       </Tag>
     );
   if (record.relatedClientId != null)
@@ -994,7 +997,7 @@ export const HistoryJournalTable: React.FC<HistoryJournalTableProps> = ({
                 </Form.Item>
               </div>
               <div className="aff-item">
-                <Form.Item name="userId" label="ID пользователя">
+                <Form.Item name="userId" label="Пользователь">
                   <Select
                     {...commonSelectProps}
                     placeholder="Пользователь"
@@ -1024,8 +1027,8 @@ export const HistoryJournalTable: React.FC<HistoryJournalTableProps> = ({
                 </Form.Item>
               </div>
               <div className="aff-item">
-                <Form.Item name="relatedOrderId" label="Заказ: номер или ID">
-                  <AuditOrderLookup />
+                <Form.Item name="relatedOrderId" label="Заказ">
+                  <AuditOrderLookup namesOnly />
                 </Form.Item>
               </div>
               <div className="aff-item">
@@ -1251,8 +1254,8 @@ export const HistoryJournalTable: React.FC<HistoryJournalTableProps> = ({
             title="Request ID"
             width={130}
             ellipsis
-            render={(value: string) =>
-              value ? (
+            render={(value: string, record) =>
+              value && record.entityType !== 'corel_connection' ? (
                 <Tooltip title={value}>
                   <Text code style={{ fontSize: 11 }}>
                     {value.slice(0, 8)}…
@@ -1381,6 +1384,7 @@ const WorkbenchReadableTable: React.FC<WorkbenchReadableTableProps> = ({ data, l
 };
 
 function hasRelatedIds(record: AuditLogEventDto): boolean {
+  if (record.entityType === 'corel_connection' && record.relatedOrderName) return true;
   return [
     record.relatedOrderId,
     record.relatedClientId,
@@ -1392,6 +1396,11 @@ function hasRelatedIds(record: AuditLogEventDto): boolean {
 }
 
 /** «NewLine»: событие целиком — изменения, сведения о запросе, связанные объекты и исходные данные. */
+export function AuditRequestInfo({ record }: { record: AuditLogEventDto }) {
+  if (record.entityType === 'corel_connection') return null;
+  return <><dt>ID запроса</dt><dd>{record.requestId ? <Text copyable={{ text: record.requestId }} code>{record.requestId}</Text> : '—'}</dd></>;
+}
+
 const AuditEntryDrawer: React.FC<{ record: AuditLogEventDto | null; onClose: () => void }> = ({ record, onClose }) => {
   const summary = record ? buildAuditReadableSummary(record) : null;
   return (
@@ -1446,7 +1455,7 @@ const AuditEntryDrawer: React.FC<{ record: AuditLogEventDto | null; onClose: () 
               <dt>Событие</dt><dd><Text code>{record.event}</Text></dd>
               <dt>Источник</dt><dd>{record.source ? <>{auditSourceLabel(record.source)} <Text type="secondary" code>{record.source}</Text></> : '—'}</dd>
               <dt>Роль</dt><dd>{record.role ?? '—'}</dd>
-              <dt>ID запроса</dt><dd>{record.requestId ? <Text copyable={{ text: record.requestId }} code>{record.requestId}</Text> : '—'}</dd>
+              <AuditRequestInfo record={record} />
               {record.ip ? <><dt>IP-адрес</dt><dd>{record.ip}</dd></> : null}
               {record.userAgent ? <><dt>Устройство</dt><dd>{record.userAgent}</dd></> : null}
               {record.statusName || record.statusCode ? <><dt>Статус</dt><dd>{[record.statusName, record.statusCode].filter(Boolean).join(' · ')}</dd></> : null}

@@ -48,6 +48,7 @@ export function auditChangeChips(changes: readonly AuditReadableChange[], limit 
 }
 
 const AUDIT_SOURCE_EXACT: Readonly<Record<string, string>> = {
+  corel: 'CorelDRAW',
   'backend-status-automation': 'Автостатус',
   detail_status_trigger: 'Этапы деталей',
   workos: 'Вход через SSO',

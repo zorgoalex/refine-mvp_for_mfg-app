@@ -578,3 +578,23 @@ describe('orders.update without diff', () => {
     expect(summary.notes).toContain('Изменены строки заказа');
   });
 });
+
+it('omits internal identifiers for Corel, including missing display names', () => {
+  for (const username of ['Ольга', null]) {
+    const summary = buildAuditReadableSummary(event({
+      event: 'corel.read.finished', entityType: 'corel_connection', entityId: 'private-trace',
+      username, userId: 92710, relatedOrderId: 74291, relatedOrderName: 'П-023',
+      relatedClientId: null, relatedClientName: null, source: 'corel',
+    }));
+    expect(summary.object).toBe('Подключение CorelDRAW');
+    expect(summary.related).toEqual(['Заказ П-023']);
+    expect(JSON.stringify(summary)).not.toMatch(/private-trace|92710|74291/);
+  }
+});
+
+it('renders a dash for an unnamed order in the Corel journal', () => {
+  const summary = buildAuditReadableSummary(event({
+    event: 'corel.read.finished', entityType: 'corel_connection', relatedOrderId: 12345, relatedOrderName: null,
+  }));
+  expect(summary.related).toEqual(['Заказ —']);
+});

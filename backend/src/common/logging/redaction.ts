@@ -15,7 +15,7 @@ const SENSITIVE_KEY_PATTERNS = [
 
 const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const AUTHORIZATION_HEADER_PATTERN =
-  /\bAuthorization\s*:\s*(?!Bearer\s+\[REDACTED\])(?:(?:Basic|Digest|Token)\s+)?[^\s,;&]+/gi;
+  /\bAuthorization\s*:\s*(?!Bearer\s+\[REDACTED\])(?:(?:Basic|Digest|Token|CorelPair|Corel)\s+)?[^\s,;&]+/gi;
 const QUERY_SECRET_PATTERN = /\b(access_token|refresh_token|password|api_key|secret)=([^&\s]+)/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
 const INLINE_SECRET_ASSIGNMENT_PATTERN =
@@ -29,6 +29,7 @@ function redactString(value: string): string {
   return value
     .replace(BEARER_TOKEN_PATTERN, 'Bearer [REDACTED]')
     .replace(AUTHORIZATION_HEADER_PATTERN, 'Authorization: [REDACTED]')
+    .replace(/\b(CorelPair|Corel)\s+[a-f0-9]{64}\b/gi, '$1 [REDACTED]')
     .replace(QUERY_SECRET_PATTERN, '$1=[REDACTED]')
     .replace(JWT_PATTERN, REDACTED)
     .replace(INLINE_SECRET_ASSIGNMENT_PATTERN, '$1$2[REDACTED]');

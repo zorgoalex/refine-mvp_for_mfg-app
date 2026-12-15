@@ -244,7 +244,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(entity_type ORDER BY latest DESC, entity_type)
     FROM (SELECT entity_type, max(created_at) AS latest FROM recent WHERE entity_type IS NOT NULL GROUP BY entity_type ORDER BY latest DESC, entity_type LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_types,
   COALESCE((SELECT jsonb_agg(entity_id ORDER BY latest DESC, entity_id)
-    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
+    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', user_id, 'username', username, 'role', role) ORDER BY created_at DESC, user_id)
     FROM (
       SELECT user_id, username, role, created_at
@@ -257,7 +257,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(source ORDER BY latest DESC, source)
     FROM (SELECT source, max(created_at) AS latest FROM recent WHERE source IS NOT NULL GROUP BY source ORDER BY latest DESC, source LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS sources,
   COALESCE((SELECT jsonb_agg(related_order_id ORDER BY latest DESC, related_order_id)
-    FROM (SELECT related_order_id, max(created_at) AS latest FROM recent WHERE related_order_id IS NOT NULL GROUP BY related_order_id ORDER BY latest DESC, related_order_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_order_ids,
+    FROM (SELECT related_order_id, max(created_at) AS latest FROM recent WHERE related_order_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY related_order_id ORDER BY latest DESC, related_order_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_order_ids,
   COALESCE((SELECT jsonb_agg(related_client_id ORDER BY latest DESC, related_client_id)
     FROM (SELECT related_client_id, max(created_at) AS latest FROM recent WHERE related_client_id IS NOT NULL GROUP BY related_client_id ORDER BY latest DESC, related_client_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_client_ids,
   COALESCE((SELECT jsonb_agg(related_payment_id ORDER BY latest DESC, related_payment_id)
@@ -283,7 +283,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(jsonb_build_object('entityType', entity_type, 'entityId', entity_id, 'entityName', entity_name, 'detailNumber', detail_number) ORDER BY latest DESC, entity_type, entity_id)
     FROM (SELECT entity_type, entity_id, entity_name, detail_number, latest FROM related_enriched ORDER BY latest DESC, entity_type, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_entities,
   COALESCE((SELECT jsonb_agg(request_id ORDER BY latest DESC, request_id)
-    FROM (SELECT request_id, max(created_at) AS latest FROM recent WHERE request_id IS NOT NULL GROUP BY request_id ORDER BY latest DESC, request_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS request_ids
+    FROM (SELECT request_id, max(created_at) AS latest FROM recent WHERE request_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY request_id ORDER BY latest DESC, request_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS request_ids
 `;
 }
 
@@ -414,21 +414,25 @@ function str(value: unknown): string | null {
 
 function mapRow(row: AuditRow, statusCommand?: Record<string, unknown>): AuditLogEventDto {
   const rawMetadata = jsonObject(row.metadata_json);
-  const metadata = statusCommand === undefined
+  // The trace and exact bigint key remain available to server-side audit queries.
+  const corel = row.entity_type === 'corel_connection';
+  const metadata = corel && rawMetadata
+    ? Object.fromEntries(Object.entries(rawMetadata).filter(([field]) => field !== 'orderKey'))
+    : statusCommand === undefined
     ? row.metadata_json
     : { ...(rawMetadata ?? {}), statusCommand };
   return {
     auditId: row.audit_id,
     event: row.event,
     entityType: row.entity_type,
-    entityId: row.entity_id,
+    entityId: corel ? null : row.entity_id,
     entityName: str(row.entity_name),
     entityDetailNumber: num(row.entity_detail_number),
     userId: num(row.user_id),
     username: row.username,
     role: row.role,
     source: row.source,
-    relatedOrderId: num(row.related_order_id),
+    relatedOrderId: corel && !Number.isSafeInteger(num(row.related_order_id)) ? null : num(row.related_order_id),
     relatedOrderName: str(row.related_order_name),
     relatedClientId: num(row.related_client_id),
     relatedClientName: str(row.related_client_name),

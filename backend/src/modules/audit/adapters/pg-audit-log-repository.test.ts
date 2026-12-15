@@ -749,3 +749,15 @@ describe('PgAuditLogRepository lookup options', () => {
     expect(res).toEqual({ data: [{ userId: 7, username: 'manager', role: 'manager' }], requestId: 'rq-users' });
   });
 });
+
+it('keeps Corel trace and exact order keys in storage, with no rounded link', async () => {
+  const { client } = db([
+    { rows: [{ total: 1 }] },
+    { rows: [{ audit_id: 'a', event: 'corel.read.authorized', entity_type: 'corel_connection',
+      entity_id: 'trace', metadata_json: { orderKey: '9007199254740993', rows: 1 },
+      related_order_id: '9007199254740993', related_order_name: 'П-023', created_at: '2026-12-15T10:00:00Z' }] },
+  ]);
+  const result = await new PgAuditLogRepository(client).list({ currentUser: undefined, filters: {}, page: 1, pageSize: 50, requestId: 'test' });
+  expect(result.data[0]).toMatchObject({ entityId: null, relatedOrderId: null, relatedOrderName: 'П-023' });
+  expect(result.data[0].metadata).toEqual({ rows: 1 });
+});

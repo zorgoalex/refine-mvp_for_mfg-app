@@ -11,7 +11,7 @@ import {
   RelatedIds,
   ContextBlock,
   ReadableAuditEvent,
-  AuditPrimaryEntity,
+  AuditPrimaryEntity, AuditRequestInfo, userSelectOptions, participantLookupSelectOptions, orderLookupSelectOptions,
   isAuditPermissionError,
   isRowExpandable,
 } from './list';
@@ -275,4 +275,22 @@ describe('ReadableAuditEvent', () => {
     expect(html).not.toContain('Request ID');
     expect(html).not.toContain('req1');
   });
+});
+
+it('renders a Corel access audit by name and order number only', () => {
+  const record = event({ entityType: 'corel_connection', entityId: 'private-trace', event: 'corel.read.authorized',
+    username: 'constructor', userId: 96887, relatedOrderId: 78789, relatedOrderName: 'П-023', relatedEntities: [] });
+  const html = renderToString(<><AuditPrimaryEntity record={record} /><RelatedIds record={record} /></>);
+  expect(html).toContain('Подключение CorelDRAW');
+  expect(html).toContain('П-023');
+  expect(html).not.toMatch(/private-trace|96887|78789/);
+});
+
+it('keeps audit keys out of request details and user and order filter labels', () => {
+  const record = event({ entityType: 'corel_connection', requestId: 'req_private' });
+  expect(renderToString(<AuditRequestInfo record={record} />)).toBe('');
+  const people = [{ userId: 12345, username: 'Ирина', role: 'manager' }];
+  expect(userSelectOptions(people)[0].label).toBe('Ирина · manager');
+  expect(participantLookupSelectOptions(people)[0].label).toBe('Ирина · manager');
+  expect(orderLookupSelectOptions([{ orderId: 45678, orderName: 'П-023' }])[0].label).toBe('Заказ П-023');
 });

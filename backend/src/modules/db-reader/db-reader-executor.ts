@@ -18,6 +18,8 @@ const OPERATION_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
  * registry is sealed — a late `register` is a programming error.
  */
 export abstract class DbReaderExecutor {
+  /** Startup verification only. Pause, freshness, and capacity are still checked on every run. */
+  abstract readonly startupReady?: boolean;
   abstract register(id: OperationId, sql: string): void;
   abstract run(id: OperationId, params: unknown[], opts: DbReaderRunOptions): Promise<DbReaderRunResult>;
 }
@@ -73,6 +75,7 @@ export class DisabledDbReaderAdhocRunner extends DbReaderAdhocRunner {
  */
 @Injectable()
 export class DisabledDbReaderExecutor extends DbReaderExecutor implements OnApplicationBootstrap {
+  readonly startupReady = false;
   private readonly registry = new OperationRegistry();
 
   register(id: OperationId, sql: string): void {
@@ -90,12 +93,15 @@ export class DisabledDbReaderExecutor extends DbReaderExecutor implements OnAppl
 }
 
 /**
- * The real executor (BACKEND_ENABLE_DB_READER_INTERNAL on). A separate class, NOT a subclass of
- * DisabledDbReaderExecutor (the CorelDRAW module tells them apart). Until the replica connection is verified every
+ * The real executor (BACKEND_ENABLE_DB_READER_INTERNAL on). Until the replica connection is verified every
  * run answers 503 Disabled, exactly like the stub, without calling the audit hooks.
  */
 @Injectable()
 export class ReplicaDbReaderExecutor extends DbReaderExecutor implements OnApplicationBootstrap {
+  get startupReady(): boolean {
+    return this.runtime.engine() !== null;
+  }
+
   private readonly registry = new OperationRegistry();
 
   constructor(@Inject(DbReaderRuntime) private readonly runtime: DbReaderRuntime) {

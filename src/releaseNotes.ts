@@ -41,6 +41,11 @@ export const releaseNotes: ReleaseNoteEntry[] = [
     ],
   },
   {
+    version: APP_VERSION, date: "2026-12-15", title: "Тестовое подключение CorelDRAW",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: ["Подготовлено подтверждение доступа к заказам из CorelDRAW. Для пилота требуется включение сервиса чтения администратором."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-12", title: "«Переделка»: «Базис раскрой» не меняет ручные этапы деталей",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: [

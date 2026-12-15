@@ -81,9 +81,10 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 /** Entity types whose ids are technical (never shown): the journal names them by their label only. */
-export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff']);
+export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection']);
 
 const ENTITY_LABELS: Record<string, string> = {
+  corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
   order: 'Заказ',
   order_detail: 'Деталь',
@@ -531,6 +532,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
   if (record.username) {
     return record.role ? `${record.username} (${record.role})` : record.username;
   }
+  if (record.entityType === 'corel_connection') return '—';
   if (record.userId != null) return `Пользователь #${record.userId}`;
 
   const meta = metadata ?? objectOrEmpty(record.metadata);
@@ -545,6 +547,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 }
 
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
+  if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
   const meta = metadata ?? objectOrEmpty(record.metadata);
   if (record.entityType === 'cut_job') {
     const number = stringValue(meta.cutJobDisplayNumber);
@@ -785,6 +788,9 @@ function statusLabel(
 }
 
 function auditRelated(record: AuditLogEventDto): string[] {
+  if (record.entityType === 'corel_connection') {
+    return record.relatedOrderId == null && !record.relatedOrderName ? [] : ['Заказ ' + (record.relatedOrderName?.trim() || '—')];
+  }
   const related: string[] = [];
   pushOrderRelated(related, record.relatedOrderId, record.relatedOrderName);
   pushClientRelated(related, record.relatedClientId, record.relatedClientName);

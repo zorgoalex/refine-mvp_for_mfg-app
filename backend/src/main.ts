@@ -1,3 +1,4 @@
+import { corelIngress } from './modules/corel/corel.ingress';
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -45,6 +46,9 @@ async function bootstrap(): Promise<void> {
       infer: true,
     }),
   });
+
+  app.use(`${normalizeApiPrefix(apiPrefix)}/corel`,
+    corelIngress(config.get('BACKEND_ENABLE_COREL', { infer: true })));
 
   // RUM is a tiny, fixed-shape payload. Mount its parser first so oversized
   // unauthenticated or invalid traffic cannot consume the global 50 MiB budget.
