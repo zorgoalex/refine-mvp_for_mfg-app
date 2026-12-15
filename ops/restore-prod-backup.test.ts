@@ -22,6 +22,32 @@ describe('restore-prod-backup safety contract', () => {
     expect(source.match(/--exit-on-error/g)).toHaveLength(3);
   });
 
+  it('creates the DB reader role (NOLOGIN, through the maintenance DB) before the database is dropped and restored', () => {
+    const ensure = source.indexOf("rolname = 'erp_db_reader'");
+    expect(ensure).toBeGreaterThan(-1);
+    expect(source.slice(ensure - 400, ensure)).toContain('-d postgres');
+    expect(source.slice(ensure, ensure + 200)).toContain('CREATE ROLE erp_db_reader NOLOGIN NOSUPERUSER');
+    expect(ensure).toBeLessThan(source.indexOf('dropdb -U'));
+    expect(ensure).toBeLessThan(source.indexOf('--section=pre-data'));
+  });
+
+  it('right after the globals ran — before their error check can stop the script — both DB reader roles lose LOGIN and REPLICATION (checked)', () => {
+    const fn = source.indexOf('restore_globals() {');
+    const body = source.slice(fn, source.indexOf('\n}\n', fn));
+    expect(body.indexOf('disable_db_reader_logins')).toBeGreaterThan(body.indexOf('ON_ERROR_STOP=0 < "$GLOBALS_DUMP"'));
+    expect(body.indexOf('disable_db_reader_logins')).toBeLessThan(body.indexOf('unexpected_errors='));
+    expect(body.indexOf('disable_db_reader_logins')).toBeLessThan(body.indexOf('fail '));
+    const disable = source.indexOf("ALTER ROLE %I NOLOGIN NOREPLICATION");
+    expect(source.slice(disable, disable + 400)).toContain("RAISE EXCEPTION 'DB reader roles still can log in'");
+    expect(source.slice(disable - 300, disable)).toContain("ARRAY['erp_db_reader', 'erp_replicator']");
+  });
+
+  it('the globals stream never gives the DB reader roles LOGIN or REPLICATION, in both dump forms', () => {
+    expect(source).toContain("sed -E '/^ALTER ROLE \"?(erp_db_reader|erp_replicator)\"? /{s/ LOGIN([ ;])/ NOLOGIN\\1/g; s/ REPLICATION([ ;])/ NOREPLICATION\\1/g}'");
+    expect(source).toContain('gzip -dc "$GLOBALS_DUMP" | strip_db_reader_logins |');
+    expect(source).toContain('strip_db_reader_logins < "$GLOBALS_DUMP" |');
+  });
+
   it('defers only the known order-sensitive CHECK and preserves its state', () => {
     expect(source).toContain('chk_cut_result_snapshot_shape');
     expect(source).toContain("to_regclass('public.cut_result')");

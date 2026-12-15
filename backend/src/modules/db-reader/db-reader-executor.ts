@@ -1,4 +1,5 @@
-import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap } from '@nestjs/common';
+import { DbReaderRuntime } from './db-reader-runtime.service';
 import {
   DbReaderDisabledError,
   DbReaderUnknownOperationError,
@@ -85,5 +86,62 @@ export class DisabledDbReaderExecutor extends DbReaderExecutor implements OnAppl
   async run(id: OperationId, _params: unknown[], _opts: DbReaderRunOptions): Promise<DbReaderRunResult> {
     this.registry.get(id);
     throw new DbReaderDisabledError();
+  }
+}
+
+/**
+ * The real executor (BACKEND_ENABLE_DB_READER_INTERNAL on). A separate class, NOT a subclass of
+ * DisabledDbReaderExecutor (the CorelDRAW module tells them apart). Until the replica connection is verified every
+ * run answers 503 Disabled, exactly like the stub, without calling the audit hooks.
+ */
+@Injectable()
+export class ReplicaDbReaderExecutor extends DbReaderExecutor implements OnApplicationBootstrap {
+  private readonly registry = new OperationRegistry();
+
+  constructor(@Inject(DbReaderRuntime) private readonly runtime: DbReaderRuntime) {
+    super();
+  }
+
+  register(id: OperationId, sql: string): void {
+    this.registry.register(id, sql);
+  }
+
+  onApplicationBootstrap(): void {
+    this.registry.seal();
+  }
+
+  async run(id: OperationId, params: unknown[], opts: DbReaderRunOptions): Promise<DbReaderRunResult> {
+    const sql = this.registry.get(id);
+    const engine = this.runtime.engine();
+    if (!engine) throw new DbReaderDisabledError();
+    const result = await engine.execute({ kind: 'fixed', sql }, params, opts, id);
+    return {
+      columns: result.columns,
+      rows: result.rows,
+      complete: result.complete,
+      replicaLagMs: result.replicaLagMs,
+      appliedLsn: result.appliedLsn,
+    };
+  }
+}
+
+/** The real ad-hoc runner for the agents' gateway (BACKEND_ENABLE_DB_READER_HTTP on); module-internal. */
+@Injectable()
+export class ReplicaDbReaderAdhocRunner extends DbReaderAdhocRunner {
+  constructor(@Inject(DbReaderRuntime) private readonly runtime: DbReaderRuntime) {
+    super();
+  }
+
+  async runAdhoc(sql: string, params: unknown[], opts: DbReaderAdhocOptions): Promise<DbReaderAdhocResult> {
+    const engine = this.runtime.engine();
+    if (!engine) throw new DbReaderDisabledError();
+    const result = await engine.execute({ kind: 'adhoc', sql, isAgentActive: opts.isAgentActive }, params, opts, opts.operationId);
+    return {
+      columns: result.columns,
+      rowsJson: result.rowsJson,
+      complete: result.complete,
+      replicaLagMs: result.replicaLagMs,
+      appliedLsn: result.appliedLsn,
+    };
   }
 }

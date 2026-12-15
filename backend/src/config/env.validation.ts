@@ -525,6 +525,16 @@ export const envSchema = z
     /** DB reader: reserve one of the three replica connections for interactive ERP reads (CorelDRAW). */
     DB_READER_INTERACTIVE_LANE: booleanFromEnv.default(false),
     /**
+     * DB reader: connection string of the replica as the connector role erp_db_reader (ops/db-reader). Required when
+     * either DB reader flag is on; checked at startup (role, not superuser, no write privilege, in recovery).
+     */
+    DB_READER_DATABASE_URL: z
+      .union([
+        z.string().trim().min(1).refine(isPostgresUrl, 'DB_READER_DATABASE_URL must be a postgres connection string'),
+        emptyTrimmedStringFromEnv,
+      ])
+      .optional(),
+    /**
      * «Доска задач»: passwordless handoff ERP → task board by a one-time code (POST /auth/handoff-codes and
      * /auth/handoff-codes/exchange). Off — both answer 404. On requires BACKEND_ENABLE_AUTH and the secret below.
      */

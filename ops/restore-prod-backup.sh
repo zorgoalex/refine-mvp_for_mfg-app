@@ -244,15 +244,35 @@ DROP SCHEMA erp_restore_support CASCADE;
 SQL
 }
 
+# Globals of a running connector bring its roles with LOGIN (and REPLICATION for the replicator) into a cluster whose
+# pg_hba has no connector block yet: both roles are made NOLOGIN NOREPLICATION right after the globals ran — whatever
+# their outcome, before any error check can stop the script — and checked; only ops/db-reader/bootstrap-roles.sh gives
+# LOGIN back after its pg_hba block is in place.
+# The globals stream never gives these roles LOGIN or REPLICATION (pg_dumpall writes their attributes in one
+# `ALTER ROLE … WITH …;` line): even an interrupted restore cannot leave them able to log in.
+strip_db_reader_logins() {
+  sed -E '/^ALTER ROLE "?(erp_db_reader|erp_replicator)"? /{s/ LOGIN([ ;])/ NOLOGIN\1/g; s/ REPLICATION([ ;])/ NOREPLICATION\1/g}'
+}
+
+disable_db_reader_logins() {
+  log "Disabling login of the DB reader roles (if present)"
+  "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+    psql -X -v ON_ERROR_STOP=1 -q -U "$PG_USER" -d postgres -c \
+    "DO \$\$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY['erp_db_reader', 'erp_replicator'] LOOP IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('ALTER ROLE %I NOLOGIN NOREPLICATION', r); END IF; END LOOP; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('erp_db_reader', 'erp_replicator') AND (rolcanlogin OR rolreplication)) THEN RAISE EXCEPTION 'DB reader roles still can log in'; END IF; END \$\$;"
+}
+
 restore_globals() {
+  local globals_rc=0
   globals_log="$(mktemp "$PROJECT_DIR/backups/pre_restore/globals_restore.XXXXXX.log")"
   if [[ "$GLOBALS_DUMP" == *.gz ]]; then
-    gzip -dc "$GLOBALS_DUMP" | "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
-      psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=0 >"$globals_log" 2>&1
+    gzip -dc "$GLOBALS_DUMP" | strip_db_reader_logins | "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+      psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=0 >"$globals_log" 2>&1 || globals_rc=$?
   else
-    "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
-      psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=0 < "$GLOBALS_DUMP" >"$globals_log" 2>&1
+    strip_db_reader_logins < "$GLOBALS_DUMP" | "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+      psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=0 >"$globals_log" 2>&1 || globals_rc=$?
   fi
+  disable_db_reader_logins
+  (( globals_rc == 0 )) || fail "restoring globals failed (exit $globals_rc)"
 
   local unexpected_errors
   unexpected_errors="$(grep -E '(^|: )(ERROR|FATAL):' "$globals_log" \
@@ -288,6 +308,14 @@ if [[ "$RESTORE_GLOBALS" == "1" ]]; then
   log "Restoring globals"
   restore_globals
 fi
+
+# The dump carries the column grants of the DB reader connector (migration 303) to the role erp_db_reader; on a
+# cluster without that role the fail-fast pg_restore would stop after the database was dropped. The role is
+# cluster-wide: create it NOLOGIN through the maintenance database (bootstrap-roles.sh gives LOGIN later, if wanted).
+log "Ensuring the DB reader role exists (NOLOGIN) for the grants in the dump"
+"${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+  psql -X -v ON_ERROR_STOP=1 -q -U "$PG_USER" -d postgres -c \
+  "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_db_reader') THEN CREATE ROLE erp_db_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS; END IF; END \$\$;"
 
 log "Dropping and recreating database $PG_DB"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \

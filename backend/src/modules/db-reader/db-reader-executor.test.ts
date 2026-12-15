@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { Inject, Injectable, Module, Optional, type OnModuleInit } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { ConfigModule } from '@nestjs/config';
+import { validateEnvForNest } from '../../config/env.validation';
 import { describe, expect, it } from 'vitest';
 import { DbReaderAdhocRunner, DbReaderExecutor, DisabledDbReaderAdhocRunner, DisabledDbReaderExecutor, OperationRegistry } from './db-reader-executor';
 import { DbReaderModule } from './db-reader.module';
@@ -131,7 +133,10 @@ describe('DB reader in the NestJS lifecycle', () => {
       this.executor.register('corel.orders.search', 'SELECT 1');
     }
   }
-  @Module({ imports: [DbReaderModule], providers: [ConsumerOperations] })
+  @Module({
+    imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, validate: validateEnvForNest }), DbReaderModule],
+    providers: [ConsumerOperations],
+  })
   class ConsumerModule {}
 
   it('a consumer registers at onModuleInit; after init the injected executor is sealed and disabled; SQL runner is not exported', async () => {
