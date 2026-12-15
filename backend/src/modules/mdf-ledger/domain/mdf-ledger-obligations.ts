@@ -37,6 +37,8 @@ export interface MdfObligationInput {
    * proven supply the allocator reserves (reserved → consumed up to the laminated balance). Positions without proof
    * must be quarantined (`reopened_without_proof`) by the caller. */
   reopenedOrderIds?: ReadonlySet<number>;
+  /** Details whose quarantine opens or is resolved in this command: their supply joins or leaves the pool. */
+  quarantineChangedDetailIds?: ReadonlySet<number>;
   /** Baths that were ready before the command: a readiness change makes all their owners affected. */
   previouslyReadyBathIds: readonly string[];
   /** Orders crossing the open/closed boundary in this command (closed, reopened): their positions join or leave bath
@@ -284,8 +286,11 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
     for (const item of items) {
       const lam = balances.filter((b) => b.cardKind === 'bath' && b.cardId === bath.bathId && b.detailId === item.detailId
         && b.stage === 'laminated' && b.membershipOpen && !b.isRework && b.roundId === null).reduce((s, b) => s + b.doneQty, 0);
-      let gap = lam - rows.filter((r) => r.bathId === bath.bathId && r.detailId === item.detailId && r.state === 'consumed')
+      const consumedNow = rows.filter((r) => r.bathId === bath.bathId && r.detailId === item.detailId && r.state === 'consumed')
         .reduce((s, r) => s + r.qty, 0);
+      // Up to the CURRENT demand of the position (R2.2): lamination above it is historical excess, never a new reserve.
+      const need = bath.items.filter((i) => i.detailId === item.detailId).reduce((s, i) => s + i.quantity, 0);
+      let gap = Math.min(lam, need) - consumedNow;
       if (gap <= 0) continue;
       if (bath.frozen) { conflicts.push({ code: 'FROZEN_BATH_OBLIGATION', bathId: bath.bathId }); continue; }
       for (const row of rows.filter((r) => r.bathId === bath.bathId && r.detailId === item.detailId && r.state === 'reserved')
@@ -349,7 +354,11 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
       const laminated = balances.filter((b) => b.cardKind === 'bath' && b.cardId === bath.bathId && b.detailId === detailId
         && b.stage === 'laminated' && b.membershipOpen && !b.isRework && b.roundId === null).reduce((s, b) => s + b.doneQty, 0);
       // A closed co-owner's position supplies nothing (R4.5): its lamination may be historical, only overspend is wrong.
-      if (closedItems.has(detailId) ? consumed > laminated : consumed !== laminated) conflicts.push({ code: 'LAMINATION_INCONSISTENT', bathId: bath.bathId, detailId, consumed, laminated });
+      // A reopened owner's lamination above the current demand is historical excess (R2.2): consumed = min(laminated, demand).
+      const demand = bath.items.filter((i) => i.detailId === detailId).reduce((s, i) => s + i.quantity, 0);
+      const reopened = bath.items.some((i) => i.detailId === detailId && input.reopenedOrderIds?.has(i.orderId));
+      const expected = reopened ? Math.min(laminated, demand) : laminated;
+      if (closedItems.has(detailId) ? consumed > laminated : consumed !== expected) conflicts.push({ code: 'LAMINATION_INCONSISTENT', bathId: bath.bathId, detailId, consumed, laminated });
     }
   }
 
@@ -390,7 +399,8 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
   // Allocation moves change free supply too (a release in one bath shows as progress in another).
   const changedDetails = new Set([...input.balanceChanges.map((c) => byId.get(c.progressId)?.detailId),
     ...balanceUpdates.map((u) => byId.get(u.progressId)?.detailId), ...balanceCreates.map((c) => c.detailId),
-    ...inserts.map((i) => i.detailId), ...[...transitions.values()].map((c) => rowOf(c.allocationId).detailId)]
+    ...inserts.map((i) => i.detailId), ...[...transitions.values()].map((c) => rowOf(c.allocationId).detailId),
+    ...(input.quarantineChangedDetailIds ?? [])]
     .filter((id): id is number => id !== undefined));
   for (const bath of selected) {
     if (wasReady.has(bath.bathId) !== allocation.readyBathIds.includes(bath.bathId)
@@ -422,6 +432,7 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
       .map((b) => [b.bathId, b.frozen, b.laminated, [...b.ownerOrderIds].sort((x, y) => x - y)]),
     reopened: [...(input.reopenedOrderIds ?? [])].sort((a, b) => a - b),
     previouslyReady: [...wasReady].sort(compareText),
+    quarantineChanged: [...(input.quarantineChangedDetailIds ?? [])].sort((a, b) => a - b),
     statusChanged: [...boundary].sort((a, b) => a - b),
     balanceChanges: [...input.balanceChanges].map((c) => [c.progressId, c.orderId, c.previousDone, c.version ?? null])
       .sort((a, b) => (a[0] as number) - (b[0] as number)),

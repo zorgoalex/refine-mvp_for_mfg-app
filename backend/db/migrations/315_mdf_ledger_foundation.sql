@@ -427,8 +427,9 @@ BEGIN
     END IF;
   END IF;
   -- Порядок блокировок: (строка распределения) → владелец детали → пара (ванна, деталь) → принадлежность → баланс.
-  -- Пара сериализует всё, что меняет списания или резервы пары (закатка, возврат, переатрибуция, seed, новый резерв):
-  -- чужое подтверждение не может «восполнить» потерю в незавершённой переатрибуции и не держит баланс в ожидании пары.
+  -- Пара сериализует только изменения СПИСАНИЙ пары (закатка, возврат, переатрибуция, seed): чужое подтверждение не
+  -- может «восполнить» потерю в незавершённой переатрибуции. Обычный резерв пару не берёт. Порядок команд между собой
+  -- (резерв в одной команде против переатрибуции в другой по той же детали) задаёт этап 4: блокировка заказа первой.
   IF NEW.state = 'released' THEN
     IF TG_OP = 'UPDATE' AND OLD.state = 'consumed' THEN
       PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
@@ -443,7 +444,9 @@ BEGIN
   IF owner IS DISTINCT FROM NEW.order_id THEN
     RAISE EXCEPTION 'MDF_LEDGER_ALLOCATION_OWNER_MISMATCH' USING ERRCODE = '23514';
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
+  IF NEW.state = 'consumed' OR (TG_OP = 'UPDATE' AND OLD.state = 'consumed') THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended(format('mdf_ledger_pair:%s:%s', NEW.bath_cut_result_id, NEW.detail_id), 0));
+  END IF;
   -- Изменение списаний при переатрибуции — только по зарегистрированной паре.
   IF op = 'reattribute' AND (NEW.state = 'consumed' OR (TG_OP = 'UPDATE' AND OLD.state = 'consumed'))
      AND NOT EXISTS (SELECT 1 FROM mdf_reattribution_ops r WHERE r.op_key = v_op_key AND r.xact_id = txid_current()

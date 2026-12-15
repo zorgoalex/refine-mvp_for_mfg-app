@@ -791,7 +791,7 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
       VALUES('order','1',$1,'position',1,1,'laminated',1)`, [D]))).rejects.toMatchObject({ code: '23514' });
   });
 
-  it('xhigh-r4 3: a reservation created after a registration waits on the pair before it locks a balance — no deadlock', async () => {
+  it('xhigh-r4 3: a reservation created after a registration does not deadlock with it', async () => {
     const source = await seedBalance(1, 'E2E-S');
     const spare = await seedBalance(2, 'E2E-F');
     const consumedId = await tx(a, 'reconstructor', () => reserve(a, source, 101));
@@ -799,16 +799,16 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
     await a.query('BEGIN'); await asWriter(a, 'reconstructor', 'reattribute', 'E2E-r4');
     await a.query(`INSERT INTO mdf_reattribution_ops(op_key,bath_cut_result_id,detail_id,consumed_before) VALUES('E2E-r4',101,$1,1)`, [D]);
     await b.query('BEGIN'); await asWriter(b, 'reconstructor');
+    // A plain reservation takes no pair lock: it does not wait for the registration and holds the balance briefly.
     const reservation = reserve(b, spare, 101);
     reservation.catch(() => undefined);
     try {
-      await expectBlocked(b, a);
+      await reservation;
+      await b.query('COMMIT');
       await a.query(`UPDATE mdf_supply_allocations SET state='released' WHERE allocation_id=$1`, [consumedId]);
       await a.query(`INSERT INTO mdf_supply_allocations(progress_id,detail_id,order_id,bath_cut_result_id,qty,state,cause_key)
         VALUES($1,$2,1,101,1,'consumed','E2E-move')`, [spare, D]);
       await a.query('COMMIT');
-      await reservation;
-      await b.query('COMMIT');
     } finally {
       await a.query('ROLLBACK').catch(() => undefined);
       await reservation.catch(() => undefined);
@@ -816,5 +816,53 @@ describe.skipIf(!enabled)('MDF ledger schema (migration 315) on real PostgreSQL'
     }
     expect((await a.query(`SELECT state, sum(qty)::int AS n FROM mdf_supply_allocations WHERE detail_id=$1 AND state<>'released' GROUP BY state ORDER BY state`, [D])).rows)
       .toEqual([{ state: 'consumed', n: 1 }, { state: 'reserved', n: 1 }]);
+  });
+  it('xhigh-r5 2: two transactions reserving from one balance into two baths do not deadlock', async () => {
+    const source = await seedBalance(3);
+    await a.query('BEGIN'); await asWriter(a, 'reconstructor');
+    await reserve(a, source, 201);
+    await b.query('BEGIN'); await asWriter(b, 'reconstructor');
+    const other = reserve(b, source, 202);
+    other.catch(() => undefined);
+    try {
+      await expectBlocked(b, a);
+      await reserve(a, source, 202);
+      await a.query('COMMIT');
+      await other;
+      await b.query('COMMIT');
+    } finally {
+      await a.query('ROLLBACK').catch(() => undefined);
+      await other.catch(() => undefined);
+      await b.query('ROLLBACK').catch(() => undefined);
+    }
+    expect((await a.query(`SELECT sum(qty)::int AS n FROM mdf_supply_allocations WHERE progress_id=$1 AND state='reserved'`, [source])).rows)
+      .toEqual([{ n: 3 }]);
+  });
+
+  it('xhigh-r5 6: membership and balance rows cannot be deleted or re-keyed', async () => {
+    const progress = await seedBalance(1);
+    await expect(tx(a, 'reconstructor', () => a.query('DELETE FROM mdf_card_membership WHERE detail_id=$1', [D]))).rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => a.query('DELETE FROM mdf_card_progress WHERE progress_id=$1', [progress]))).rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => a.query(`UPDATE mdf_card_membership SET card_id='E2E-other' WHERE detail_id=$1`, [D]))).rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => a.query(`UPDATE mdf_card_progress SET stage='laminated' WHERE progress_id=$1`, [progress]))).rejects.toMatchObject({ code: '55000' });
+    await expect(tx(a, 'reconstructor', () => a.query('DELETE FROM mdf_ledger_detail_owners WHERE detail_id=$1', [D]))).rejects.toMatchObject({ code: '55000' });
+  });
+
+  it('xhigh-r5 6 / R3.5: a registered 2 → 1+1 reattribution commits with Σ consumed preserved', async () => {
+    const source = await seedBalance(2, 'E2E-S2');
+    const f1 = await seedBalance(1, 'E2E-F1');
+    const f2 = await seedBalance(1, 'E2E-F2');
+    const id = await tx(a, 'reconstructor', () => reserve(a, source, 101, 2));
+    await tx(a, 'reconstructor', () => a.query(`UPDATE mdf_supply_allocations SET state='consumed' WHERE allocation_id=$1`, [id]), 'lamination_confirm');
+    await tx(a, 'reconstructor', async () => {
+      await a.query(`INSERT INTO mdf_reattribution_ops(op_key,bath_cut_result_id,detail_id,consumed_before) VALUES('E2E-split',101,$1,2)`, [D]);
+      await a.query(`UPDATE mdf_supply_allocations SET state='released' WHERE allocation_id=$1`, [id]);
+      for (const target of [f1, f2]) {
+        await a.query(`INSERT INTO mdf_supply_allocations(progress_id,detail_id,order_id,bath_cut_result_id,qty,state,cause_key)
+          VALUES($1,$2,1,101,1,'consumed','E2E-split')`, [target, D]);
+      }
+    }, 'reattribute', 'E2E-split');
+    expect((await a.query(`SELECT count(*)::int AS n, sum(qty)::int AS q FROM mdf_supply_allocations WHERE detail_id=$1 AND state='consumed'`, [D])).rows)
+      .toEqual([{ n: 2, q: 2 }]);
   });
 });
