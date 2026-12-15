@@ -385,4 +385,19 @@ describe('planMdfObligations', () => {
       }
     }
   });
+  it('xhigh-r5 3: a reopened owner\'s lamination of 10 against a demand of 8 attributes 8; the rest is historical excess', () => {
+    const proven = balance({ detailId: 2, doneQty: 10, orderId: 2 });
+    const result = plan({ balances: [proven, laminated('m', 2, 10)], reopenedOrderIds: new Set([2]),
+      baths: [bath('m', '2026-12-01T00:00:00Z', [[2, 8, 2]])] });
+    expect(result.conflicts).toEqual([]);
+    expect(result.inserts).toMatchObject([{ detailId: 2, qty: 8, state: 'reserved' }]);
+    expect(result.transitions).toMatchObject([{ to: 'consumed', op: 'lamination_confirm' }]);
+  });
+
+  it('xhigh-r5 4: resolving a quarantine makes the co-owners of a mixed bath affected', () => {
+    const x = balance({ detailId: 1, doneQty: 1, orderId: 1 });
+    const result = plan({ balances: [x], quarantineChangedDetailIds: new Set([1]),
+      baths: [bath('m', '2026-12-01T00:00:00Z', [[1, 1, 1], [2, 1, 2]])] });
+    expect(result.affectedOrderIds).toEqual([1, 2]);
+  });
 });

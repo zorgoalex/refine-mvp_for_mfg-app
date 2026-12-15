@@ -3305,6 +3305,7 @@ probe_file() {
     # 315: MDF ledger foundation (new backend-only tables, write guard by ledger mode, invariant triggers).
     315_mdf_ledger_foundation*) probe_all \
       "$(q_tbl mdf_ledger_mode)" \
+      "SELECT EXISTS (SELECT 1 FROM mdf_ledger_mode WHERE singleton);" \
       "$(q_tbl mdf_ledger_detail_owners)" \
       "$(q_tbl mdf_card_membership)" \
       "$(q_tbl mdf_card_progress)" \
