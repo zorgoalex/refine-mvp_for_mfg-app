@@ -30,7 +30,12 @@ import type {
 } from '../../api/types/cncTelegramApi.types';
 import type { EligibleDetailDto } from '../../api/types/cutApi.types';
 import type { OrderListItemDto } from '../../api/types/orderApi.types';
-import { parseSvgCutUploadFileNameHints } from './svgCutUploadFilename';
+import {
+  manualSvgReworkComments,
+  parseSvgCutUploadFileNameHints,
+  svgCutUploadFileNameIsRework,
+  svgCutUploadOrderNameFallbacks,
+} from './svgCutUploadFilename';
 import { parseSvgCutUploadFile, type ParsedSvgUpload } from './svgCutUploadParser';
 import { createStyledSvgUploadPreviewBlob } from './svgCutRenderPreview';
 import {
@@ -156,6 +161,8 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
   const [requestedCutJobId, setRequestedCutJobId] = useState<number | null>(null);
   const [cutJobNumberCheck, setCutJobNumberCheck] = useState<CutJobNumberCheck>(EMPTY_CUT_JOB_NUMBER_CHECK);
   const [rework, setRework] = useState(false);
+  // «Переделка» switched on by the SVG file name, not by the user: a later file without the word clears it.
+  const reworkFromFileName = useRef(false);
   const [presets, setPresets] = useState<CncTelegramManualSvgCommentPreset[]>([]);
   const [presetSaving, setPresetSaving] = useState(false);
   const uploadMatchMode: SvgUploadMatchMode = useMemo(
@@ -280,6 +287,10 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
       setSvgSourceFile(null);
       setGcodeSourceFile(null);
       setScreenshotSourceFile(null);
+      if (reworkFromFileName.current) {
+        reworkFromFileName.current = false;
+        setRework(false);
+      }
       return true;
     },
   };
@@ -300,7 +311,10 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
     const comment = normalizeCommentPresetSegment(value);
     if (!comment.trim()) return;
     setCommentText((current) => appendCommentPreset(current, comment));
-    if (comment.toLocaleLowerCase('ru-RU').includes('переделка')) setRework(true);
+    if (comment.toLocaleLowerCase('ru-RU').includes('переделка')) {
+      reworkFromFileName.current = false;
+      setRework(true);
+    }
     if (comment.toLocaleLowerCase('ru-RU').startsWith('материал:')) {
       setMaterialName(comment.split(':').slice(1).join(':').trim());
     }
@@ -346,6 +360,7 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
     setRequestedCutJobId(null);
     setCutJobNumberCheck(EMPTY_CUT_JOB_NUMBER_CHECK);
     setRework(false);
+    reworkFromFileName.current = false;
     replaceSvgPreview(null);
   }, [replaceSvgPreview]);
 
@@ -421,7 +436,9 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
     }
 
     const uploadComment = normalizeManualSvgCommentForSubmit(commentText);
-    const telegramMessageText = normalizeManualSvgCommentForSubmit(telegramMessage) || uploadComment;
+    const uploadComments = manualSvgReworkComments(uploadComment ? [uploadComment] : [], rework);
+    // Each comment is its own line in Telegram, as the line breaks inside a comment are.
+    const telegramMessageText = normalizeManualSvgCommentForSubmit(telegramMessage) || uploadComments.join('\n');
     const sourceFiles = manualSvgUploadSourceFiles([svgSourceFile, gcodeSourceFile, screenshotSourceFile]);
     const idempotencyKey = createIdempotencyKey([
       parsed.svgContentHash,
@@ -443,7 +460,7 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
         programName: parsed.fileName,
         materialName: materialName.trim() || null,
         rework,
-        comments: uploadComment ? [uploadComment] : [],
+        comments: uploadComments,
         parserVersion: 'erp-manual-svg-upload-v1',
         sourceFiles,
         telegramSend: {
@@ -581,6 +598,15 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
       if (fileNameHints.machineName) {
         setMachineName(fileNameHints.machineName);
       }
+      if (svgCutUploadFileNameIsRework(file.name)) {
+        setRework((current) => {
+          if (!current) reworkFromFileName.current = true;
+          return true;
+        });
+      } else if (reworkFromFileName.current) {
+        reworkFromFileName.current = false;
+        setRework(false);
+      }
       if (fileNameHints.materialName) {
         setMaterialName(fileNameHints.materialName);
       }
@@ -618,7 +644,7 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
   async function applyFileNameOrderHints(orderNames: string[], fileNameOnlyOrders: string[], generation: number) {
     setSourceOrderLookupLoading(true);
     try {
-      const lookup = await findOrdersByFileNameHints(orderNames);
+      const lookup = await findOrdersByFileNameHints(orderNames, fileNameOnlyOrders);
       if (generation !== fileParseGeneration.current) return;
       setOrderOptions((current) => mergeOrderOptions(current, lookup.orders));
       if (lookup.matchedOrderIds.length > 0) {
@@ -798,7 +824,13 @@ export const CutSvgUploadModal: React.FC<CutSvgUploadModalProps> = ({
                 />
               </Form.Item>
               <Form.Item label="Тип">
-                <Checkbox checked={rework} onChange={(event) => setRework(event.target.checked)}>
+                <Checkbox
+                  checked={rework}
+                  onChange={(event) => {
+                    reworkFromFileName.current = false;
+                    setRework(event.target.checked);
+                  }}
+                >
                   Переделка
                 </Checkbox>
               </Form.Item>
@@ -1691,7 +1723,7 @@ function detailSizesPreview(details: EligibleDetailDto[]): string {
 function cutJobsPreview(jobs: EligibleDetailDto['activeJobs']): string {
   return jobs
     .slice(0, 6)
-    .map((job) => job.name ? `#${job.cutJobId} ${job.name}` : `#${job.cutJobId}`)
+    .map((job) => job.name?.trim() || '—')
     .join(', ');
 }
 
@@ -1817,20 +1849,53 @@ function isPositiveNumber(value: number | null | undefined): value is number {
   return Number.isSafeInteger(value) && Number(value) > 0;
 }
 
-async function findOrdersByFileNameHints(orderNames: string[]): Promise<{
+const ORDER_HINT_PAGE_SIZE = 200;
+
+async function findOrdersByFileNameHints(orderNames: string[], fileNameOnlyOrders: readonly string[] = []): Promise<{
   orders: OrderListItemDto[];
   matchedOrderIds: number[];
   matchedOrderNames: string[];
   missingOrderNames: string[];
 }> {
   const uniqueOrderNames = uniqueStrings(orderNames);
-  const responses = await Promise.all(uniqueOrderNames.map(async (orderName) => {
+  // null = the search failed: never fall back on a failure, only on a confirmed absence.
+  const searchOrders = async (search: string): Promise<{ orders: OrderListItemDto[]; complete: boolean } | null> => {
     try {
-      const response = await ordersApi.list({ search: orderName, pageSize: 20 });
-      return { orderName, orders: response.data };
+      const response = await ordersApi.list({ search, pageSize: ORDER_HINT_PAGE_SIZE });
+      return { orders: response.data, complete: response.pagination.total <= response.data.length };
     } catch {
-      return { orderName, orders: [] };
+      return null;
     }
+  };
+  // Only a name taken from the file name may fall back; an SVG part label must match its order exactly.
+  // Labels and file names compare as order names do: without case.
+  const fileNameOnly = new Set(fileNameOnlyOrders.map((name) => name.trim().toLowerCase()));
+  // Names that real SVG part labels give: a shortened file name reaching one of them stops there.
+  const labelled = new Set(uniqueOrderNames.map((name) => name.toLowerCase()).filter((name) => !fileNameOnly.has(name)));
+  const responses = await Promise.all(uniqueOrderNames.map(async (orderName) => {
+    const found = await searchOrders(orderName);
+    const orders = found?.orders ?? [];
+    // Old orders may share a name: an order is chosen only from a complete answer.
+    const complete = found?.complete === true;
+    const result = { orderName, orders, matchName: orderName, complete, coveredByLabel: false };
+    // An incomplete page cannot prove that no order has the whole name: no fallback then.
+    if (!complete || !fileNameOnly.has(orderName.trim().toLowerCase())
+      || orders.some((order) => orderMatchesFileNameHint(order, orderName))) {
+      return result;
+    }
+    // No order is named by the whole word ("3284-peredelka"): try it without the rework word, then its number.
+    for (const fallback of svgCutUploadOrderNameFallbacks(orderName)) {
+      // The SVG labels already name this order: the file name adds nothing and is not "missing".
+      if (labelled.has(fallback.toLowerCase())) return { ...result, coveredByLabel: true };
+      const fallbackFound = await searchOrders(fallback);
+      if (fallbackFound === null || !fallbackFound.complete) break;
+      const exact = uniqueOrdersById(fallbackFound.orders.filter((order) => orderMatchesFileNameHint(order, fallback)));
+      if (exact.length === 1) {
+        return { ...result, orders: [...orders, ...fallbackFound.orders], matchName: fallback };
+      }
+      if (exact.length > 1) break;
+    }
+    return result;
   }));
 
   const ordersById = new Map<number, OrderListItemDto>();
@@ -1841,8 +1906,9 @@ async function findOrdersByFileNameHints(orderNames: string[]): Promise<{
     for (const order of response.orders) {
       ordersById.set(order.orderId, order);
     }
-    const exactOrders = response.orders.filter((order) => orderMatchesFileNameHint(order, response.orderName));
-    const exactOrder = exactOrders.length === 1 ? exactOrders[0] : undefined;
+    if (response.coveredByLabel) continue;
+    const exactOrders = uniqueOrdersById(response.orders.filter((order) => orderMatchesFileNameHint(order, response.matchName)));
+    const exactOrder = response.complete && exactOrders.length === 1 ? exactOrders[0] : undefined;
     if (!exactOrder) {
       missingOrderNames.push(response.orderName);
       continue;
@@ -1864,6 +1930,10 @@ function orderMatchesFileNameHint(order: OrderListItemDto, orderName: string): b
   const normalized = orderName.trim();
   if (!normalized) return false;
   return String(order.orderName ?? '').trim().toLowerCase() === normalized.toLowerCase();
+}
+
+function uniqueOrdersById(orders: OrderListItemDto[]): OrderListItemDto[] {
+  return Array.from(new Map(orders.map((order) => [order.orderId, order])).values());
 }
 
 function uniqueNumbers(values: number[]): number[] {

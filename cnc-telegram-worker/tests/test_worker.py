@@ -1889,5 +1889,17 @@ def latest_reply_attempt(spool: AuditSpool) -> dict[str, object]:
     return json.loads(row[0])
 
 
+
+class ManualSvgMessageTextTest(unittest.TestCase):
+    def test_keeps_comment_line_breaks(self):
+        from cnc_telegram_worker.worker import manual_svg_send_message_text
+
+        text = manual_svg_send_message_text({
+            "cutJobDisplayNumber": "591",
+            "messageText": "3360 - Черновой\n3324 - переделка",
+        })
+        self.assertEqual(text, "Задание №591\n3360 - Черновой\n3324 - переделка")
+
+
 if __name__ == "__main__":
     unittest.main()

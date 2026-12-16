@@ -74,6 +74,7 @@ import type {
   CncTelegramItemSource,
   CncTelegramManualSvgCommentPresetDto,
   CncTelegramManualSvgUploadFileDto,
+  CncTelegramManualSvgUploadFileKind,
   CncTelegramManualSvgUploadDto,
   CncTelegramManualSvgUploadResponseDto,
   CncTelegramMatchStatus,
@@ -1457,8 +1458,19 @@ function manualSvgExternalPacketKey(dto: ManualSvgUploadCommand['dto']): string 
     parserVersion: normalizeOptional(dto.parserVersion),
     cutLayout: dto.cutLayout,
     items: dto.items,
+    // A rework is identified by its SVG name even when the request has no programName; with or
+    // without the attachment it is the same name. Ordinary packets keep their previous keys.
+    ...(dto.rework === true && manualSvgReworkFileName(dto) !== null
+      ? { reworkSvgFileName: manualSvgReworkFileName(dto) } : {}),
   });
   return `erp-svg-upload:${identityHash}`;
+}
+
+/** The rework's SVG name: its attached file, else the program name the form sends as that file's name. */
+function manualSvgReworkFileName(dto: ManualSvgUploadCommand['dto']): string | null {
+  const svg = (dto.sourceFiles ?? []).find((file) => file.kind === 'svg');
+  const name = svg?.fileName ?? normalizeOptional(dto.programName);
+  return name ? sanitizeManualSvgFileName(name) : null;
 }
 
 function manualSvgSourcePayloadDto(dto: CncTelegramStructuredIngestDto): CncTelegramStructuredIngestDto {
@@ -2059,7 +2071,16 @@ async function reuseExistingManualSvgSourceFile(
     requestId: string;
   },
 ): Promise<CncTelegramManualSvgUploadResponseDto | null> {
-  const match = await findExistingSvgCutJobForSourceFile(tx, input.dto, null);
+  // A rework under a new SVG file name is a new job and card, though its content is
+  // the same: only a re-upload of that same file name reuses the rework's own job.
+  // A rework is reused only under its own SVG file name. An ordinary upload prefers an
+  // ordinary job and takes a rework's job only when no other job has this content.
+  const rework = input.command.dto.rework === true;
+  const match = await findExistingSvgCutJobForSourceFile(tx, input.dto, null, {
+    sameFileName: rework ? sourceSvgIdentity(input.dto.sourceFiles ?? [])?.fileName ?? null : null,
+    // Only a direct manual upload prefers ordinary jobs; an explicit Telegram import keeps the newest match.
+    preferOrdinary: !rework && input.command.dto.duplicatePolicy === undefined,
+  });
   if (!match) return null;
   const packet = await loadExistingSvgSourceFilePacket(tx, match);
 
@@ -2080,7 +2101,12 @@ async function reuseExistingManualSvgSourceFile(
   const existingFiles = Array.isArray(criteria.sourceFiles)
     ? criteria.sourceFiles.filter((file): file is Record<string, unknown> => Boolean(file) && typeof file === 'object' && !Array.isArray(file))
     : [];
-  const incomingFiles = sourceFileIdentitySnapshots(input.dto.sourceFiles ?? []);
+  // The job keeps the SVG file name it was made with: that name is what a rework compares.
+  const existingSvgName = existingFiles.find((file) => file.kind === 'svg' && typeof file.fileName === 'string')?.fileName as string | undefined
+    ?? match.fileName ?? undefined;
+  const keepSvgName = <T extends { kind?: unknown }>(file: T): T =>
+    file.kind === 'svg' && existingSvgName ? { ...file, fileName: existingSvgName } as T : file;
+  const incomingFiles = sourceFileIdentitySnapshots(input.dto.sourceFiles ?? []).map((file) => keepSvgName(file));
   const existingGcode = existingFiles.find((file) => file.kind === 'gcode') ?? null;
   const incomingGcode = incomingFiles.find((file) => file.kind === 'gcode') ?? null;
   const promoteToGcode = existingGcode === null && incomingGcode !== null;
@@ -2111,7 +2137,7 @@ async function reuseExistingManualSvgSourceFile(
   const existingGcodeHash = typeof existingGcode?.sha256 === 'string' ? existingGcode.sha256.toLowerCase() : null;
   const effectiveSourceFiles = (input.command.dto.sourceFiles ?? []).filter((file) =>
     file.kind !== 'gcode' || existingGcodeHash === null || file.sha256.toLowerCase() === existingGcodeHash
-  );
+  ).map((file) => keepSvgName(file));
   const effectiveCommand: ManualSvgUploadCommand = {
     ...input.command,
     dto: { ...input.command.dto, sourceFiles: effectiveSourceFiles },
@@ -2128,6 +2154,8 @@ async function reuseExistingManualSvgSourceFile(
     packet: refreshedPacket,
     requestId: input.requestId,
     externalPacketKey: input.dto.externalPacketKey,
+    uploadedFileNames: Object.fromEntries((input.command.dto.sourceFiles ?? [])
+      .map((file) => [file.kind, sanitizeManualSvgFileName(file.fileName)])),
   });
   if (card.createdNow) {
     await evaluateMdfBoardBathColumnAutomationForPacket(tx, {
@@ -2179,6 +2207,8 @@ async function persistManualSvgUploadFiles(
     packet: CncTelegramPacketDto;
     requestId: string;
     externalPacketKey: string;
+    /** File names exactly as uploaded, when a reused job keeps its own SVG name. */
+    uploadedFileNames?: Partial<Record<CncTelegramManualSvgUploadFileKind, string>>;
   },
 ): Promise<ManualSvgFilePersistenceResult> {
   const render = await loadManualSvgUploadRenderStyle(tx);
@@ -2449,6 +2479,7 @@ async function writeManualSvgFileUploadedAudit(
     requestId: string;
     externalPacketKey: string;
     file: ManualSvgStoredFile;
+    uploadedFileNames?: Partial<Record<CncTelegramManualSvgUploadFileKind, string>>;
   },
 ): Promise<string> {
   const selectedOrderIds = input.command.dto.selectedOrderIds;
@@ -2477,6 +2508,7 @@ async function writeManualSvgFileUploadedAudit(
       stageStatus: 'succeeded',
       fileKind: input.file.kind,
       fileName: input.file.fileName,
+      uploadedFileName: input.uploadedFileNames?.[input.file.kind] ?? input.file.fileName,
       contentType: input.file.contentType,
       sizeBytes: input.file.sizeBytes,
       sha256: input.file.sha256,
@@ -2742,10 +2774,11 @@ async function writeManualSvgTelegramSendRequestedAudit(
   });
 }
 
-function manualSvgTelegramMessage(dto: CncTelegramManualSvgUploadDto): string {
+export function manualSvgTelegramMessage(dto: CncTelegramManualSvgUploadDto): string {
   const custom = dto.telegramSend?.message?.trim();
   if (custom) return custom.slice(0, 4096);
-  return (dto.comments ?? []).join(' ').trim().slice(0, 4096);
+  // One line per comment: line breaks typed in the upload form reach Telegram as they are.
+  return (dto.comments ?? []).join('\n').trim().slice(0, 4096);
 }
 
 function sanitizeManualSvgFileName(value: string): string {
@@ -4118,7 +4151,9 @@ async function findExistingSvgCutJobForSourceFile(
   tx: TransactionClient,
   dto: CncTelegramStructuredIngestDto,
   currentPacketId: string | null,
+  options: { sameFileName?: string | null; preferOrdinary?: boolean } = {},
 ): Promise<ExistingSvgSourceFileCutJob | null> {
+  const sameFileName = options.sameFileName ?? null;
   const sourceFile = sourceSvgIdentity(dto.sourceFiles ?? []);
   if (!sourceFile) return null;
   const result = await tx.query<ExistingSvgSourceFileCutJobRow>(
@@ -4131,6 +4166,7 @@ async function findExistingSvgCutJobForSourceFile(
              file.original_file_name AS file_name,
              'manual_svg_upload_file'::text AS matched_by,
              CASE WHEN packet.mdf_board_hidden_at IS NULL THEN 0 ELSE 1 END AS hidden_priority,
+             CASE WHEN $4::boolean AND COALESCE(packet.rework, false) THEN 1 ELSE 0 END AS rework_priority,
              1 AS priority,
              file.updated_at AS matched_at
       FROM cnc_manual_svg_upload_files file
@@ -4142,7 +4178,8 @@ async function findExistingSvgCutJobForSourceFile(
         AND packet.svg_cut_job_id IS NOT NULL
         AND svg_job.status <> 'archived'
         AND ($2::uuid IS NULL OR packet.packet_id <> $2::uuid)
-      ORDER BY hidden_priority, file.updated_at DESC
+        AND ($3::text IS NULL OR lower(file.original_file_name)=lower($3::text))
+      ORDER BY rework_priority, hidden_priority, file.updated_at DESC
       LIMIT 1
     ),
     cut_job_selection AS (
@@ -4160,6 +4197,7 @@ async function findExistingSvgCutJobForSourceFile(
              source_file.value->>'fileName' AS file_name,
              'cut_job_selection'::text AS matched_by,
              CASE WHEN packet.packet_id IS NOT NULL AND packet.mdf_board_hidden_at IS NULL THEN 0 ELSE 1 END AS hidden_priority,
+             CASE WHEN $4::boolean AND COALESCE(packet.rework, false) THEN 1 ELSE 0 END AS rework_priority,
              2 AS priority,
              job.created_at AS matched_at
       FROM cut_job job
@@ -4169,7 +4207,8 @@ async function findExistingSvgCutJobForSourceFile(
         AND lower(source_file.value->>'sha256')=lower($1)
         AND job.status <> 'archived'
         AND ($2::uuid IS NULL OR packet.packet_id IS NULL OR packet.packet_id <> $2::uuid)
-      ORDER BY hidden_priority, job.created_at DESC
+        AND ($3::text IS NULL OR lower(source_file.value->>'fileName')=lower($3::text))
+      ORDER BY rework_priority, hidden_priority, job.created_at DESC
       LIMIT 1
     )
     SELECT cut_job_id, cut_job_display_number, cut_result_id, packet_id, file_name, matched_by
@@ -4178,10 +4217,11 @@ async function findExistingSvgCutJobForSourceFile(
       UNION ALL
       SELECT * FROM cut_job_selection
     ) matched
-    ORDER BY hidden_priority, priority, matched_at DESC
+    ORDER BY rework_priority, hidden_priority, priority, matched_at DESC
     LIMIT 1
     `,
-    [sourceFile.sha256, currentPacketId],
+    [sourceFile.sha256, currentPacketId, sameFileName === null ? null : sanitizeManualSvgFileName(sameFileName),
+      options.preferOrdinary === true],
   );
   const row = result.rows[0];
   if (!row) return null;
