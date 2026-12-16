@@ -225,7 +225,7 @@ describe('PgCncTelegramRepository', () => {
     expect(repositorySource).toContain('ORDER BY rework_priority, hidden_priority, priority, matched_at DESC');
     expect(repositorySource).toContain('? { reworkSvgFileName: manualSvgReworkFileName(dto) } : {}');
     expect(repositorySource).toContain('dto.rework === true && manualSvgReworkFileName(dto) !== null');
-    expect(repositorySource).toContain('.map(keepSvgName)');
+    expect(repositorySource).toContain('.map((file) => keepSvgName(file))');
     expect(repositorySource).toContain('AND ($3::text IS NULL OR lower(file.original_file_name)=lower($3::text))');
     expect(repositorySource).toContain("AND ($3::text IS NULL OR lower(source_file.value->>'fileName')=lower($3::text))");
     expect(repositorySource).toContain('SET name=CASE WHEN $3::boolean');

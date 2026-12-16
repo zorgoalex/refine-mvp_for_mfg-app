@@ -2104,9 +2104,9 @@ async function reuseExistingManualSvgSourceFile(
   // The job keeps the SVG file name it was made with: that name is what a rework compares.
   const existingSvgName = existingFiles.find((file) => file.kind === 'svg' && typeof file.fileName === 'string')?.fileName as string | undefined
     ?? match.fileName ?? undefined;
-  const keepSvgName = <T extends { kind: unknown; fileName?: unknown }>(file: T): T =>
-    file.kind === 'svg' && existingSvgName ? { ...file, fileName: existingSvgName } : file;
-  const incomingFiles = sourceFileIdentitySnapshots(input.dto.sourceFiles ?? []).map(keepSvgName);
+  const keepSvgName = <T extends { kind?: unknown }>(file: T): T =>
+    file.kind === 'svg' && existingSvgName ? { ...file, fileName: existingSvgName } as T : file;
+  const incomingFiles = sourceFileIdentitySnapshots(input.dto.sourceFiles ?? []).map((file) => keepSvgName(file));
   const existingGcode = existingFiles.find((file) => file.kind === 'gcode') ?? null;
   const incomingGcode = incomingFiles.find((file) => file.kind === 'gcode') ?? null;
   const promoteToGcode = existingGcode === null && incomingGcode !== null;
@@ -2137,7 +2137,7 @@ async function reuseExistingManualSvgSourceFile(
   const existingGcodeHash = typeof existingGcode?.sha256 === 'string' ? existingGcode.sha256.toLowerCase() : null;
   const effectiveSourceFiles = (input.command.dto.sourceFiles ?? []).filter((file) =>
     file.kind !== 'gcode' || existingGcodeHash === null || file.sha256.toLowerCase() === existingGcodeHash
-  ).map(keepSvgName);
+  ).map((file) => keepSvgName(file));
   const effectiveCommand: ManualSvgUploadCommand = {
     ...input.command,
     dto: { ...input.command.dto, sourceFiles: effectiveSourceFiles },
