@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseSvgCutUploadFileNameHints } from './svgCutUploadFilename';
+import {
+  manualSvgReworkComments,
+  parseSvgCutUploadFileNameHints,
+  svgCutUploadFileNameIsRework,
+  svgCutUploadOrderNameFallbacks,
+} from './svgCutUploadFilename';
+import { svgFileNameOnlyOrderNames } from './svgUploadOrderNames';
 
 describe('parseSvgCutUploadFileNameHints', () => {
   it('extracts machine and plus-separated order numbers', () => {
@@ -55,5 +61,44 @@ describe('parseSvgCutUploadFileNameHints', () => {
     expect(parseSvgCutUploadFileNameHints('CNC#1_3160-1.svg').orderNames).toEqual(['3160-1']);
     expect(parseSvgCutUploadFileNameHints('CNC#1_#3160+№3161.svg').orderNames).toEqual(['3160', '3161']);
     expect(parseSvgCutUploadFileNameHints('CNC#1_3160_3161.svg').orderNames).toEqual(['3160', '3161']);
+  });
+});
+
+describe('SVG rework file names', () => {
+  it('keeps the whole word as the order name and says the file is a rework', () => {
+    expect(parseSvgCutUploadFileNameHints('CNC1_3284-peredelka.svg')).toEqual({
+      machineName: 'CNC1', orderNames: ['3284-peredelka'], materialName: null,
+    });
+    expect(svgCutUploadFileNameIsRework('CNC1_3284-peredelka.svg')).toBe(true);
+    expect(svgCutUploadFileNameIsRework('CNC1_3284-ПЕРЕДЕЛКА.svg')).toBe(true);
+    expect(svgCutUploadFileNameIsRework('CNC1_3284.svg')).toBe(false);
+  });
+
+  it('falls back to the name without the rework word, then to its only number', () => {
+    expect(svgCutUploadOrderNameFallbacks('3284-peredelka')).toEqual(['3284']);
+    // "3284-1" and "3284" are different orders: two numbers give no number fallback.
+    expect(svgCutUploadOrderNameFallbacks('3284-1-peredelka')).toEqual(['3284-1']);
+    expect(svgCutUploadOrderNameFallbacks('1604-дубль-переделка')).toEqual(['1604-дубль', '1604']);
+    expect(svgCutUploadOrderNameFallbacks('3284-брак')).toEqual(['3284']);
+    expect(svgCutUploadOrderNameFallbacks('3284')).toEqual([]);
+    expect(svgCutUploadOrderNameFallbacks('3284-3285')).toEqual([]);
+    expect(svgCutUploadOrderNameFallbacks('123456789-брак')).toEqual([]);
+    // A rework word inside the name is not removed: "3284-peredelka-2" must not become order "3284-2".
+    expect(svgCutUploadOrderNameFallbacks('3284-peredelka-2')).toEqual([]);
+    expect(svgCutUploadOrderNameFallbacks('1234567890-брак')).toEqual([]);
+  });
+
+  it('a file name naming a part label in another case is that label, not a file-name-only order', () => {
+    const items = [{ orderName: '1604-дубль', detailNumber: 1 }];
+    expect(svgFileNameOnlyOrderNames(items, ['1604-ДУБЛЬ'])).toEqual([]);
+    expect(svgFileNameOnlyOrderNames(items, ['3284-peredelka'])).toEqual(['3284-peredelka']);
+  });
+
+  it('a rework upload carries «переделка» as its own comment', () => {
+    expect(manualSvgReworkComments([], true)).toEqual(['переделка']);
+    expect(manualSvgReworkComments(['брак кромки'], true)).toEqual(['переделка', 'брак кромки']);
+    expect(manualSvgReworkComments(['переделки фасада'], true)).toEqual(['переделки фасада']);
+    expect(manualSvgReworkComments(['x'.repeat(500)], true)).toEqual(['переделка', 'x'.repeat(500)]);
+    expect(manualSvgReworkComments(['брак кромки'], false)).toEqual(['брак кромки']);
   });
 });

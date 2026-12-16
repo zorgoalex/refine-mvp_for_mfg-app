@@ -292,6 +292,83 @@ describe.skipIf(process.env.MDF_ENGINE_INTEGRATION !== '1')('actual vacuum calcu
         .toEqual({credited_cut:'0',credited_rolled:'0',remaining:'2'});
     } finally { await db.query('DELETE FROM status_automation_rules WHERE id=19'); }
   });
+  it('legacy SVG rework under a new file name makes a new job; the same rework file or a plain re-upload reuse one',async()=>{
+    const f=await svgFixture(),svg=Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><!-- e2e-rework-${f.orderId} --></svg>`);
+    const sha=createHash('sha256').update(svg).digest('hex');
+    const upload=(fileName:string,rework:boolean,comment?:string)=>new PgCncTelegramRepository(database).manualSvgUpload({...f.command,dto:{
+      ...f.command.dto,idempotencyKey:`E2E-${randomUUID()}`,svgContentHash:sha,programName:fileName,rework,
+      comments:comment?[comment]:f.command.dto.comments,
+      sourceFiles:[{kind:'svg',fileName,contentType:'image/svg+xml',sizeBytes:svg.length,sha256:sha,base64Content:svg.toString('base64')}],
+    }});
+    const svgName=async(jobId:number|null)=>(await db.query(`SELECT f->>'fileName' AS name FROM cut_job,
+      jsonb_array_elements(selection_criteria->'sourceFiles') f WHERE cut_job_id=$1 AND f->>'kind'='svg'`,[jobId])).rows[0]?.name;
+    const original_=`CNC1_${f.orderId}.svg`,rework_=`CNC1_${f.orderId}-peredelka.svg`;
+    // Legacy intake as on production: no shadow capture (its tables are not cloned into this schema).
+    vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE','false');
+    await db.query("UPDATE mdf_engine_state SET mode='legacy'");
+    try {
+      const original=await upload(original_,false);
+      expect(original.cutJobId).toEqual(expect.any(Number));
+      // A plain re-upload under another name reuses the job and keeps its file name.
+      expect((await upload(`CNC1_${f.orderId}-copy.svg`,false)).cutJobId).toBe(original.cutJobId);
+      expect(await svgName(original.cutJobId)).toBe(original_);
+      // The audit still says which file the user actually uploaded.
+      expect((await db.query(`SELECT metadata_json->>'fileName' AS kept, metadata_json->>'uploadedFileName' AS uploaded
+        FROM audit_log WHERE event='cnc.manual_svg_upload.file_uploaded' AND metadata_json->>'sha256'=$1 AND metadata_json->>'fileKind'='svg'
+        ORDER BY created_at DESC LIMIT 1`,[sha])).rows[0]).toEqual({kept:original_,uploaded:`CNC1_${f.orderId}-copy.svg`});
+      // A rework under the old name is not a new file: the original job.
+      expect((await upload(original_,true)).cutJobId).toBe(original.cutJobId);
+      const rework=await upload(rework_,true);
+      expect(rework.cutJobId).toEqual(expect.any(Number));
+      expect(rework.cutJobId).not.toBe(original.cutJobId);
+      expect(rework.packet.packetId).not.toBe(original.packet.packetId);
+      expect(rework.createdMdfMachineFileCard).toBe(true);
+      // A later plain upload of the same content goes to the original, never to the rework.
+      expect((await upload(original_,false)).cutJobId).toBe(original.cutJobId);
+      expect(await svgName(rework.cutJobId)).toBe(rework_);
+      // The same rework file again (another comment, so another packet key) reuses the rework's job.
+      expect((await upload(rework_,true,'переделка, повтор')).cutJobId).toBe(rework.cutJobId);
+      expect((await db.query('SELECT count(*)::int n FROM cut_job WHERE selection_criteria::text LIKE $1',[`%${sha}%`])).rows[0].n).toBe(2);
+    } finally {
+      await db.query("UPDATE mdf_engine_state SET mode='active'");
+      vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE','true');
+    }
+  });
+  it('legacy SVG rework first: a plain re-upload reuses it; reworks without programName are told apart by file name',async()=>{
+    const f=await svgFixture(),svg=Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><!-- e2e-rework-first-${f.orderId} --></svg>`);
+    const sha=createHash('sha256').update(svg).digest('hex');
+    // withProgramName=false leaves programName out of the request entirely (an API caller may).
+    const upload=(fileName:string,rework:boolean,withProgramName=true)=>{
+      const {programName:_omitted,...base}=f.command.dto;
+      return new PgCncTelegramRepository(database).manualSvgUpload({...f.command,dto:{
+        ...base,...(withProgramName?{programName:fileName}:{}),idempotencyKey:`E2E-${randomUUID()}`,svgContentHash:sha,rework,
+        sourceFiles:[{kind:'svg',fileName,contentType:'image/svg+xml',sizeBytes:svg.length,sha256:sha,base64Content:svg.toString('base64')}],
+      }});
+    };
+    vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE','false');
+    await db.query("UPDATE mdf_engine_state SET mode='legacy'");
+    try {
+      const first=await upload(`CNC1_${f.orderId}-peredelka.svg`,true);
+      expect(first.cutJobId).toEqual(expect.any(Number));
+      // Only a rework has this content: an ordinary upload reuses it instead of making a duplicate.
+      expect((await upload(`CNC1_${f.orderId}.svg`,false)).cutJobId).toBe(first.cutJobId);
+      const second=await upload(`CNC1_${f.orderId}-peredelka2.svg`,true,false);
+      const third=await upload(`CNC1_${f.orderId}-peredelka3.svg`,true,false);
+      expect(new Set([first.cutJobId,second.cutJobId,third.cutJobId]).size).toBe(3);
+      expect((await upload(`CNC1_${f.orderId}-peredelka3.svg`,true,false)).cutJobId).toBe(third.cutJobId);
+      // The same named rework without its attachment never makes another job (same packet key).
+      const jobs=async()=>(await db.query('SELECT count(*)::int n FROM cut_job WHERE selection_criteria::text LIKE $1',[`%${sha}%`])).rows[0].n;
+      const before=await jobs();
+      const {programName:_p,sourceFiles:_s,...fileless}=f.command.dto;
+      await new PgCncTelegramRepository(database).manualSvgUpload({...f.command,dto:{...fileless,
+        idempotencyKey:`E2E-${randomUUID()}`,svgContentHash:sha,rework:true,programName:`CNC1_${f.orderId}-peredelka3.svg`}})
+        .catch((error:unknown)=>{ expect(error).toBeInstanceOf(ApiError); });
+      expect(await jobs()).toBe(before);
+    } finally {
+      await db.query("UPDATE mdf_engine_state SET mode='active'");
+      vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE','true');
+    }
+  });
   it('manual SVG send freezes exact requested files and settles explicit non-positional media bindings',async()=>{
     const {f,uploaded,media,task}=await claimManualSvgSend();
     expect(task).toMatchObject({requestId:uploaded.telegramSendRequestId,observationBindingVersion:1,
