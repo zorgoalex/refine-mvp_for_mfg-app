@@ -514,6 +514,118 @@ paths:
       x-permission: cad.view
       responses:
         '200': {description: Get CAD availability and capabilities}
+  /api/v1/cad/sheets:
+    get:
+      tags: [CAD preparation]
+      operationId: listCadSheetPlans
+      summary: List personal CAD sheet plans
+      description: Requires enabled CAD editor, plan ownership and current read access to every production order.
+      security:
+        - {bearerAuth: []}
+      x-permissions: [cad.view, cad.edit, orders.view, cut.view]
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+      responses:
+        '200': {description: List personal CAD sheet plans}
+        '404': {description: Plan or order not accessible}
+        '409': {description: Source or revision changed}
+  /api/v1/cad/sheets/{id}:
+    get:
+      tags: [CAD preparation]
+      operationId: getCadSheetPlan
+      summary: Get a personal CAD sheet plan
+      description: Requires enabled CAD editor, plan ownership and current read access to every production order.
+      security:
+        - {bearerAuth: []}
+      x-permissions: [cad.view, cad.edit, orders.view, cut.view]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Get a personal CAD sheet plan}
+        '404': {description: Plan or order not accessible}
+        '409': {description: Source or revision changed}
+  /api/v1/cad/sheets/prepare:
+    post:
+      tags: [CAD preparation]
+      operationId: prepareCadSheetPlan
+      summary: Prepare sheet planning sources
+      description: Requires enabled CAD editor, plan ownership and current read access to every production order.
+      security:
+        - {bearerAuth: []}
+      x-permissions: [cad.view, cad.edit, orders.view, cut.view]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderIds]
+              properties:
+                orderIds: {type: array, minItems: 1, maxItems: 25, uniqueItems: true, items: {type: integer, minimum: 1}}
+      responses:
+        '201': {description: Prepare sheet planning sources}
+        '404': {description: Plan or order not accessible}
+        '409': {description: Source or revision changed}
+  /api/v1/cad/sheets/preview:
+    post:
+      tags: [CAD preparation]
+      operationId: previewCadSheetPlan
+      summary: Preview mapped sheet positions
+      description: Requires enabled CAD editor, plan ownership and current read access to every production order.
+      security:
+        - {bearerAuth: []}
+      x-permissions: [cad.view, cad.edit, orders.view, cut.view]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [detailIds]
+              properties:
+                orderIds: {type: array, minItems: 1, maxItems: 25, uniqueItems: true, items: {type: integer, minimum: 1}}
+                sourceHash: {type: string, pattern: "^[0-9a-f]{64}$"}
+                planId: {type: string, format: uuid}
+                detailIds: {type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: {type: integer}}
+              oneOf:
+                - {required: [planId]}
+                - {required: [orderIds, sourceHash]}
+      responses:
+        '201': {description: Preview mapped sheet positions}
+        '404': {description: Plan or order not accessible}
+        '409': {description: Source or revision changed}
+  /api/v1/cad/sheets/save:
+    post:
+      tags: [CAD preparation]
+      operationId: saveCadSheetPlan
+      summary: Save a personal CAD sheet plan
+      description: Requires enabled CAD editor, plan ownership and current read access to every production order.
+      security:
+        - {bearerAuth: []}
+      x-permissions: [cad.view, cad.edit, orders.view, cut.view]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderIds, sourceHash, revision, name, state]
+              properties:
+                orderIds: {type: array, minItems: 1, maxItems: 25, uniqueItems: true, items: {type: integer, minimum: 1}}
+                sourceHash: {type: string, pattern: "^[0-9a-f]{64}$"}
+                id: {type: string, format: uuid}
+                revision: {type: integer, minimum: 0}
+                name: {type: string, minLength: 1, maxLength: 100}
+                state: {type: object, description: "SheetState format 1, at most 200 pages, 5000 placements and 10000 variant parts. No input geometry or ERP fields."}
+      responses:
+        '201': {description: Save a personal CAD sheet plan}
+        '404': {description: Plan or order not accessible}
+        '409': {description: Source or revision changed}
   /api/v1/cad/recipes:
     get:
       tags:

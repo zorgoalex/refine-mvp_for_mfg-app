@@ -7,6 +7,7 @@ import { ApiError } from '../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import { cadGroupSchema, cadRecipeSchema } from '../../shared/cad-api';
 import { CAD_MAX_GROUPS } from '../../shared/cad-workspace';
+import { prepareSheets,previewSheets,saveSheets } from '../../shared/cad-sheets';
 import { CadService } from './cad.service';
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -35,8 +36,36 @@ export class CadController {
     if (!this.cad.enabled) return { enabled: false };
     this.cad.require(user, 'cad.view');
     const remote = await this.cad.client.capabilities();
-    return { enabled: true, ...remote, editorEnabled: this.cad.editorEnabled && remote.editor_version === 2,
+    return { enabled: true, ...remote,
+      sheetsEnabled: this.cad.editorEnabled && remote.editor_version === 2 && user.permissions.includes('cad.edit')
+        && user.permissions.includes('cut.view') && await this.cad.sheets.available(),
+      editorEnabled: this.cad.editorEnabled && remote.editor_version === 2,
       independentInstances: this.cad.editorEnabled && remote.max_parts === CAD_MAX_GROUPS && remote.bounded_runs === true && remote.file_pages === true && remote.readiness_pages === true };
+  }
+  @ApiOperation({ summary: 'List personal CAD sheet plans' })
+  @Get('sheets')
+  sheets(@Req() req: RequestWithCurrentUser, @Query('page') page='1') {
+    return this.cad.sheets.list(this.user(req), parse(z.coerce.number().int().min(1).max(100000),page));
+  }
+  @ApiOperation({ summary: 'Get a personal CAD sheet plan' })
+  @Get('sheets/:id')
+  getSheet(@Req() req: RequestWithCurrentUser,@Param('id') id:string) {
+    return this.cad.sheets.get(this.user(req),uuid(id));
+  }
+  @ApiOperation({ summary: 'Prepare sheet planning sources' })
+  @Post('sheets/prepare')
+  prepareSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown) {
+    return this.cad.sheets.prepare(this.user(req),parse(prepareSheets,body).orderIds);
+  }
+  @ApiOperation({ summary: 'Preview mapped sheet positions' })
+  @Post('sheets/preview')
+  previewSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown) {
+    return this.cad.sheets.preview(this.user(req),parse(previewSheets,body));
+  }
+  @ApiOperation({ summary: 'Save a personal CAD sheet plan' })
+  @Post('sheets/save')
+  saveSheet(@Req() req: RequestWithCurrentUser,@Headers('idempotency-key') key:string,@Body() body:unknown) {
+    return this.cad.sheets.save(this.user(req),key,req.requestId??'unknown',parse(saveSheets,body));
   }
   @ApiOperation({ summary: 'List CAD recipes' })
   @Get('recipes')

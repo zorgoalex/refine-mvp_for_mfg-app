@@ -63,37 +63,10 @@ export class PgCutConfigRepository implements CutConfigPort {
       );
       stored = byDefault.rows[0]?.params;
     }
-    return this.mergeParams(stored);
+    return mergeCutParams(stored);
   }
 
-  private mergeParams(stored: unknown): FreecutParams {
-    // Genuine absence → return defaults unchanged (no error).
-    if (stored === null || stored === undefined) return { ...DEFAULT_FREECUT_PARAMS };
 
-    // RAW stage: reject non-plain-object shapes that the merge would otherwise
-    // silently launder into the defaults (false/"x"/[]/etc.). Also rejects
-    // non-plain-object trim_mm and vacuum, plus invalid vacuum.direction enum.
-    // Partial plain-object trim_mm overlays are still allowed here.
-    validateStoredFreecutParamsRaw(stored);
-
-    // stored is now guaranteed to be a plain object.
-    const s = stored as Record<string, unknown>;
-    const merged = { ...DEFAULT_FREECUT_PARAMS, ...s } as FreecutParams;
-
-    // Deep-merge trim_mm: a partial stored overlay (e.g. {left:5}) fills the
-    // other sides from the defaults. Arrays are already rejected by the RAW stage.
-    const storedTrim = s.trim_mm as Record<string, unknown> | undefined;
-    if (storedTrim !== undefined) {
-      merged.trim_mm = { ...DEFAULT_FREECUT_PARAMS.trim_mm, ...storedTrim } as FreecutParams['trim_mm'];
-    }
-
-    // MERGED stage: full structural check on the deep-merged result so
-    // layout_mode / objective / all-4-trim-sides / vacuum.direction / etc. are
-    // well-formed before reaching freecut (mirrors getGrainRules pattern).
-    validateFreecutParams(merged as unknown as Record<string, unknown>);
-
-    return merged;
-  }
 
   async getParamsByProfileId(id: number): Promise<FreecutParams | null> {
     const row = await this.database.query<{ params: Record<string, unknown> | null }>(
@@ -101,7 +74,7 @@ export class PgCutConfigRepository implements CutConfigPort {
       [id],
     );
     if (row.rows.length === 0) return null;
-    return this.mergeParams(row.rows[0].params);
+    return mergeCutParams(row.rows[0].params);
   }
 
   async getRenderPresetPx(name: string): Promise<number> {
@@ -133,6 +106,40 @@ export class PgCutConfigRepository implements CutConfigPort {
       value: { textured?: unknown; plain?: unknown } | null;
     }>(`SELECT value FROM cut_settings WHERE key = 'grain.rules' LIMIT 1`);
     const value = result.rows[0]?.value;
+    return resolveGrainRules(value);
+  }
+}
+
+export function mergeCutParams(stored: unknown): FreecutParams {
+    // Genuine absence → return defaults unchanged (no error).
+    if (stored === null || stored === undefined) return { ...DEFAULT_FREECUT_PARAMS };
+
+    // RAW stage: reject non-plain-object shapes that the merge would otherwise
+    // silently launder into the defaults (false/"x"/[]/etc.). Also rejects
+    // non-plain-object trim_mm and vacuum, plus invalid vacuum.direction enum.
+    // Partial plain-object trim_mm overlays are still allowed here.
+    validateStoredFreecutParamsRaw(stored);
+
+    // stored is now guaranteed to be a plain object.
+    const s = stored as Record<string, unknown>;
+    const merged = { ...DEFAULT_FREECUT_PARAMS, ...s } as FreecutParams;
+
+    // Deep-merge trim_mm: a partial stored overlay (e.g. {left:5}) fills the
+    // other sides from the defaults. Arrays are already rejected by the RAW stage.
+    const storedTrim = s.trim_mm as Record<string, unknown> | undefined;
+    if (storedTrim !== undefined) {
+      merged.trim_mm = { ...DEFAULT_FREECUT_PARAMS.trim_mm, ...storedTrim } as FreecutParams['trim_mm'];
+    }
+
+    // MERGED stage: full structural check on the deep-merged result so
+    // layout_mode / objective / all-4-trim-sides / vacuum.direction / etc. are
+    // well-formed before reaching freecut (mirrors getGrainRules pattern).
+    validateFreecutParams(merged as unknown as Record<string, unknown>);
+
+    return merged;
+  }
+
+export function resolveGrainRules(value?: { textured?: unknown; plain?: unknown } | null): CutGrainRules {
     if (!value?.textured || !value?.plain) {
       return DEFAULT_GRAIN_RULES;
     }
@@ -141,5 +148,4 @@ export class PgCutConfigRepository implements CutConfigPort {
       textured: validateGrainRule(value.textured as { rotation: unknown; pattern_direction: unknown }),
       plain: validateGrainRule(value.plain as { rotation: unknown; pattern_direction: unknown }),
     };
-  }
 }

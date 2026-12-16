@@ -23,7 +23,10 @@ import { findShortcut, isTextTarget, type CadCommand } from './cadCommands';
 import { useCadEditorController, type CadEditorController } from './useCadEditorController';
 import './cad.css';
 
-export function CadEditorPage() {
+const CadSheets = React.lazy(() => import('./sheets/CadSheets'));
+export function CadEditorPage({sheetsEnabled=false}:{sheetsEnabled?:boolean}={}) {
+  const [planning, setPlanning] = useState(false);
+  const allowSheets = sheetsEnabled && can('cad.view') && can('cad.edit') && can('orders.view') && can('cut.view');
   const editorRoot = useRef<HTMLDivElement>(null);
   const { orderId: rawId } = useParams(), orderId = Number(rawId), navigate = useNavigate();
   const activity = useKeepAlive(), active = activity.isActive && activity.documentVisible;
@@ -53,7 +56,7 @@ export function CadEditorPage() {
   const variant = variants.find(v => v.id === selectedVariant) ?? variants.find(v => v.kind === 'working') ?? variants[0];
   const switchTo = async (fn: () => void) => { try { await leave.current(); fn(); } catch (e) { message.warning(e instanceof Error ? e.message : 'Сначала сохраните или разрешите конфликт изменений'); } };
   const openOrder = useCallback((id: number) => void switchTo(() => navigate(`/cad/orders/${id}`)), [navigate]);
-  const orderPicker = <header className="cad-editor-header"><h1>CAD</h1><Select popupClassName="cad-compact" aria-label="Выбрать заказ" showSearch filterOption={false} onSearch={setSearch} placeholder="Найти заказ" value={orderId || undefined} options={orders.data?.data.map(o => ({ value: o.orderId, label: o.orderName }))} onChange={openOrder} /></header>;
+  const orderPicker = <header className="cad-editor-header"><h1>CAD</h1><Select popupClassName="cad-compact" aria-label="Выбрать заказ" showSearch filterOption={false} onSearch={setSearch} placeholder="Найти заказ" value={orderId || undefined} options={orders.data?.data.map(o => ({ value: o.orderId, label: o.orderName }))} onChange={openOrder} />{allowSheets && <Button onClick={() => void switchTo(() => setPlanning(true))}>Раскрои</Button>}</header>;
   if (!allowed) return <Alert type="warning" message="Нет доступа к CAD" />;
   return <div ref={editorRoot} className="cad-page cad-editor">
     {!variant && <div className="cad-topbar">{orderPicker}{can('references.manage') && <Button className="cad-topbar-end" onClick={() => setMapping(true)}>Соответствия</Button>}</div>}
@@ -61,7 +64,8 @@ export function CadEditorPage() {
     {workspace.isError && <Alert type="error" message="Не удалось открыть отрисовку" action={<Button onClick={() => void workspace.refetch()}>Повторить</Button>} />}
     {!orderId && <Empty description="Выберите заказ, чтобы отрисовать его детали и фрезеровки" />}
     {orderId > 0 && !variant && !workspace.isLoading && !workspace.isError && <Empty description="У заказа ещё нет отрисовки"><Button type="primary" disabled={!can('cad.edit')} loading={busy} onClick={async () => { setBusy(true); try { await cadApi.create(orderId); await workspace.refetch(); } catch { message.error('Не удалось отрисовать заказ'); } finally { setBusy(false); } }}>Отрисовать заказ</Button></Empty>}
-    {variant && <CadEditorDocument orderPicker={orderPicker} onMapping={() => setMapping(true)} onOpenOrder={openOrder} key={variant.id} variant={variant} variants={variants} orderId={orderId} active={active} tabKey={activity.tabKey || `/cad/orders/${orderId}`} registerLeave={registerLeave} onActivate={id => setSelectedVariant(id)} />}
+    {variant && <CadEditorDocument orderPicker={orderPicker} onMapping={() => setMapping(true)} onOpenOrder={openOrder} key={variant.id} variant={variant} variants={variants} orderId={orderId} active={active && !planning} tabKey={activity.tabKey || `/cad/orders/${orderId}`} registerLeave={registerLeave} onActivate={id => setSelectedVariant(id)} />}
+    {planning && allowSheets && <React.Suspense fallback={<Spin />}><CadSheets active={activity.isActive} initial={workspace.data ? orderId : undefined} onClose={() => setPlanning(false)} /></React.Suspense>}
     <CadMappingDialog open={mapping} active={active} onClose={() => setMapping(false)} />
   </div>;
 }

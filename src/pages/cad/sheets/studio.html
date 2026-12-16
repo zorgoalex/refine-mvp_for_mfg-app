@@ -1,0 +1,44 @@
+
+<!doctype html>
+<html lang="ru"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zhihaz CAD · Фасады и раскрой</title><style>__STYLE__</style></head>
+<body><svg id="libraryDefs" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>
+<div id="app">
+<div id="bar"></div><div id="more" hidden></div>
+<div id="tools"></div>
+<div id="work">
+<div id="rail"></div>
+<div id="center">
+<div id="canvas"><svg id="drawing" aria-label="Чертёж в миллиметрах"></svg><svg id="rulers" aria-hidden="true"></svg></div>
+<div id="book"><div id="navpages"></div><div id="pages" role="tablist"></div><div id="actions"></div></div>
+</div>
+<aside id="right">
+<div id="objects">
+<div class="caption"><b>Объекты</b><span id="counter"></span><span class="grow"></span><span id="fold"></span></div>
+<div class="searchrow"><input type="search" id="query" placeholder="Поиск по деталям" aria-label="Поиск по деталям" oninput="tree()"><select id="scope" aria-label="Отбор деталей" onchange="tree()"></select></div>
+<div id="tree"></div></div>
+<div id="tabs"></div><div id="props"></div>
+</aside>
+</div>
+<section id="jobDesk"></section><div id="floatpart" hidden></div><div id="status"></div>
+</div>
+<div id="popup" hidden></div><dialog id="dlg"></dialog><div role="status" id="msg"></div>
+
+<script type="text/plain" id="studio-code">__STUDIO__</script>
+<script>
+function connect(event) {
+ if(event.source!==parent || event.data!=='cad-sheet-init'||event.ports.length!==1)return
+ window.removeEventListener('message',connect)
+ const port=event.ports[0]
+ port.onmessage=({data})=>{
+  port.onmessage=null
+  window.studioInput=data
+  window.studioPort=port
+  const script=document.createElement('script')
+  script.textContent=document.getElementById('studio-code').textContent
+  document.body.appendChild(script)
+ }
+ port.postMessage({type:'ready'})
+}
+window.addEventListener('message',connect)
+</script></body></html>

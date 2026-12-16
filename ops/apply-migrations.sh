@@ -3321,6 +3321,10 @@ probe_file() {
       "$(q_con ck_payment_types_settlement_kind)" \
       "$(q_trg trg_payment_types_guard_settlement_kind)" \
       "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'onec_agent_commands_command_type_check' AND conrelid = 'public.onec_agent_commands'::regclass AND convalidated AND pg_get_constraintdef(oid) LIKE '%counterparty.ensure%' AND pg_get_constraintdef(oid) LIKE '%nomenclature.create%' AND pg_get_constraintdef(oid) LIKE '%customer_order.create%' AND pg_get_constraintdef(oid) LIKE '%customer_order.set_state%' AND pg_get_constraintdef(oid) LIKE '%customer_payment.create%');" ;;
+    318_cad_sheet_plans*) probe_all \
+      "$(q_tbl cad_sheet_plans)" "$(q_col cad_sheet_plans state)" "$(q_col cad_sheet_plans source_hash)" \
+      "$(q_idx cad_sheet_owner_updated)" \
+      "SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.cad_sheet_plans') AND tgname='cad_sheet_guard' AND tgfoid=to_regprocedure('public.cad_sheet_guard()') AND tgenabled='O' AND tgtype=23 AND NOT tgisinternal);" ;;
     # 315: MDF ledger foundation (new backend-only tables, write guard by ledger mode, invariant triggers).
     315_mdf_ledger_foundation*) probe_all \
       "$(q_tbl mdf_ledger_mode)" \
@@ -3727,6 +3731,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     314_onec_write_cash_only_and_command_names*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    318_cad_sheet_plans*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     315_mdf_ledger_foundation*)

@@ -13,8 +13,10 @@ export function CadPage() {
   const capabilities = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: allowed, retry: false });
   if (!allowed) return <Alert type="warning" message="Нет доступа к CAD" />;
   if (capabilities.isLoading) return <Spin />;
-  if (capabilities.isError) return <Alert type="error" message="CAD API недоступен" />;
+  const status = (capabilities.error as {status?:number}|null)?.status;
+  // A transient background refresh must not unmount the document or lose a pending save.
+  if (capabilities.isError && (!capabilities.data || status === 401 || status === 403)) return <Alert type="error" message="CAD API недоступен" />;
   if (capabilities.data?.enabled && capabilities.data.editorEnabled) return capabilities.data.independentInstances
-    ? <CadEditorPage /> : <Alert type="info" message="Редактор экземпляров ожидает обновления API CAD" description="Сохранённые варианты не изменены. Обновите ERP и CAD-сервис перед использованием нового редактора." />;
+    ? <CadEditorPage sheetsEnabled={capabilities.data.sheetsEnabled} /> : <Alert type="info" message="Редактор экземпляров ожидает обновления API CAD" description="Сохранённые варианты не изменены. Обновите ERP и CAD-сервис перед использованием нового редактора." />;
   return <CadLegacyPage />;
 }

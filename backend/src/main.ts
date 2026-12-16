@@ -57,6 +57,11 @@ async function bootstrap(): Promise<void> {
     createPerformanceRumBodyParser(),
     createPerformanceRumFormBodyParser(),
   );
+  app.use(
+    `${normalizeApiPrefix(apiPrefix)}/cad/sheets`,
+    json({ limit: '3mb' }),
+    urlencoded({ limit: '3mb', extended: false, parameterLimit: 50 }),
+  );
   const bitrixCallbackPath = `${normalizeApiPrefix(apiPrefix)}/integrations/bitrix24`;
   app.use(
     bitrixCallbackPath,

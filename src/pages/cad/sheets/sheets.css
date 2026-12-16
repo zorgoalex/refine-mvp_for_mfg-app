@@ -1,0 +1,74 @@
+.cad-sheet-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 12px;
+}
+.cad-sheet-picker section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.cad-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: auto;
+  max-height: 42vh;
+  min-height: 110px;
+}
+.cad-sheet-list button {
+  border: 0;
+  border-bottom: 1px solid #e4e6eb;
+  padding: 6px;
+  background: white;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.cad-sheet-list button:hover {
+  background: #e8f3ff;
+}
+.cad-sheet-list label.ant-checkbox-wrapper {
+  margin: 0;
+  padding: 2px;
+}
+.cad-sheet-host:not([hidden]) {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  flex-direction: column;
+  background: #fff;
+  z-index: 990;
+}
+.cad-sheet-host > header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 3px 6px;
+  background: #eff1f4;
+  border-bottom: 1px solid #b5bbc2;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.cad-sheet-host > header .ant-input {
+  width: min(28vw, 360px);
+}
+.cad-sheet-host [role='alert'] {
+  color: #a62315;
+  flex: 1;
+}
+.cad-sheet-host iframe {
+  width: 100%;
+  flex: 1;
+  border: 0;
+}
+@media (max-width: 650px) {
+  .cad-sheet-picker {
+    grid-template-columns: 1fr;
+  }
+  .cad-sheet-list {
+    max-height: 24vh;
+  }
+}

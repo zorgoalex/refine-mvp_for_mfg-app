@@ -11,6 +11,7 @@ import { PgOrderReadRepository } from '../orders/adapters/pg-order-read-reposito
 import { CadDocumentError, applyVariantChanges, cloneVariant, createGroups, refreshVariant, validateComposition,
   type CadGroup, type CadRecipeRef, type CadSourceSnapshot, type CadVariant } from '../../shared/cad-workspace';
 import type { CadJob, CadExportReview, CadSourceStatus, CadApprovalReceipt, CadApprovalCommand } from '../../shared/cad-api';
+import { CadSheetService } from './cad-sheet.service';
 import { CadClient } from './cad-client';
 import { cadRenderPart, compareCadSource, sourceComparisonHash, manufacturingChanges } from './cad-editor-rules';
 import { cadChangeSummary, cadSourceAuditSummary } from './cad-change-summary';
@@ -34,7 +35,10 @@ interface ApprovalRow {
 export class CadService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setTimeout>;
   private stopping = false;
-  constructor(private readonly database: DatabaseService, readonly client: CadClient, readonly enabled: boolean, readonly editorEnabled = false) {}
+  readonly sheets: CadSheetService;
+  constructor(private readonly database: DatabaseService, readonly client: CadClient, readonly enabled: boolean, readonly editorEnabled = false) {
+    this.sheets = new CadSheetService(database,client,enabled && editorEnabled);
+  }
   onModuleInit() { if (this.enabled) this.schedule(); }
   onModuleDestroy() { this.stopping = true; if (this.timer) clearTimeout(this.timer); }
   private schedule() {
