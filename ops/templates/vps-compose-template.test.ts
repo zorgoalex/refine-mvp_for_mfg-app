@@ -57,6 +57,14 @@ describe('VPS compose backend runtime flags', () => {
     expect(egressUsers).toEqual(['waha']);
   }, 60_000); // renders `docker compose config`: several seconds on a loaded host
 
+  it('passes the DB reader connector settings to the backend, flags off and the URL empty by default', () => {
+    const compose = readTemplate('ops/templates/docker-compose.vps.yml');
+    expect(compose).toContain('DB_READER_DATABASE_URL: ${DB_READER_DATABASE_URL:-}');
+    for (const key of ['BACKEND_ENABLE_DB_READER_INTERNAL', 'BACKEND_ENABLE_DB_READER_HTTP', 'DB_READER_INTERACTIVE_LANE']) {
+      expect(compose).toContain(`${key}: \${${key}:-false}`);
+    }
+  });
+
   it('keeps browser auth sessions active for 48 hours by default', () => {
     const compose = readTemplate('ops/templates/docker-compose.vps.yml');
     const envExample = readTemplate('ops/templates/env.vps.example');

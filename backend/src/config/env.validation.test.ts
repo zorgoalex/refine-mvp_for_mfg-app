@@ -164,6 +164,15 @@ describe('backend env validation', () => {
       BACKEND_ENABLE_DB_READER_HTTP: false,
       DB_READER_INTERACTIVE_LANE: true,
     });
+    // what docker-compose.vps.yml passes when .env has none of them
+    const fromCompose = validateEnv({
+      DB_READER_DATABASE_URL: '',
+      BACKEND_ENABLE_DB_READER_INTERNAL: 'false',
+      BACKEND_ENABLE_DB_READER_HTTP: 'false',
+      DB_READER_INTERACTIVE_LANE: 'false',
+    });
+    expect(fromCompose.DB_READER_DATABASE_URL).toBeUndefined();
+    expect(fromCompose.BACKEND_ENABLE_DB_READER_INTERNAL).toBe(false);
   });
 
   it('requires explicit frontend origin in production', () => {
