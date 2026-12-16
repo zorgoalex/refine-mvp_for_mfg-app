@@ -27,6 +27,7 @@ export function svgFileNameOnlyOrderNames(
   items: ReadonlyArray<{ orderName: string; detailNumber?: number | null }>,
   fileNameOrders: readonly string[],
 ): string[] {
-  const labelled = new Set(svgUploadOrderNames(items, []));
-  return fileNameOrders.map(name => name.trim()).filter(name => name && !labelled.has(name));
+  // Order names compare without case, as the order lookup does: "1604-ДУБЛЬ" is the label "1604-дубль".
+  const labelled = new Set(svgUploadOrderNames(items, []).map(name => name.toLowerCase()));
+  return fileNameOrders.map(name => name.trim()).filter(name => name && !labelled.has(name.toLowerCase()));
 }

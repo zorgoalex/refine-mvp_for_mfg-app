@@ -12,6 +12,7 @@ import {
   cncWholeOrderIds,
   cncWholeOrderKeys,
   manualSvgProgramName,
+  manualSvgTelegramMessage,
   mergeCanonicalSourceFiles,
   PgCncTelegramRepository,
   renderManualSvgScreenshot,
@@ -215,10 +216,29 @@ describe('PgCncTelegramRepository', () => {
     expect(reuseIndex).toBeGreaterThan(conflictIndex);
     expect(failConflictIndex).toBeGreaterThan(reuseIndex);
     expect(insertIndex).toBeGreaterThan(reuseIndex);
-    expect(repositorySource).toContain('findExistingSvgCutJobForSourceFile(tx, input.dto, null)');
+    expect(repositorySource).toContain('findExistingSvgCutJobForSourceFile(tx, input.dto, null, {');
+    // A rework is reused only under its own SVG file name; a new name makes a new job and card.
+    // An ordinary upload prefers an ordinary job, and reuse keeps the job's SVG file name.
+    expect(repositorySource).toContain('sameFileName: rework ? sourceSvgIdentity(input.dto.sourceFiles ?? [])?.fileName ?? null : null,');
+    expect(repositorySource).toContain('preferOrdinary: !rework && input.command.dto.duplicatePolicy === undefined,');
+    expect(repositorySource).toContain('CASE WHEN $4::boolean AND COALESCE(packet.rework, false) THEN 1 ELSE 0 END AS rework_priority');
+    expect(repositorySource).toContain('ORDER BY rework_priority, hidden_priority, priority, matched_at DESC');
+    expect(repositorySource).toContain('? { reworkSvgFileName: manualSvgReworkFileName(dto) } : {}');
+    expect(repositorySource).toContain('dto.rework === true && manualSvgReworkFileName(dto) !== null');
+    expect(repositorySource).toContain('.map(keepSvgName)');
+    expect(repositorySource).toContain('AND ($3::text IS NULL OR lower(file.original_file_name)=lower($3::text))');
+    expect(repositorySource).toContain("AND ($3::text IS NULL OR lower(source_file.value->>'fileName')=lower($3::text))");
     expect(repositorySource).toContain('SET name=CASE WHEN $3::boolean');
     expect(repositorySource).toContain('SET program_name=left($2, 200)');
     expect(repositorySource).toContain('preserveExistingGcode && byKind.has(\'gcode\')');
+  });
+
+  it('keeps the line breaks of the upload comments in the Telegram message', () => {
+    expect(manualSvgTelegramMessage({ comments: ['переделка', '3360 - Черновой\n3324 - переделка'] } as never))
+      .toBe('переделка\n3360 - Черновой\n3324 - переделка');
+    expect(manualSvgTelegramMessage({
+      comments: ['x'], telegramSend: { enabled: true, message: 'строка 1\nстрока 2' },
+    } as never)).toBe('строка 1\nстрока 2');
   });
 
   it('uses the verified import name and never replaces canonical G-code metadata', () => {
@@ -820,7 +840,8 @@ describe('PgCncTelegramRepository', () => {
     expect(duplicateIndex).toBeGreaterThan(lockIndex);
     expect(loadPacketIndex).toBeGreaterThan(duplicateIndex);
     expect(completeIdempotencyIndex).toBeGreaterThan(loadPacketIndex);
-    expect(queries[duplicateIndex]?.params).toEqual([svgSha, null]);
+    // Telegram sources never filter by file name (only a manual rework does).
+    expect(queries[duplicateIndex]?.params).toEqual([svgSha, null, null, false]);
     expect(queries[duplicateIndex]?.text).toContain("svg_job.status <> 'archived'");
     expect(queries[duplicateIndex]?.text).toContain("job.status <> 'archived'");
     expect(queries.some((query) => /INSERT INTO cnc_telegram_packets/i.test(query.text))).toBe(false);

@@ -94,7 +94,7 @@ describe('manual SVG cut upload UI guard', () => {
     expect(modal).toContain('Фреза для ламинированной стороны:');
     expect(modal).toContain('appendCommentPreset');
     expect(modal).toContain('normalizeManualSvgCommentForSubmit');
-    expect(modal).toContain('comments: uploadComment ? [uploadComment] : []');
+    expect(modal).toContain('comments: uploadComments');
     expect(modal).toContain('Сохранить комментарий как пресет');
     expect(modal).toContain('formatDefaultOrderOptionLabel');
     expect(modal).toContain('formatOrderOptionLabel');
