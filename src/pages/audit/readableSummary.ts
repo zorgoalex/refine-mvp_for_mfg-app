@@ -81,9 +81,10 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 /** Entity types whose ids are technical (never shown): the journal names them by their label only. */
-export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection']);
+export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan']);
 
 const ENTITY_LABELS: Record<string, string> = {
+  cad_sheet_plan: 'Проект раскроя CAD',
   corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
   order: 'Заказ',
@@ -169,6 +170,12 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
   const changes: AuditReadableChange[] = [];
   const notes: string[] = [];
 
+  if (record.entityType === 'cad_sheet_plan') {
+    for (const [field, label] of Object.entries({ revision: 'Версия', orders: 'Заказов', sheets: 'Листов', placements: 'Размещено' })) {
+      if (Number.isSafeInteger(metadata[field])) notes.push(`${label} · ${metadata[field]}`);
+    }
+    return { title: auditEventTitle(record.event, record.entityType), actor: auditActor(record), object: auditObject(record), changes, notes, related: [] };
+  }
   const paymentHandled = addPaymentSummary(record, before, after, diff, metadata, changes, notes);
   const bitrixHandled = addBitrixPaymentEffectSummary(record, before, after, metadata, changes, notes);
   addDetailTransferSummary(record, metadata, changes, notes);
@@ -532,7 +539,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
   if (record.username) {
     return record.role ? `${record.username} (${record.role})` : record.username;
   }
-  if (record.entityType === 'corel_connection') return '—';
+  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan') return '—';
   if (record.userId != null) return `Пользователь #${record.userId}`;
 
   const meta = metadata ?? objectOrEmpty(record.metadata);
@@ -547,6 +554,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 }
 
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
+  if (record.entityType === 'cad_sheet_plan') return 'Проект раскроя CAD';
   if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
   const meta = metadata ?? objectOrEmpty(record.metadata);
   if (record.entityType === 'cut_job') {

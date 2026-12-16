@@ -659,6 +659,7 @@ describe('PgAuditLogRepository.filterOptions', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].text).toMatch(/WITH recent AS/i);
     expect(calls[0].text).toMatch(/audit_log_related_entity/i);
+    expect(calls[0].text).toContain("JOIN recent ON recent.audit_id = r.audit_id AND recent.entity_type IS DISTINCT FROM 'cad_sheet_plan'");
     expect(calls[0].params).toEqual([5000, 200]);
     expect(res.requestId).toBe('rq-options');
     expect(res.data).toMatchObject({
@@ -760,4 +761,20 @@ it('keeps Corel trace and exact order keys in storage, with no rounded link', as
   const result = await new PgAuditLogRepository(client).list({ currentUser: undefined, filters: {}, page: 1, pageSize: 50, requestId: 'test' });
   expect(result.data[0]).toMatchObject({ entityId: null, relatedOrderId: null, relatedOrderName: 'П-023' });
   expect(result.data[0].metadata).toEqual({ rows: 1 });
+});
+
+it('retains distinct sheet event keys but hides request, project and transferred detail identifiers', async () => {
+  const { client } = db([
+    { rows: [{ total: 2 }] },
+    { rows: ['a','b'].map(audit_id => ({ audit_id, event: 'cad.sheet_plan_saved', entity_type: 'cad_sheet_plan',
+      entity_id: 'private-plan', request_id: 'private-request', metadata_json: { orders: 2, digest: 'private-digest' },
+      related_order_id: '16827', related_order_name: 'П-023', related_entities: [{entityType:'order_detail',entityId:28143,detailNumber:39}],
+      created_at: '2026-12-15T10:00:00Z' })) },
+  ]);
+  const result = await new PgAuditLogRepository(client).list({ currentUser: undefined, filters: {}, page: 1, pageSize: 50, requestId: 'test' });
+  expect(result.data.map(r=>r.auditId)).toEqual(['a','b']);
+  for (const row of result.data) {
+    expect(row).toMatchObject({ entityId: null, requestId: '', relatedOrderId: null, relatedOrderName: null, relatedEntities: [] });
+    expect(row.metadata).toEqual({orders:2});
+  }
 });

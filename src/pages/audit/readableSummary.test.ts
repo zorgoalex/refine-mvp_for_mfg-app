@@ -598,3 +598,14 @@ it('renders a dash for an unnamed order in the Corel journal', () => {
   }));
   expect(summary.related).toEqual(['Заказ —']);
 });
+
+it('shows only saved sheet counters even if a related detail has since moved', () => {
+  const summary = buildAuditReadableSummary(event({
+    event:'cad.sheet_plan_saved', entityType:'cad_sheet_plan', entityId:'private', username:null, userId:92710,
+    relatedOrderId:12345, metadata:{orders:2,revision:4},
+    relatedEntities:[{entityType:'order_detail', entityId:28285,detailNumber:39}],
+  }));
+  expect(summary.title).toBe('Сохранён проект раскроя CAD');
+  expect(summary.notes).toEqual(['Версия · 4','Заказов · 2']);
+  expect(JSON.stringify(summary)).not.toMatch(/private|92710|12345|28285|39/);
+});

@@ -66,6 +66,7 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   deadline: 'Дедлайн',
   production_event: 'Производственное событие',
   user: 'Пользователь',
+  cad_sheet_plan: 'Проект раскроя CAD',
   corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
 };
@@ -299,6 +300,7 @@ export function isRowExpandable(record: AuditLogEventDto): boolean {
 }
 
 export function RelatedIds({ record }: { record: AuditLogEventDto }) {
+  if (record.entityType === 'cad_sheet_plan') return <>—</>;
   const parts: React.ReactNode[] = [];
   if (record.relatedOrderId != null || (record.entityType === 'corel_connection' && record.relatedOrderName))
     parts.push(
@@ -1255,7 +1257,7 @@ export const HistoryJournalTable: React.FC<HistoryJournalTableProps> = ({
             width={130}
             ellipsis
             render={(value: string, record) =>
-              value && record.entityType !== 'corel_connection' ? (
+              value && record.entityType !== 'corel_connection' && record.entityType !== 'cad_sheet_plan' ? (
                 <Tooltip title={value}>
                   <Text code style={{ fontSize: 11 }}>
                     {value.slice(0, 8)}…
@@ -1397,7 +1399,7 @@ function hasRelatedIds(record: AuditLogEventDto): boolean {
 
 /** «NewLine»: событие целиком — изменения, сведения о запросе, связанные объекты и исходные данные. */
 export function AuditRequestInfo({ record }: { record: AuditLogEventDto }) {
-  if (record.entityType === 'corel_connection') return null;
+  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan') return null;
   return <><dt>ID запроса</dt><dd>{record.requestId ? <Text copyable={{ text: record.requestId }} code>{record.requestId}</Text> : '—'}</dd></>;
 }
 

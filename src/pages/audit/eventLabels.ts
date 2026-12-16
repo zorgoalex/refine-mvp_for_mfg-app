@@ -76,6 +76,7 @@ export const AUDIT_EVENT_TITLES: Record<string, string> = {
   'cad.render.failed': 'Ошибка визуализации CAD',
   'cad.render.requested': 'Запрошена визуализация CAD',
   'cad.source.captured': 'Сохранён оригинал CAD',
+  'cad.sheet_plan_saved': 'Сохранён проект раскроя CAD',
   'cad.variant.created': 'Создана рабочая версия CAD',
   'cad.variant.refreshed': 'Обновлена рабочая версия CAD',
   'cad.variant.saved': 'Сохранена рабочая версия CAD',
