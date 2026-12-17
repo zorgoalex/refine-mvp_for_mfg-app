@@ -100,8 +100,9 @@ export const EvolutionWorkspaceLayout: React.FC = () => {
   const tabletHeaderIsCompact = isTablet && (
     forceTabletCompactHeader || tabletHeaderCompact
   );
-  const isOperational = variant === 'line' || variant === 'air';
-  const isAirDesktop = variant === 'air' && !isMobile && !isTablet;
+  const isCadDesktop = !isMobile && !isTablet && (location.pathname === '/cad' || location.pathname.startsWith('/cad/orders/'));
+  const isOperational = (variant === 'line' || variant === 'air') && !isCadDesktop;
+  const isAirDesktop = variant === 'air' && !isMobile && !isTablet && !isCadDesktop;
   const effectiveCollapsed = isOperational ? false : collapsed;
   // «NewLine» on desktop: one top bar — workspace tabs on the left, utilities on the right.
   const isWorkbenchDesktop = variant === 'workbench' && !isMobile && !isTablet;

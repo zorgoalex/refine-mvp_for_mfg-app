@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import CadDirectory, { cadUser } from './CadDirectory';
 import { Alert, Button, Checkbox, Input, Modal, Space, Spin } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import type { SheetGeometry, SheetProject, SheetState } from '@shared/cad-sheets';
@@ -23,6 +23,7 @@ type Props = {
   blocked?: boolean;
   onProjects?: () => void;
   direct?: boolean;
+  onProjectChange?: (open: boolean) => void;
   onWorkshop?: (name?: string) => void;
   onClose: () => void;
 };
@@ -43,6 +44,7 @@ export default function CadSheets({
   blocked = false,
   initial,
   direct,
+  onProjectChange,
   onWorkshop,
   onClose,
   onProjects,
@@ -57,6 +59,9 @@ export default function CadSheets({
   const [busy, loading] = useState(false),
     [error, fail] = useState('');
   const [project, open] = useState<OpenProject>();
+  React.useLayoutEffect(() => {
+    onProjectChange?.(!!project);
+  }, [project, onProjectChange]);
   const sequence = useRef(0);
   const inFlight = useRef(false);
   React.useLayoutEffect(() => {
@@ -73,12 +78,13 @@ export default function CadSheets({
     []
   );
   useEffect(() => {
+    if (query.trim() === filter) return;
     const timer = setTimeout(() => {
       setFilter(query.trim());
       changePage(1);
     }, 300);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, filter]);
   // Only a newly mounted order enters directly. Returning to the picker or
   // reactivating a cached workspace must not start a second draft.
   useEffect(() => {
@@ -92,10 +98,14 @@ export default function CadSheets({
     };
   }, [starting, active]);
   const enabled = active && !project && !starting && !direct;
-  const plans = useQuery(['cad-sheets', page], () => cadApi.sheetList(page), { enabled, retry: false, cacheTime: 0 });
+  const plans = useQuery(['cad-sheets', cadUser(), page], () => cadApi.sheetList(page), {
+    enabled,
+    retry: false,
+    cacheTime: 0,
+  });
   const orders = useQuery(
-    ['cad-sheet-orders', filter, orderPage],
-    () => ordersApi.list({ search: filter, page: orderPage, pageSize: 50 }),
+    ['cad-sheet-orders', cadUser(), filter, orderPage],
+    () => ordersApi.list({ search: filter, page: orderPage, pageSize: 50, sortBy: 'orderDate', sortOrder: 'desc' }),
     { enabled, retry: false }
   );
   async function load(id?: string) {
@@ -211,17 +221,22 @@ export default function CadSheets({
   // An order tab never hosts a different project, even after a load error.
   if (direct)
     return active ? (
-      <Alert
-        type="error"
-        message={error}
-        action={
-          <Space>
-            <Button onClick={() => begin(true)}>Повторить</Button>
-            {onWorkshop && <Button onClick={() => onWorkshop()}>Редактор фрезеровок</Button>}
-            <Button onClick={close}>Закрыть</Button>
-          </Space>
-        }
-      />
+      <>
+        <Alert
+          type="error"
+          message={error}
+          action={
+            <Space>
+              <Button onClick={() => begin(true)}>Повторить</Button>
+              {onWorkshop && <Button onClick={() => onWorkshop()}>Редактор фрезеровок</Button>}
+              <Button onClick={close}>Закрыть</Button>
+            </Space>
+          }
+        />
+        <div className="cad-sheet-body">
+          <CadDirectory initial={initial} />
+        </div>
+      </>
     ) : null;
   return (
     <Modal title="Раскрои CAD" open={active} onCancel={close} width={810} footer={null} maskClosable={false}>
@@ -260,7 +275,11 @@ export default function CadSheets({
                 Назад
               </Button>
               {orderPage}
-              <Button size="small" disabled={orders.data?.data.length !== 50} onClick={() => changePage(orderPage + 1)}>
+              <Button
+                size="small"
+                disabled={orderPage >= (orders.data?.pagination.totalPages ?? 0)}
+                onClick={() => changePage(orderPage + 1)}
+              >
                 Далее
               </Button>
             </Space>
@@ -324,6 +343,16 @@ function Planner({
 }) {
   const [session] = useState(() => new SheetSession(data.plan));
   const port = useRef<MessagePort>();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [member, setMember] = useState<number>();
+  const [selection, select] = useState<{ user: ReturnType<typeof cadUser>; id: number }>();
+  const selected = selection?.user === cadUser() ? selection.id : undefined;
+  const browsing = member !== undefined && !!selected;
+  React.useLayoutEffect(() => {
+    frame.current?.toggleAttribute('inert', !active || browsing);
+    if (!active || browsing) frame.current?.blur();
+    if (!active || member === undefined) select(undefined);
+  }, [active, browsing, member]);
   const [draft, setDraft] = useState<SheetState>(),
     [busy, loading] = useState(false),
     [error, fail] = useState('');
@@ -397,7 +426,24 @@ function Planner({
             })
           )
         );
-        port1.postMessage({ orders, drawings, profiles, geometry, state: data.state, preferred: Math.max(preferred, 0) });
+        port1.postMessage({
+          externalOrderList: true,
+          orders,
+          drawings,
+          profiles,
+          geometry,
+          state: data.state,
+          preferred: Math.max(preferred, 0),
+        });
+      } else if (
+        ready &&
+        m?.type === 'display' &&
+        typeof m.jobs === 'boolean' &&
+        Number.isInteger(m.index) &&
+        m.index >= 0 &&
+        m.index < data.source.orders.length
+      ) {
+        setMember(m.jobs ? m.index : undefined);
       } else if (ready && m?.type === 'draft' && m.state?.format === 1 && Array.isArray(m.state.docs)) {
         // PostgreSQL JSONB changes object key order. Compare subsequent edits
         // against the rehydrated draft emitted by this exact editor instance.
@@ -429,6 +475,7 @@ function Planner({
     }
   }
   function back(leave: () => void) {
+    if (session.sending) return;
     if (!dirty && !session.pending) return leave();
     Modal.confirm({
       title: 'Выйти из проекта?',
@@ -443,7 +490,7 @@ function Planner({
   const details = data.source.orders.flatMap((o) => o.details);
   const missing = details.filter((d) => sheetDrawing(d).kind !== 'plain' && !geometry[d.id]).length;
   const examples = details.filter((d) => sheetDrawing(d).kind === 'example' && geometry[d.id]).length;
-  return createPortal(
+  return (
     <div className="cad-sheet-host" hidden={!active}>
       <header>
         <Button size="small" onClick={onProjects ?? (() => back(onBack))} disabled={busy || blocked}>
@@ -471,7 +518,7 @@ function Planner({
             ? 'Версия ' + session.plan.revision
             : 'Новый проект'}
         </span>
-        {examples > 0 && (
+        {member === undefined && examples > 0 && (
           <span title="Показаны типовые версии по названию. Для производства требуется проверка технолога.">
             Типовые эскизы · {examples}
           </span>
@@ -500,9 +547,30 @@ function Planner({
           {session.pending && !busy ? 'Повторить сохранение' : 'Сохранить'}
         </Button>
       </header>
-      <iframe title="Проект раскроя CAD" sandbox="allow-scripts" srcDoc={src} onLoad={(e) => connect(e.currentTarget)} />
-    </div>,
-    document.body
+      <div className="cad-sheet-body">
+        {active && member !== undefined && (
+          <CadDirectory
+            selected={selected}
+            select={(id) => select(id ? { user: cadUser(), id } : undefined)}
+            project={{
+              orders: data.source.orders,
+              index: member,
+              checked: draft?.checked ?? [],
+              focus: (index) => port.current?.postMessage({ type: 'focus', index }),
+            }}
+            initial={onWorkshop ? data.source.orders[0].id : undefined}
+          />
+        )}
+        <iframe
+          ref={frame}
+          hidden={browsing}
+          title="Проект раскроя CAD"
+          sandbox="allow-scripts"
+          srcDoc={src}
+          onLoad={(e) => connect(e.currentTarget)}
+        />
+      </div>
+    </div>
   );
 }
 

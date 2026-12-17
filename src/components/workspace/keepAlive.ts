@@ -9,7 +9,7 @@ export const MAX_INACTIVE_HEAVY_ORDER_VIEWS = 2;
 // фильтры, сортировки и выделение. Ремаунт также повторно загружает проект.
 // /mdf-work-board держит тяжелую доску в памяти, чтобы возврат во вкладку не
 // показывал общий спиннер поверх уже загруженных карточек.
-const ALWAYS_KEEP = new Set([ORDERS_LIST_KEY, '/cut', '/bazis', '/configuration', '/mdf-work-board']);
+const ALWAYS_KEEP = new Set([ORDERS_LIST_KEY, '/cad', '/cut', '/bazis', '/configuration', '/mdf-work-board']);
 
 const isOrderFormKey = (key: string): boolean =>
   key === '/orders/create' || key.startsWith('/orders/edit/');

@@ -1,0 +1,319 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Button, Input } from 'antd';
+import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { authSession } from '../../../api/authSession';
+import { ordersApi } from '../../../api/ordersApi';
+import { cadApi } from '../../../api/cadApi';
+import { parameterText, orderDrawings, previewDrawings, type OrderSource, type DrawingRow } from './orderDrawings';
+import type { CadCatalog } from '@shared/cad-api';
+import type { CadVariant } from '@shared/cad-workspace';
+import './sheets.css';
+
+type ProjectMenu = {
+  orders: { id: number; name: string }[];
+  index: number;
+  checked: string[];
+  focus: (index: number) => void;
+};
+type Props = {
+  initial?: number;
+  project?: ProjectMenu;
+  select?: (id?: number) => void;
+  selected?: number;
+  mappingRevision?: number;
+};
+export function cadUser() {
+  return authSession.getUser()?.id ?? 'anon';
+}
+
+export default function CadDirectory(props: Props) {
+  return <Directory key={cadUser()} {...props} />;
+}
+function Directory({ initial, project, selected, select, mappingRevision }: Props) {
+  const [local, setLocal] = useState(initial);
+  const current = project ? selected : local;
+  const choose = select ?? setLocal;
+  const [search, change] = useState('');
+  const [page, go] = useState(1);
+  const [filter, setFilter] = useState('');
+  useEffect(() => {
+    if (search.trim() === filter) return;
+    const timer = setTimeout(() => {
+      setFilter(search.trim());
+      go(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search, filter]);
+  const list = useQuery(
+    ['cad-all-orders', cadUser(), filter, page],
+    () => ordersApi.list({ search: filter, page, pageSize: 50, sortBy: 'orderDate', sortOrder: 'desc' }),
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false }
+  );
+  const pages = list.data?.pagination.totalPages ?? 0;
+  return (
+    <>
+      <aside className="cad-directory" aria-label="Заказы ERP">
+        {project && (
+          <>
+            <b>Листы проекта · {project.orders.length}</b>
+            <div className="cad-members">
+              {project.orders.map((o, i) => {
+                const count = project.checked.filter((key) => key.startsWith(i + ':')).length;
+                return (
+                  <button
+                    key={o.id}
+                    aria-pressed={!current && project.index === i}
+                    onClick={() => {
+                      choose(undefined);
+                      project.focus(i);
+                    }}
+                  >
+                    № {o.name || '—'}
+                    {count > 0 ? ' · ✓ ' + count : ''}
+                  </button>
+                );
+              })}
+            </div>
+            <Button size="small" onClick={() => (current ? choose(undefined) : choose(project.orders[project.index].id))}>
+              {current ? 'К проекту' : 'Детали заказа'}
+            </Button>
+          </>
+        )}
+        <b>Все заказы{list.data ? ' · ' + list.data.pagination.total.toLocaleString('ru-RU') : ''}</b>
+        <Input
+          size="small"
+          allowClear
+          placeholder="Найти заказ"
+          aria-label="Поиск по всем заказам"
+          value={search}
+          onChange={(e) => change(e.target.value)}
+        />
+        <div className="cad-order-scroll" key={page + ':' + filter}>
+          {list.isError ? (
+            <Button onClick={() => void list.refetch()}>Повторить поиск</Button>
+          ) : list.isLoading ? (
+            'Загрузка…'
+          ) : !list.data?.data.length ? (
+            'Нет заказов'
+          ) : (
+            list.data.data.map((o) => (
+              <button
+                className="cad-order-row"
+                key={o.orderId}
+                aria-pressed={current === o.orderId}
+                onClick={() => choose(o.orderId)}
+              >
+                <strong>№ {o.orderName || '—'}</strong>
+                <time dateTime={o.orderDate}>{o.orderDate?.split('-').reverse().join('.') || '—'}</time>
+                <span title="Деталей">{o.partsCount ?? ''}</span>
+              </button>
+            ))
+          )}
+        </div>
+        <div className="cad-pager">
+          <button aria-label="Назад" disabled={page <= 1} onClick={() => go(page - 1)}>
+            ‹
+          </button>
+          <span>
+            {page} / {Math.max(pages, 1)}
+          </span>
+          <button aria-label="Далее" disabled={page >= pages} onClick={() => go(page + 1)}>
+            ›
+          </button>
+        </div>
+      </aside>
+      {current ? (
+        <OrderDetails key={current + ':' + mappingRevision} id={current} alreadyOpen={current === initial} />
+      ) : (
+        !project && <div className="cad-order-empty">Выберите заказ слева для просмотра деталей и назначений CAD</div>
+      )}
+    </>
+  );
+}
+
+function OrderDetails({ id, alreadyOpen }: { id: number; alreadyOpen: boolean }) {
+  const navigate = useNavigate();
+  const [data, setData] = useState<OrderSource>();
+  const [catalog, setCatalog] = useState<CadCatalog>();
+  const [pending, wait] = useState(true);
+  const [retry, again] = useState(0);
+  const [choice, choose] = useState<string>();
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    wait(true);
+    setData(undefined);
+    setCatalog(undefined);
+    async function load() {
+      const order = await ordersApi.getById(id, { signal: controller.signal });
+      if (cancelled || order.header.orderId !== id) return;
+      setData({ order });
+      const [workspace, project, mappings] = await Promise.all([
+        cadApi.workspace(id).catch(() => undefined),
+        cadApi.sheetPrepare([id]).catch(() => undefined),
+        cadApi.mappings().catch(() => undefined),
+      ]);
+      if (cancelled) return;
+      const variants = workspace?.variants.filter((v) => v.sources.some((s) => s.orderId === id));
+      setData({ order, project, mappings, variants });
+      if (
+        variants?.some((v) => v.groups.some((g) => g.orderId === id && g.recipe)) ||
+        project?.source.orders.some((o) => o.details.some((d) => d.recipe)) ||
+        mappings?.some((m) => m.recipe)
+      ) {
+        void cadApi
+          .catalog()
+          .then((value) => {
+            if (!cancelled) setCatalog(value);
+          })
+          .catch(() => {});
+      }
+    }
+    void load()
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) wait(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [id, retry]);
+  const choices = data?.variants ?? [];
+  const variant =
+    choices.find((v) => v.id === choice) ?? (choice === undefined && choices.length === 1 ? choices[0] : undefined);
+  return (
+    <section className="cad-order-details">
+      <div className="cad-detail-tools">
+        <strong>Детали заказа № {data?.order.header.orderName || '—'}</strong>
+        {choices.length > 0 && (
+          <select aria-label="Источник назначений" value={variant?.id ?? ''} onChange={(e) => choose(e.target.value)}>
+            <option value="">Общие соответствия ERP</option>
+            {choices.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name} · версия {v.version}
+              </option>
+            ))}
+          </select>
+        )}
+        <Button size="small" disabled={pending} onClick={() => again(retry + 1)}>
+          Обновить
+        </Button>
+        {!alreadyOpen && (
+          <Button size="small" type="primary" onClick={() => navigate('/cad/orders/' + id)}>
+            Открыть в CAD
+          </Button>
+        )}
+      </div>
+      {pending ? (
+        <span role="status">Загружаю детали и назначения…</span>
+      ) : !data ? (
+        <span>Заказ недоступен. Повторите загрузку.</span>
+      ) : (
+        <>
+          {!data.variants && <span>Не удалось проверить сохранённые варианты CAD.</span>}
+          {!data.project && !data.mappings && <span>Общие соответствия недоступны.</span>}
+          {!variant && choices.length > 1 && (
+            <span>У заказа несколько вариантов. Выберите вариант для просмотра назначений.</span>
+          )}
+        </>
+      )}
+      {data && <DetailsTable key={variant?.id ?? 'global'} data={data} catalog={catalog} variant={variant} />}
+    </section>
+  );
+}
+function DetailsTable({ data, catalog, variant }: { data: OrderSource; catalog?: CadCatalog; variant?: CadVariant }) {
+  const { rows, conflict } = useMemo(() => orderDrawings(data, variant), [data, variant]);
+  const [changed, setChanged] = useState(false);
+  const [paths, draw] = useState<Map<DrawingRow, string[]>>();
+  useEffect(() => {
+    let cancelled = false;
+    draw(undefined);
+    setChanged(false);
+    void previewDrawings(rows, data.project, data.order.header.orderId, variant, () => cancelled).then((p) => {
+      if (!cancelled) {
+        setChanged(p === null);
+        draw(p ?? new Map());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rows]);
+  return (
+    <>
+      {changed && <span>Заказ или назначение изменилось. Обновите данные для просмотра эскизов.</span>}
+      {conflict && <span>Состав варианта расходится с заказом. Проверьте количество и позиции в редакторе.</span>}
+      <div className="cad-order-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Поз.</th>
+              <th>Эскиз</th>
+              <th>Размер, мм</th>
+              <th>Шт.</th>
+              <th>Материал</th>
+              <th>Фрезеровка ERP</th>
+              <th>{variant ? 'Назначение в варианте' : 'Общее назначение'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const { detail: d, recipe, group } = row;
+              const shape = paths?.get(row);
+              const template =
+                recipe && catalog?.recipes.find((r) => r.code === recipe.code && r.version === recipe.version);
+              return (
+                <tr key={group?.id ?? d.id}>
+                  <td>
+                    {d.detailNumber ?? '—'}
+                    {row.ordinal && ' · ' + row.ordinal}
+                  </td>
+                  <td>
+                    {shape && (
+                      <svg aria-label="Эскиз фрезеровки" viewBox={`-2 -2 ${d.width + 4} ${d.height + 4}`} fill="none">
+                        <g transform={`translate(0 ${d.height}) scale(1 -1)`}>
+                          <rect width={d.width} height={d.height} stroke="black" vectorEffect="non-scaling-stroke" />
+                          {shape.map((path, i) => (
+                            <path key={i} d={path} stroke="#135b92" vectorEffect="non-scaling-stroke" />
+                          ))}
+                        </g>
+                      </svg>
+                    )}
+                  </td>
+                  <td>
+                    {d.width} × {d.height}
+                  </td>
+                  <td>{row.quantity}</td>
+                  <td>{d.materialName || '—'}</td>
+                  <td>{row.milling || '—'}</td>
+                  <td>
+                    {recipe ? (
+                      <>
+                        {template?.display_name || 'Шаблон CAD'} · {recipe.version}
+                        {Object.keys(recipe.parameters).length > 0 && (
+                          <details>
+                            <summary>Параметры</summary>
+                            {Object.entries(recipe.parameters).map(([field, value]) => (
+                              <div key={field}>{parameterText(template, field, value)}</div>
+                            ))}
+                          </details>
+                        )}
+                        {!row.warning && !shape && <small>{paths ? 'Эскиз недоступен' : 'Получаю эскиз…'}</small>}
+                      </>
+                    ) : (
+                      !row.warning && '—'
+                    )}
+                    {row.warning && <small>{row.warning}</small>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {!rows.length && <p>В заказе нет деталей</p>}
+      </div>
+    </>
+  );
+}

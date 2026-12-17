@@ -2,22 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Stage, Layer, Group, Rect, Path, Text, Line } from 'react-konva';
 import type { KonvaEventObject } from 'konva/lib/Node';
 import type { CadGroup, CadSourceSnapshot } from '@shared/cad-workspace';
-import type { CadJob, CadPath } from '@shared/cad-api';
+import type { CadJob } from '@shared/cad-api';
 import { Button, InputNumber, Space } from 'antd';
 import { AimOutlined, DragOutlined, SelectOutlined, ColumnWidthOutlined, ZoomInOutlined, ZoomOutOutlined } from '@ant-design/icons';
 import { Tooltip } from '../../ui/tooltipDelay';
 import { loadCamera, saveCamera } from './cadViewState';
 import { cadInstanceLabel, placedBounds, regionPath } from './cadCanvasGeometry';
 
-const pathDataCache = new WeakMap<CadPath, string>();
-export function cadPathData(path: CadPath): string {
-  const cached = pathDataCache.get(path); if (cached !== undefined) return cached;
-  const data = buildPathData(path); pathDataCache.set(path, data); return data;
-}
-function buildPathData(path: CadPath): string {
-  if (path.segments.length) return path.segments.map((s, i) => `${i ? '' : `M${s.start.x},${s.start.y} `}${s.segment_type === 'arc' ? `A${s.radius_mm},${s.radius_mm} 0 ${s.large_arc ? 1 : 0} ${s.clockwise ? 0 : 1} ` : 'L'}${s.end.x},${s.end.y}`).join(' ') + (path.closed ? ' Z' : '');
-  return path.points.map((p, i) => `${i ? 'L' : 'M'}${p.x},${p.y}`).join(' ') + (path.closed ? ' Z' : '');
-}
+import { cadPathData } from './cadPathData';
+export { cadPathData };
 interface Props {
   documentId: string;
   groups: CadGroup[]; sources: CadSourceSnapshot[]; job: CadJob | null; readOnly: boolean; selected: string[];

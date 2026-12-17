@@ -10,7 +10,7 @@ import { useCadRecipeCatalog } from './useCadRecipeCatalog';
 import type { CadDraft } from './cadAutosave';
 import { placedBounds } from './cadCanvasGeometry';
 
-export function CadMappingDialog({ open, active, onClose }: { open: boolean; active: boolean; onClose: () => void }) {
+export function CadMappingDialog({ open, active, onClose, onMapped }: { onMapped?:()=>void; open: boolean; active: boolean; onClose: () => void }) {
   const catalog = useCadRecipeCatalog(open, active, open);
   const mappings = useQuery(['cad-mappings'], cadApi.mappings, { enabled: open && active });
   const [busy, setBusy] = useState(false);
@@ -19,10 +19,18 @@ export function CadMappingDialog({ open, active, onClose }: { open: boolean; act
     <Space><span className="cad-hint">Список обновляется автоматически</span><Button loading={catalog.isFetching || mappings.isFetching} onClick={() => { void catalog.refetch(); void mappings.refetch(); }}>Обновить</Button></Space>
     {(catalog.isError || mappings.isError) && <Alert type="warning" message="Не удалось обновить данные. Показан последний доступный список." />}
     {catalog.data && !catalog.data.recipes.some(r => r.manager_ready) && <Alert type="info" message="Нет полных одобренных версий" description="Заполните обязательные параметры и одобрите версию в CAD-сервисе." />}
-    <p>Под названием указан эскиз для раскроя. Назначение справа имеет приоритет. Типовые эскизы требуют проверки перед производством.</p>
+    {catalog.data && <details>
+      <summary>Допуск версий · {catalog.data.recipes.filter(r => r.manager_ready).length} из {catalog.data.recipes.length}</summary>
+      <p>Для общего назначения нужны полные параметры и допуск текущей версии с её инструментами. Для отдельных деталей задайте версию и параметры в рабочем варианте заказа.</p>
+      <div className="cad-import-list">{catalog.data.recipes.map(r => <div className="cad-import-row" key={r.code+'@'+r.version}>
+        <b>{r.display_name} · {r.version}</b>
+        <span>{r.manager_ready ? 'Доступна' : r.configuration_errors.length ? 'Проверить настройки · '+r.configuration_errors.map(e=>e.message || e.code).join(', ') : 'Требуется допуск'}</span>
+      </div>)}</div>
+    </details>}
+    <p>Под названием указан предварительный эскиз CAD. Справа — общее назначение{mappings.data && ` (задано ${mappings.data.filter(m=>m.recipe).length} из ${mappings.data.length})`}.</p>
     {mappings.data?.map(m => <label className="cad-import-row" key={m.milling_type_id}><span>{m.milling_type_name}<br/><small>{sheetDrawing({milling:m.milling_type_name, recipe:m.recipe}).label}</small></span><Select popupClassName="cad-compact" aria-label={`Рецепт CAD: ${m.milling_type_name}`} style={{ width: 350 }} disabled={busy} value={m.recipe ? `${m.recipe.code}@${m.recipe.version}` : undefined} placeholder="Не сопоставлено" options={catalog.data?.recipes.filter(r => r.manager_ready).map(r => ({ value: `${r.code}@${r.version}`, label: `${r.display_name} · версия ${r.version}` }))} onChange={async value => {
       const r = catalog.data?.recipes.find(r => `${r.code}@${r.version}` === value); if (!r) return;
-      setBusy(true); try { await cadApi.map(m.milling_type_id, { code: r.code, version: r.version, parameters: {} }, m.revision ?? 0); await mappings.refetch(); } catch { message.error('Не удалось сохранить соответствие. Обновите список и повторите.'); } finally { setBusy(false); }
+      setBusy(true); try { await cadApi.map(m.milling_type_id, { code: r.code, version: r.version, parameters: {} }, m.revision ?? 0); onMapped?.(); await mappings.refetch(); } catch { message.error('Не удалось сохранить соответствие. Обновите список и повторите.'); } finally { setBusy(false); }
     }} /></label>)}
   </Modal>;
 }

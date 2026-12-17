@@ -2398,6 +2398,7 @@ function statusLine() {
   }</span>${selectedAreaText()}<span class="grow"></span><span id="coords">X —　Y —</span><span class="optional">мм</span>`;
 }
 function render() {
+  if (input.externalOrderList) port.postMessage({ type: 'display', jobs: listMode, index: listMode ? db.o : 0 });
   $('libraryDefs').innerHTML = defs();
   if (listMode) {
     viewObserver?.disconnect();
@@ -2418,6 +2419,7 @@ const canvas = $('drawing'),
   svgTxt = (x, y, t, c = '#236354', size = 10, anchor = 'middle') =>
     `<text x="${x}" y="${y}" font-size="${size}" text-anchor="${anchor}" fill="${c}">${t}</text>`;
 function scheme(p, w, h, always = false) {
+  if (listMode && drawing(p)?.kind !== 'assigned') return '';
   if (!geometry && !always) return '';
   if (p.k === 7) {
     let paths = geometryByRow[p.row] || [];
@@ -4105,7 +4107,7 @@ function partInfo(p, t = finish(p).t) {
     size(p) +
     ' мм · ' +
     partMaterial(p, t) +
-    (drawingLabel(p) ? ' · ' + drawingLabel(p) : '')
+    (listMode && drawing(p)?.kind === 'example' ? '' : drawingLabel(p) ? ' · ' + drawingLabel(p) : '')
   );
 }
 function selectedAreaText() {
@@ -5220,6 +5222,7 @@ function jobOrder(n) {
   focusSheet = null;
   previousCAD = null;
   setOrder(n);
+  persist();
 }
 function jobSelect(i) {
   pick = i;
@@ -5277,10 +5280,7 @@ function switcher() {
   }" onclick="toggleView(true)" title="Заказы и листы · F6">${ic('list')}Задания</button></div>`;
 }
 function diagram(p) {
-  let k =
-    issue(p) && !(drawing(p)?.kind === 'example' && geometryByRow[p.row])
-      ? '<path d="M0 0L40 26M40 0L0 26" stroke="#925000"/>'
-      : '';
+  if (drawing(p)?.kind !== 'assigned' || !geometryByRow[p.row]) return '';
   let w = p.w,
     h = p.h,
     f = Math.min(41 / w, 27 / h),
@@ -5293,7 +5293,7 @@ function diagram(p) {
     w,
     h,
     true
-  )}</g></g>${k}</svg>`;
+  )}</g></g></svg>`;
 }
 function tinySheet(ref, n) {
   let { p, b, j, keys } = ref,
@@ -5407,7 +5407,7 @@ function listData() {
           links.length
             ? 'openRef(' + listRefs.indexOf(links[0]) + ',' + links[0].p.items[links[0].keys.indexOf(k)].i + ')'
             : 'goCad(-1,' + i + ')'
-        }">${name(p)}${drawing(p)?.kind === 'example' && geometryByRow[p.row] ? ' · типовой' : ''}</button></td>
+        }">${name(p)}</button></td>
  <td>${p.w} × ${p.h}</td><td>${finish(p).t}</td>
  <td class="assignments">${
    links.length
@@ -5837,5 +5837,25 @@ function wood(u, v) {
   );
 }
 
+if (input.externalOrderList) {
+  document.body.classList.add('externalOrders');
+  port.onmessage = ({ data }) => {
+    const n = data?.index;
+    if (
+      data?.type !== 'focus' ||
+      !Number.isInteger(n) ||
+      n < 0 ||
+      n >= orderCount ||
+      !listMode ||
+      $('dlg').open ||
+      drag ||
+      dragCard ||
+      document.body.classList.contains('carrying')
+    )
+      return;
+    hideMenu();
+    if (n !== db.o) jobOrder(n);
+  };
+}
 init();
 new ResizeObserver(() => draw()).observe(canvas);

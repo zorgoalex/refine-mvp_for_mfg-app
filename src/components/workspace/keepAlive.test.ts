@@ -10,6 +10,12 @@ import {
 } from './keepAlive';
 
 describe('keep-alive policy', () => {
+  it('keeps a new multi-order CAD project even before the first change', () => {
+    const tabs = ['/cad', '/cad/orders/3'].map(key => ({ key, dirty: false }));
+    const next = nextKeepAliveCache(new Set(['/cad']), { activeKey: tabs[1].key, tabs });
+    expect(next.has('/cad')).toBe(true);
+    expect(nextKeepAliveCache(next, { activeKey: tabs[1].key, tabs: tabs.slice(1) }).has('/cad')).toBe(false);
+  });
   it('retains five CAD documents; their scene is separately mounted only when active', () => {
     const keys = [1, 2, 3, 4, 5].map(id => `/cad/orders/${id}`);
     for (const key of keys) expect(isKeepAliveEligible(key, { dirty: false })).toBe(true);

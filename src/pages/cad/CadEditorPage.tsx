@@ -23,6 +23,22 @@ import { findShortcut, isTextTarget, type CadCommand } from './cadCommands';
 import { useCadEditorController, type CadEditorController } from './useCadEditorController';
 import './cad.css';
 
+const CadDirectory = React.lazy(() => import('./sheets/CadDirectory'));
+function useCadHeight(editorRoot:React.RefObject<HTMLDivElement>,active:boolean) {
+  useEffect(() => {
+    if (!active || !editorRoot.current) return;
+    const root = editorRoot.current;
+    const footer = document.querySelector('.ant-layout-footer');
+    const fitHeight = () => {
+      const reserved = footer?.getBoundingClientRect().height ?? 40;
+      root.style.height = `${Math.max(360, window.innerHeight - root.getBoundingClientRect().top - reserved - 8)}px`;
+    };
+    const observer = new ResizeObserver(fitHeight);
+    observer.observe(root.parentElement ?? root); if (footer) observer.observe(footer);
+    window.addEventListener('resize', fitHeight); fitHeight();
+    return () => { observer.disconnect(); window.removeEventListener('resize', fitHeight); };
+  }, [active]);
+}
 const CadSheets = React.lazy(() => import('./sheets/CadSheets'));
 export function CadEditorPage({sheetsEnabled=false}:{sheetsEnabled?:boolean}={}) {
   const {orderId} = useParams();
@@ -38,37 +54,35 @@ function CadEntry({orderId,allowSheets}:{orderId:number;allowSheets:boolean}) {
   // open. Only switchTo (which flushes that draft) may leave the workshop.
   const [workshop,showWorkshop]=useState<string | undefined>(()=>allowSheets ? undefined : '');
   const isOrder = Number.isSafeInteger(orderId) && orderId>0;
+  const plannerRoot=useRef<HTMLDivElement>(null);
+  useCadHeight(plannerRoot,isActive && isOrder && workshop===undefined);
   if (isOrder && workshop===undefined)
-    return <React.Suspense fallback={<Spin />}>
+    return <div ref={plannerRoot} className="cad-sheet-root"><React.Suspense fallback={<Spin />}>
       <CadSheets active={isActive} blocked={!allowSheets} onProjects={()=>navigate('/cad',{state:{openCadProjects:true}})} tabKey={tabKey || `/cad/orders/${orderId}`} initial={orderId} direct onWorkshop={name=>showWorkshop(name ?? '')} onClose={()=>navigate('/cad')} />
-    </React.Suspense>;
+    </React.Suspense></div>;
   return <Workshop allowSheets={allowSheets} orderName={workshop} onPlanning={isOrder ? ()=>showWorkshop(undefined) : undefined}/>;
 }
 
 function Workshop({allowSheets,orderName,onPlanning}:{allowSheets:boolean;orderName?:string;onPlanning?:()=>void}) {
   const location = useLocation();
   const [planning, setPlanning] = useState(() => !onPlanning && allowSheets && location.state?.openCadProjects === true);
+  const [inProject,setInProject]=useState(false);
+  const handledProjectLink = useRef(location.key);
   const editorRoot = useRef<HTMLDivElement>(null);
   const { orderId: rawId } = useParams(), orderId = Number(rawId), navigate = useNavigate();
   const activity = useKeepAlive(), active = activity.isActive && activity.documentVisible;
-  useEffect(() => {
-    if (!active || !editorRoot.current) return;
-    const root = editorRoot.current;
-    const footer = document.querySelector('.ant-layout-footer');
-    const fitHeight = () => {
-      const reserved = footer?.getBoundingClientRect().height ?? 40;
-      root.style.height = `${Math.max(360, window.innerHeight - root.getBoundingClientRect().top - reserved - 8)}px`;
-    };
-    const observer = new ResizeObserver(fitHeight);
-    observer.observe(root.parentElement ?? root); if (footer) observer.observe(footer);
-    window.addEventListener('resize', fitHeight); fitHeight();
-    return () => { observer.disconnect(); window.removeEventListener('resize', fitHeight); };
-  }, [active]);
+  const allowed = can('cad.view') && can('orders.view');
+  const [mappingRevision,refreshMappings]=useState(0);
+  useCadHeight(editorRoot,active && allowed);
+  useEffect(()=>{
+    if(!activity.isActive || onPlanning || !allowSheets || location.pathname!=='/cad' || location.key===handledProjectLink.current)return;
+    handledProjectLink.current=location.key;
+    if(location.state?.openCadProjects===true)setPlanning(true);
+  },[activity.isActive,allowSheets,onPlanning,location]);
   const [search, setSearch] = useState(''), [debounced, setDebounced] = useState(''), [mapping, setMapping] = useState(false), [busy, setBusy] = useState(false);
   const [selectedVariant, setSelectedVariant] = useState<string | null>(null);
   const leave = useRef<() => Promise<unknown>>(async () => undefined);
   const registerLeave = useCallback((fn: () => Promise<unknown>) => { leave.current = fn; }, []);
-  const allowed = can('cad.view') && can('orders.view');
   useEffect(() => { const timer = setTimeout(() => setDebounced(search), 300); return () => clearTimeout(timer); }, [search]);
   useEffect(() => { setSelectedVariant(loadCadTabs(orderId)?.activeId ?? null); }, [orderId]);
   const orders = useQuery(['cad-order-picker', debounced], () => ordersApi.list({ search: debounced, page: 1, pageSize: 100 }), { enabled: allowed && active });
@@ -85,14 +99,17 @@ function Workshop({allowSheets,orderName,onPlanning}:{allowSheets:boolean;orderN
   const orderPicker = <header className="cad-editor-header"><h1>CAD</h1><Select popupClassName="cad-compact" aria-label="Выбрать заказ" showSearch filterOption={false} onSearch={setSearch} placeholder="Найти заказ" value={orderId || undefined} options={options} onChange={openOrder} />{allowSheets && <Button onClick={() => void switchTo(onPlanning ?? (() => setPlanning(true)))}>Раскрои</Button>}</header>;
   if (!allowed) return <Alert type="warning" message="Нет доступа к CAD" />;
   return <div ref={editorRoot} className="cad-page cad-editor">
+    {planning && !onPlanning && <React.Suspense fallback={<Spin />}><CadSheets active={activity.isActive} blocked={!allowSheets} tabKey={activity.tabKey || '/cad'} onProjectChange={setInProject} onClose={() => setPlanning(false)} /></React.Suspense>}
+    {!inProject && <>
     {!variant && <div className="cad-topbar">{orderPicker}{can('references.manage') && <Button className="cad-topbar-end" onClick={() => setMapping(true)}>Соответствия</Button>}</div>}
     {workspace.isLoading && orderId > 0 && <Spin />}
     {workspace.isError && <Alert type="error" message="Не удалось открыть отрисовку" action={<Button onClick={() => void workspace.refetch()}>Повторить</Button>} />}
-    {!orderId && <Empty description="Выберите заказ, чтобы отрисовать его детали и фрезеровки" />}
+    {!orderId && (allowSheets ? <div className="cad-sheet-body"><React.Suspense fallback={<Spin />}>{activity.isActive && <CadDirectory mappingRevision={mappingRevision} />}</React.Suspense></div> : <Empty description="Выберите заказ, чтобы отрисовать его детали и фрезеровки" />)}
     {orderId > 0 && !variant && !workspace.isLoading && !workspace.isError && <Empty description="У заказа ещё нет отрисовки"><Button type="primary" disabled={!can('cad.edit')} loading={busy} onClick={async () => { setBusy(true); try { await cadApi.create(orderId); await workspace.refetch(); } catch { message.error('Не удалось отрисовать заказ'); } finally { setBusy(false); } }}>Отрисовать заказ</Button></Empty>}
     {variant && <CadEditorDocument orderPicker={orderPicker} onMapping={() => setMapping(true)} onOpenOrder={openOrder} key={variant.id} variant={variant} variants={variants} orderId={orderId} active={active && !planning} tabKey={activity.tabKey || `/cad/orders/${orderId}`} registerLeave={registerLeave} onActivate={id => setSelectedVariant(id)} />}
-    {planning && !onPlanning && <React.Suspense fallback={<Spin />}><CadSheets active={activity.isActive} blocked={!allowSheets} tabKey={activity.tabKey || '/cad'} onClose={() => setPlanning(false)} /></React.Suspense>}
-    <CadMappingDialog open={mapping} active={active} onClose={() => setMapping(false)} />
+
+    </>}
+    <CadMappingDialog open={mapping} active={active} onMapped={()=>refreshMappings(n=>n+1)} onClose={() => setMapping(false)} />
   </div>;
 }
 

@@ -6,9 +6,8 @@ const api = vi.hoisted(() => ({ setDirty: vi.fn(), sheetPrepare: vi.fn(), sheetP
 vi.mock('../../../stores/tabStore', () => ({ useTabStore: { getState: () => api } }));
 vi.mock('../../../api/cadApi', () => ({ cadApi: api }));
 vi.mock('../../../api/ordersApi', () => ({ ordersApi: {} }));
-vi.mock('../../../api/authSession', () => ({ authSession: {} }));
+vi.mock('../../../api/authSession', () => ({ authSession: { getUser: () => ({ id: 1 }) } }));
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
-vi.mock('react-dom', () => ({ createPortal: (node: React.ReactNode) => node }));
 vi.mock('antd', () => ({
   Alert: 'aside',
   Button: 'button',
@@ -88,6 +87,16 @@ it('opens an order directly, skips plain fronts and preserves the session across
     port.onmessage?.({ data: { type: 'ready' } });
     draft(1);
   });
+  const show = (jobs: boolean, index: number) =>
+    act(() => {
+      port.onmessage?.({ data: { type: 'display', jobs, index } });
+    });
+  show(true, 1);
+  expect(root.root.findAllByProps({ className: 'cad-directory' })).toHaveLength(0);
+  show(true, 0);
+  expect(root.root.findAllByProps({ className: 'cad-directory' })).toHaveLength(1);
+  show(false, 0);
+  expect(root.root.findByType('iframe')).toBe(frame);
   expect(api.setDirty).not.toHaveBeenCalled();
   act(() => {
     draft(2);
@@ -121,7 +130,7 @@ it('opens an order directly, skips plain fronts and preserves the session across
   await act(async () => {
     root.update(render(true, true));
   });
-  expect(frame.parent?.props.hidden).toBe(true);
+  expect(root.root.findByProps({ className: 'cad-sheet-host' }).props.hidden).toBe(true);
   expect(saveButton().props.disabled).toBe(true);
   await act(async () => {
     saveButton().props.onClick();
@@ -133,7 +142,7 @@ it('opens an order directly, skips plain fronts and preserves the session across
     root.update(render(true));
   });
   expect(root.root.findByType('iframe')).toBe(frame);
-  expect(frame.parent?.props.hidden).toBe(false);
+  expect(root.root.findByProps({ className: 'cad-sheet-host' }).props.hidden).toBe(false);
   expect(root.root.findByProps({ role: 'status' }).children[0]).toContain('прежний состав');
   expect(saveButton().children).toContain('Повторить сохранение');
   act(() => {

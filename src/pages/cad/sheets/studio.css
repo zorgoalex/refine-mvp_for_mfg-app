@@ -2279,3 +2279,16 @@ body.carrying * {
   line-height: 20px;
   margin-top: 1px;
 }
+
+.externalOrders #app #jobDesk {
+  grid-template-columns: minmax(0, 1fr) clamp(195px, 30vw, 460px);
+}
+.externalOrders .orderPane {
+  display: none;
+}
+@media (max-width: 690px) {
+  .externalOrders #app #jobDesk {
+    grid-template-columns: 100%;
+    grid-template-rows: minmax(0, 1fr) minmax(145px, 35vh);
+  }
+}

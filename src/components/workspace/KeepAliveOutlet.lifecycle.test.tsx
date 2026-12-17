@@ -107,6 +107,18 @@ describe('KeepAliveOutlet bounded lifecycle', () => {
     navigate = null;
   });
 
+  it('retains the clean CAD project owner while browsing an external order', async () => {
+    harness.tabs = ['/cad','/cad/orders/3'].map(key => ({ key, dirty: false }));
+    const renderer = await renderAt('/cad');
+    const project = renderer.root.findByProps({ 'data-workspace-key': '/cad' });
+    await navigateTo('/cad/orders/3');
+    expect(readMountedWorkspaceKeys(renderer)).toEqual(['/cad','/cad/orders/3']);
+    await navigateTo('/cad');
+    expect(renderer.root.findByProps({ 'data-workspace-key': '/cad' })).toBe(project);
+    expect(harness.unmounts).toEqual([]);
+    await unmountRenderer(renderer);
+  });
+
   it('never renders the page being left with the address of the next route', async () => {
     harness.tabs = [{ key: '/materials', dirty: false }, { key: '/client-contacts', dirty: false }];
     const renderer = await renderAt('/materials');
@@ -257,6 +269,8 @@ async function renderAt(path: string): Promise<ReactTestRenderer> {
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route element={<Layout />}>
+              <Route path="/cad" element={<Page />} />
+              <Route path="/cad/orders/:id" element={<Page />} />
               <Route path="/orders" element={<span>orders list</span>} />
               <Route path="/orders/show/:id" element={<Page />} />
               <Route path="/orders/edit/:id" element={<Page />} />
