@@ -239,7 +239,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(entity_type ORDER BY latest DESC, entity_type)
     FROM (SELECT entity_type, max(created_at) AS latest FROM recent WHERE entity_type IS NOT NULL GROUP BY entity_type ORDER BY latest DESC, entity_type LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_types,
   COALESCE((SELECT jsonb_agg(entity_id ORDER BY latest DESC, entity_id)
-    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
+    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL AND entity_type IS DISTINCT FROM 'db_reader_agent' GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', user_id, 'username', username, 'role', role) ORDER BY created_at DESC, user_id)
     FROM (
       SELECT user_id, username, role, created_at

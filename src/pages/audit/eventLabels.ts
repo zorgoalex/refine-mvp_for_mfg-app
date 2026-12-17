@@ -168,6 +168,8 @@ export const AUDIT_EVENT_TITLES: Record<string, string> = {
   'auth.logout': 'Выполнен выход',
   'auth.refresh': 'Обновлена сессия',
   'auth.refresh.reuse_detected': 'Обнаружено повторное использование токена обновления',
+  'db_reader.agent.created': 'Выдан ключ агенту чтения БД',
+  'db_reader.agent.revoked': 'Отозван ключ агента чтения БД',
   'users.create': 'Создан пользователь',
   'users.update': 'Изменён пользователь',
   'users.activate': 'Активирован пользователь',

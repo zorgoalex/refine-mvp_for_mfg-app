@@ -8,6 +8,7 @@ import {
   mapRoleToRoleId,
   mapRoleIdToRole,
   ONEC_OPERATOR_ROLE_ID,
+  EXPLICIT_GRANT_ONLY_PERMISSIONS,
   PERMISSIONS,
   ROLE_PERMISSIONS,
   USER_ROLES,
@@ -39,12 +40,17 @@ describe('permissions foundation', () => {
     expect(can('worker', 'users.manage_sso')).toBe(false);
   });
 
-  it('grants superadmin every registered permission (batch linking too — migration 252)', () => {
-    expect(getPermissionsForRole('superadmin')).toHaveLength(PERMISSIONS.length);
+  it('grants superadmin every registered permission (batch linking too — migration 252) except the explicit-grant-only ones', () => {
+    expect(getPermissionsForRole('superadmin')).toHaveLength(PERMISSIONS.length - EXPLICIT_GRANT_ONLY_PERMISSIONS.length);
 
     for (const permission of PERMISSIONS) {
-      expect(can('superadmin', permission)).toBe(true);
+      expect(can('superadmin', permission)).toBe(!(EXPLICIT_GRANT_ONLY_PERMISSIONS as readonly string[]).includes(permission));
     }
+  });
+
+  it('no role gets db_reader.manage by default: explicit grant only (plan db-reader §18.1)', () => {
+    expect(EXPLICIT_GRANT_ONLY_PERMISSIONS).toContain('db_reader.manage');
+    for (const role of USER_ROLES) expect(ROLE_PERMISSIONS[role]).not.toContain('db_reader.manage');
   });
 
   it('does not give lower roles superadmin-only permissions', () => {

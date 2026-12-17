@@ -1,0 +1,48 @@
+# DB reader connector: the read-only replica the external agent queries (through the backend gateway only).
+# A hot standby fed from `postgresdb` by streaming replication (slot erp_reader_slot); created by
+# ops/db-reader/replica-init.sh, which also writes config/postgres/reader/{reader.conf,reader_hba.conf}.
+#
+# A SEPARATE compose project (`<stack project>-db-reader`), started only by replica-init.sh: it never touches the
+# main stack. The stack's internal network is attached as EXTERNAL — this project cannot create, change or remove
+# it (in the main stack's project a re-declared network would be recreated). The backend reaches the replica by the
+# service name `postgres-reader` on that network.
+#
+# Hard limits keep the agent's load inside this container: 1 CPU, 1 GB memory without swap (an out-of-memory kill
+# hits the replica, never the primary), low disk I/O weight, rotated logs. No host port.
+services:
+  postgres-reader:
+    # the same image as the primary (replica-init.sh passes it): a standby must run the same PostgreSQL build
+    image: ${DB_READER_IMAGE:?set by ops/db-reader/replica-init.sh}
+    restart: unless-stopped
+    user: "70:70"
+    command: ["postgres", "-c", "config_file=/etc/postgresql_reader/reader.conf"]
+    environment:
+      TZ: Asia/Almaty
+      PGTZ: Asia/Almaty
+    volumes:
+      - ./data/postgres/reader:/var/lib/postgresql/data
+      - ./config/postgres/reader:/etc/postgresql_reader:ro
+    cpus: 1.0
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 256
+    blkio_config:
+      weight: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -q"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+    networks:
+      - stack_back
+
+networks:
+  stack_back:
+    external: true
+    name: ${DB_READER_STACK_NETWORK:?set by ops/db-reader/replica-init.sh}

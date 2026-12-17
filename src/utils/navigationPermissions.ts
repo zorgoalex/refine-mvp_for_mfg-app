@@ -16,6 +16,8 @@ export const SETTINGS_CATEGORY_PERMISSIONS: PermissionName[] = [
   'onec.view',
   // «Причины переделки» tab in /configuration.
   'references.manage',
+  // «Агенты чтения БД» tab in /configuration (explicit-grant-only permission).
+  'db_reader.manage',
 ];
 
 export const TASK_BOARD_RESOURCE = 'task_board';
@@ -82,6 +84,7 @@ export const RESOURCE_PERMISSION_MAP: Record<string, PermissionName[]> = {
     'onec.manage',
     'onec.commands.send',
     'references.manage',
+    'db_reader.manage',
   ],
   audit: ['audit.view'],
   onec: ['onec.view', 'onec.manage', 'onec.commands.send'],

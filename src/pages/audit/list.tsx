@@ -65,6 +65,7 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   deadline: 'Дедлайн',
   production_event: 'Производственное событие',
   user: 'Пользователь',
+  db_reader_agent: 'Агент чтения БД',
 };
 
 const EMPTY_FILTER_OPTIONS: AuditFilterOptions = {
@@ -428,6 +429,10 @@ export function AuditPrimaryEntity({ record }: { record: AuditLogEventDto }) {
   }
   if (record.entityType === 'order' && record.entityId) {
     return <Text style={{ fontSize: 12 }}>{orderLabel(record.entityId, record.entityName)}</Text>;
+  }
+  // a DB reader agent by its name, never its internal id
+  if (record.entityType === 'db_reader_agent') {
+    return <Text style={{ fontSize: 12 }}>{auditObject(record)}</Text>;
   }
   return <div>
     <Text style={{ fontSize: 12 }}>{record.entityType ?? '—'}</Text>

@@ -16,6 +16,8 @@ import { EmployeesModule } from './modules/employees/employees.module';
 import { PartyContactsModule } from './modules/party-contacts/party-contacts.module';
 import { MaterialSuppliersModule } from './modules/material-suppliers/material-suppliers.module';
 import { BazisSawOrdersModule } from './modules/bazis-saw-orders/bazis-saw-orders.module';
+import { DbReaderModule } from './modules/db-reader/db-reader.module';
+import { DbReaderAdminModule } from './modules/db-reader/db-reader-admin.module';
 import { LdspBoardModule } from './modules/ldsp-board/ldsp-board.module';
 import { LabelPrintModule } from './modules/label-print/label-print.module';
 import { IntegrationDuplicatesModule } from './modules/integration-duplicates/integration-duplicates.module';
@@ -72,6 +74,8 @@ import { MdfBoardModule } from './modules/mdf-board/mdf-board.module';
     PartyContactsModule,
     MaterialSuppliersModule,
     BazisSawOrdersModule,
+    DbReaderModule,
+    DbReaderAdminModule,
     LdspBoardModule,
     LabelPrintModule,
     IntegrationDuplicatesModule,
