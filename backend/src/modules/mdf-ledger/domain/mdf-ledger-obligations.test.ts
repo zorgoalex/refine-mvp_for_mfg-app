@@ -14,6 +14,27 @@ const removedBath = (bathId: string, frozen: boolean, laminated = false, ownerOr
 const wholeOrder = (declaredQty: number, detailId = 1) => new Map([[1, [{ cardId: 'W', detailId, declaredQty, open: true }]]]);
 
 describe('planMdfObligations', () => {
+  it('codex/agy r5-1: a laminated bath takes the piece an older unlaminated bath only reserved', () => {
+    const supply = balance({ detailId: 1, doneQty: 1 });
+    const result = plan({ balances: [supply, laminated('new', 1, 1)],
+      allocations: [allocation({ allocationId: 1, progressId: supply.progressId, detailId: 1, bathId: 'old', qty: 1 })],
+      baths: [bath('old', '2026-12-01T00:00:00Z', [[1, 1]]), bath('new', '2026-12-02T00:00:00Z', [[1, 1]])],
+      laminationAttributionBathIds: ['new'] });
+    expect(result.conflicts).toEqual([]);
+    expect(result.transitions.find((t) => t.allocationId === 1)).toMatchObject({ to: 'released', reason: 'LAMINATION_PREEMPTED' });
+    expect(result.inserts).toMatchObject([{ bathId: 'new', qty: 1 }]);
+    expect(result.transitions.find((t) => t.allocationId < 0)).toMatchObject({ to: 'consumed', op: 'lamination_confirm' });
+  });
+
+  it('a frozen bath keeps its reservation against a laminated one', () => {
+    const supply = balance({ detailId: 1, doneQty: 1 });
+    const result = plan({ balances: [supply, laminated('new', 1, 1)],
+      allocations: [allocation({ allocationId: 1, progressId: supply.progressId, detailId: 1, bathId: 'old', qty: 1 })],
+      baths: [{ ...bath('old', '2026-12-01T00:00:00Z', [[1, 1]]), frozen: true }, bath('new', '2026-12-02T00:00:00Z', [[1, 1]])],
+      laminationAttributionBathIds: ['new'] });
+    expect(result.transitions.find((t) => t.allocationId === 1)).toBeUndefined();
+  });
+
   it('a full return of a card releases its reserved supply and gives the piece to nobody else', () => {
     const supply = balance({ detailId: 1, doneQty: 0 });
     const result = plan({ balances: [supply], allocations: [allocation({ allocationId: 1, progressId: supply.progressId, detailId: 1, bathId: 'b', qty: 1 })],

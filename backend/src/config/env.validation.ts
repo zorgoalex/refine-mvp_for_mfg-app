@@ -275,6 +275,13 @@ export const envSchema = z
     // «Разобрать дубль» МДФ-доски: дубли на карточках ванн (чтение) и команда keep_both/rework_mark (запись, выкл. ⇒ 503).
     BACKEND_MDF_BATH_DUPLICATES_READ: booleanFromEnv.default(false),
     BACKEND_MDF_BATH_DUPLICATES_WRITE: booleanFromEnv.default(false),
+    /** МДФ-учёт, этап 3: реконструктор сравнения (миграции 315, 316). Пишет учёт только при режиме `shadow`. */
+    BACKEND_MDF_LEDGER_SHADOW: booleanFromEnv.default(false),
+    /** Системный пользователь реконструктора (`resolved_by` карантина); без него задание не стартует. */
+    BACKEND_MDF_LEDGER_SHADOW_ACTOR_USER_ID: z
+      .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
+      .optional(),
+    BACKEND_MDF_LEDGER_SHADOW_INTERVAL_MS: z.coerce.number().int().min(60000).default(900000),
     // Phase A safety gate: legacy background Telegram ingest is fail-closed.
     // The break-glass path remains unavailable until Phase B persists an
     // approved bounded scan artifact.
@@ -1350,6 +1357,14 @@ export const envSchema = z
         message: 'required when BACKEND_ONEC_PAYMENT_AUTO_MATCH=true',
       });
     }
+    if (env.BACKEND_MDF_LEDGER_SHADOW && !env.BACKEND_MDF_LEDGER_SHADOW_ACTOR_USER_ID) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BACKEND_MDF_LEDGER_SHADOW_ACTOR_USER_ID'],
+        message: 'required when BACKEND_MDF_LEDGER_SHADOW=true',
+      });
+    }
+
     if (env.BACKEND_INVENTORY_ONEC_AUTOSYNC && !env.BACKEND_INVENTORY_ONEC_AUTOSYNC_ACTOR_USER_ID) {
       ctx.addIssue({
         code: 'custom',

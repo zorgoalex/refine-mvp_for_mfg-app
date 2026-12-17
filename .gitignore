@@ -67,6 +67,7 @@ ai_docs/
 !/docs/deployment-and-operations.md
 !/docs/backend-release-runbook.md
 !/docs/mdf-engine-foundation.md
+!/docs/mdf-ledger-shadow.md
 !/docs/archive/
 /docs/archive/*
 !/docs/archive/deployment-and-operations.before-backend-release-2026-09-18.md
