@@ -57,6 +57,19 @@ describe('VPS compose backend runtime flags', () => {
     expect(egressUsers).toEqual(['waha']);
   });
 
+  it('passes the DB reader connector settings to the backend, flags off and the URL empty by default', () => {
+    const compose = readTemplate('ops/templates/docker-compose.vps.yml');
+    expect(compose).toContain('DB_READER_DATABASE_URL: ${DB_READER_DATABASE_URL:-}');
+    for (const key of ['BACKEND_ENABLE_DB_READER_INTERNAL', 'BACKEND_ENABLE_DB_READER_HTTP', 'DB_READER_INTERACTIVE_LANE']) {
+      expect(compose).toContain(`${key}: \${${key}:-false}`);
+    }
+    expect(compose).toContain('DB_READER_PORT: ${DB_READER_PORT:-3004}');
+    expect(compose).toContain('traefik.http.middlewares.backend-strip-onec-headers.headers.customrequestheaders.X-Db-Reader-Ingress-Auth=');
+    for (const key of ['DB_READER_INGRESS_SECRET', 'DB_READER_INGRESS_SECRET_PREVIOUS', 'DB_READER_KEY_EPOCH']) {
+      expect(compose).toContain(`${key}: \${${key}:-}`);
+    }
+  });
+
   it('keeps browser auth sessions active for 48 hours by default', () => {
     const compose = readTemplate('ops/templates/docker-compose.vps.yml');
     const envExample = readTemplate('ops/templates/env.vps.example');

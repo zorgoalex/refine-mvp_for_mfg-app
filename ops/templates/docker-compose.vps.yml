@@ -249,6 +249,15 @@ services:
       BACKEND_ENABLE_BAZIS_SAW_ORDERS: ${BACKEND_ENABLE_BAZIS_SAW_ORDERS:-false}
       BACKEND_ENABLE_LDSP_BOARD: ${BACKEND_ENABLE_LDSP_BOARD:-false}
       BACKEND_ENABLE_LABEL_PRINT_TRACKING: ${BACKEND_ENABLE_LABEL_PRINT_TRACKING:-false}
+      # DB reader connector (ops/db-reader): the replica URL of the role erp_db_reader; flags off by default
+      DB_READER_DATABASE_URL: ${DB_READER_DATABASE_URL:-}
+      BACKEND_ENABLE_DB_READER_INTERNAL: ${BACKEND_ENABLE_DB_READER_INTERNAL:-false}
+      BACKEND_ENABLE_DB_READER_HTTP: ${BACKEND_ENABLE_DB_READER_HTTP:-false}
+      DB_READER_INTERACTIVE_LANE: ${DB_READER_INTERACTIVE_LANE:-false}
+      DB_READER_PORT: ${DB_READER_PORT:-3004}
+      DB_READER_INGRESS_SECRET: ${DB_READER_INGRESS_SECRET:-}
+      DB_READER_INGRESS_SECRET_PREVIOUS: ${DB_READER_INGRESS_SECRET_PREVIOUS:-}
+      DB_READER_KEY_EPOCH: ${DB_READER_KEY_EPOCH:-}
       BAZIS_AGENT_PORT: ${BAZIS_AGENT_PORT:-3002}
       BAZIS_AGENT_INGRESS_SECRET: ${BAZIS_AGENT_INGRESS_SECRET:-}
       BAZIS_AGENT_INGRESS_SECRET_PREVIOUS: ${BAZIS_AGENT_INGRESS_SECRET_PREVIOUS:-}
@@ -419,6 +428,8 @@ services:
       - traefik.http.middlewares.backend-strip-onec-headers.headers.customrequestheaders.X-Onec-Ingress-Auth=
       - traefik.http.middlewares.backend-strip-onec-headers.headers.customrequestheaders.X-Forwarded-Tls-Client-Cert=
       - traefik.http.middlewares.backend-strip-onec-headers.headers.customrequestheaders.X-Forwarded-Tls-Client-Cert-Info=
+      # nor the stamp of the DB reader agents' router (that API answers only on its own listener anyway)
+      - traefik.http.middlewares.backend-strip-onec-headers.headers.customrequestheaders.X-Db-Reader-Ingress-Auth=
       - traefik.http.services.backend.loadbalancer.server.port=3000
     volumes:
       - cnc-telegram-media:/data/cnc-telegram-media

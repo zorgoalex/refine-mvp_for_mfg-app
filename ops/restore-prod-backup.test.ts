@@ -22,6 +22,36 @@ describe('restore-prod-backup safety contract', () => {
     expect(source.match(/--exit-on-error/g)).toHaveLength(3);
   });
 
+  it('creates the DB reader role (NOLOGIN, through the maintenance DB) before the database is dropped and restored', () => {
+    const ensure = source.indexOf("rolname = 'erp_db_reader'");
+    expect(ensure).toBeGreaterThan(-1);
+    expect(source.slice(ensure - 400, ensure)).toContain('-d postgres');
+    expect(source.slice(ensure, ensure + 200)).toContain('CREATE ROLE erp_db_reader NOLOGIN NOSUPERUSER');
+    expect(ensure).toBeLessThan(source.indexOf('dropdb -U'));
+    expect(ensure).toBeLessThan(source.indexOf('--section=pre-data'));
+  });
+
+  it('right after the globals ran — before their error check can stop the script — both DB reader roles lose LOGIN and REPLICATION (checked)', () => {
+    const fn = source.indexOf('restore_globals() {');
+    const body = source.slice(fn, source.indexOf('\n}\n', fn));
+    // after both restore pipelines (gzip and plain), each of which exists
+    for (const pipeline of ['gzip -dc "$GLOBALS_DUMP" | strip_db_reader_logins', 'strip_db_reader_logins < "$GLOBALS_DUMP"']) {
+      expect(body.indexOf(pipeline)).toBeGreaterThan(-1);
+      expect(body.indexOf('disable_db_reader_logins')).toBeGreaterThan(body.indexOf(pipeline));
+    }
+    expect(body.indexOf('disable_db_reader_logins')).toBeLessThan(body.indexOf('unexpected_errors='));
+    expect(body.indexOf('disable_db_reader_logins')).toBeLessThan(body.indexOf('fail '));
+    const disable = source.indexOf("ALTER ROLE %I NOLOGIN NOREPLICATION");
+    expect(source.slice(disable, disable + 400)).toContain("RAISE EXCEPTION 'DB reader roles still can log in'");
+    expect(source.slice(disable - 300, disable)).toContain("ARRAY['erp_db_reader', 'erp_replicator']");
+  });
+
+  it('the globals stream never gives the DB reader roles LOGIN or REPLICATION, in both dump forms', () => {
+    expect(source).toContain("sed -E '/^ALTER ROLE \"?(erp_db_reader|erp_replicator)\"? /{s/ LOGIN([ ;])/ NOLOGIN\\1/g; s/ REPLICATION([ ;])/ NOREPLICATION\\1/g}'");
+    expect(source).toContain('gzip -dc "$GLOBALS_DUMP" | strip_db_reader_logins |');
+    expect(source).toContain('strip_db_reader_logins < "$GLOBALS_DUMP" |');
+  });
+
   it('defers only the known order-sensitive CHECK and preserves its state', () => {
     expect(source).toContain('chk_cut_result_snapshot_shape');
     expect(source).toContain("to_regclass('public.cut_result')");
@@ -74,5 +104,50 @@ describe('restore-prod-backup safety contract', () => {
     ]) {
       expect(source).toContain(argument);
     }
+  });
+
+  it('revokes every DB reader agent key and pauses the connector right after the data section, and again in the failure trap', () => {
+    const fn = source.indexOf('revoke_db_reader_keys() {');
+    const body = source.slice(fn, source.indexOf('\n}\n', fn));
+    expect(body).toContain('ON_ERROR_STOP=1');
+    expect(body).toContain("IF to_regclass('db_reader.agents') IS NULL THEN");
+    expect(body).toContain("UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = 'restore'");
+    expect(body).toContain("revoked_reason = 'restore'");
+    expect(body).toContain('WHERE revoked_at IS NULL');
+    expect(body).toContain("'db_reader.agent.revoked', 'db_reader_agent'");
+
+    const call = source.indexOf('\nrevoke_db_reader_keys\n');
+    expect(call).toBeGreaterThan(source.indexOf('--section=data <'));
+    expect(call).toBeLessThan(source.indexOf('--section=post-data <'));
+
+    const trap = source.slice(source.indexOf('cleanup_and_report_failure() {'), source.indexOf('trap cleanup_and_report_failure EXIT'));
+    expect(trap).toContain('revoke_db_reader_keys >/dev/null 2>&1 || true');
+    // only once the old database is gone: a failure before the drop leaves the live keys alone
+    expect(trap).toContain('if [[ "$DB_REPLACED" == "1" ]]; then');
+    expect(source.indexOf('DB_REPLACED=1')).toBeGreaterThan(source.indexOf('dropdb -U "$PG_USER" --force --if-exists "$PG_DB"'));
+    expect(source.indexOf('DB_REPLACED=1')).toBeLessThan(source.indexOf('createdb -U "$PG_USER"'));
+  });
+
+  it('treats a restarting backend as running and checks after the stop that no backend serves during the restore', () => {
+    expect(source).toContain('ps --services --status running --status restarting)"\nmapfile');
+    const check = source.indexOf('no backend may serve while the database is replaced');
+    expect(check).toBeGreaterThan(source.indexOf('stop_if_running hasura'));
+    expect(check).toBeLessThan(source.indexOf('dropdb -U'));
+    const block = source.slice(check, source.indexOf('\nfi\n', source.indexOf('still_up=', check) + 400));
+    expect(block).toContain('"${compose[@]}" stop backend');
+    expect(block).toContain('fail "backend is still running after stop');
+  });
+
+  it('refuses to restore with the backend running while the DB reader agents API is on (env file or running container, any truthy spelling)', () => {
+    const fence = source.indexOf('if [[ "$STOP_WRITERS" == "0" ]]; then\n  running_http=');
+    expect(fence).toBeGreaterThan(source.indexOf('mapfile -t running_services'));
+    expect(fence).toBeLessThan(source.indexOf('\nRESTORE_STARTED=1\n'));
+    const block = source.slice(fence, source.indexOf('\nRESTORE_STARTED=1\n'));
+    expect(block).toContain('exec -T backend sh -c');
+    expect(block).toContain('db_reader_http_on "${BACKEND_ENABLE_DB_READER_HTTP:-}" || db_reader_http_on "$running_http"');
+    expect(block.match(/fail /g)).toHaveLength(2);
+    const fn = source.slice(source.indexOf('db_reader_http_on() {'), source.indexOf('\n}\n', source.indexOf('db_reader_http_on() {')));
+    expect(fn).toContain('local value="${1,,}"');
+    for (const spelling of ['"1"', '"true"', '"yes"', '"on"']) expect(fn).toContain(`"$value" == ${spelling}`);
   });
 });

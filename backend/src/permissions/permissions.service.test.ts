@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PermissionsService } from './permissions.service';
+import { defaultPermissionsForRoleCode, PermissionsService } from './permissions.service';
 
 describe('PermissionsService', () => {
   const service = new PermissionsService();
@@ -46,6 +46,35 @@ describe('PermissionsService', () => {
     expect(after.permissions).not.toContain(31);
     // An empty roles table inserts nothing instead of failing on an empty VALUES list.
     expect(await seed([])).toEqual({ permissions: [], scopes: [] });
+  });
+
+  it('db_reader.manage (explicit grant only): seeded disabled for every role, an explicit grant survives a reseed, reset takes it off', async () => {
+    const calls: Array<{ text: string; params: unknown[] }> = [];
+    const client = {
+      query: async (text: string, params: unknown[] = []) => {
+        calls.push({ text, params });
+        return /SELECT role_id FROM roles/.test(text)
+          ? { rows: [1, 2, 10].map((role_id) => ({ role_id })), rowCount: 3 }
+          : { rows: [], rowCount: 0 };
+      },
+    };
+    await service.seedDefaults(client as never);
+    const insert = calls.find((entry) => entry.text.includes('INSERT INTO role_permissions'))!;
+    // an existing row (an explicit grant) is never overwritten by the seed
+    expect(insert.text).toMatch(/ON CONFLICT \(role_id, permission_name\) DO NOTHING/);
+    const triples: Array<[unknown, unknown, unknown]> = [];
+    for (let i = 0; i < insert.params.length; i += 3) triples.push([insert.params[i], insert.params[i + 1], insert.params[i + 2]]);
+    const dbReader = triples.filter(([, permission]) => permission === 'db_reader.manage');
+    expect(dbReader.map(([roleId]) => roleId).sort()).toEqual([1, 10, 2]);
+    expect(dbReader.every(([, , enabled]) => enabled === false)).toBe(true);
+    // the catalog marks it dangerous
+    const catalog = calls.find((entry) => entry.text.includes('INSERT INTO permissions_catalog'))!;
+    const at = catalog.params.indexOf('db_reader.manage');
+    expect(catalog.params.slice(at, at + 6)).toContain(true);
+    // «reset to defaults» of both administrator roles gives it back off
+    expect(defaultPermissionsForRoleCode('superadmin')['db_reader.manage']).toBe(false);
+    expect(defaultPermissionsForRoleCode('admin')['db_reader.manage']).toBe(false);
+    expect(defaultPermissionsForRoleCode('superadmin')['roles.manage']).toBe(true);
   });
 
   it('maps role_id to canonical role', () => {

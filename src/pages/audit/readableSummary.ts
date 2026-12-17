@@ -81,6 +81,7 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 const ENTITY_LABELS: Record<string, string> = {
+  db_reader_agent: 'Агент чтения БД',
   order: 'Заказ',
   order_detail: 'Деталь',
   detail: 'Деталь',
@@ -180,6 +181,11 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
 
   if (changes.length === 0 && record.event === 'orders.update') {
     notes.push('Изменены строки заказа');
+  } else if (changes.length === 0 && record.entityType === 'db_reader_agent') {
+    // the event title and the agent's name say it all; a revoke says why
+    const reason = stringValue(objectOrEmpty(record.after).reason);
+    const why: Record<string, string> = { manual: 'отозван вручную', restore: 'отозван при восстановлении базы', system: 'отозван системой' };
+    if (reason && why[reason]) notes.push(why[reason]);
   } else if (changes.length === 0) {
     changes.push({
       label: 'Изменение',
@@ -539,6 +545,11 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 }
 
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
+  if (record.entityType === 'db_reader_agent') {
+    // the agent by its name from the audit snapshot, never its internal id
+    const name = stringValue(objectOrEmpty(record.after).name) ?? stringValue(objectOrEmpty(record.before).name);
+    return name ? `Агент чтения БД «${name}»` : 'Агент чтения БД';
+  }
   const meta = metadata ?? objectOrEmpty(record.metadata);
   if (record.entityType === 'cut_job') {
     const number = stringValue(meta.cutJobDisplayNumber);

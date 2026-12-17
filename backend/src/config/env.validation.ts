@@ -488,6 +488,36 @@ export const envSchema = z
      * Off — the screen API answers 503 and the agent API a retryable 503 (the agent keeps its queue).
      */
     BACKEND_ENABLE_LABEL_PRINT_TRACKING: booleanFromEnv.default(false),
+    /**
+     * DB reader (read-only access to the hot-standby replica; plan spec_erp/plans/db-reader). The shared internal
+     * executor ERP modules (CorelDRAW) read through; off — every run answers 503 Disabled. Independent of the
+     * agents' HTTP entry below; the pauses and the disk watchdog close both.
+     */
+    BACKEND_ENABLE_DB_READER_INTERNAL: booleanFromEnv.default(false),
+    /** DB reader: the HTTP entry of analytic agents (own listener behind a Tailscale-only router). */
+    BACKEND_ENABLE_DB_READER_HTTP: booleanFromEnv.default(false),
+    /** DB reader: reserve one of the three replica connections for interactive ERP reads (CorelDRAW). */
+    DB_READER_INTERACTIVE_LANE: booleanFromEnv.default(false),
+    /**
+     * DB reader: connection string of the replica as the connector role erp_db_reader (ops/db-reader). Required when
+     * either DB reader flag is on; checked at startup (role, not superuser, no write privilege, in recovery).
+     */
+    DB_READER_DATABASE_URL: z
+      .union([
+        z.string().trim().min(1).refine(isPostgresUrl, 'DB_READER_DATABASE_URL must be a postgres connection string'),
+        emptyTrimmedStringFromEnv,
+      ])
+      .optional(),
+    /** DB reader agents' API: its own listener behind the Tailscale-only Traefik router (like the Bazis agent). */
+    DB_READER_PORT: z.coerce.number().int().min(1).max(65535).default(3004),
+    /** The stamp the Tailscale-only router adds (X-Db-Reader-Ingress-Auth); ≥ 32 characters; a previous one rotates. */
+    DB_READER_INGRESS_SECRET: optionalTrimmedStringFromEnv,
+    DB_READER_INGRESS_SECRET_PREVIOUS: optionalTrimmedStringFromEnv,
+    /**
+     * Key generation of the agents' keys (not in the database, so not in a dump): a key works only while its row
+     * carries this epoch. Changing it revokes every key at once (restore of an old dump, a suspected leak).
+     */
+    DB_READER_KEY_EPOCH: optionalTrimmedStringFromEnv,
     /** 1C agent integration (E1): mTLS agent API on a dedicated listener + admin API. */
     BACKEND_ENABLE_ONEC_AGENT: booleanFromEnv.default(false),
     // Импорт каталога плёнок из 1С (миграции 202, 212); до включения применить миграции.
@@ -954,6 +984,21 @@ export const envSchema = z
         message: 'required when BACKEND_INVENTORY_ONEC_CONSUMPTION=true',
       });
     }
+    if (env.BACKEND_ENABLE_DB_READER_HTTP) {
+      if (!env.DB_READER_INGRESS_SECRET || env.DB_READER_INGRESS_SECRET.length < 32) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_INGRESS_SECRET (≥ 32 characters) is required when BACKEND_ENABLE_DB_READER_HTTP is on', path: ['DB_READER_INGRESS_SECRET'] });
+      }
+      if (env.DB_READER_INGRESS_SECRET_PREVIOUS && env.DB_READER_INGRESS_SECRET_PREVIOUS.length < 32) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_INGRESS_SECRET_PREVIOUS, when set, must be at least 32 characters', path: ['DB_READER_INGRESS_SECRET_PREVIOUS'] });
+      }
+      if (!env.DB_READER_KEY_EPOCH) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_KEY_EPOCH is required when BACKEND_ENABLE_DB_READER_HTTP is on', path: ['DB_READER_KEY_EPOCH'] });
+      }
+      if ([env.PORT, env.BAZIS_AGENT_PORT, env.ONEC_AGENT_PORT].includes(env.DB_READER_PORT)) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_PORT must differ from PORT, BAZIS_AGENT_PORT and ONEC_AGENT_PORT', path: ['DB_READER_PORT'] });
+      }
+    }
+
     if (env.BACKEND_ENABLE_BAZIS_SAW_ORDERS) {
       for (const key of ['DATABASE_URL', 'BAZIS_AGENT_INGRESS_SECRET'] as const) {
         if (!env[key]) {

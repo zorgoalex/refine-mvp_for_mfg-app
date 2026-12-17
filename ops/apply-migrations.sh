@@ -218,11 +218,19 @@ needs_single_transaction() {
   esac
 }
 pg_apply_file() {
+  # DB reader barrier: never apply without the migration lock still held; a file that created the connector schema
+  # (303) pauses the connector before the next file (no-ops outside a barrier and before 303)
+  dbr_assert_lock || return 1
   local single=""
   if needs_single_transaction "$1"; then single="--single-transaction"; fi
   { pg_session_limits; printf '%s\n' "$APPLY_PRELUDE"; cat "$1"; } \
-    | _exec env MIG_SINGLE_TX="$single" sh -c 'psql -U "${MIG_USER:-$POSTGRES_USER}" -d "${MIG_DB:-$POSTGRES_DB}" -v ON_ERROR_STOP=1 $MIG_SINGLE_TX'
+    | _exec env MIG_SINGLE_TX="$single" sh -c 'psql -U "${MIG_USER:-$POSTGRES_USER}" -d "${MIG_DB:-$POSTGRES_DB}" -v ON_ERROR_STOP=1 $MIG_SINGLE_TX' || return 1
+  dbr_after_apply || return 1
 }
+
+# DB reader connector: pause during migrations, grants refresh after (no-op until migration 303).
+# shellcheck source=db-reader/migration-barrier.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/db-reader/migration-barrier.sh"
 
 ensure_ledger() {
   pg_query "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -3124,6 +3132,20 @@ probe_file() {
       "$(q_col ldsp_board_moves automation_rule_name)" \
       "$(q_tbl ldsp_board_rule_runs)" \
       "$(q_idx idx_ldsp_board_rule_runs_rule)" ;;
+    # 319: «Агенты чтения БД: ключи» — the explicit-grant-only permission, dangerous, granted to no role by the migration.
+    319_db_reader_manage_permission*) probe_all \
+      "SELECT EXISTS (SELECT 1 FROM permissions_catalog WHERE permission_name = 'db_reader.manage' AND is_dangerous AND is_active);" ;;
+    # 303: DB reader connector — schema db_reader with its tables, functions and the explicit column registry.
+    303_db_reader*) probe_all \
+      "SELECT to_regclass('db_reader.agents') IS NOT NULL;" \
+      "SELECT to_regclass('db_reader.query_log') IS NOT NULL;" \
+      "SELECT to_regclass('db_reader.state') IS NOT NULL;" \
+      "SELECT to_regclass('db_reader.column_policy') IS NOT NULL;" \
+      "SELECT (SELECT count(*) FROM db_reader.column_policy) >= 5346;" \
+      "SELECT to_regprocedure('db_reader.refresh_grants()') IS NOT NULL;" \
+      "SELECT to_regprocedure('db_reader.gate()') IS NOT NULL;" \
+      "SELECT to_regprocedure('db_reader.replica_identity()') IS NOT NULL;" \
+      "SELECT to_regprocedure('db_reader.row_guard(text)') IS NOT NULL;" ;;
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;
@@ -3393,6 +3415,12 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     311_ldsp_board_automation*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    319_db_reader_manage_permission*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    303_db_reader*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     312_label_print_events_supersedes_index*)
@@ -3815,6 +3843,10 @@ case "$MODE" in
     if [ "$ASSUME_YES" -ne 1 ]; then
       read -r -p "Proceed? [y/N] " a; [ "$a" = "y" ] || die "aborted"
     fi
+    # ledger writes under the migration lock, with the HARD-STOP checked again (another run may have written it
+    # while this one waited for the confirmation)
+    dbr_take_lock
+    dbr_hard_stop_check
     for f in "${FILES[@]}"; do
       pg_query "INSERT INTO schema_migrations(filename, checksum)
                 VALUES ('$f', '$(checksum_of "$f")')
@@ -3848,6 +3880,10 @@ case "$MODE" in
     if [ "$ASSUME_YES" -ne 1 ]; then
       read -r -p "Proceed? [y/N] " a; [ "$a" = "y" ] || die "aborted"
     fi
+    # ledger writes under the migration lock, with the HARD-STOP checked again (another run may have written it
+    # while this one waited for the confirmation)
+    dbr_take_lock
+    dbr_hard_stop_check
     for f in "${SEL[@]}"; do
       pg_query "INSERT INTO schema_migrations(filename, checksum)
                 VALUES ('$f', '$(checksum_of "$f")')
@@ -3865,7 +3901,7 @@ case "$MODE" in
     while IFS='|' read -r fn sum; do [ -n "$fn" ] && APPLIED_SUM["$fn"]="$sum"; done \
       < <(pg_query "SELECT filename, checksum FROM schema_migrations;")
     print_plan
-    if [ "${PENDING_COUNT:-0}" -eq 0 ]; then echo; echo "Nothing to apply."; exit 0; fi
+    if [ "${PENDING_COUNT:-0}" -eq 0 ]; then echo; db_reader_barrier_reconcile; echo "Nothing to apply."; exit 0; fi
     echo
     err "About to apply pending migration(s) to db on container '$CONTAINER'$([ -n "$APPLY_TO" ] && echo " up to version $APPLY_TO")."
     err "Review the PENDING list above. Destructive/structural migrations (e.g. the"
@@ -3873,6 +3909,7 @@ case "$MODE" in
     if [ "$ASSUME_YES" -ne 1 ]; then
       read -r -p "Apply now? [y/N] " a; [ "$a" = "y" ] || die "aborted"
     fi
+    db_reader_barrier_begin
     for f in "${FILES[@]}"; do
       [ -n "${APPLIED_SUM[$f]+x}" ] && continue
       if [ -n "$APPLY_TO" ] && [ "$(version_of "$f")" -gt "$(version_of "$APPLY_TO")" ]; then
@@ -3889,6 +3926,7 @@ case "$MODE" in
         die "FAILED on $f — stopped. Fix and re-run; already-applied files are skipped."
       fi
     done
+    db_reader_barrier_end
     echo "All pending migrations applied."
     ;;
 
@@ -3983,6 +4021,7 @@ auto is for a RESTORED dump. For greenfield use: schema v14 + '$0 apply --yes'."
     if [ "$ASSUME_YES" -ne 1 ]; then
       read -r -p "Proceed with the plan above? [y/N] " a; [ "$a" = "y" ] || die "aborted"
     fi
+    db_reader_barrier_begin
 
     # Step 2: ledger for PRESENT + 003 policy (041 NEVER here — deferred).
     for f in "${FILES[@]}"; do
@@ -4169,6 +4208,8 @@ BEGIN
                    r.seq, r.col, r.sch, r.tbl);
   END LOOP;
 END \$\$;" >/dev/null
+
+    db_reader_barrier_end
 
     # Step 7: final state must be clean.
     APPLIED_SUM=()

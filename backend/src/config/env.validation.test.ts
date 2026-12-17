@@ -153,6 +153,40 @@ describe('backend env validation', () => {
     });
   });
 
+  it('DB reader flags are off by default and parse independently', () => {
+    expect(validateEnv({})).toMatchObject({
+      BACKEND_ENABLE_DB_READER_INTERNAL: false,
+      BACKEND_ENABLE_DB_READER_HTTP: false,
+      DB_READER_INTERACTIVE_LANE: false,
+    });
+    expect(validateEnv({ BACKEND_ENABLE_DB_READER_INTERNAL: 'true', DB_READER_INTERACTIVE_LANE: 'true' })).toMatchObject({
+      BACKEND_ENABLE_DB_READER_INTERNAL: true,
+      BACKEND_ENABLE_DB_READER_HTTP: false,
+      DB_READER_INTERACTIVE_LANE: true,
+    });
+    // what docker-compose.vps.yml passes when .env has none of them
+    const fromCompose = validateEnv({
+      DB_READER_DATABASE_URL: '',
+      BACKEND_ENABLE_DB_READER_INTERNAL: 'false',
+      BACKEND_ENABLE_DB_READER_HTTP: 'false',
+      DB_READER_INTERACTIVE_LANE: 'false',
+    });
+    expect(fromCompose.DB_READER_DATABASE_URL).toBeUndefined();
+    expect(fromCompose.BACKEND_ENABLE_DB_READER_INTERNAL).toBe(false);
+  });
+
+  it('the DB reader agents API requires its ingress secret(s) of ≥ 32 characters, a key epoch and its own port', () => {
+    const ok = { BACKEND_ENABLE_DB_READER_HTTP: 'true', DB_READER_INGRESS_SECRET: 'a'.repeat(32), DB_READER_KEY_EPOCH: 'e1' };
+    expect(validateEnv(ok)).toMatchObject({ BACKEND_ENABLE_DB_READER_HTTP: true, DB_READER_PORT: 3004 });
+    expect(() => validateEnv({ ...ok, DB_READER_INGRESS_SECRET: 'short' })).toThrow(/DB_READER_INGRESS_SECRET/);
+    expect(() => validateEnv({ ...ok, DB_READER_INGRESS_SECRET_PREVIOUS: 'short' })).toThrow(/DB_READER_INGRESS_SECRET_PREVIOUS/);
+    expect(validateEnv({ ...ok, DB_READER_INGRESS_SECRET_PREVIOUS: 'b'.repeat(32) })).toBeTruthy();
+    expect(() => validateEnv({ ...ok, DB_READER_KEY_EPOCH: '' })).toThrow(/DB_READER_KEY_EPOCH/);
+    expect(() => validateEnv({ ...ok, DB_READER_PORT: '3002' })).toThrow(/DB_READER_PORT/);
+    // off: nothing of it is required
+    expect(validateEnv({ BACKEND_ENABLE_DB_READER_HTTP: 'false' })).toBeTruthy();
+  });
+
   it('requires explicit frontend origin in production', () => {
     expect(() => validateEnv({ NODE_ENV: 'production' })).toThrow(
       /FRONTEND_ORIGIN is required in production/,

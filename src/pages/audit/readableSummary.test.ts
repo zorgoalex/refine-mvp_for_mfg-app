@@ -559,3 +559,18 @@ describe('orders.update without diff', () => {
     expect(summary.notes).toContain('Изменены строки заказа');
   });
 });
+
+it('names a DB reader agent by its name, never by its internal id (created, revoked by hand, revoked on restore)', () => {
+  const agentId = '11111111-2222-4333-8444-555555555555';
+  for (const [kind, before, after] of [
+    ['db_reader.agent.created', null, { name: 'Аналитик', revoked: false }],
+    ['db_reader.agent.revoked', { name: 'Аналитик', revoked: false }, { name: 'Аналитик', revoked: true, reason: 'manual' }],
+    ['db_reader.agent.revoked', { name: 'Аналитик', revoked: false }, { name: 'Аналитик', revoked: true, reason: 'restore' }],
+  ] as const) {
+    const summary = buildAuditReadableSummary(event({ event: kind, entityType: 'db_reader_agent', entityId: agentId, before, after } as never));
+    expect(summary.object).toBe('Агент чтения БД «Аналитик»');
+    expect(JSON.stringify(summary)).not.toContain(agentId);
+    // no «Изменение: Аналитик → Аналитик» row
+    expect(summary.changes).toEqual([]);
+  }
+});
