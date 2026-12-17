@@ -24,7 +24,7 @@
 - Windows: `C:\Users\<вы>\erp-db-reader-mcp\erp-db-reader-mcp.mjs`
 - macOS: `/Users/<вы>/erp-db-reader-mcp/erp-db-reader-mcp.mjs`
 
-Проверка из терминала (должно напечатать `started v1.0.0…` и ждать ввода; выйти — Ctrl+C):
+Проверка из терминала (должно напечатать `started v1.1.0…` и ждать ввода; выйти — Ctrl+C):
 
 ```
 node <путь>/erp-db-reader-mcp.mjs
@@ -44,7 +44,10 @@ Windows:
     "erp-db-reader": {
       "command": "node",
       "args": ["C:\\Users\\<вы>\\erp-db-reader-mcp\\erp-db-reader-mcp.mjs"],
-      "env": { "ERP_DB_READER_KEY": "<ключ агента>" }
+      "env": {
+        "ERP_DB_READER_URL": "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1",
+        "ERP_DB_READER_KEY": "<ключ агента>"
+      }
     }
   }
 }
@@ -58,7 +61,10 @@ macOS:
     "erp-db-reader": {
       "command": "node",
       "args": ["/Users/<вы>/erp-db-reader-mcp/erp-db-reader-mcp.mjs"],
-      "env": { "ERP_DB_READER_KEY": "<ключ агента>" }
+      "env": {
+        "ERP_DB_READER_URL": "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1",
+        "ERP_DB_READER_KEY": "<ключ агента>"
+      }
     }
   }
 }
@@ -81,7 +87,7 @@ Windows:
 [mcp_servers.erp-db-reader]
 command = "node"
 args = ['C:\Users\<вы>\erp-db-reader-mcp\erp-db-reader-mcp.mjs']
-env = { ERP_DB_READER_KEY = "<ключ агента>" }
+env = { ERP_DB_READER_URL = "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1", ERP_DB_READER_KEY = "<ключ агента>" }
 ```
 
 macOS:
@@ -90,16 +96,17 @@ macOS:
 [mcp_servers.erp-db-reader]
 command = "node"
 args = ["/Users/<вы>/erp-db-reader-mcp/erp-db-reader-mcp.mjs"]
-env = { ERP_DB_READER_KEY = "<ключ агента>" }
+env = { ERP_DB_READER_URL = "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1", ERP_DB_READER_KEY = "<ключ агента>" }
 ```
 
 (В TOML путь Windows — в одинарных кавычках, тогда `\` писать как есть.) Перезапустите Codex; в сессии команда
 `/mcp` покажет `erp-db-reader` и его инструменты.
 
-## Другой адрес (прод)
+## Адрес стенда
 
-По умолчанию сервер ходит на stage: `https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1`.
-Для другого стенда добавьте в `env` переменную `ERP_DB_READER_URL` с его адресом.
+`ERP_DB_READER_URL` обязателен: сервер отправляет ключ только на явно указанный адрес. В примерах выше — stage
+(`https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1`); для прода — адрес прод-шлюза из гайда выкатки,
+ключ прода — с экрана «Агенты чтения БД» прода. Ключ stage на проде не работает и наоборот.
 
 ## Безопасность
 

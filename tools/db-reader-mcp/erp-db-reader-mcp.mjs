@@ -6,12 +6,15 @@
 //
 // Environment:
 //   ERP_DB_READER_KEY  (required) the agent key from «Конфигурация → Доступ → Агенты чтения БД»
-//   ERP_DB_READER_URL  (optional) default https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1
+//   ERP_DB_READER_URL  (required) https address of the agents' API of THIS environment (stage or prod): a key is
+//                      sent only to the address set explicitly, never to a default
 //
 // Tools: db_me, db_tables, db_columns, db_rows, db_query. The key never goes into a tool result or a log.
 
-const VERSION = '1.0.0';
-const BASE = (process.env.ERP_DB_READER_URL || 'https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1').replace(/\/+$/, '');
+const VERSION = '1.1.0';
+const BASE = (process.env.ERP_DB_READER_URL || '').trim().replace(/\/+$/, '');
+// https only; plain http is allowed for localhost (tests)
+const BASE_OK = /^https:\/\/[^/\s]+\/\S*$/.test(`${BASE}/`) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/\S*)?$/.test(BASE);
 const KEY = (process.env.ERP_DB_READER_KEY || '').trim();
 const TIMEOUT_MS = 45_000;
 const SCHEMA_TTL_MS = 10 * 60_000;
@@ -24,8 +27,8 @@ const log = (...args) => process.stderr.write(`[erp-db-reader-mcp] ${args.join('
 // One request at a time (the gateway allows 2 per agent; parallel tool calls of a client queue up here instead of
 // getting 429), and one automatic retry of a 429/503 after its Retry-After (at most 10 s).
 let queue = Promise.resolve();
-function api(method, path, body) {
-  const run = queue.then(() => apiWithRetry(method, path, body));
+function api(method, path, body, options = {}) {
+  const run = queue.then(() => apiWithRetry(method, path, body)).then((answer) => (options.raw ? answer.raw : answer.data));
   queue = run.catch(() => undefined);
   return run;
 }
@@ -41,6 +44,7 @@ async function apiWithRetry(method, path, body) {
 }
 
 async function apiOnce(method, path, body) {
+  if (!BASE_OK) throw new UserError('Не задан адрес: переменная окружения ERP_DB_READER_URL — https-адрес API агентов того стенда, для которого выдан ключ.');
   if (!KEY) throw new UserError('Не задан ключ: переменная окружения ERP_DB_READER_KEY (ключ из «Конфигурация → Доступ → Агенты чтения БД»).');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -58,12 +62,12 @@ async function apiOnce(method, path, body) {
   } finally {
     clearTimeout(timer);
   }
-  const text = await response.text();
+  const raw = await response.text();
   let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
   if (!response.ok) {
     const code = data?.code ? `${data.code}: ` : '';
-    const message = data?.message || text.slice(0, 300) || response.statusText;
+    const message = data?.message || raw.slice(0, 300).trim() || response.statusText;
     const retry = response.headers.get('retry-after');
     const hint = {
       401: ' Ключ неверный или отозван — выдайте новый на экране «Агенты чтения БД».',
@@ -72,13 +76,13 @@ async function apiOnce(method, path, body) {
       503: ` Временно недоступно — повторите через ${retry || '30'} с.`,
     }[response.status] || '';
     const sqlState = data?.sqlState ? ` (SQLSTATE ${data.sqlState})` : '';
-    const text = `HTTP ${response.status} ${code}${message}${sqlState}.${hint}`;
+    const errorText = `HTTP ${response.status} ${code}${message}${sqlState}.${hint}`;
     if (response.status === 429 || response.status === 503) {
-      throw new RetryableError(text, Math.max(1, Number(retry) || 5) * 1000);
+      throw new RetryableError(errorText, Math.max(1, Number(retry) || 5) * 1000);
     }
-    throw new UserError(text);
+    throw new UserError(errorText);
   }
-  return data;
+  return { data, raw };
 }
 
 class UserError extends Error {}
@@ -182,7 +186,8 @@ const TOOLS = [
       required: ['table', 'columns'],
       additionalProperties: false,
     },
-    run: async (args) => json(await api('POST', '/rows', args)),
+    // the answer as the gateway sent it: big integers and exact decimals stay exact (no JSON round trip)
+    run: async (args) => (await api('POST', '/rows', args, { raw: true })),
   },
   {
     name: 'db_query',
@@ -200,7 +205,7 @@ const TOOLS = [
       required: ['sql'],
       additionalProperties: false,
     },
-    run: async ({ sql, params, limit }) => json(await api('POST', '/query', { sql, params: params ?? [], ...(limit ? { limit } : {}) })),
+    run: async ({ sql, params, limit }) => (await api('POST', '/query', { sql, params: params ?? [], ...(limit !== undefined ? { limit } : {}) }, { raw: true })),
   },
 ];
 
@@ -274,4 +279,4 @@ process.stdin.on('data', (chunk) => {
 });
 // the client closed stdin: finish the answers still running, then exit
 process.stdin.on('end', () => { Promise.allSettled([...pending]).then(() => process.exit(0)); });
-log(`started v${VERSION}, API ${BASE}${KEY ? '' : ' — WARNING: ERP_DB_READER_KEY is not set'}`);
+log(`started v${VERSION}, API ${BASE_OK ? BASE : '(ERP_DB_READER_URL is not set — no request is made)'}${KEY ? '' : ' — WARNING: ERP_DB_READER_KEY is not set'}`);

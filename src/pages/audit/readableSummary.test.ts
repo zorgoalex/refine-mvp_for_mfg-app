@@ -570,5 +570,7 @@ it('names a DB reader agent by its name, never by its internal id (created, revo
     const summary = buildAuditReadableSummary(event({ event: kind, entityType: 'db_reader_agent', entityId: agentId, before, after } as never));
     expect(summary.object).toBe('Агент чтения БД «Аналитик»');
     expect(JSON.stringify(summary)).not.toContain(agentId);
+    // no «Изменение: Аналитик → Аналитик» row
+    expect(summary.changes).toEqual([]);
   }
 });

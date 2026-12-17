@@ -34,7 +34,11 @@ describe('restore-prod-backup safety contract', () => {
   it('right after the globals ran — before their error check can stop the script — both DB reader roles lose LOGIN and REPLICATION (checked)', () => {
     const fn = source.indexOf('restore_globals() {');
     const body = source.slice(fn, source.indexOf('\n}\n', fn));
-    expect(body.indexOf('disable_db_reader_logins')).toBeGreaterThan(body.indexOf('ON_ERROR_STOP=0 < "$GLOBALS_DUMP"'));
+    // after both restore pipelines (gzip and plain), each of which exists
+    for (const pipeline of ['gzip -dc "$GLOBALS_DUMP" | strip_db_reader_logins', 'strip_db_reader_logins < "$GLOBALS_DUMP"']) {
+      expect(body.indexOf(pipeline)).toBeGreaterThan(-1);
+      expect(body.indexOf('disable_db_reader_logins')).toBeGreaterThan(body.indexOf(pipeline));
+    }
     expect(body.indexOf('disable_db_reader_logins')).toBeLessThan(body.indexOf('unexpected_errors='));
     expect(body.indexOf('disable_db_reader_logins')).toBeLessThan(body.indexOf('fail '));
     const disable = source.indexOf("ALTER ROLE %I NOLOGIN NOREPLICATION");

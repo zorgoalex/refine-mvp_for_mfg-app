@@ -3146,7 +3146,6 @@ probe_file() {
       "SELECT to_regprocedure('db_reader.gate()') IS NOT NULL;" \
       "SELECT to_regprocedure('db_reader.replica_identity()') IS NOT NULL;" \
       "SELECT to_regprocedure('db_reader.row_guard(text)') IS NOT NULL;" ;;
-    # 313: one-time handoff codes ERP → task board (new table with its unique hash and indexes).
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;

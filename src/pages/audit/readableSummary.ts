@@ -181,6 +181,11 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
 
   if (changes.length === 0 && record.event === 'orders.update') {
     notes.push('Изменены строки заказа');
+  } else if (changes.length === 0 && record.entityType === 'db_reader_agent') {
+    // the event title and the agent's name say it all; a revoke says why
+    const reason = stringValue(objectOrEmpty(record.after).reason);
+    const why: Record<string, string> = { manual: 'отозван вручную', restore: 'отозван при восстановлении базы', system: 'отозван системой' };
+    if (reason && why[reason]) notes.push(why[reason]);
   } else if (changes.length === 0) {
     changes.push({
       label: 'Изменение',
