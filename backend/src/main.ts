@@ -16,6 +16,8 @@ import { createCorsRuntimeOptions, isOriginAllowed } from './config/cors';
 import type { BackendEnv } from './config/env.validation';
 import { setupSwagger } from './config/swagger';
 import { BAZIS_AGENT_PREFIX_EXCLUDE, listenBazisAgent, mountBazisAgentHttp } from './modules/bazis-saw-orders/bazis-agent-http';
+import { DB_READER_PREFIX_EXCLUDE, listenDbReader, mountDbReaderHttp } from './modules/db-reader/db-reader-http';
+import { DbReaderQueryLog } from './modules/db-reader/db-reader-agents';
 import { LabelPrintAgentAuthGuard } from './modules/label-print/http/label-print-agent-auth.guard';
 import { LABEL_PRINT_AGENT_API_PATH, LABEL_PRINT_AGENT_KEY_HEADER } from './modules/label-print/label-print-runtime-config.service';
 import { assertFontAvailable } from './modules/cut/render/sheet-png';
@@ -97,6 +99,21 @@ async function bootstrap(): Promise<void> {
       },
     }],
   });
+  // DB reader agents' API: its own listener behind the Tailscale-only Traefik router (plan db-reader §§6.1, 18.4).
+  // Mounted always: switched off it answers a retryable 503, on any other listener 404.
+  const dbReaderHttpEnabled = config.get('BACKEND_ENABLE_DB_READER_HTTP', { infer: true });
+  const dbReaderPort = config.get('DB_READER_PORT', { infer: true });
+  mountDbReaderHttp(app, {
+    enabled: dbReaderHttpEnabled, port: dbReaderPort,
+    ingressSecrets: [config.get('DB_READER_INGRESS_SECRET', { infer: true }), config.get('DB_READER_INGRESS_SECRET_PREVIOUS', { infer: true })]
+      .filter((value): value is string => typeof value === 'string' && value.length > 0),
+    onIngressDenied: ({ clientIp, requestId }) => {
+      void app.get(DbReaderQueryLog, { strict: false }).denied('ingress', 'ingress_auth_failed', clientIp, requestId);
+    },
+    onRefused: ({ reason, clientIp, requestId }) => {
+      void app.get(DbReaderQueryLog, { strict: false }).denied('ingress', reason, clientIp, requestId);
+    },
+  });
   app.use(json({ limit: '50mb' }));
   app.use(urlencoded({ limit: '50mb', extended: true }));
   app.use(createRequestIdMiddleware(config.get('REQUEST_ID_HEADER', { infer: true })));
@@ -108,6 +125,7 @@ async function bootstrap(): Promise<void> {
       { path: 'health/ready', method: RequestMethod.GET },
       ONEC_AGENT_PREFIX_EXCLUDE,
       BAZIS_AGENT_PREFIX_EXCLUDE,
+      DB_READER_PREFIX_EXCLUDE,
       { path: `${LABEL_PRINT_AGENT_API_PATH}/{*path}`, method: RequestMethod.ALL },
     ],
   });
@@ -146,6 +164,12 @@ async function bootstrap(): Promise<void> {
   if (onecAgentEnabled) {
     const agentServer = listenOnecAgent(app, onecAgentPort);
     const close = () => agentServer.close();
+    process.once('SIGTERM', close);
+    process.once('SIGINT', close);
+  }
+  if (dbReaderHttpEnabled) {
+    const dbReaderServer = listenDbReader(app, dbReaderPort);
+    const close = () => dbReaderServer.close();
     process.once('SIGTERM', close);
     process.once('SIGINT', close);
   }

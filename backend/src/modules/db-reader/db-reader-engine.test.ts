@@ -105,7 +105,7 @@ function fakes(overrides: Partial<FakeState> = {}) {
     cancel: async () => { log.push('cancel'); },
   };
   const engine = new DbReaderEngine(primary, replica, createLanes(true), {
-    fetchSize: 2, maxRowBytes: 1000, strictWaitMs: 500, strictPollMs: 5, boundedSettleMs: 20, boundedMaxAgeSeconds: 60,
+    fetchSize: 2, maxRowBytes: 1000, strictWaitMs: 500, strictPollMs: 5, boundedSettleMs: 300, boundedMaxAgeSeconds: 60,
     boundedMaxLagBytes: 1000,
   });
   return { engine, log, state };
@@ -208,7 +208,7 @@ describe('DB reader engine', () => {
     };
     await engine.execute(fixed, [], options(log).opts, 'corel.x.y');
     expect(queries.find((q) => q.startsWith('DECLARE'))).toBe(
-      'DECLARE db_reader_cursor NO SCROLL CURSOR FOR SELECT db_reader_q.* FROM (SELECT id, name FROM t ORDER BY id) db_reader_q '
+      'DECLARE db_reader_cursor NO SCROLL CURSOR FOR SELECT db_reader_q.* FROM (\nSELECT id, name FROM t ORDER BY id\n) db_reader_q '
         + 'WHERE db_reader.row_guard(row_to_json(db_reader_q.*)::text) IS NOT NULL',
     );
   });
@@ -234,7 +234,7 @@ describe('DB reader engine', () => {
     // replay exactly at the snapshot position: the bound is measured from the question (≥ 300 ms ago)
     const lag = engine.lag.lagMs('0/100');
     expect(typeof lag).toBe('number');
-    expect(lag as number).toBeGreaterThanOrEqual(Date.now() - before - 20);
+    expect(lag as number).toBeGreaterThanOrEqual(280); // the snapshot answered 300 ms after it was asked
   });
 
   it('bounded waits briefly, then bounds the staleness by the latest primary position confirmed at or below replay', async () => {
@@ -371,6 +371,64 @@ describe('DB reader engine', () => {
     const { opts, finishes } = options(log);
     await expect(engine.execute(fixed, [], opts, 'corel.x.y')).rejects.toBeInstanceOf(DbReaderTimeoutError);
     expect(finishes[0]).toMatchObject({ outcome: 'timeout', errorSqlState: '57014' });
+  });
+
+  it('ad-hoc: the row guard only covers the page; a row past it (sent as NULL) only marks the page incomplete', async () => {
+    const { engine, log } = fakes({ fields: [{ name: 'row', dataTypeID: 25 }], rows: [['{"a":1}'], [null]] });
+    const queries: string[] = [];
+    const replica = (engine as unknown as { replica: { acquire: () => Promise<{ query: (t: string) => unknown }> } }).replica;
+    const acquire = replica.acquire.bind(replica);
+    replica.acquire = async () => {
+      const session = await acquire();
+      const query = session.query.bind(session);
+      session.query = (text: string, ...rest: unknown[]) => { queries.push(text); return (query as (...a: unknown[]) => unknown)(text, ...rest); };
+      return session;
+    };
+    const result = await engine.execute(
+      { kind: 'adhoc', sql: 'SELECT a FROM t ORDER BY a', isAgentActive: async () => true }, [], options(log, { maxRows: 1, result: 'page' }).opts, 'db_reader.query',
+    );
+    expect(result.rowsJson).toEqual(['{"a":1}']);
+    expect(result.complete).toBe(false);
+    expect(queries.find((q) => q.startsWith('DECLARE'))).toContain('CASE WHEN row_number() OVER () <= 1 THEN db_reader.row_guard(');
+  });
+
+  it('bounded: a lagging snapshot that ages past 60 s while it is read gives no result', async () => {
+    const { engine, log } = fakes({ reached: [false], behindBytes: 10, replayLsn: '0/90', rows: [[1, 'a']] });
+    engine.lag.record('0/80', Date.now() - 55_000); // judged 55 s old at admission
+    const realNow = Date.now;
+    const primary = (engine as unknown as { primary: { state: () => Promise<unknown> } }).primary;
+    const state = primary.state.bind(primary);
+    let stateCalls = 0;
+    // the first state() is after the queue (before admission); from the one inside the FETCH loop on, 10 s have passed
+    primary.state = async () => { const answer = await state(); stateCalls += 1; if (stateCalls >= 2) Date.now = () => realNow() + 10_000; return answer; };
+    try {
+      const engineNow = engine as unknown as { now: () => number };
+      engineNow.now = () => Date.now();
+      await expect(engine.execute(fixed, [], options(log, { deadlineMs: 60_000 }).opts, 'corel.x.y')).rejects.toBeInstanceOf(DbReaderStaleError);
+      expect(log).not.toContain('commit');
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('a page fetches no more rows than it still needs plus one', async () => {
+    const { engine, log } = fakes({ rows: [[1, 'a'], [2, 'b'], [3, 'c'], [4, 'd']] });
+    const result = await engine.execute(fixed, [], options(log, { maxRows: 1, result: 'page' }).opts, 'corel.x.y');
+    expect(result.rows).toEqual([[1, 'a']]);
+    expect(result.complete).toBe(false);
+    expect(log.filter((entry) => entry.startsWith('fetch'))).toEqual(['fetch 2']);
+  });
+
+  it('a key revoked during the last FETCH (a short batch): no result, audited once', async () => {
+    const { engine, log } = fakes({ fields: [{ name: 'row', dataTypeID: 25 }], rows: [['{"a":1}']] });
+    let checks = 0;
+    // admission, after the queue, before FETCH 1 pass; the check after the last batch fails
+    const adhoc = { kind: 'adhoc' as const, sql: 'SELECT 1 AS a', isAgentActive: async () => { checks += 1; return checks <= 3; } };
+    const { opts, finishes } = options(log);
+    await expect(engine.execute(adhoc, [], opts, 'db_reader.query')).rejects.toBeInstanceOf(DbReaderAgentRevokedError);
+    expect(log.filter((entry) => entry.startsWith('fetch'))).toEqual(['fetch 1']);
+    expect(log).not.toContain('commit');
+    expect(finishes).toHaveLength(1);
   });
 
   it('a failing key check (primary down) answers AuditUnavailable, before admission and before a FETCH', async () => {

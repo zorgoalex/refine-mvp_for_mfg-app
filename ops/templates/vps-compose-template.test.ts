@@ -63,6 +63,11 @@ describe('VPS compose backend runtime flags', () => {
     for (const key of ['BACKEND_ENABLE_DB_READER_INTERNAL', 'BACKEND_ENABLE_DB_READER_HTTP', 'DB_READER_INTERACTIVE_LANE']) {
       expect(compose).toContain(`${key}: \${${key}:-false}`);
     }
+    expect(compose).toContain('DB_READER_PORT: ${DB_READER_PORT:-3004}');
+    expect(compose).toContain('traefik.http.middlewares.backend-strip-onec-headers.headers.customrequestheaders.X-Db-Reader-Ingress-Auth=');
+    for (const key of ['DB_READER_INGRESS_SECRET', 'DB_READER_INGRESS_SECRET_PREVIOUS', 'DB_READER_KEY_EPOCH']) {
+      expect(compose).toContain(`${key}: \${${key}:-}`);
+    }
   });
 
   it.each([

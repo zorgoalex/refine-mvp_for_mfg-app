@@ -299,6 +299,7 @@ export class DbReaderEngine {
     // 2. Freshness: strict waits until the replica has applied the WAL position taken before the audit; bounded
     //    waits briefly for it, else accepts a replica that lags ≤ 60 s and ≤ 64 MB (§18.3, §19.1).
     const freshness = await this.waitFresh(session, opts.freshness, primary.lsn, deadline, check);
+    const freshAt = this.now();
 
     // 3. One snapshot; its first command is the gate, which also reports the replay position of that snapshot (§17.2).
     await session.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -315,17 +316,21 @@ export class DbReaderEngine {
     let columns: DbReaderColumn[];
     let cursorSql: string;
     if (statement.kind === 'adhoc') {
-      const described = await session.query(`SELECT * FROM (${statement.sql}) db_reader_q LIMIT 0`, params, 'array');
+      const described = await session.query(`SELECT * FROM (\n${statement.sql}\n) db_reader_q LIMIT 0`, params, 'array');
       columns = described.fields.map((field) => ({ name: field.name, type: typeName(field.dataTypeID) }));
       if (new Set(columns.map((column) => column.name)).size !== columns.length) throw new DbReaderQueryError('42702');
       // `alias.*` is the whole row even when the query has a column named like the alias
-      cursorSql = `SELECT db_reader.row_guard(row_to_json(db_reader_q.*)::text) AS row FROM (${statement.sql}) db_reader_q`;
+      // rows past the page are only counted (to say "there is more"), never turned into JSON: a huge row after the
+      // requested page cannot fail the page
+      const pageEnd = Math.max(1, Math.floor(opts.maxRows));
+      cursorSql = `SELECT CASE WHEN row_number() OVER () <= ${pageEnd} `
+        + `THEN db_reader.row_guard(row_to_json(db_reader_q.*)::text) END AS row FROM (\n${statement.sql}\n) db_reader_q`;
     } else {
       // the row size is bounded on the server for fixed operations too: no FETCH can bring a huge row into the
       // backend's memory (row_guard raises 54000 above 256 KB); `alias.*` keeps the columns, their order and types,
       // and the rows keep the subquery's ORDER BY (PostgreSQL never pulls up a subquery with ORDER BY/LIMIT, and a
       // filter over a subquery scan does not reorder)
-      cursorSql = `SELECT db_reader_q.* FROM (${statement.sql}) db_reader_q `
+      cursorSql = `SELECT db_reader_q.* FROM (\n${statement.sql}\n) db_reader_q `
         + 'WHERE db_reader.row_guard(row_to_json(db_reader_q.*)::text) IS NOT NULL';
       columns = [];
     }
@@ -344,7 +349,10 @@ export class DbReaderEngine {
       if (statement.kind === 'adhoc' && !(await this.control(() => statement.isAgentActive()))) throw new DbReaderAgentRevokedError();
       check();
 
-      const batch = await session.query(`FETCH ${this.settings.fetchSize} FROM db_reader_cursor`, undefined, 'array');
+      // never more rows than the page still needs plus the one that proves "there is more"
+      const have = statement.kind === 'adhoc' ? rowsJson.length : rows.length;
+      const fetchSize = Math.max(1, Math.min(this.settings.fetchSize, Math.floor(opts.maxRows) - have + 1));
+      const batch = await session.query(`FETCH ${fetchSize} FROM db_reader_cursor`, undefined, 'array');
       check();
       if (statement.kind === 'fixed' && columns.length === 0) {
         columns = batch.fields.map((field) => ({ name: field.name, type: typeName(field.dataTypeID) }));
@@ -353,10 +361,16 @@ export class DbReaderEngine {
         }
       }
       for (const row of batch.rows as unknown[][]) {
+        const count = statement.kind === 'adhoc' ? rowsJson.length : rows.length;
+        // the page is full: this row only proves there is more (for ad-hoc it carries no JSON at all)
+        if (count >= opts.maxRows) {
+          if (opts.result === 'complete') throw new DbReaderResultTooLargeError();
+          truncated = true;
+          break;
+        }
         const size = statement.kind === 'adhoc' ? Buffer.byteLength(String(row[0])) : Buffer.byteLength(JSON.stringify(row));
         if (size > this.settings.maxRowBytes) throw new DbReaderQueryError('54000');
-        const count = statement.kind === 'adhoc' ? rowsJson.length : rows.length;
-        if (count >= opts.maxRows || bytes + size > opts.maxBytes) {
+        if (bytes + size > opts.maxBytes) {
           if (opts.result === 'complete') throw new DbReaderResultTooLargeError();
           truncated = true;
           break;
@@ -365,11 +379,18 @@ export class DbReaderEngine {
         if (statement.kind === 'adhoc') rowsJson.push(String(row[0]));
         else rows.push(row);
       }
-      if (truncated || batch.rows.length < this.settings.fetchSize) break;
+      if (truncated || batch.rows.length < fetchSize) break;
     }
+    // a key revoked during the last FETCH: no result goes out (the agent's next request is refused anyway)
+    if (statement.kind === 'adhoc' && !(await this.control(() => statement.isAgentActive()))) throw new DbReaderAgentRevokedError();
+    check();
+    // A lagging snapshot ages while it is read: its bound grows by the time since it was judged; past the bounded
+    // limit nothing goes out (the request position reached → the data is as new as the request, bound stays 0).
+    const replicaLagMs = freshness.lagMs > 0 ? freshness.lagMs + (this.now() - freshAt) : 0;
+    if (opts.freshness === 'bounded' && replicaLagMs > this.settings.boundedMaxAgeSeconds * 1000) throw new DbReaderStaleError();
     await session.query('COMMIT');
 
-    return { columns, rows, rowsJson, complete: !truncated, replicaLagMs: freshness.lagMs, appliedLsn };
+    return { columns, rows, rowsJson, complete: !truncated, replicaLagMs, appliedLsn };
   }
 
   private async waitFresh(

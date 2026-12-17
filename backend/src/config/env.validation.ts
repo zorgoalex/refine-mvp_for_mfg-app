@@ -535,6 +535,16 @@ export const envSchema = z
         emptyTrimmedStringFromEnv,
       ])
       .optional(),
+    /** DB reader agents' API: its own listener behind the Tailscale-only Traefik router (like the Bazis agent). */
+    DB_READER_PORT: z.coerce.number().int().min(1).max(65535).default(3004),
+    /** The stamp the Tailscale-only router adds (X-Db-Reader-Ingress-Auth); ≥ 32 characters; a previous one rotates. */
+    DB_READER_INGRESS_SECRET: optionalTrimmedStringFromEnv,
+    DB_READER_INGRESS_SECRET_PREVIOUS: optionalTrimmedStringFromEnv,
+    /**
+     * Key generation of the agents' keys (not in the database, so not in a dump): a key works only while its row
+     * carries this epoch. Changing it revokes every key at once (restore of an old dump, a suspected leak).
+     */
+    DB_READER_KEY_EPOCH: optionalTrimmedStringFromEnv,
     /**
      * «Доска задач»: passwordless handoff ERP → task board by a one-time code (POST /auth/handoff-codes and
      * /auth/handoff-codes/exchange). Off — both answer 404. On requires BACKEND_ENABLE_AUTH and the secret below.
@@ -1013,6 +1023,21 @@ export const envSchema = z
           'BACKEND_WHATSAPP_CLEANUP_OWNER must not be none when WhatsApp is enabled in staging/production',
         path: ['BACKEND_WHATSAPP_CLEANUP_OWNER'],
       });
+    }
+
+    if (env.BACKEND_ENABLE_DB_READER_HTTP) {
+      if (!env.DB_READER_INGRESS_SECRET || env.DB_READER_INGRESS_SECRET.length < 32) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_INGRESS_SECRET (≥ 32 characters) is required when BACKEND_ENABLE_DB_READER_HTTP is on', path: ['DB_READER_INGRESS_SECRET'] });
+      }
+      if (env.DB_READER_INGRESS_SECRET_PREVIOUS && env.DB_READER_INGRESS_SECRET_PREVIOUS.length < 32) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_INGRESS_SECRET_PREVIOUS, when set, must be at least 32 characters', path: ['DB_READER_INGRESS_SECRET_PREVIOUS'] });
+      }
+      if (!env.DB_READER_KEY_EPOCH) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_KEY_EPOCH is required when BACKEND_ENABLE_DB_READER_HTTP is on', path: ['DB_READER_KEY_EPOCH'] });
+      }
+      if ([env.PORT, env.BAZIS_AGENT_PORT, env.ONEC_AGENT_PORT].includes(env.DB_READER_PORT)) {
+        ctx.addIssue({ code: 'custom', message: 'DB_READER_PORT must differ from PORT, BAZIS_AGENT_PORT and ONEC_AGENT_PORT', path: ['DB_READER_PORT'] });
+      }
     }
 
     if (env.BACKEND_ENABLE_BAZIS_SAW_ORDERS) {

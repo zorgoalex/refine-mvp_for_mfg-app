@@ -1,0 +1,34 @@
+# Traefik dynamic configuration (file provider) of the DB reader agents' API — an example.
+# Copy to <project>/data/traefik/dynamic/db-reader-router.yml with mode 600 (it holds the ingress secret) and
+# replace the placeholders. A file-provider router does not depend on backend container labels, so a backend
+# redeploy keeps the route. Its own secret, middlewares and service — nothing shared with the Bazis agent router.
+#
+# - Host: the server's Tailscale name (the certificate from `tailscale cert`, as for the Bazis agent router).
+# - ipAllowList keeps the route closed to everything outside the Tailscale range.
+# - The header proves to the backend that the request passed this router (DB_READER_INGRESS_SECRET); the backend
+#   serves this path only on its own listener (DB_READER_PORT), the public backend host answers 404.
+http:
+  routers:
+    db-reader-agent:
+      rule: "Host(`<SERVER>.<TAILNET>.ts.net`) && PathPrefix(`/api/integration/db-reader/v1/`)"
+      entryPoints: [websecure]
+      tls: {}
+      middlewares: [db-reader-tailnet-only, db-reader-ratelimit, db-reader-ingress-auth]
+      service: db-reader-agent
+  middlewares:
+    db-reader-tailnet-only:
+      ipAllowList:
+        sourceRange: ["100.64.0.0/10"]
+    db-reader-ratelimit:
+      rateLimit:
+        average: 2
+        burst: 10
+    db-reader-ingress-auth:
+      headers:
+        customRequestHeaders:
+          X-Db-Reader-Ingress-Auth: "<DB_READER_INGRESS_SECRET>"
+  services:
+    db-reader-agent:
+      loadBalancer:
+        servers:
+          - url: "http://backend:3004"
