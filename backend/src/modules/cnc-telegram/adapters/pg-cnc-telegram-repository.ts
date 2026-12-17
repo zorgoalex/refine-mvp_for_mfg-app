@@ -6344,6 +6344,10 @@ export async function loadMdfBathColumnAutomationState(
   tx: TransactionClient,
   cutResultId: number,
 ): Promise<{ column: 'baths' | 'baths_ready' | 'baths_laminated'; orderIds: number[] } | null> {
+  // A bath with many orders/details inflates the cost estimate and PostgreSQL JIT-compiles this read for 11+ s
+  // (10 ms without JIT), so a manual SVG upload hit the 10 s query timeout. Off for this transaction, as in the
+  // MDF board dispatch that runs right after it.
+  await tx.query('SET LOCAL jit=off');
   const result = await tx.query<BathColumnAutomationRow>(
     `
     WITH laminated_status_threshold AS (
