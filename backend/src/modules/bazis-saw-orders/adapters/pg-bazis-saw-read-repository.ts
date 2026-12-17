@@ -5,20 +5,21 @@ import { DatabaseService } from '../../../database/database.service';
 import { BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES } from '../bazis-saw-runtime-config.service';
 
 const gunzipAsync = promisify(gunzip);
-/** The one field of the header the card needs; the agent writes it once, in the header. */
-const FILES_MODIFIED_MIN = /"sourceFilesModifiedMinUtc"\s*:\s*"([^"\\]{1,100})"/;
+const FILES_MODIFIED = { min: 'sourceFilesModifiedMinUtc', max: 'sourceFilesModifiedMaxUtc' } as const;
 
 /**
  * When the files of a folder were made on its computer: the earliest modification time of the source files the
- * agent sent with the first revision of that source (`header.sourceFilesModifiedMinUtc`). Unpacked off the main
- * thread and found by the field itself, without parsing the whole document. Null when it is not there or the stored
- * document cannot be read.
+ * agent sent with the first revision of that source (`header.sourceFilesModifiedMinUtc`); with `max` — when they
+ * were last changed (`header.sourceFilesModifiedMaxUtc`). Unpacked off the main thread; the field is read from the
+ * header itself (a field of that name elsewhere in the document does not count). Null when it is not there or the
+ * stored document cannot be read.
  */
-export async function filesModifiedAtOfBody(body: Buffer): Promise<string | null> {
+export async function filesModifiedAtOfBody(body: Buffer, which: 'min' | 'max' = 'min'): Promise<string | null> {
   try {
     const text = (await gunzipAsync(body, { maxOutputLength: BAZIS_REVISION_MAX_UNCOMPRESSED_BYTES })).toString('utf8');
-    const value = FILES_MODIFIED_MIN.exec(text)?.[1];
-    if (!value) return null;
+    const header = (JSON.parse(text) as { header?: Record<string, unknown> } | null)?.header;
+    const value = header?.[FILES_MODIFIED[which]];
+    if (typeof value !== 'string' || !value) return null;
     const time = new Date(value);
     return Number.isNaN(time.getTime()) ? null : time.toISOString();
   } catch {

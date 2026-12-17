@@ -73,6 +73,9 @@ export interface AuditInput {
   };
 }
 
+/** A person's choice of the cutting that counts for a material folder. */
+export interface ManualCuttingChoice { orderId: number; folder: string; materialKey: string; chosenBy: number | null; chosenAt: Date }
+
 /** The cutting that counts for a material folder holding several of them. */
 export interface CuttingState { folder: string; activeMaterialKey: string; basis: 'auto' | 'manual' }
 
@@ -269,6 +272,62 @@ export class PgBazisSawRepository {
       `SELECT revision_no AS "revisionNo", revision_hash AS "revisionHash", receipt, body_gzip AS "bodyGzip"
          FROM bazis_saw_order_revisions WHERE bazis_saw_order_source_id = $1 AND revision_no = $2`, [sourceId, revisionNo]);
     return result.rows[0] ?? null;
+  }
+
+  /** The manual cutting choices of the given orders, as they are now. */
+  async cuttingChoicesOf(tx: DatabaseClient, orderIds: readonly number[]): Promise<ManualCuttingChoice[]> {
+    if (orderIds.length === 0) return [];
+    const result = await tx.query<{ orderId: string; folder: string; materialKey: string; chosenBy: string | null; chosenAt: Date }>(
+      `SELECT bazis_saw_order_id AS "orderId", cutting_folder AS folder, material_key AS "materialKey",
+              chosen_by AS "chosenBy", chosen_at AS "chosenAt"
+         FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = ANY($1::bigint[]) ORDER BY 1, 2`, [orderIds]);
+    return result.rows.map((row) => ({ ...row, orderId: Number(row.orderId), chosenBy: row.chosenBy === null ? null : Number(row.chosenBy) }));
+  }
+
+  /** The live order an order is now: itself, or the one it was merged into. */
+  async liveOrderOf(tx: DatabaseClient, orderId: number): Promise<number | null> {
+    const result = await tx.query<{ id: string }>(
+      `SELECT COALESCE(merged_into_order_id, bazis_saw_order_id) AS id FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [orderId]);
+    return result.rows[0] ? Number(result.rows[0].id) : null;
+  }
+
+  /**
+   * Puts a manual cutting choice on a live order when it applies there by the rule of `decideCuttings`: the chosen
+   * cutting is in the folder and the folder has more than one cutting. `replace` — the choice wins over one the order
+   * holds for the folder now (its own earlier choice over one carried in from a merged order). Returns the choice it
+   * replaced (`replaced`), or whether it was put at all.
+   */
+  async restoreCuttingChoice(
+    tx: DatabaseClient, orderId: number, choice: ManualCuttingChoice, replace: boolean,
+  ): Promise<{ put: boolean; replaced: string | null }> {
+    const applies = await tx.query<{ n: string }>(
+      `SELECT count(*) AS n FROM bazis_saw_order_materials
+        WHERE bazis_saw_order_id = $1 AND cutting_folder = $2
+       HAVING count(*) > 1 AND bool_or(material_key = $3)`, [orderId, choice.folder, choice.materialKey]);
+    if (!applies.rows.length) return { put: false, replaced: null };
+    const held = await tx.query<{ materialKey: string }>(
+      `SELECT material_key AS "materialKey" FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1 AND cutting_folder = $2`,
+      [orderId, choice.folder]);
+    const current = held.rows[0]?.materialKey ?? null;
+    if (current === choice.materialKey || (current !== null && !replace)) return { put: false, replaced: null };
+    await tx.query(
+      `INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by, chosen_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (bazis_saw_order_id, cutting_folder)
+       DO UPDATE SET material_key = EXCLUDED.material_key, chosen_by = EXCLUDED.chosen_by, chosen_at = EXCLUDED.chosen_at`,
+      [orderId, choice.folder, choice.materialKey, choice.chosenBy, choice.chosenAt]);
+    return { put: true, replaced: current };
+  }
+
+  /** The latest revision of each given source: its body and when it arrived. */
+  async latestRevisions(tx: DatabaseClient, sourceIds: readonly number[]): Promise<Map<number, { bodyGzip: Buffer; receivedAt: Date }>> {
+    if (sourceIds.length === 0) return new Map();
+    const result = await tx.query<{ sourceId: string; bodyGzip: Buffer; receivedAt: Date }>(
+      `SELECT DISTINCT ON (bazis_saw_order_source_id) bazis_saw_order_source_id AS "sourceId", body_gzip AS "bodyGzip",
+              received_at AS "receivedAt"
+         FROM bazis_saw_order_revisions WHERE bazis_saw_order_source_id = ANY($1::bigint[])
+        ORDER BY bazis_saw_order_source_id, revision_no DESC`, [sourceIds]);
+    return new Map(result.rows.map((row) => [Number(row.sourceId), { bodyGzip: row.bodyGzip, receivedAt: new Date(row.receivedAt) }]));
   }
 
   async latestRevisionBody(tx: DatabaseClient, sourceId: number): Promise<Buffer | null> {
@@ -589,7 +648,12 @@ export class PgBazisSawRepository {
    * Lower-cased folder names the periodic pass looks at: more than one live order, or a live order with an automatic
    * pairing the earlier rules left «не подтверждено».
    */
-  async namesToReconcile(): Promise<string[]> {
+  /**
+   * Names the periodic pass looks at. `everyOriginal` (the first pass after a start) adds every order the main source
+   * is chosen among several sources of — more than one working original, or only copies and more than one: its
+   * freshest version may be another one than the main source an earlier backend chose.
+   */
+  async namesToReconcile(everyOriginal = false): Promise<string[]> {
     const result = await this.db.query<{ name: string }>(
       `SELECT lower(folder_name) AS name FROM bazis_saw_orders WHERE merged_into_order_id IS NULL
         GROUP BY lower(folder_name) HAVING count(*) > 1
@@ -597,7 +661,16 @@ export class PgBazisSawRepository {
        SELECT lower(o.folder_name) FROM bazis_saw_orders o
          JOIN bazis_saw_order_sources s ON s.bazis_saw_order_id = o.bazis_saw_order_id AND s.replaced_by_source_id IS NULL
         WHERE o.merged_into_order_id IS NULL AND s.pairing_basis = 'auto' AND s.pairing_state = 'ambiguous'
-        ORDER BY 1`);
+       UNION
+       -- An order whose working folders hold different sets of parts: its main source and copy states are checked again.
+       SELECT lower(o.folder_name) FROM bazis_saw_orders o
+         JOIN bazis_saw_order_sources s ON s.bazis_saw_order_id = o.bazis_saw_order_id AND s.replaced_by_source_id IS NULL
+        WHERE o.merged_into_order_id IS NULL
+        GROUP BY o.bazis_saw_order_id, lower(o.folder_name)
+       HAVING count(DISTINCT COALESCE(s.part_fingerprint, '')) > 1
+           OR ($1::boolean AND (count(*) FILTER (WHERE s.role = 'intake') > 1
+                                OR (count(*) FILTER (WHERE s.role = 'intake') = 0 AND count(*) > 1)))
+        ORDER BY 1`, [everyOriginal]);
     return result.rows.map((row) => row.name);
   }
 

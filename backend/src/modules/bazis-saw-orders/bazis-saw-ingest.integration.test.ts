@@ -107,6 +107,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     await q((await readFile(new URL('../../../db/migrations/305_bazis_agent_display_name.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/306_bazis_saw_order_source_files.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q((await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
+    await q((await readFile(new URL('../../../db/migrations/320_bazis_saw_cutting_files_in_force.sql', import.meta.url), 'utf8')).replaceAll('public.', ''));
     await q(`SET search_path="${schema}",public`);
 
     const database = {
@@ -244,38 +245,38 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       .toEqual([{ event: 'bazis_saw.primary_source_changed' }, { event: 'bazis_saw.source_attached' }]);
   });
 
-  it('two managers with the same folder name stay two orders; the copy goes to the one whose parts match, in any order', async () => {
+  it('two managers with the same folder name without an order number stay two orders; the copy goes to the one whose parts match, in any order', async () => {
     for (const sequence of [['a', 'b', 'copy'], ['b', 'copy', 'a'], ['copy', 'b', 'a'], ['copy', 'a', 'b'], ['a', 'copy', 'b'], ['b', 'a', 'copy']]) {
       await q(`TRUNCATE bazis_saw_audit_links, audit_log, outbox_events, bazis_saw_match_queue, bazis_saw_order_onec_links,
         bazis_saw_order_revisions, bazis_saw_order_materials, bazis_saw_order_sources, bazis_saw_orders, bazis_agents CASCADE`);
       const who = { a: await agent('bazis2'), b: await agent('bazis7'), copy: await agent('bazis6-muka4', { newWorkshop: true }) };
       const acks: Record<string, string> = {};
       for (const step of sequence) {
-        acks[step] = (await put(who[step as 'a'], '1771', 1, step === 'b' ? F2 : F1)).ack.erpOrderId;
+        acks[step] = (await put(who[step as 'a'], 'Кухня-А', 1, step === 'b' ? F2 : F1)).ack.erpOrderId;
       }
       expect(await liveOrders(), sequence.join('→')).toBe(2);
       // Wherever the copy was first put, it ends with the original A and never with B.
       const copyOrder = (await q<{ id: string }>(`SELECT bazis_saw_order_id AS id FROM bazis_saw_order_sources WHERE agent_id = $1`, [who.copy.agentId])).rows[0]!.id;
       const aOrder = (await q<{ id: string }>(`SELECT bazis_saw_order_id AS id FROM bazis_saw_order_sources WHERE agent_id = $1`, [who.a.agentId])).rows[0]!.id;
       expect(copyOrder, sequence.join('→')).toBe(aOrder);
-      expect((await ingest.findRevision(who.copy, 'main', '1771', 1))!.erpOrderId).toBe(String(aOrder));
+      expect((await ingest.findRevision(who.copy, 'main', 'Кухня-А', 1))!.erpOrderId).toBe(String(aOrder));
     }
   }, 60_000);
 
   it('a copy whose parts the server never saw at the original stays apart, and joins once the original shows them', async () => {
     const intake = await agent('bazis2');
     const workshop = await agent('bazis6-muka4', { newWorkshop: true });
-    const original = await put(intake, '1774', 1, F2);
-    const copy = await put(workshop, '1774', 1, F1);
+    const original = await put(intake, 'Кухня-Б', 1, F2);
+    const copy = await put(workshop, 'Кухня-Б', 1, F1);
     expect(copy.ack.erpOrderId).not.toBe(original.ack.erpOrderId);
     expect(await liveOrders()).toBe(2);
     // The original is saved back to the set of parts the copy was made from.
-    await put(intake, '1774', 2, F1);
+    await put(intake, 'Кухня-Б', 2, F1);
     expect(await liveOrders()).toBe(1);
     const merged = (await q(`SELECT merged_into_order_id, primary_source_id FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [copy.ack.erpOrderId])).rows[0];
     expect(merged).toEqual({ merged_into_order_id: original.ack.erpOrderId, primary_source_id: null });
     expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue WHERE key = $1`, [copy.ack.erpOrderId])).toBe(0);
-    expect((await ingest.findRevision(workshop, 'main', '1774', 1))!.erpOrderId).toBe(original.ack.erpOrderId);
+    expect((await ingest.findRevision(workshop, 'main', 'Кухня-Б', 1))!.erpOrderId).toBe(original.ack.erpOrderId);
     expect((await q(`SELECT event FROM audit_log WHERE event IN ('bazis_saw.source_moved','bazis_saw.order_merged') ORDER BY event`)).rows)
       .toEqual([{ event: 'bazis_saw.order_merged' }, { event: 'bazis_saw.source_moved' }]);
   });
@@ -283,15 +284,15 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   it('an order with a manual 1C decision is never merged away: the original of the same content joins it', async () => {
     const intake = await agent('bazis2');
     const workshop = await agent('bazis6-muka4', { newWorkshop: true });
-    const original = await put(intake, '1774', 1, F2);
-    const copy = await put(workshop, '1774', 1, F1);
+    const original = await put(intake, 'Кухня-Б', 1, F2);
+    const copy = await put(workshop, 'Кухня-Б', 1, F1);
     await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin) VALUES ($1, 'not_in_onec', 'manual')`, [copy.ack.erpOrderId]);
-    const joined = await put(intake, '1774', 2, F1);
+    const joined = await put(intake, 'Кухня-Б', 2, F1);
     expect(await liveOrders()).toBe(1);
     // The receipt names the order the folder ended in and never counts it as its own duplicate, now and on a repeat.
     expect(joined.ack).toMatchObject({ erpOrderId: copy.ack.erpOrderId, possibleDuplicates: [] });
-    expect((await put(intake, '1774', 2, F1)).ack).toMatchObject({ status: 'duplicate', erpOrderId: copy.ack.erpOrderId, possibleDuplicates: [] });
-    expect(await ingest.findRevision(intake, 'main', '1774', 2)).toMatchObject({ erpOrderId: copy.ack.erpOrderId, possibleDuplicates: [] });
+    expect((await put(intake, 'Кухня-Б', 2, F1)).ack).toMatchObject({ status: 'duplicate', erpOrderId: copy.ack.erpOrderId, possibleDuplicates: [] });
+    expect(await ingest.findRevision(intake, 'main', 'Кухня-Б', 2)).toMatchObject({ erpOrderId: copy.ack.erpOrderId, possibleDuplicates: [] });
     const left = (await q(`SELECT merged_into_order_id FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [original.ack.erpOrderId])).rows[0];
     expect(left).toEqual({ merged_into_order_id: copy.ack.erpOrderId });
     // The original now gives the order its fields.
@@ -326,15 +327,15 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     const workshopNew = await agent('muka4', { newWorkshop: true });
     const intake = await agent('bazis7');
     // Three orders of one content as the earlier rules left them: put with other parts, then made equal.
-    const c1 = await put(workshopOld, '21423', 1, F1);
-    const c2 = await put(workshopNew, '21423', 1, F2);
-    const o = await put(intake, '21423', 1, '3'.repeat(64));
+    const c1 = await put(workshopOld, 'Ясень-темный', 1, F1);
+    const c2 = await put(workshopNew, 'Ясень-темный', 1, F2);
+    const o = await put(intake, 'Ясень-темный', 1, '3'.repeat(64));
     expect(await liveOrders()).toBe(3);
     await q(`UPDATE bazis_saw_order_revisions SET part_fingerprint = $1`, [F1]);
     await q(`UPDATE bazis_saw_order_sources SET part_fingerprint = $1`, [F1]);
     await q(`UPDATE bazis_saw_orders SET part_fingerprint = $1`, [F1]);
     // An order merged earlier into one of them follows to the one that stays (one step for every reader).
-    const older = await put(await agent('old-pc', { newWorkshop: true }), '21423-архив', 1, F2);
+    const older = await put(await agent('old-pc', { newWorkshop: true }), 'Ясень-архив', 1, F2);
     await q(`UPDATE bazis_saw_orders SET merged_into_order_id = $2, merged_at = now() WHERE bazis_saw_order_id = $1`, [older.ack.erpOrderId, c2.ack.erpOrderId]);
     await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin, source_id, onec_ref_key) VALUES ($1, 'linked', 'auto', 1, $2)`,
       [c1.ack.erpOrderId, randomUUID()]);
@@ -385,11 +386,11 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
   it('a merge moves the history of a reinstalled computer too, and says so for every source; the card gives the time of the files', async () => {
     const workshop = await agent('muka4', { newWorkshop: true });
     const intake = await agent('bazis7');
-    const copy = await put(workshop, '1790', 1, F1, { header: { sourceFilesModifiedMinUtc: '2026-12-10T06:16:00Z' } });
+    const copy = await put(workshop, 'Шкаф-В', 1, F1, { header: { sourceFilesModifiedMinUtc: '2026-12-10T06:16:00Z' } });
     const workshop2 = await supersede(workshop);
-    await put(workshop2, '1790', 2, F1);
+    await put(workshop2, 'Шкаф-В', 2, F1);
     // The original as the earlier rules could leave it: its own order with other parts, then made equal.
-    const original = await put(intake, '1790', 1, F2, { header: { sourceFilesModifiedMinUtc: '2026-12-10T06:10:00Z' } });
+    const original = await put(intake, 'Шкаф-В', 1, F2, { header: { sourceFilesModifiedMinUtc: '2026-12-10T06:10:00Z' } });
     await q(`UPDATE bazis_saw_order_revisions SET part_fingerprint = $1`, [F1]);
     await q(`UPDATE bazis_saw_order_sources SET part_fingerprint = $1`, [F1]);
     expect(await ingest.reconcileAllNames()).toBe(1);
@@ -401,7 +402,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     expect((await q<{ ids: number[] }>(`SELECT after_json->'sourceIds' AS ids FROM audit_log WHERE event = 'bazis_saw.order_merged'`)).rows[0]!.ids)
       .toHaveLength(2);
     // The successor of the reinstalled computer still finds its source.
-    expect((await ingest.findRevision(workshop2, 'main', '1790', 2))!.erpOrderId).toBe(kept);
+    expect((await ingest.findRevision(workshop2, 'main', 'Шкаф-В', 2))!.erpOrderId).toBe(kept);
     const card = await reads.card(Number(kept), false) as { sources: Array<{ role: string; filesModifiedAt: string | null }> };
     expect(card.sources.map((source) => [source.role, source.filesModifiedAt])).toEqual([
       ['workshop_copy', null], ['intake', '2026-12-10T06:10:00.000Z']]);
@@ -413,17 +414,17 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     const intake = await agent('bazis7');
     const kept = await agent('bazis2');
     // As the earlier rules left it: copy A (its computer reinstalled) merged into original B with its working source only.
-    const a = await put(workshop, '1797', 1, F1);
+    const a = await put(workshop, 'Шкаф-Г', 1, F1);
     const workshop2 = await supersede(workshop);
-    await put(workshop2, '1797', 2, F1);
-    const b = await put(intake, '1797', 1, F2);
+    await put(workshop2, 'Шкаф-Г', 2, F1);
+    const b = await put(intake, 'Шкаф-Г', 1, F2);
     await q(`UPDATE bazis_saw_order_sources SET bazis_saw_order_id = $2 WHERE bazis_saw_order_id = $1 AND replaced_by_source_id IS NULL`,
       [a.ack.erpOrderId, b.ack.erpOrderId]);
     await q(`UPDATE bazis_saw_orders SET merged_into_order_id = $2, merged_at = now(), primary_source_id = NULL WHERE bazis_saw_order_id = $1`,
       [a.ack.erpOrderId, b.ack.erpOrderId]);
     // C: the same content on another intake computer, with a person's 1C decision: it stays, B joins it.
-    const c = await put(kept, '1797-2', 1, F1);
-    await q(`UPDATE bazis_saw_orders SET folder_name = '1797' WHERE bazis_saw_order_id = $1`, [c.ack.erpOrderId]);
+    const c = await put(kept, 'Шкаф-Г-2', 1, F1);
+    await q(`UPDATE bazis_saw_orders SET folder_name = 'Шкаф-Г' WHERE bazis_saw_order_id = $1`, [c.ack.erpOrderId]);
     await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin) VALUES ($1, 'not_in_onec', 'manual')`, [c.ack.erpOrderId]);
     await q(`UPDATE bazis_saw_order_revisions r SET receipt = receipt || jsonb_build_object('possibleDuplicates', jsonb_build_array($1::text))
               FROM bazis_saw_order_sources s WHERE s.bazis_saw_order_source_id = r.bazis_saw_order_source_id AND s.agent_id = $2`,
@@ -440,7 +441,7 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       { before: a.ack.erpOrderId, replaced: true, merged: b.ack.erpOrderId }]);
     // The whole history is on C, and the old receipt of the copy no longer names C as a duplicate of itself.
     expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_sources WHERE bazis_saw_order_id = $1`, [c.ack.erpOrderId])).toBe(4);
-    expect(await ingest.findRevision(workshop2, 'main', '1797', 2)).toMatchObject({ erpOrderId: c.ack.erpOrderId, possibleDuplicates: [] });
+    expect(await ingest.findRevision(workshop2, 'main', 'Шкаф-Г', 2)).toMatchObject({ erpOrderId: c.ack.erpOrderId, possibleDuplicates: [] });
   });
 
   it('a manual cutting choice of a merged order goes to the order that stays when the periodic pass merges them', async () => {
@@ -451,10 +452,10 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       { materialKey: 'Дуб/old', name: 'Дуб', thickness: 16, sheetsUsed: 1, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-01T10:00:00Z' } },
       { materialKey: 'Дуб/new', name: 'Дуб', thickness: 16, sheetsUsed: 2, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-02T10:00:00Z' } },
     ];
-    const copy = await put(workshop, '1803', 1, F1, { materials: two });
+    const copy = await put(workshop, 'Шкаф-Д', 1, F1, { materials: two });
     await q(`INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by, chosen_at)
               VALUES ($1, 'Дуб', 'Дуб/old', 7, now())`, [copy.ack.erpOrderId]);
-    const original = await put(intake, '1803', 1, F2, { materials: two });
+    const original = await put(intake, 'Шкаф-Д', 1, F2, { materials: two });
     await q(`UPDATE bazis_saw_order_revisions SET part_fingerprint = $1`, [F1]);
     await q(`UPDATE bazis_saw_order_sources SET part_fingerprint = $1`, [F1]);
     expect(await ingest.reconcileAllNames()).toBe(1);
@@ -494,6 +495,297 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
     expect((await ingest.findRevision(intake, 'main', '1782', 1))!.erpOrderId)
       .toBe((await ingest.findRevision(workshop, 'main', '1782', 1))!.erpOrderId);
     expect([original.created, copy.created]).toEqual([true, true]);
+  });
+
+  describe('a folder name with an order number is the order itself', () => {
+    // When the files were changed, in days from now (the dates must stay within the 60-day window of today).
+    // One base for the whole group: the same folder on two computers has the same file times to the millisecond.
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const at = (days: number) => {
+      const time = new Date(base + days * 86_400_000).toISOString();
+      return { header: { sourceFilesModifiedMinUtc: time, sourceFilesModifiedMaxUtc: time } };
+    };
+    const primaryAgent = async (orderId: string) => (await q<{ agent: string }>(
+      `SELECT s.agent_id AS agent FROM bazis_saw_orders o JOIN bazis_saw_order_sources s ON s.bazis_saw_order_source_id = o.primary_source_id
+        WHERE o.bazis_saw_order_id = $1`, [orderId])).rows[0]!.agent;
+    const F3 = '3'.repeat(64);
+
+    it('the production case 21423: the order changed and saved as a new folder elsewhere is the same order, its fresher version shown', async () => {
+      const kdt = await agent('bazis7');
+      const copy = await agent('muka4', { newWorkshop: true });
+      const nanxing = await agent('bazis2');
+      const first = await put(kdt, '21423-Ясень-темный', 1, F1, at(-7));
+      await put(copy, '21423-Ясень-темный', 1, F1, at(-7));
+      const changed = await put(nanxing, '21423-Ясень-темный', 1, F2, at(-2));
+      expect(changed.ack.erpOrderId).toBe(first.ack.erpOrderId);
+      expect(await liveOrders()).toBe(1);
+      const id = first.ack.erpOrderId;
+      expect(await primaryAgent(id)).toBe(nanxing.agentId);
+      expect((await q(`SELECT part_fingerprint AS fp FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [id])).rows[0]).toEqual({ fp: F2 });
+      // The folders of the earlier version — the old original and the copy of the workshop — are «состав отличается».
+      expect((await sourcesOf(id)).map((row) => [row.role, row.copy])).toEqual([['intake', 'differs'], ['workshop_copy', 'differs'], ['intake', null]]);
+      const audit = (await q<{ event: string; basis: string | null; reason: string | null }>(
+        `SELECT event, after_json->>'basis' AS basis, after_json->>'reason' AS reason FROM audit_log
+          WHERE event IN ('bazis_saw.source_attached', 'bazis_saw.primary_source_changed') ORDER BY created_at`)).rows;
+      expect(audit).toEqual([
+        { event: 'bazis_saw.source_attached', basis: 'fingerprint', reason: null },
+        { event: 'bazis_saw.primary_source_changed', basis: null, reason: 'fresher_version' },
+        { event: 'bazis_saw.source_attached', basis: 'name', reason: null }]);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.primary_source_changed'`)).toBe(1);
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_match_queue WHERE key = $1`, [id])).toBe(1);
+
+      // The old folder sent again, unchanged, never takes the order back; a newer change of it does.
+      await put(kdt, '21423-Ясень-темный', 2, F1, { ...at(-7), salt: 'again' });
+      expect(await primaryAgent(id)).toBe(nanxing.agentId);
+      await put(kdt, '21423-Ясень-темный', 3, F3, at(-1));
+      expect(await primaryAgent(id)).toBe(kdt.agentId);
+      expect((await q(`SELECT part_fingerprint AS fp FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [id])).rows[0]).toEqual({ fp: F3 });
+      // The copy still holds an earlier version: «состав отличается» until it is copied again.
+      expect((await sourcesOf(id)).map((row) => row.copy)).toEqual([null, 'differs', 'differs']);
+    });
+
+    it('a computer sending the same version again keeps the order where it is; with no file times the later arrival is fresher', async () => {
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const first = await put(a, '9775-Белый', 1, F1, at(-20));
+      await put(b, '9775-Белый', 1, F1, at(-20));
+      expect(await primaryAgent(first.ack.erpOrderId)).toBe(a.agentId);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.primary_source_changed'`)).toBe(0);
+      const c = await agent('bazis8');
+      await put(c, '9775-Белый', 1, F2);
+      expect(await liveOrders()).toBe(1);
+      expect(await primaryAgent(first.ack.erpOrderId)).toBe(c.agentId);
+    });
+
+    it('the periodic pass brings together the orders of one numbered name the earlier rules left apart, the freshest version shown', async () => {
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const copy = await agent('muka4', { newWorkshop: true });
+      const older = await put(a, '21339-Кашемир', 1, F1, at(-20));
+      await put(copy, '21339-Кашемир', 1, F1, at(-20));
+      const other = await put(b, '21339-Кашемир-x', 1, F2, at(-19));
+      await q(`UPDATE bazis_saw_orders SET folder_name = '21339-Кашемир' WHERE bazis_saw_order_id = $1`, [other.ack.erpOrderId]);
+      expect(await liveOrders()).toBe(2);
+      expect(await ingest.reconcileAllNames()).toBe(1);
+      expect(await liveOrders()).toBe(1);
+      const kept = older.ack.erpOrderId;
+      expect(await primaryAgent(kept)).toBe(b.agentId);
+      expect((await q<{ basis: string }>(`SELECT after_json->>'basis' AS basis FROM audit_log WHERE event = 'bazis_saw.order_merged'`)).rows)
+        .toEqual([{ basis: 'name' }]);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.primary_source_changed' AND after_json->>'reason' = 'moved'`)).toBe(1);
+      expect(await ingest.reconcileAllNames()).toBe(0);
+    });
+
+    it('a manual cutting choice survives an upload of a version that does not become the main one', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO NOTHING`);
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const two = [
+        { materialKey: 'Дуб/old', name: 'Дуб', thickness: 16, sheetsUsed: 1, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-01T10:00:00Z' } },
+        { materialKey: 'Дуб/new', name: 'Дуб', thickness: 16, sheetsUsed: 2, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-02T10:00:00Z' } },
+      ];
+      const first = await put(a, '1810-Дуб', 1, F1, { ...at(-3), materials: two });
+      await put(b, '1810-Дуб', 1, F1, { ...at(-5), materials: two });
+      const id = first.ack.erpOrderId;
+      expect(await primaryAgent(id)).toBe(a.agentId);
+      await q(`INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by, chosen_at)
+                VALUES ($1, 'Дуб', 'Дуб/old', 7, now())`, [id]);
+      // A saves another version whose files are older than those of B: B becomes the main one; A's document is never
+      // applied, so the choice it lacks is not dropped on the way.
+      await put(a, '1810-Дуб', 2, F2, { ...at(-6), materials: [two[1]] });
+      expect(await primaryAgent(id)).toBe(b.agentId);
+      expect((await q(`SELECT material_key AS key FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1`, [id])).rows)
+        .toEqual([{ key: 'Дуб/old' }]);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.primary_source_changed'`)).toBe(1);
+    });
+
+    it('the periodic pass sets right an order the earlier rules settled: its originals went apart, the older one is still the main one', async () => {
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const copy = await agent('muka4', { newWorkshop: true });
+      const first = await put(a, '9720-Белый', 1, F1, at(-6));
+      await put(b, '9720-Белый', 1, F1, at(-6));
+      await put(copy, '9720-Белый', 1, F1, at(-6));
+      // As 0.5.89 left it: B changed (fresher, other parts) while A stayed the main one; the copy «same» by history.
+      await q(`UPDATE bazis_saw_order_sources SET part_fingerprint = $2 WHERE agent_id = $1`, [b.agentId, F2]);
+      await q(`UPDATE bazis_saw_order_revisions r SET part_fingerprint = $2, body_gzip = $3 FROM bazis_saw_order_sources s
+                WHERE s.bazis_saw_order_source_id = r.bazis_saw_order_source_id AND s.agent_id = $1`,
+        [b.agentId, F2, gzipSync(Buffer.from(JSON.stringify({ schema: 'bazis-order/v1', orderKey: '9720-Белый',
+          header: { partFingerprint: F2, ...at(-1).header }, materials: [], totals: { materialCount: 0 } })))]);
+      expect(await ingest.reconcileAllNames()).toBe(0);
+      const id = first.ack.erpOrderId;
+      expect(await primaryAgent(id)).toBe(b.agentId);
+      expect((await sourcesOf(id)).map((row) => row.copy)).toEqual(['differs', null, 'differs']);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.primary_source_changed' AND after_json->>'reason' = 'recheck'`)).toBe(1);
+      // A later recheck that only changes copy states still moves the order version on, once.
+      await q(`UPDATE bazis_saw_order_sources SET copy_state = 'same' WHERE agent_id = $1`, [copy.agentId]);
+      const version = await scalar(`SELECT version AS n FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [id]);
+      expect(await ingest.reconcileAllNames()).toBe(0);
+      expect(await scalar(`SELECT version AS n FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [id])).toBe(version + 1);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.copy_states_changed'`)).toBe(1);
+      // Nothing left to set right: a second pass writes nothing.
+      const outbox = await scalar(`SELECT count(*) AS n FROM outbox_events`);
+      expect(await ingest.reconcileAllNames()).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events`)).toBe(outbox);
+    });
+
+    it('a reinstalled computer whose version is not the freshest: one transition from the source that was the main one', async () => {
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const first = await put(a, '1811-Дуб', 1, F1, at(-5));
+      await put(b, '1811-Дуб', 1, F1, at(-5));
+      const id = first.ack.erpOrderId;
+      const aSource = (await q<{ id: string }>(`SELECT bazis_saw_order_source_id AS id FROM bazis_saw_order_sources WHERE agent_id = $1`, [a.agentId])).rows[0]!.id;
+      const bSource = (await q<{ id: string }>(`SELECT bazis_saw_order_source_id AS id FROM bazis_saw_order_sources WHERE agent_id = $1`, [b.agentId])).rows[0]!.id;
+      const a2 = await supersede(a);
+      await put(a2, '1811-Дуб', 2, F2, at(-6));
+      expect(await primaryAgent(id)).toBe(b.agentId);
+      const changes = (await q<{ before: string; after: string }>(
+        `SELECT before_json->>'primarySourceId' AS before, after_json->>'primarySourceId' AS after FROM audit_log
+          WHERE event = 'bazis_saw.primary_source_changed'`)).rows;
+      expect(changes).toEqual([{ before: aSource, after: bSource }]);
+      expect((await q<{ payload: Record<string, unknown> }>(
+        `SELECT payload_json AS payload FROM outbox_events WHERE event_type = 'bazis_saw.primary_source_changed'`)).rows[0]!.payload)
+        .toMatchObject({ previousSourceId: Number(aSource), sourceId: Number(bSource) });
+      // The same upload again changes nothing.
+      expect((await put(a2, '1811-Дуб', 2, F2, at(-6))).ack.status).toBe('duplicate');
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.primary_source_changed'`)).toBe(1);
+    });
+
+    it('the same parts with files changed later on another computer (drilling, materials) become the main version', async () => {
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const first = await put(a, '1812-Дуб', 1, F1, at(-5));
+      await put(b, '1812-Дуб', 1, F1, { ...at(-2), materials: [] });
+      expect(await primaryAgent(first.ack.erpOrderId)).toBe(b.agentId);
+      expect((await q(`SELECT material_count FROM bazis_saw_orders WHERE bazis_saw_order_id = $1`, [first.ack.erpOrderId])).rows[0])
+        .toEqual({ material_count: 0 });
+    });
+
+    it('the first pass after a start re-elects orders an earlier backend settled with several originals of the same parts', async () => {
+      await ingest.reconcileAllNames(); // the shared service has had its first pass
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      const first = await put(a, '1813-Дуб', 1, F1, at(-6));
+      await put(b, '1813-Дуб', 1, F1, at(-6));
+      const id = first.ack.erpOrderId;
+      // As an earlier backend left it: B's files were changed later (drilling), A stayed the main one.
+      await q(`UPDATE bazis_saw_order_revisions r SET body_gzip = $2 FROM bazis_saw_order_sources s
+                WHERE s.bazis_saw_order_source_id = r.bazis_saw_order_source_id AND s.agent_id = $1`,
+        [b.agentId, gzipSync(Buffer.from(JSON.stringify({ schema: 'bazis-order/v1', orderKey: '1813-Дуб',
+          header: { partFingerprint: F1, ...at(-1).header }, materials: [], totals: { materialCount: 0 } })))]);
+      expect(await primaryAgent(id)).toBe(a.agentId);
+      // A pass that is not the first one after a start does not look at it; the first one does, once.
+      expect(await ingest.reconcileAllNames()).toBe(0);
+      expect(await primaryAgent(id)).toBe(a.agentId);
+      // An order of copies only, settled the same way: the older copy is the main one.
+      const c1 = await agent('muka4', { newWorkshop: true });
+      const c2 = await agent('muka5', { newWorkshop: true });
+      const copies = await put(c1, '1814-Дуб', 1, F1, at(-6));
+      await put(c2, '1814-Дуб', 1, F1, at(-6));
+      await q(`UPDATE bazis_saw_order_revisions r SET body_gzip = $2 FROM bazis_saw_order_sources s
+                WHERE s.bazis_saw_order_source_id = r.bazis_saw_order_source_id AND s.agent_id = $1`,
+        [c2.agentId, gzipSync(Buffer.from(JSON.stringify({ schema: 'bazis-order/v1', orderKey: '1814-Дуб',
+          header: { partFingerprint: F1, ...at(-1).header }, materials: [], totals: { materialCount: 0 } })))]);
+      // The first pass after a start fails on a folder name: it is repeated whole by the next pass.
+      const restarted = new BazisSawIngestService(orders);
+      const transaction = orders.transaction.bind(orders);
+      let calls = 0;
+      orders.transaction = ((handler: Parameters<typeof transaction>[0]) => {
+        calls += 1;
+        return calls === 1 ? Promise.reject(new Error('lock timeout')) : transaction(handler);
+      }) as typeof orders.transaction;
+      try {
+        await restarted.reconcileAllNames();
+      } finally {
+        orders.transaction = transaction;
+      }
+      expect(await restarted.reconcileAllNames()).toBe(0);
+      expect(await primaryAgent(id)).toBe(b.agentId);
+      expect(await primaryAgent(copies.ack.erpOrderId)).toBe(c2.agentId);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events WHERE event_type = 'bazis_saw.primary_source_changed'`)).toBe(2);
+      const outbox = await scalar(`SELECT count(*) AS n FROM outbox_events`);
+      expect(await new BazisSawIngestService(orders).reconcileAllNames()).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM outbox_events`)).toBe(outbox);
+    });
+
+    it('a manual cutting choice survives a version applied on the way to a merge (a name without a number)', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор') ON CONFLICT (user_id) DO NOTHING`);
+      const a1 = await agent('bazis7');
+      const a2 = await agent('bazis2');
+      const b = await agent('bazis8');
+      const two = [
+        { materialKey: 'Дуб/old', name: 'Дуб', thickness: 16, sheetsUsed: 1, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-01T10:00:00Z' } },
+        { materialKey: 'Дуб/new', name: 'Дуб', thickness: 16, sheetsUsed: 2, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-02T10:00:00Z' } },
+      ];
+      const order = await put(a1, 'Кухня-Ж', 1, F1, { ...at(-8), materials: two });
+      await put(a2, 'Кухня-Ж', 1, F1, { ...at(-9), materials: two });
+      const id = order.ack.erpOrderId;
+      await q(`INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by, chosen_at)
+                VALUES ($1, 'Дуб', 'Дуб/old', 7, now())`, [id]);
+      await put(b, 'Кухня-Ж', 1, F2, { ...at(-3), materials: two });
+      expect(await liveOrders()).toBe(2);
+      // The second computer of A saves the parts of B with only the new cutting: its version wins inside A, then A and
+      // B become one order and B, the freshest, gives the fields — with the cutting the person chose.
+      await put(a2, 'Кухня-Ж', 2, F2, { ...at(-6), materials: [two[1]] });
+      expect(await liveOrders()).toBe(1);
+      expect(await primaryAgent(id)).toBe(b.agentId);
+      expect((await q(`SELECT material_key AS key FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1`, [id])).rows)
+        .toEqual([{ key: 'Дуб/old' }]);
+      expect((await q(`SELECT material_key AS key, is_active AS active FROM bazis_saw_order_materials WHERE bazis_saw_order_id = $1 ORDER BY 1`, [id])).rows)
+        .toEqual([{ key: 'Дуб/new', active: false }, { key: 'Дуб/old', active: true }]);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.cutting_choice_kept'`)).toBe(1);
+    });
+
+    it('on a merge the choice of the order that stays wins over the choice of the merged one; a choice that no longer applies is not kept', async () => {
+      await q(`INSERT INTO users VALUES (7, 'admin', 'Администратор'), (8, 'master', 'Мастер') ON CONFLICT (user_id) DO NOTHING`);
+      const a1 = await agent('bazis7');
+      const a2 = await agent('bazis2');
+      const b = await agent('bazis8');
+      const two = [
+        { materialKey: 'Дуб/old', name: 'Дуб', thickness: 16, sheetsUsed: 1, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-01T10:00:00Z' } },
+        { materialKey: 'Дуб/new', name: 'Дуб', thickness: 16, sheetsUsed: 2, cuttingVariant: { folder: 'Дуб', modifiedUtc: '2026-11-02T10:00:00Z' } },
+      ];
+      const order = await put(a1, 'Кухня-З', 1, F1, { ...at(-8), materials: two });
+      await put(a2, 'Кухня-З', 1, F1, { ...at(-9), materials: two });
+      const id = order.ack.erpOrderId;
+      const other = await put(b, 'Кухня-З', 1, F2, { ...at(-3), materials: two });
+      await q(`INSERT INTO bazis_saw_order_cutting_choices (bazis_saw_order_id, cutting_folder, material_key, chosen_by, chosen_at)
+                VALUES ($1, 'Дуб', 'Дуб/old', 7, now()), ($2, 'Дуб', 'Дуб/new', 8, now())`, [id, other.ack.erpOrderId]);
+      await put(a2, 'Кухня-З', 2, F2, { ...at(-6), materials: [two[1]] });
+      expect(await liveOrders()).toBe(1);
+      expect((await q(`SELECT material_key AS key, chosen_by AS who FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1`, [id])).rows)
+        .toEqual([{ key: 'Дуб/old', who: '7' }]);
+      expect((await q(`SELECT material_key AS key FROM bazis_saw_order_materials WHERE bazis_saw_order_id = $1 AND is_active`, [id])).rows)
+        .toEqual([{ key: 'Дуб/old' }]);
+      expect((await q<{ before: string | null }>(`SELECT before_json->>'materialKey' AS before FROM audit_log WHERE event = 'bazis_saw.cutting_choice_kept'`)).rows)
+        .toEqual([{ before: 'Дуб/new' }]);
+      // The freshest version keeps one cutting of the folder only: no choice is left to keep, and nothing is recorded.
+      await q(`DELETE FROM audit_log WHERE event = 'bazis_saw.cutting_choice_kept'`);
+      await put(b, 'Кухня-З', 2, F2, { ...at(-1), materials: [two[0]] });
+      expect(await scalar(`SELECT count(*) AS n FROM bazis_saw_order_cutting_choices WHERE bazis_saw_order_id = $1`, [id])).toBe(0);
+      expect(await scalar(`SELECT count(*) AS n FROM audit_log WHERE event = 'bazis_saw.cutting_choice_kept'`)).toBe(0);
+    });
+
+    it('stays apart: a name without a number, dates more than 60 days apart, two manual 1C decisions', async () => {
+      const a = await agent('bazis7');
+      const b = await agent('bazis2');
+      await put(a, 'Новый-раскрой', 1, F1);
+      await put(b, 'Новый-раскрой', 1, F2);
+      expect(await liveOrders()).toBe(2);
+      const old = await put(a, '1742', 1, F1);
+      await q(`UPDATE bazis_saw_orders SET order_date = order_date - 61 WHERE bazis_saw_order_id = $1`, [old.ack.erpOrderId]);
+      await put(b, '1742', 1, F2);
+      expect(await liveOrders()).toBe(4);
+      const m1 = await put(a, '188-МДФ', 1, F1);
+      const m2 = await put(b, '188-МДФ-x', 1, F2);
+      await q(`UPDATE bazis_saw_orders SET folder_name = '188-МДФ' WHERE bazis_saw_order_id = $1`, [m2.ack.erpOrderId]);
+      for (const order of [m1, m2]) {
+        await q(`INSERT INTO bazis_saw_order_onec_links (bazis_saw_order_id, kind, origin) VALUES ($1, 'not_in_onec', 'manual')`, [order.ack.erpOrderId]);
+      }
+      expect(await ingest.reconcileAllNames()).toBe(0);
+      expect(await liveOrders()).toBe(6);
+    });
   });
 
   describe('registration and agent events', () => {
@@ -733,15 +1025,15 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       expect(await reads.document(999_999)).toBeNull();
     });
 
-    it('an order with a part without a GUID is never paired with a same-name folder by the set of parts', async () => {
+    it('an order with a part without a GUID is never paired with a same-name folder (without an order number) by the set of parts', async () => {
       const intake = await agent('bazis2');
       const workshop = await agent('bazis6-muka4', { newWorkshop: true });
       const warned = { warnings: [{ code: 'PART_WITHOUT_GUID', materialKey: 'ЛДСП-16-Белый-3', label: '7' }] };
       const put2 = (who: BazisAgentContext) => {
-        const json = Buffer.from(JSON.stringify({ schema: 'bazis-order/v1', orderKey: '1790', header: { partFingerprint: F1 },
+        const json = Buffer.from(JSON.stringify({ schema: 'bazis-order/v1', orderKey: 'Шкаф-Е', header: { partFingerprint: F1 },
           materials: [{ materialKey: 'm' }], ...warned }));
         const body = gzipSync(json);
-        return ingest.storeRevision(who, { rootId: 'main', orderKey: '1790', revisionNo: 1, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
+        return ingest.storeRevision(who, { rootId: 'main', orderKey: 'Шкаф-Е', revisionNo: 1, body, contentSha256: sha256Hex(body), revisionHash: sha256Hex(json) });
       };
       await put2(intake);
       await put2(workshop);
