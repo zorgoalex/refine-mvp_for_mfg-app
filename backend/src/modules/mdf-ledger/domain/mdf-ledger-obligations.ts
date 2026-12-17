@@ -37,6 +37,10 @@ export interface MdfObligationInput {
    * proven supply the allocator reserves (reserved → consumed up to the laminated balance). Positions without proof
    * must be quarantined (`reopened_without_proof`) by the caller. */
   reopenedOrderIds?: ReadonlySet<number>;
+  /** Baths whose lamination is attributed in this command (the shadow reconstructor's laminated baths, stage 3 R2.3):
+   * like a reopened owner, their laminated balance takes proven supply BEFORE the allocator, oldest bath first, per
+   * position, independently of the rest of the set; what stays unproven is the caller's `unattributed_lamination`. */
+  laminationAttributionBathIds?: readonly string[];
   /** Details whose quarantine opens or is resolved in this command: their supply joins or leaves the pool. */
   quarantineChangedDetailIds?: ReadonlySet<number>;
   /** Baths that were ready before the command: a readiness change makes all their owners affected. */
@@ -276,12 +280,16 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
   //     unproven is the caller's `reopened_without_proof` quarantine; otherwise step 8 reports it.
   const selected = input.baths.filter((b) => !removed.has(b.bathId));
   const byAge = [...selected].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || compareText(a.bathId, b.bathId));
+  const byBath = new Map(selected.map((b) => [b.bathId, b]));
   const attribute = (row: Row) => {
     row.state = 'consumed';
     transitions.set(row.id, { allocationId: row.id, from: 'reserved', to: 'consumed', op: 'lamination_confirm', reason: 'REOPENED_ATTRIBUTED' });
   };
+  const attributionBaths = new Set(input.laminationAttributionBathIds ?? []);
+  const attributable = (bath: MdfBathSnapshot, orderId: number) =>
+    (input.reopenedOrderIds?.has(orderId) || attributionBaths.has(bath.bathId)) && !input.closedOrderIds.has(orderId);
   for (const bath of byAge) {
-    const items = [...new Map(bath.items.filter((i) => input.reopenedOrderIds?.has(i.orderId)
+    const items = [...new Map(bath.items.filter((i) => attributable(bath, i.orderId) && i.orderOpen
       && !input.quarantinedDetailIds.has(i.detailId)).map((i) => [i.detailId, i])).values()].sort((a, b) => a.detailId - b.detailId);
     for (const item of items) {
       const lam = balances.filter((b) => b.cardKind === 'bath' && b.cardId === bath.bathId && b.detailId === item.detailId
@@ -312,6 +320,21 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
         rows.push({ id: nextTemp--, progressId: supply.progressId, orderId: item.orderId, detailId: item.detailId, bathId: bath.bathId,
           qty: take, state: 'reserved', op: 'none', reason: 'REOPENED_ATTRIBUTED', inserted: true,
           insertState: 'reserved', insertOp: 'none', insertReason: 'REOPENED_ATTRIBUTED' });
+        attribute(rows[rows.length - 1]!);
+        gap -= take;
+      }
+      // A laminated bath takes a piece another, unlaminated and not frozen, bath only reserved (codex/agy r5-1): the
+      // lamination is a physical fact, a reservation is not. Youngest reservations first; the rest of a split row stays.
+      const holders = rows.filter((r) => r.state === 'reserved' && r.bathId !== bath.bathId && !frozen.has(r.bathId)
+        && r.detailId === item.detailId && r.orderId === item.orderId)
+        .sort((x, y) => (Date.parse(byBath.get(y.bathId)?.createdAt ?? '') || 0) - (Date.parse(byBath.get(x.bathId)?.createdAt ?? '') || 0)
+          || compareText(y.bathId, x.bathId) || y.id - x.id);
+      for (const row of holders) {
+        if (gap <= 0) break;
+        const take = Math.min(gap, row.qty);
+        release(row, 'none', 'LAMINATION_PREEMPTED');
+        if (row.qty > take) insert(row, row.progressId, row.qty - take, 'reserved', 'none', 'LAMINATION_PREEMPTED');
+        insert({ ...row, bathId: bath.bathId }, row.progressId, take, 'reserved', 'none', 'REOPENED_ATTRIBUTED');
         attribute(rows[rows.length - 1]!);
         gap -= take;
       }
@@ -356,7 +379,7 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
       // A closed co-owner's position supplies nothing (R4.5): its lamination may be historical, only overspend is wrong.
       // A reopened owner's lamination above the current demand is historical excess (R2.2): consumed = min(laminated, demand).
       const demand = bath.items.filter((i) => i.detailId === detailId).reduce((s, i) => s + i.quantity, 0);
-      const reopened = bath.items.some((i) => i.detailId === detailId && input.reopenedOrderIds?.has(i.orderId));
+      const reopened = bath.items.some((i) => i.detailId === detailId && (input.reopenedOrderIds?.has(i.orderId) || attributionBaths.has(bath.bathId)));
       const expected = reopened ? Math.min(laminated, demand) : laminated;
       if (closedItems.has(detailId) ? consumed > laminated : consumed !== expected) conflicts.push({ code: 'LAMINATION_INCONSISTENT', bathId: bath.bathId, detailId, consumed, laminated });
     }
@@ -431,6 +454,7 @@ export function planMdfObligations(input: MdfObligationInput): MdfObligationPlan
     removedBaths: [...input.removedBaths].sort((a, b) => compareText(a.bathId, b.bathId))
       .map((b) => [b.bathId, b.frozen, b.laminated, [...b.ownerOrderIds].sort((x, y) => x - y)]),
     reopened: [...(input.reopenedOrderIds ?? [])].sort((a, b) => a - b),
+    attribution: [...attributionBaths].sort(compareText),
     previouslyReady: [...wasReady].sort(compareText),
     quarantineChanged: [...(input.quarantineChangedDetailIds ?? [])].sort((a, b) => a - b),
     statusChanged: [...boundary].sort((a, b) => a - b),

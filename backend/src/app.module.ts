@@ -54,6 +54,7 @@ import { OnecAgentModule } from './modules/onec-agent/onec-agent.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { OnecSyncModule } from './modules/onec-sync/onec-sync.module';
 import { MdfBoardModule } from './modules/mdf-board/mdf-board.module';
+import { MdfLedgerModule } from './modules/mdf-ledger/mdf-ledger.module';
 
 @Module({
   imports: [
@@ -114,6 +115,7 @@ import { MdfBoardModule } from './modules/mdf-board/mdf-board.module';
     InventoryModule,
     OnecSyncModule,
     MdfBoardModule,
+    MdfLedgerModule,
   ],
 })
 export class AppModule {}
