@@ -58,4 +58,12 @@ describe('erp-db-reader-mcp', () => {
     expect(text(answers.get(1))).toMatch(/HTTP 503 Service Unavailable/);
     expect(hits).toBe(2);
   });
+
+  it('an answer bigger than the limit is an error, never a cut', async () => {
+    const big = JSON.stringify({ columns: [{ name: 'p', type: 'text' }], rows: [{ p: 'x'.repeat(1_100_000) }], rowCount: 1, complete: true, replicaLagMs: 0 });
+    const url = await serve((_u, res) => { res.setHeader('Content-Type', 'application/json'); res.end(big); });
+    const answers = await runMcp({ ERP_DB_READER_URL: url, ERP_DB_READER_KEY: 'k'.repeat(43) }, [call(1, 'db_query', { sql: 'SELECT 1' })]);
+    expect(answers.get(1).result.isError).toBe(true);
+    expect(text(answers.get(1))).toMatch(/слишком большой/);
+  });
 });

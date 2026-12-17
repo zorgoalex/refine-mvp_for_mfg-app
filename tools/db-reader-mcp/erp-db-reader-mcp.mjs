@@ -18,7 +18,7 @@ const BASE_OK = /^https:\/\/[^/\s]+\/\S*$/.test(`${BASE}/`) || /^http:\/\/(127\.
 const KEY = (process.env.ERP_DB_READER_KEY || '').trim();
 const TIMEOUT_MS = 45_000;
 const SCHEMA_TTL_MS = 10 * 60_000;
-const MAX_TEXT = 200_000; // characters of one tool answer; bigger answers are cut with a note
+const MAX_TEXT = 1_000_000; // characters of one tool answer; a bigger answer is an error (never cut)
 
 const log = (...args) => process.stderr.write(`[erp-db-reader-mcp] ${args.join(' ')}\n`);
 
@@ -49,6 +49,7 @@ async function apiOnce(method, path, body) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response;
+  let raw;
   try {
     response = await fetch(BASE + path, {
       method,
@@ -56,13 +57,14 @@ async function apiOnce(method, path, body) {
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
+    // the timer covers the body too: a stalled body must not hold the queue
+    raw = await response.text();
   } catch (error) {
     const reason = controller.signal.aborted ? `нет ответа за ${TIMEOUT_MS / 1000} с` : (error?.cause?.code || error?.message || 'ошибка сети');
     throw new UserError(`Шлюз ERP недоступен (${reason}). Компьютер в сети Tailscale? Адрес: ${BASE}`);
   } finally {
     clearTimeout(timer);
   }
-  const raw = await response.text();
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
   if (!response.ok) {
@@ -246,8 +248,12 @@ async function handle(message) {
       const tool = TOOLS.find((t) => t.name === params?.name);
       if (!tool) { fail(-32602, `Неизвестный инструмент: ${params?.name}`); return; }
       try {
-        let text = await tool.run(params?.arguments || {});
-        if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)}\n… ответ обрезан (${text.length} символов): сузьте запрос, уменьшите limit или колонки`;
+        const text = await tool.run(params?.arguments || {});
+        if (text.length > MAX_TEXT) {
+          // never a cut (invalid) answer: the agent narrows the request instead
+          reply({ content: [{ type: 'text', text: `Ответ слишком большой для агента (${text.length} символов, предел ${MAX_TEXT}): уменьшите limit, число колонок или выберите части длинных полей (left(…, N)).` }], isError: true });
+          return;
+        }
         reply({ content: [{ type: 'text', text }] });
       } catch (error) {
         const text = error instanceof UserError ? error.message : `Внутренняя ошибка: ${error?.message || error}`;
