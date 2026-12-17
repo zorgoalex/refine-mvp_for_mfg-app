@@ -3298,6 +3298,10 @@ probe_file() {
     # 319: «Агенты чтения БД: ключи» — the explicit-grant-only permission, dangerous, granted to no role by the migration.
     319_db_reader_manage_permission*) probe_all \
       "SELECT EXISTS (SELECT 1 FROM permissions_catalog WHERE permission_name = 'db_reader.manage' AND is_dangerous AND is_active);" ;;
+    # 320: the cutting files of an original that is not the main source (an older version of the order) are not in force.
+    320_bazis_saw_cutting_files_in_force*) probe_all \
+      "$(q_tbl bazis_saw_order_cutting_files)" \
+      "SELECT pg_get_viewdef('public.bazis_saw_order_cutting_files'::regclass) LIKE '%bool_or((NOT ((s.role = ''intake''::text) AND (s.copy_state IS NOT NULL)))) OVER (PARTITION BY%';" ;;
     # 303: DB reader connector — schema db_reader with its tables, functions and the explicit column registry.
     303_db_reader*) probe_all \
       "SELECT to_regclass('db_reader.agents') IS NOT NULL;" \
@@ -3744,6 +3748,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     319_db_reader_manage_permission*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    320_bazis_saw_cutting_files_in_force*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     303_db_reader*)
