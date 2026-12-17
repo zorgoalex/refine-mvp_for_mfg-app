@@ -16059,7 +16059,7 @@ paths:
     get:
       tags: [CncChatSignals]
       operationId: getCncSawnSignalSettings
-      summary: Read the «move the file to Распилено by 👍» switch and the activation time
+      summary: Read the «move the file to Распилено by a chat reaction» switch, the activation time and the reaction set (reactions, reactionsRevision)
       security: [{ bearerAuth: [] }]
       x-permission: cut.manage or audit.view
       responses:
@@ -16074,7 +16074,10 @@ paths:
     put:
       tags: [CncChatSignals]
       operationId: updateCncSawnSignalSettings
-      summary: Switch the automatic move to «Распилено» by 👍 (idempotent by key; signals are journaled either way)
+      summary: >-
+        Switch the automatic move to «Распилено» and/or replace the set of chat reactions that mean «Распилено»
+        (idempotent by key; a reaction set change needs the revision it was read at, 409 CNC_SAWN_REACTIONS_CHANGED
+        otherwise; signals are journaled either way)
       security: [{ bearerAuth: [] }]
       x-permission: cut.manage
       requestBody:
@@ -16084,16 +16087,31 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [applyToPacket, idempotencyKey]
+              required: [idempotencyKey]
+              description: At least one of applyToPacket and reactions; reactions and expectedReactionsRevision go together.
               properties:
                 applyToPacket: { type: boolean }
+                reactions:
+                  type: array
+                  minItems: 1
+                  maxItems: 8
+                  items: { type: string, description: 'One ordinary emoji; stored without variation selectors' }
+                expectedReactionsRevision: { type: integer, minimum: 0 }
                 idempotencyKey: { type: string, minLength: 8, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
+              oneOf:
+                - required: [applyToPacket]
+                  not: { anyOf: [{ required: [reactions] }, { required: [expectedReactionsRevision] }] }
+                - required: [reactions, expectedReactionsRevision]
       responses:
         '200':
-          description: Switch state after the command
+          description: Settings after the command (applyToPacket, activatedAt, reactions, reactionsRevision)
           content:
             application/json:
               schema: { type: object }
+        '400':
+          description: >-
+            VALIDATION_ERROR — neither field, reactions without expectedReactionsRevision (or the reverse), or an
+            entry that is not one ordinary emoji
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -16151,12 +16169,23 @@ paths:
     post:
       tags: [CncChatSignals]
       operationId: claimCncSawnSignals
-      summary: Worker claims bot-sent CNC chat messages to re-read their 👍 (requires the current worker session lease headers)
+      summary: >-
+        Worker claims bot-sent CNC chat messages to re-read their «Распилено» reactions (requires the current worker
+        session lease headers). The claim carries the reaction set and its revision; a worker that does not send
+        reactionSetAware gets no claim while the set differs from 👍.
       security: [{ bearerAuth: [] }]
       x-permission: cut.manage (configured worker user)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reactionSetAware: { type: boolean }
       responses:
         '200':
-          description: Claim with message ids and claim token, or null when nothing is due
+          description: Claim with message ids, claim token, reactions and reactionsRevision, or null when nothing is due
           content:
             application/json:
               schema: { type: object }
@@ -16170,7 +16199,7 @@ paths:
     post:
       tags: [CncChatSignals]
       operationId: reportCncSawnSignals
-      summary: Worker reports the observed 👍 of the claimed messages (fenced by claim token and session lease, idempotent)
+      summary: Worker reports the observed «Распилено» reactions of the claimed messages (fenced by claim token, session lease and the reaction set revision of the claim, idempotent)
       security: [{ bearerAuth: [] }]
       x-permission: cut.manage (configured worker user)
       requestBody:

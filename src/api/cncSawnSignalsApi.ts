@@ -33,6 +33,18 @@ export const cncSawnSignalsApi = {
       idempotencyKey,
     });
   },
+  /** Saves the reaction set; 409 CNC_SAWN_REACTIONS_CHANGED when someone else changed it after it was read. */
+  setReactions(
+    reactions: string[],
+    expectedReactionsRevision: number,
+    idempotencyKey = createCncSawnIdempotencyKey(),
+  ): Promise<CncSawnSignalSettings> {
+    return httpClient.put<CncSawnSignalSettings>(apiRoutes.cncTelegram.sawnSignalSettings, {
+      reactions,
+      expectedReactionsRevision,
+      idempotencyKey,
+    });
+  },
   applyPreview(packetSignalIds?: number[]): Promise<CncSawnApplyPreviewResponse> {
     return httpClient.post<CncSawnApplyPreviewResponse>(
       apiRoutes.cncTelegram.sawnSignalsApplyPreview,

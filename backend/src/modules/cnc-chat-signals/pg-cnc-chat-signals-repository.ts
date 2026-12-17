@@ -13,8 +13,9 @@ import {
 } from '../cnc-telegram/adapters/pg-cnc-telegram-repository';
 import {
   AUTHORS_RECHECK_MS, AUTO_APPLY_STATES, MANUAL_APPLY_STATES, POSITIVE_OBSERVATION_MAX_AGE_MS, MAX_APPLY_ATTEMPTS, MDF_RETRY_LATER_CODES, OBSERVATION_WINDOW_DAYS,
-  decideApply, diffEpisodes, initialApplyState, nextPollDelayMs, resolveMessageRoles, retryDelayMs,
-  roleOpensPacketSignal, signalFreshness, signalOrigin,
+  DEFAULT_SAWN_REACTIONS, decideApply, diffEpisodes, initialApplyState, nextPollDelayMs, normalizeSawnReactions,
+  parseSawnReactionsSetting, resolveMessageRoles, retryDelayMs, roleOpensPacketSignal, sameReactionSet,
+  signalFreshness, signalOrigin,
   type ApplyState, type BlockedReason, type MessageRole, type OpenEpisode, type ReportedReactor,
 } from './cnc-chat-signals.domain';
 import type {
@@ -25,6 +26,9 @@ import type {
 export const CNC_SAWN_SIGNAL_CAPABILITY = 'cnc_sawn_signal_observation_v1';
 const APPLY_TO_PACKET_KEY = 'cnc_chat_signals.apply_to_packet';
 const ACTIVATED_AT_KEY = 'cnc_chat_signals.activated_at';
+/** Reactions that mean «Распилено» + their server revision (plan 2026-12-16 §1). */
+export const SAWN_REACTIONS_KEY = 'cnc_chat_signals.sawn_reactions';
+const WORKER_OUTDATED_EVENT = 'cnc.chat_signal.worker_outdated';
 const CLAIM_TTL_MS = 5 * 60_000;
 const CLAIM_BATCH = 100;
 const REGISTER_BATCH = 500;
@@ -78,6 +82,25 @@ interface MessageRow {
   thumbs_count: number;
   last_successful_poll_at: string | null;
   cutting_sequence_no: number | null;
+  reactions_revision: number;
+  last_positive_observed_at: string | null;
+  last_negative_observed_at: string | null;
+  reaction_baseline: boolean;
+}
+
+interface ReactionSet { reactions: string[]; revision: number; changedAt: Date | null }
+
+/**
+ * The reaction set is read under a transaction advisory lock on its key: exclusive in the settings command, shared
+ * in claim/report, so a report never commits observations of a set that changed while it ran (plan §2–§3).
+ */
+async function readReactionSet(tx: TransactionClient, mode: 'shared' | 'exclusive'): Promise<ReactionSet> {
+  await tx.query(mode === 'exclusive'
+    ? 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))'
+    : 'SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))', [SAWN_REACTIONS_KEY]);
+  const row = (await tx.query<{ value: unknown }>(
+    'SELECT value_json AS value FROM app_settings WHERE setting_key=$1 AND is_active', [SAWN_REACTIONS_KEY])).rows[0];
+  return parseSawnReactionsSetting(row?.value);
 }
 
 function sha256(value: string): string {
@@ -107,16 +130,22 @@ export class PgCncChatSignalsRepository {
   // ───────────────────────── worker: claim ─────────────────────────
 
   async claim(input: {
-    currentUser: CurrentUser; lease: CncTelegramWorkerSessionLeaseContext; requestId: string;
+    currentUser: CurrentUser; lease: CncTelegramWorkerSessionLeaseContext; requestId: string; reactionSetAware?: boolean;
   }): Promise<SawnSignalClaimResponse> {
     return this.database.transaction(async (tx) => {
       await assertCurrentWorkerSessionInTransaction(tx, input.lease);
       const chatId = input.lease.sourceChatId;
+      const set = await readReactionSet(tx, 'shared');
+      // An older worker counts only 👍: it may observe only while the set is exactly {👍} (plan v3.1 §1).
+      if (!input.reactionSetAware && !sameReactionSet(set.reactions, DEFAULT_SAWN_REACTIONS)) {
+        await this.recordOutdatedWorker(tx, input.currentUser, input.requestId, set);
+        return { capability: CNC_SAWN_SIGNAL_CAPABILITY, claim: null };
+      }
       await this.ensureActivatedAt(tx, input.currentUser);
-      await this.registerSentMessages(tx, chatId);
+      await this.registerSentMessages(tx, chatId, set);
       const due = await tx.query<{ message_id: string; thumbs_count: number; authors_checked_at: string | null;
-        packet_id: string | null }>(`
-        SELECT message_id::text, thumbs_count, authors_checked_at, packet_id::text
+        packet_id: string | null; reactions_revision: number }>(`
+        SELECT message_id::text, thumbs_count, authors_checked_at, packet_id::text, reactions_revision
           FROM cnc_chat_signal_messages
          WHERE chat_id=$1 AND next_poll_at <= now()
            AND send_finished_at >= now() - make_interval(days => $2)
@@ -133,10 +162,11 @@ export class PgCncChatSignalsRepository {
       const messageIds = due.rows.map((row) => Number(row.message_id));
       await tx.query(`
         INSERT INTO cnc_chat_signal_claims (claim_id, claim_token_hash, chat_id, worker_instance_id, lease_generation,
-          expires_at, message_ids, packet_return_refs)
-        VALUES ($1,$2,$3,$4::uuid,$5,$6,$7::jsonb,$8::jsonb)`,
+          expires_at, message_ids, packet_return_refs, reactions_revision)
+        VALUES ($1,$2,$3,$4::uuid,$5,$6,$7::jsonb,$8::jsonb,$9)`,
       [claimId, sha256(claimToken), chatId, input.lease.workerInstanceId, input.lease.leaseGeneration,
-        expiresAt.toISOString(), JSON.stringify(messageIds), JSON.stringify(Object.fromEntries(returnRefs))]);
+        expiresAt.toISOString(), JSON.stringify(messageIds), JSON.stringify(Object.fromEntries(returnRefs)),
+        set.revision]);
       await tx.query(`
         UPDATE cnc_chat_signal_messages
            SET claimed_by=$3::uuid, claim_expires_at=$4, next_poll_at=$4, last_polled_at=now(),
@@ -151,11 +181,30 @@ export class PgCncChatSignalsRepository {
           messages: due.rows.map((row) => ({
             messageId: Number(row.message_id),
             lastThumbsCount: Number(row.thumbs_count),
+            // Authors are re-read on the first poll under a new set: the same count may now be other people.
             authorsDue: Number(row.thumbs_count) > 0
-              && (!row.authors_checked_at || now - new Date(row.authors_checked_at).getTime() >= AUTHORS_RECHECK_MS),
+              && (!row.authors_checked_at || now - new Date(row.authors_checked_at).getTime() >= AUTHORS_RECHECK_MS
+                || Number(row.reactions_revision) < set.revision),
           })),
+          reactions: set.reactions,
+          reactionsRevision: set.revision,
         },
       };
+    });
+  }
+
+  /** At most one audit row an hour: the worker polls every couple of minutes. */
+  private async recordOutdatedWorker(tx: TransactionClient, user: CurrentUser, requestId: string,
+    set: ReactionSet): Promise<void> {
+    const recent = (await tx.query<{ found: boolean }>(`
+      SELECT EXISTS (SELECT 1 FROM audit_log WHERE event=$1 AND created_at > now() - interval '1 hour') AS found`,
+    [WORKER_OUTDATED_EVENT])).rows[0]?.found === true;
+    if (recent) return;
+    console.warn('cnc chat signals: the worker does not support configurable reactions; polling paused until it is updated');
+    await auditService.record(tx, {
+      event: WORKER_OUTDATED_EVENT, entityType: 'app_setting', entityId: SAWN_REACTIONS_KEY,
+      ...actorFields(user), requestId, source: AUDIT_SOURCE,
+      metadata: { reactions: set.reactions, reactionsRevision: set.revision },
     });
   }
 
@@ -184,10 +233,15 @@ export class PgCncChatSignalsRepository {
   }
 
   /** Lazily registers bot-sent messages of sent manual sends inside the window, with their role (F17). */
-  private async registerSentMessages(tx: TransactionClient, chatId: string): Promise<void> {
+  /**
+   * Registration is lazy (inside a claim), so a message may be registered after the set changed although it was sent
+   * before: it starts one revision behind, and its first poll is «first under the new set» (baseline, plan v3.1).
+   */
+  private async registerSentMessages(tx: TransactionClient, chatId: string, set: ReactionSet): Promise<void> {
     const sends = await tx.query<{ request_id: string; packet_id: string | null; finished_at: string;
-      sent_message_ids_json: unknown; file_count: number }>(`
+      sent_message_ids_json: unknown; file_count: number; started_at: string }>(`
       SELECT r.request_id::text, r.packet_id::text, r.finished_at, r.sent_message_ids_json,
+             COALESCE(r.claimed_at, r.requested_at, r.finished_at) AS started_at,
              (SELECT count(*)::int FROM cnc_manual_svg_telegram_send_request_files f WHERE f.request_id=r.request_id) AS file_count
         FROM cnc_manual_svg_telegram_send_requests r
        WHERE r.status='sent' AND r.sent_chat_id=$1 AND r.finished_at >= now() - make_interval(days => $2)
@@ -211,10 +265,13 @@ export class PgCncChatSignalsRepository {
         const role = roles.get(id)!;
         await tx.query(`
           INSERT INTO cnc_chat_signal_messages (chat_id, message_id, send_request_id, packet_id, message_role, role_source,
-            send_finished_at)
-          VALUES ($1,$2,$3::uuid,$4::uuid,$5,$6,$7)
+            send_finished_at, reactions_revision)
+          VALUES ($1,$2,$3::uuid,$4::uuid,$5,$6,$7,$8)
           ON CONFLICT (chat_id, message_id) DO NOTHING`,
-        [chatId, id, send.request_id, send.packet_id, role.role, role.source, send.finished_at]);
+        [chatId, id, send.request_id, send.packet_id, role.role, role.source, send.finished_at,
+          // By the start of the send: a file of a send still running when the set changed may already carry a reaction.
+          set.changedAt && new Date(send.started_at).getTime() < set.changedAt.getTime()
+            ? Math.max(set.revision - 1, 0) : set.revision]);
         if (role.role === 'unknown') {
           await auditService.record(tx, {
             event: 'cnc.chat_signal.role_unknown', entityType: 'cnc_chat_message', entityId: `${chatId}:${id}`,
@@ -251,9 +308,9 @@ export class PgCncChatSignalsRepository {
       await assertCurrentWorkerSessionInTransaction(tx, input.lease);
       const claim = (await tx.query<{ chat_id: string; worker_instance_id: string; claim_token_hash: string;
         lease_generation: string; expires_at: string; message_ids: number[]; packet_return_refs: Record<string, string | null>;
-        reported_at: string | null; report_digest: string | null; issued_at: Date }>(`
+        reported_at: string | null; report_digest: string | null; issued_at: Date; reactions_revision: number }>(`
         SELECT chat_id, worker_instance_id::text, claim_token_hash, lease_generation::text, expires_at, message_ids,
-               packet_return_refs, reported_at, report_digest, issued_at
+               packet_return_refs, reported_at, report_digest, issued_at, reactions_revision
           FROM cnc_chat_signal_claims WHERE claim_id=$1::uuid FOR UPDATE`, [report.claimId])).rows[0];
       if (!claim || claim.claim_token_hash !== sha256(report.claimToken) || claim.chat_id !== input.lease.sourceChatId
         || claim.worker_instance_id !== input.lease.workerInstanceId
@@ -263,6 +320,10 @@ export class PgCncChatSignalsRepository {
         throw staleClaim();
       }
       if (new Date(claim.expires_at).getTime() < Date.now()) throw staleClaim();
+      // Observations count only for the reaction set the claim was issued under (A→B→A included: the revision grows).
+      const reactionSet = await readReactionSet(tx, 'shared');
+      const claimRevision = Number(claim.reactions_revision);
+      if (claimRevision !== reactionSet.revision) throw staleClaim();
       const claimed = [...claim.message_ids].map(Number).sort((a, b) => a - b);
       const reported = report.messages.map((message) => message.messageId).sort((a, b) => a - b);
       if (claimed.length !== reported.length || claimed.some((id, index) => id !== reported[index])) {
@@ -282,20 +343,32 @@ export class PgCncChatSignalsRepository {
       const applyToPacket = await this.applyToPacket(tx);
       const requestId = input.requestId;
       const touchedPackets = new Map<string, { observedFile: boolean }>();
-      const firstPositive = new Map<string, { message: MessageRow; firstPoll: boolean; reactedAt: Date | null;
-        previousSuccessfulPollAt: Date | null; previousThumbs: number }>();
+      const firstPositive = new Map<string, { message: MessageRow; firstPoll: boolean; firstUnderRevision: boolean;
+        reactedAt: Date | null; previousSuccessfulPollAt: Date | null; previousThumbs: number }>();
+      const packetsFirstUnderRevision = new Set<string>();
 
       for (const entry of [...report.messages].sort((a, b) => a.messageId - b.messageId)) {
         const message = (await tx.query<MessageRow>(`
           SELECT m.chat_id, m.message_id::text, m.send_request_id::text, m.packet_id::text, m.message_role,
                  m.send_finished_at, m.observation_state, m.thumbs_count, m.last_successful_poll_at,
-                 p.cutting_sequence_no
+                 p.cutting_sequence_no, m.reactions_revision, m.last_positive_observed_at, m.last_negative_observed_at,
+                 m.reaction_baseline
             FROM cnc_chat_signal_messages m
             LEFT JOIN cnc_telegram_packets p ON p.packet_id=m.packet_id
            WHERE m.chat_id=$1 AND m.message_id=$2 FOR UPDATE OF m`, [chatId, entry.messageId])).rows[0];
         if (!message) throw staleClaim();
         const sendFinishedAt = new Date(message.send_finished_at);
         const nextPollAt = new Date(now.getTime() + nextPollDelayMs(sendFinishedAt, now));
+        // A fresh reading of the reactions: the first under the claim's set after it changed (registration stamps the
+        // then current revision, so a message registered after the change is not one), or the first after the message
+        // was missing (e.g. the bot lost the chat). Such a reading is baseline evidence, never a new reaction.
+        const revisionChanged = Number(message.reactions_revision) < claimRevision;
+        const firstUnderRevision = revisionChanged || message.observation_state === 'missing';
+        // Polarity of the last successful reading (a missing report zeroes the count, not this).
+        const lastPositive = message.last_positive_observed_at ? new Date(message.last_positive_observed_at).getTime() : null;
+        const lastNegative = message.last_negative_observed_at ? new Date(message.last_negative_observed_at).getTime() : null;
+        const previouslyPositive = Number(message.thumbs_count) > 0
+          || (lastPositive !== null && (lastNegative === null || lastPositive > lastNegative));
         if (entry.readError) {
           await tx.query(`UPDATE cnc_chat_signal_messages SET claimed_by=NULL, claim_expires_at=NULL,
             next_poll_at=$3 WHERE chat_id=$1 AND message_id=$2`, [chatId, entry.messageId, nextPollAt.toISOString()]);
@@ -307,6 +380,9 @@ export class PgCncChatSignalsRepository {
            WHERE chat_id=$1 AND message_id=$2 AND cleared_observed_at IS NULL AND message_missing_observed_at IS NULL
            FOR UPDATE`, [chatId, entry.messageId])).rows
           .map((row) => ({ signalId: Number(row.signal_id), peerType: row.reactor_peer_type, peerId: row.reactor_peer_id }));
+        if (firstUnderRevision && message.packet_id && roleOpensPacketSignal(message.message_role)) {
+          packetsFirstUnderRevision.add(message.packet_id);
+        }
         if (message.packet_id) {
           const touched = touchedPackets.get(message.packet_id) ?? { observedFile: false };
           if (roleOpensPacketSignal(message.message_role)) touched.observedFile = true;
@@ -325,10 +401,16 @@ export class PgCncChatSignalsRepository {
                 closedEpisodes: openEpisodes.length },
             });
           }
+          // A positive that disappears together with a set change keeps the return barrier as well (plan v3.1 §2).
+          // The revision advances only when the reactions were actually read: a message that comes back keeps its
+          // first observation under the new set (baseline). A positive that disappears together with a set change
+          // keeps the return barrier as well (plan v3.1 §2, code review R2 #2).
           await tx.query(`UPDATE cnc_chat_signal_messages SET observation_state='missing', thumbs_count=0,
-              last_successful_poll_at=$3, claimed_by=NULL, claim_expires_at=NULL, next_poll_at=$4
+              last_successful_poll_at=$3, claimed_by=NULL, claim_expires_at=NULL, next_poll_at=$4,
+              return_reset_suppressed = return_reset_suppressed OR ($5::boolean AND thumbs_count > 0)
             WHERE chat_id=$1 AND message_id=$2`,
-          [chatId, entry.messageId, observedAt.toISOString(), new Date(now.getTime() + 24 * 3600_000).toISOString()]);
+          [chatId, entry.messageId, observedAt.toISOString(), new Date(now.getTime() + 24 * 3600_000).toISOString(),
+            revisionChanged]);
           continue;
         }
 
@@ -344,7 +426,10 @@ export class PgCncChatSignalsRepository {
           });
         }
         const firstPoll = message.observation_state === 'never_polled';
-        const origin = signalOrigin({ sendFinishedAt, activatedAt, firstPoll });
+        // An author found later for a reaction that is baseline on its file keeps the baseline provenance (R5 #4).
+        const origin = signalOrigin({ sendFinishedAt, activatedAt, firstPoll,
+          firstUnderRevision: firstUnderRevision || message.reaction_baseline === true,
+          reactionsChangedAt: reactionSet.changedAt });
         for (const reactor of diff.open) {
           const reactedAt = reactor.reactedAt ? new Date(reactor.reactedAt) : null;
           const inserted = await tx.query<{ signal_id: string }>(`
@@ -368,27 +453,38 @@ export class PgCncChatSignalsRepository {
             [inserted.rows[0]!.signal_id, auditId]);
         }
         const positive = entry.thumbsCount > 0;
+        // A reaction read first after a set change or after the message was missing stays baseline (flag) on its
+        // file until the file shows zero (code review R4 #2): it never makes the packet applicable automatically.
+        const baselineEvidence = positive && (firstUnderRevision || message.reaction_baseline === true);
+        // The packet signal is opened from a live file when there is one (baseline only if all positives are).
         if (positive && message.packet_id && roleOpensPacketSignal(message.message_role)
-          && !firstPositive.has(message.packet_id)) {
+          && (!firstPositive.has(message.packet_id)
+            || (firstPositive.get(message.packet_id)!.firstUnderRevision && !baselineEvidence))) {
           const knownReacted = (entry.authors?.reactors ?? [])
             .map((reactor: ReportedReactor) => (reactor.reactedAt ? new Date(reactor.reactedAt) : null))
             .filter((value): value is Date => !!value && !Number.isNaN(value.getTime()))
             .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
           firstPositive.set(message.packet_id, {
-            message, firstPoll, reactedAt: knownReacted,
+            message, firstPoll, firstUnderRevision: baselineEvidence, reactedAt: knownReacted,
             previousSuccessfulPollAt: message.last_successful_poll_at ? new Date(message.last_successful_poll_at) : null,
             previousThumbs: Number(message.thumbs_count),
           });
         }
+        // A zero first seen under a new set (its reaction was removed from the set) must not clear a return barrier
+        // later: the flag stays until a positive observation under the current set (plan v3.1 §2).
+        // Only a set change hides a reaction; a message that merely came back after missing shows a real zero (R4 #3).
+        const suppressReset = positive ? false
+          : revisionChanged && previouslyPositive ? true : null;
         await tx.query(`UPDATE cnc_chat_signal_messages
-            SET observation_state='present', thumbs_count=$3, can_see_list=$4,
+            SET observation_state='present', thumbs_count=$3, can_see_list=$4, reactions_revision=$8,
+                return_reset_suppressed=COALESCE($9::boolean, return_reset_suppressed), reaction_baseline=$10,
                 authors_state=COALESCE($5, authors_state), authors_checked_at=CASE WHEN $5::text IS NULL THEN authors_checked_at ELSE $6 END,
                 last_successful_poll_at=$6, last_positive_observed_at=CASE WHEN $3 > 0 THEN $6 ELSE last_positive_observed_at END,
                 last_negative_observed_at=CASE WHEN $3 = 0 THEN $6 ELSE last_negative_observed_at END,
                 claimed_by=NULL, claim_expires_at=NULL, next_poll_at=$7
           WHERE chat_id=$1 AND message_id=$2`,
         [chatId, entry.messageId, entry.thumbsCount, entry.canSeeList, entry.authors?.state ?? null,
-          observedAt.toISOString(), nextPollAt.toISOString()]);
+          observedAt.toISOString(), nextPollAt.toISOString(), claimRevision, suppressReset, baselineEvidence]);
       }
 
       const opened: number[] = [];
@@ -409,15 +505,32 @@ export class PgCncChatSignalsRepository {
         if (state?.active) {
           if (open) {
             if (!firstPositive.has(packetId)) continue;
+            // Any positive file reading under the current set keeps the signal fresh — also baseline evidence, so an
+            // accumulated signal stays manually applicable (code review R5 #1).
             await tx.query(`UPDATE cnc_chat_sawn_packet_signals SET last_positive_observed_at=GREATEST(last_positive_observed_at,$2),
               updated_at=now() WHERE packet_signal_id=$1`, [open.packet_signal_id, observedAt.toISOString()]);
             await this.linkEpisodes(tx, packetId, Number(open.packet_signal_id));
+            // An automatic signal whose persisted evidence (all its files, not only this report) is now baseline only
+            // is no longer applied automatically, also on later polls: «Применить накопленные» (R1 #1, R4 #2, R5 #2).
+            if ((AUTO_APPLY_STATES as readonly string[]).includes(open.apply_state)
+              && !await hasLiveEvidence(tx, packetId, claimRevision)) {
+              await tx.query(`UPDATE cnc_chat_sawn_packet_signals SET apply_state='held_baseline', updated_at=now()
+                WHERE packet_signal_id=$1`, [open.packet_signal_id]);
+              await auditService.record(tx, {
+                event: 'cnc.chat_signal.held_by_reaction_change', entityType: 'cnc_telegram_packet', entityId: packetId,
+                ...actorFields(input.currentUser), requestId, source: AUDIT_SOURCE,
+                before: { applyState: open.apply_state }, after: { applyState: 'held_baseline' },
+                metadata: { packetSignalId: Number(open.packet_signal_id), claimId: report.claimId,
+                  reactionsRevision: claimRevision },
+              });
+            }
             continue;
           }
           const first = firstPositive.get(packetId);
           if (!first) continue;
           const id = await this.openPacketSignal(tx, {
-            packetId, first, activatedAt, observedAt, applyToPacket, claimId: report.claimId, requestId,
+            packetId, first, activatedAt, reactionsChangedAt: reactionSet.changedAt, observedAt, applyToPacket,
+            claimId: report.claimId, requestId,
             currentUser: input.currentUser,
           });
           opened.push(id);
@@ -433,7 +546,8 @@ export class PgCncChatSignalsRepository {
             event: 'cnc.chat_signal.sawn_closed_observed', entityType: 'cnc_telegram_packet', entityId: packetId,
             ...actorFields(input.currentUser), requestId, source: AUDIT_SOURCE,
             metadata: { packetSignalId: Number(open.packet_signal_id), closeReason, claimId: report.claimId,
-              applyStateBefore: open.apply_state },
+              applyStateBefore: open.apply_state, reactionsRevision: claimRevision,
+              firstUnderRevision: packetsFirstUnderRevision.has(packetId) },
           });
         }
         if (closeReason === 'cleared') {
@@ -457,13 +571,14 @@ export class PgCncChatSignalsRepository {
   }
 
   private async openPacketSignal(tx: TransactionClient, input: {
-    packetId: string; activatedAt: Date; observedAt: Date; applyToPacket: boolean; claimId: string; requestId: string;
-    currentUser: CurrentUser;
-    first: { message: MessageRow; firstPoll: boolean; reactedAt: Date | null; previousSuccessfulPollAt: Date | null;
-      previousThumbs: number };
+    packetId: string; activatedAt: Date; reactionsChangedAt: Date | null; observedAt: Date; applyToPacket: boolean;
+    claimId: string; requestId: string; currentUser: CurrentUser;
+    first: { message: MessageRow; firstPoll: boolean; firstUnderRevision: boolean; reactedAt: Date | null;
+      previousSuccessfulPollAt: Date | null; previousThumbs: number };
   }): Promise<number> {
     const sendFinishedAt = new Date(input.first.message.send_finished_at);
-    const origin = signalOrigin({ sendFinishedAt, activatedAt: input.activatedAt, firstPoll: input.first.firstPoll });
+    const origin = signalOrigin({ sendFinishedAt, activatedAt: input.activatedAt, firstPoll: input.first.firstPoll,
+      firstUnderRevision: input.first.firstUnderRevision, reactionsChangedAt: input.reactionsChangedAt });
     const freshness = origin === 'baseline' ? 'late' : signalFreshness({
       observedAt: input.observedAt, sendFinishedAt, activatedAt: input.activatedAt, reactedAt: input.first.reactedAt,
       previousSuccessfulPollAt: input.first.previousSuccessfulPollAt, previousThumbsCount: input.first.previousThumbs,
@@ -601,6 +716,25 @@ export class PgCncChatSignalsRepository {
     const missing = (await tx.query<{ missing: boolean }>(`
       SELECT bool_or(observation_state='missing') AS missing FROM cnc_chat_signal_messages
        WHERE packet_id=$1::uuid AND message_role='file'`, [head.packet_id])).rows[0]?.missing === true;
+    {
+      // Any application (auto, preview, manual) needs a reaction of the current set actually seen on a file
+      // (code review R2 #3, R3 #3): a signal opened under a previous set waits for the next poll of its files.
+      const set = await readReactionSet(tx, 'shared');
+      // Automatic application additionally needs live (non-baseline) evidence (code review R4 #2).
+      const current = (await tx.query<{ positive: boolean }>(`
+        SELECT EXISTS (SELECT 1 FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'
+                        AND observation_state='present' AND thumbs_count > 0 AND reactions_revision=$2
+                        AND ($3::boolean OR (NOT reaction_baseline
+                          AND last_positive_observed_at > now() - make_interval(secs => $4)))) AS positive`,
+      [head.packet_id, set.revision, input.mode !== 'auto', POSITIVE_OBSERVATION_MAX_AGE_MS / 1000])).rows[0]?.positive === true;
+      if (!current) {
+        if (input.mode === 'preview') {
+          return { result: 'preview', eligible: false, reason: 'stale_observation', effect: emptyEffect(),
+            effectDigest: '', applyState: signal.apply_state };
+        }
+        return { result: 'blocked', reason: 'stale_observation' };
+      }
+    }
     const history = (await tx.query<{ history: boolean }>(`
       SELECT EXISTS (SELECT 1 FROM mdf_board_manual_moves WHERE card_kind='packet' AND card_id=$1)
           OR EXISTS (SELECT 1 FROM audit_log WHERE entity_type='mdf_board_card' AND entity_id='packet:' || $1
@@ -691,6 +825,12 @@ export class PgCncChatSignalsRepository {
     });
   }
 
+  private async currentReactionsRevision(): Promise<number> {
+    const row = (await this.database.query<{ value: unknown }>(
+      'SELECT value_json AS value FROM app_settings WHERE setting_key=$1 AND is_active', [SAWN_REACTIONS_KEY])).rows[0];
+    return parseSawnReactionsSetting(row?.value).revision;
+  }
+
   async dueAutoApplies(limit: number): Promise<number[]> {
     const rows = await this.database.query<{ packet_signal_id: string }>(`
       SELECT packet_signal_id::text FROM cnc_chat_sawn_packet_signals
@@ -701,8 +841,12 @@ export class PgCncChatSignalsRepository {
          AND NOT EXISTS (SELECT 1 FROM cnc_chat_signal_messages m
                           WHERE m.packet_id=cnc_chat_sawn_packet_signals.packet_id AND m.message_role='file'
                             AND m.observation_state='missing')
+         AND EXISTS (SELECT 1 FROM cnc_chat_signal_messages m
+                      WHERE m.packet_id=cnc_chat_sawn_packet_signals.packet_id AND m.message_role='file'
+                        AND m.observation_state='present' AND m.thumbs_count > 0 AND m.reactions_revision=$3
+                        AND NOT m.reaction_baseline AND m.last_positive_observed_at > now() - make_interval(secs => $2))
        ORDER BY COALESCE(next_apply_at, opened_at), packet_signal_id LIMIT $1`,
-    [limit, POSITIVE_OBSERVATION_MAX_AGE_MS / 1000]);
+    [limit, POSITIVE_OBSERVATION_MAX_AGE_MS / 1000, await this.currentReactionsRevision()]);
     return rows.rows.map((row) => Number(row.packet_signal_id));
   }
 
@@ -779,35 +923,93 @@ export class PgCncChatSignalsRepository {
   }
 
   async settings(): Promise<SawnSignalSettingsDto> {
-    const rows = await this.database.query<{ setting_key: string; value: string | null }>(`
-      SELECT setting_key, value_json->>'value' AS value FROM app_settings WHERE setting_key = ANY($1::text[])`,
-    [[APPLY_TO_PACKET_KEY, ACTIVATED_AT_KEY]]);
-    const map = new Map(rows.rows.map((row) => [row.setting_key, row.value]));
-    return { applyToPacket: map.get(APPLY_TO_PACKET_KEY) === 'true', activatedAt: map.get(ACTIVATED_AT_KEY) ?? null };
+    return this.database.transaction(async (tx) => this.readSettings(tx));
   }
 
-  async setApplyToPacket(input: { actor: CurrentUser; applyToPacket: boolean; idempotencyKey: string;
-    requestId: string }): Promise<SawnSignalSettingsDto> {
+  /** One statement, one snapshot: the switch and the reaction set are never read from different commits. */
+  private async readSettings(tx: TransactionClient): Promise<SawnSignalSettingsDto> {
+    const rows = await tx.query<{ setting_key: string; value: unknown; is_active: boolean }>(`
+      SELECT setting_key, value_json AS value, is_active FROM app_settings WHERE setting_key = ANY($1::text[])`,
+    [[APPLY_TO_PACKET_KEY, ACTIVATED_AT_KEY, SAWN_REACTIONS_KEY]]);
+    const map = new Map(rows.rows.map((row) => [row.setting_key, row]));
+    const scalar = (key: string): string | null => {
+      const value = (map.get(key)?.value as { value?: unknown } | null | undefined)?.value;
+      return value === undefined || value === null ? null : String(value);
+    };
+    const reactionRow = map.get(SAWN_REACTIONS_KEY);
+    const set = parseSawnReactionsSetting(reactionRow?.is_active ? reactionRow.value : undefined);
+    return { applyToPacket: scalar(APPLY_TO_PACKET_KEY) === 'true', activatedAt: scalar(ACTIVATED_AT_KEY),
+      reactions: set.reactions, reactionsRevision: set.revision };
+  }
+
+  /**
+   * Switch and/or reaction set (plan v3.1 §5). The idempotent receipt is read first, so a retried successful change
+   * replays instead of failing the revision check; the reaction set is compared under its exclusive lock.
+   */
+  async updateSettings(input: { actor: CurrentUser; applyToPacket?: boolean; reactions?: string[];
+    expectedReactionsRevision?: number; idempotencyKey: string; requestId: string }): Promise<SawnSignalSettingsDto> {
+    const reactions = input.reactions ? normalizeSawnReactions(input.reactions) : undefined;
     return this.database.transaction(async (tx) => {
-      const requestHash = sha256(canonical({ applyToPacket: input.applyToPacket }));
+      // Toggle-only requests keep the pre-reaction hash, so receipts stored before this release still match.
+      const requestHash = reactions === undefined
+        ? sha256(canonical({ applyToPacket: input.applyToPacket }))
+        : sha256(canonical({ applyToPacket: input.applyToPacket ?? null, reactions,
+          expectedReactionsRevision: input.expectedReactionsRevision }));
       const replay = await this.readCommand(tx, input.idempotencyKey, 'settings', input.actor, requestHash);
-      if (replay) return replay as SawnSignalSettingsDto;
-      const before = await this.applyToPacket(tx);
-      await tx.query(`
-        INSERT INTO app_settings (setting_key, value_json, description, is_active, created_by, edited_by)
-        VALUES ($1, jsonb_build_object('value', $2::boolean),
-          'Переносить файл станка в «Распилено» по 👍 из чата CNC (сигнал фиксируется в журнале всегда)', true, $3, $3)
-        ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json, is_active=true,
-          edited_by=EXCLUDED.edited_by, updated_at=now()`, [APPLY_TO_PACKET_KEY, input.applyToPacket, Number(input.actor.id)]);
-      await auditService.record(tx, {
-        event: 'cnc.chat_signal.setting_changed', entityType: 'app_setting', entityId: APPLY_TO_PACKET_KEY,
-        ...actorFields(input.actor), requestId: input.requestId, source: AUDIT_SOURCE,
-        before: { applyToPacket: before }, after: { applyToPacket: input.applyToPacket },
-        metadata: { setting: APPLY_TO_PACKET_KEY },
-      });
-      const activated = (await tx.query<{ value: string | null }>(
-        `SELECT value_json->>'value' AS value FROM app_settings WHERE setting_key=$1`, [ACTIVATED_AT_KEY])).rows[0];
-      const response = { applyToPacket: input.applyToPacket, activatedAt: activated?.value ?? null };
+      if (replay) {
+        // Receipts stored before this release lack the reaction fields: fill them from the current state.
+        const current = await this.readSettings(tx);
+        return { ...current, ...(replay as Partial<SawnSignalSettingsDto>),
+          reactions: (replay as Partial<SawnSignalSettingsDto>).reactions ?? current.reactions,
+          reactionsRevision: (replay as Partial<SawnSignalSettingsDto>).reactionsRevision ?? current.reactionsRevision };
+      }
+      if (input.applyToPacket !== undefined) {
+        // Toggle writers are serialised before the previous value is read (code review R2 #4); lock order of a
+        // combined command: idempotency key → switch → reaction set.
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [APPLY_TO_PACKET_KEY]);
+        const before = await this.applyToPacket(tx);
+        await tx.query(`
+          INSERT INTO app_settings (setting_key, value_json, description, is_active, created_by, edited_by)
+          VALUES ($1, jsonb_build_object('value', $2::boolean),
+            'Переносить файл станка в «Распилено» по реакции из чата CNC (сигнал фиксируется в журнале всегда)', true, $3, $3)
+          ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json, is_active=true,
+            edited_by=EXCLUDED.edited_by, updated_at=now()`, [APPLY_TO_PACKET_KEY, input.applyToPacket, Number(input.actor.id)]);
+        await auditService.record(tx, {
+          event: 'cnc.chat_signal.setting_changed', entityType: 'app_setting', entityId: APPLY_TO_PACKET_KEY,
+          ...actorFields(input.actor), requestId: input.requestId, source: AUDIT_SOURCE,
+          before: { applyToPacket: before }, after: { applyToPacket: input.applyToPacket },
+          metadata: { setting: APPLY_TO_PACKET_KEY },
+        });
+      }
+      if (reactions !== undefined) {
+        const current = await readReactionSet(tx, 'exclusive');
+        if (input.expectedReactionsRevision !== current.revision) {
+          throw new ApiError(409, 'CNC_SAWN_REACTIONS_CHANGED',
+            'Набор реакций изменён другим пользователем — обновите страницу', { reactionsRevision: current.revision });
+        }
+        if (!sameReactionSet(reactions, current.reactions)) {
+          const revision = current.revision + 1;
+          const changed = (await tx.query<{ changed_at: string }>(`
+            INSERT INTO app_settings (setting_key, value_json, description, is_active, created_by, edited_by)
+            VALUES ($1, jsonb_build_object('value', $2::jsonb, 'revision', $3::int,
+                      'changedAt', to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')),
+              'Реакции в чате CNC, означающие «Распилено» (любая из них)', true, $4, $4)
+            ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json, is_active=true,
+              edited_by=EXCLUDED.edited_by, updated_at=now()
+            RETURNING value_json->>'changedAt' AS changed_at`,
+          [SAWN_REACTIONS_KEY, JSON.stringify(reactions), revision, Number(input.actor.id)])).rows[0];
+          await auditService.record(tx, {
+            event: 'cnc.chat_signal.setting_changed', entityType: 'app_setting', entityId: SAWN_REACTIONS_KEY,
+            ...actorFields(input.actor), requestId: input.requestId, source: AUDIT_SOURCE,
+            before: { reactions: current.reactions, reactionsRevision: current.revision },
+            after: { reactions, reactionsRevision: revision, changedAt: changed?.changed_at ?? null },
+            diff: { added: reactions.filter((value) => !current.reactions.includes(value)),
+              removed: current.reactions.filter((value) => !reactions.includes(value)) },
+            metadata: { setting: SAWN_REACTIONS_KEY },
+          });
+        }
+      }
+      const response = await this.readSettings(tx);
       await this.saveCommand(tx, input.idempotencyKey, 'settings', input.actor, requestHash, response);
       return response;
     });
@@ -1015,10 +1217,19 @@ export function confirmResultOf(packetSignalId: number, outcome: ApplyOutcome): 
 }
 
 /** Every file message of the packet is present, shows 0 👍 and was successfully read at or after `since`. */
+/** A file of the packet with a live (not baseline) reaction of the current set, seen within the freshness window. */
+async function hasLiveEvidence(tx: TransactionClient, packetId: string, revision: number): Promise<boolean> {
+  return (await tx.query<{ live: boolean }>(`
+    SELECT EXISTS (SELECT 1 FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'
+                    AND observation_state='present' AND thumbs_count > 0 AND reactions_revision=$2
+                    AND NOT reaction_baseline AND last_positive_observed_at > now() - make_interval(secs => $3)) AS live`,
+  [packetId, revision, POSITIVE_OBSERVATION_MAX_AGE_MS / 1000])).rows[0]?.live === true;
+}
+
 async function hasFreshNegativeEvidence(tx: TransactionClient, packetId: string, since: Date): Promise<boolean> {
   const row = (await tx.query<{ files: number; negative: number }>(`
     SELECT count(*)::int AS files,
-           count(*) FILTER (WHERE observation_state='present' AND thumbs_count=0
+           count(*) FILTER (WHERE observation_state='present' AND thumbs_count=0 AND NOT return_reset_suppressed
                               AND last_negative_observed_at IS NOT NULL AND last_negative_observed_at >= $2)::int AS negative
       FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'`, [packetId, since])).rows[0];
   return !!row && row.files > 0 && row.files === row.negative;
@@ -1127,7 +1338,7 @@ async function captureEffect(tx: TransactionClient, packetId: string, before: Sc
   const settings = (await tx.query<{ setting_key: string; value: unknown }>(`
     SELECT setting_key, value_json AS value FROM app_settings
      WHERE setting_key = ANY($1::text[]) ORDER BY setting_key`,
-  [['status_automation.cnc_mark_cut_details', 'cnc_chat_signals.apply_to_packet']])).rows;
+  [['status_automation.cnc_mark_cut_details', 'cnc_chat_signals.apply_to_packet', SAWN_REACTIONS_KEY]])).rows;
   return {
     details: details.map(({ version: _version, ...detail }) => detail),
     orders: orders.map(({ versionBefore: _before, versionAfter: _after, ...order }) => order),

@@ -67,6 +67,9 @@ export interface CncSawnSignalItem {
 export interface CncSawnSignalSettings {
   applyToPacket: boolean;
   activatedAt: string | null;
+  /** Reactions in the CNC chat that mean «Распилено» (any of them). */
+  reactions: string[];
+  reactionsRevision: number;
 }
 
 export interface CncSawnSignalsResponse {
@@ -78,7 +81,9 @@ export interface CncSawnSignalsResponse {
 }
 
 export interface CncSawnSignalSettingsRequest {
-  applyToPacket: boolean;
+  applyToPacket?: boolean;
+  reactions?: string[];
+  expectedReactionsRevision?: number;
   idempotencyKey: string;
 }
 

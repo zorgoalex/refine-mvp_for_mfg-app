@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decideApply, diffEpisodes, initialApplyState, resolveMessageRoles, roleOpensPacketSignal, signalFreshness, signalOrigin,
+  canonicalReaction, decideApply, diffEpisodes, initialApplyState, isValidSawnReaction, normalizeSawnReactions,
+  parseSawnReactionsSetting, resolveMessageRoles, roleOpensPacketSignal, sameReactionSet, signalFreshness, signalOrigin,
   type ApplyDecisionInput,
 } from './cnc-chat-signals.domain';
 
@@ -153,5 +154,46 @@ describe('decideApply (F11, F12)', () => {
     expect(decideApply({ ...base, mode: 'manual', applyState: 'failed_final' })).toEqual({ kind: 'apply' });
     expect(decideApply({ ...base, applyState: 'failed_final' }).kind).toBe('blocked');
     expect(decideApply({ ...base, applyState: 'retry_wait' })).toEqual({ kind: 'apply' });
+  });
+});
+
+describe('configurable «Распилено» reactions', () => {
+  it('accepts one ordinary emoji and rejects words, pairs, bare joiners and spaces', () => {
+    for (const ok of ['👍', '🔥', '❤', '❤️', '❤️‍🔥', '🤷‍♂️', '👍🏽', '🇰🇿', '✍']) expect(isValidSawnReaction(ok)).toBe(true);
+    for (const bad of ['', 'готово', 'ok', '👍🔥', '\u200d', ' 👍', '👍 ', '1', '\n']) expect(isValidSawnReaction(bad)).toBe(false);
+  });
+
+  it('canonical form drops variation selectors so «❤️» from a picker matches Telegram «❤»', () => {
+    expect(canonicalReaction('❤️')).toBe('❤');
+    expect(canonicalReaction('❤️‍🔥')).toBe('❤‍🔥');
+    expect(normalizeSawnReactions(['❤️', '❤', '👍'])).toEqual(['❤', '👍']);
+    expect(() => normalizeSawnReactions([])).toThrow();
+    expect(() => normalizeSawnReactions(['готово'])).toThrow();
+    expect(() => normalizeSawnReactions(['😀', '😁', '😂', '🤣', '😃', '😄', '😅', '😆', '😉'])).toThrow();
+  });
+
+  it('a reordered set is the same set', () => {
+    expect(sameReactionSet(['👍', '🔥'], ['🔥', '👍'])).toBe(true);
+    expect(sameReactionSet(['👍'], ['👍', '🔥'])).toBe(false);
+    expect(sameReactionSet(['❤️'], ['❤'])).toBe(true);
+  });
+
+  it('a missing or malformed setting is the default {👍} at revision 0', () => {
+    expect(parseSawnReactionsSetting(undefined)).toEqual({ reactions: ['👍'], revision: 0, changedAt: null });
+    expect(parseSawnReactionsSetting({ value: ['слово'], revision: 'x' })).toEqual({ reactions: ['👍'], revision: 0, changedAt: null });
+    expect(parseSawnReactionsSetting({ value: ['🔥'], revision: 3, changedAt: '2026-12-16T10:00:00.000000Z' }))
+      .toEqual({ reactions: ['🔥'], revision: 3, changedAt: new Date('2026-12-16T10:00:00Z') });
+  });
+
+  it('a reaction seen first under a new set on a message sent before the change is baseline', () => {
+    const base = { activatedAt: at('2026-11-01T00:00:00Z'), firstPoll: false };
+    const changedAt = at('2026-12-16T10:00:00Z');
+    expect(signalOrigin({ ...base, sendFinishedAt: at('2026-12-15T10:00:00Z'), firstUnderRevision: true,
+      reactionsChangedAt: changedAt })).toBe('baseline');
+    // «First under» is stamped only for messages that existed (or whose send started) before the change.
+    expect(signalOrigin({ ...base, sendFinishedAt: at('2026-12-16T11:00:00Z'), firstUnderRevision: true,
+      reactionsChangedAt: changedAt })).toBe('baseline');
+    expect(signalOrigin({ ...base, sendFinishedAt: at('2026-12-15T10:00:00Z'), firstUnderRevision: false,
+      reactionsChangedAt: changedAt })).toBe('live');
   });
 });

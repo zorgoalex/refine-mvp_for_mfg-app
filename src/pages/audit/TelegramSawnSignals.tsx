@@ -284,8 +284,8 @@ export const TelegramSawnSignals: React.FC = () => {
           <Alert
             type={settings.applyToPacket ? 'success' : 'info'}
             showIcon
-            message={`Перенос в «Распилено» по 👍: ${settings.applyToPacket ? 'включён' : 'выключен'}`}
-            description="Сигнал из чата фиксируется в журнале всегда. Переключатель находится в «Настройки → Автостатусы»."
+            message={`Перенос в «Распилено» по реакции (${(settings.reactions ?? ['👍']).join(' ')}): ${settings.applyToPacket ? 'включён' : 'выключен'}`}
+            description="Сигнал из чата фиксируется в журнале всегда. Переключатель и реакции — в «Настройки → Автостатусы»."
           />
         )}
         {error && <Alert type="error" showIcon message={error} />}
