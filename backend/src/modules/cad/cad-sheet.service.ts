@@ -15,7 +15,39 @@ import type {
 } from '../../shared/cad-sheets';
 import type { CadClient } from './cad-client';
 import { allVisible, missing, sheetSource, validateSheets } from './cad-sheet-source';
+import { sheetDrawing } from '../../shared/cad-sheet-drawings';
 import { cadDigest } from './cad-editor-rules';
+
+import type { CadPath } from '../../shared/cad-api';
+
+// Keep the sheet wire format (polylines) and bound expansion before allocating.
+// Sample in native Y-up coordinates. The studio flips Y exactly once on display.
+export function sheetPolyline(path: Pick<CadPath, 'points' | 'segments'>, budget: number) {
+  if (!path.segments?.some((s) => s.segment_type === 'arc'))
+    return path.points.length >= 2 && path.points.length <= budget ? path.points : null;
+  if (path.segments.length + 1 > budget) return null;
+  const points = [path.segments[0].start];
+  for (const { segment_type, start, end, center, radius_mm: radius, clockwise } of path.segments) {
+    if (points.length >= budget) return null;
+    if (segment_type === 'arc') {
+      if (!center || !radius || radius <= 0) return null;
+      const from = Math.atan2(start.y - center.y, start.x - center.x);
+      let angle = Math.atan2(end.y - center.y, end.x - center.x) - from;
+      if (clockwise && angle >= 0) angle -= 2 * Math.PI;
+      if (!clockwise && angle <= 0) angle += 2 * Math.PI;
+      // At most 0.1 mm chord error and at least 12 edges per quarter turn.
+      const step = Math.min(Math.PI / 24, 2 * Math.acos(Math.max(-1, 1 - 0.1 / radius)));
+      const n = Math.ceil(Math.abs(angle) / step);
+      if (!Number.isFinite(n) || points.length + n > budget) return null;
+      for (let i = 1; i < n; i++) {
+        const a = from + (angle * i) / n;
+        points.push({ x: center.x + radius * Math.cos(a), y: center.y + radius * Math.sin(a) });
+      }
+    }
+    points.push(end);
+  }
+  return points;
+}
 
 type Row = SheetAck & { source_hash: string; source: SheetSource; order_ids: string[]; state: SheetState };
 const ack = ({ id, name, revision }: SheetAck) => ({ id, name, revision });
@@ -83,34 +115,48 @@ export class CadSheetService {
   async preview(user: CurrentUser, body: SheetPreview): Promise<SheetGeometry> {
     await this.require(user);
     const source =
-      'planId' in body ? (await this.read(this.db, user, body.planId)).source : await sheetSource(this.db, user, body.orderIds);
+      'planId' in body
+        ? (await this.read(this.db, user, body.planId)).source
+        : await sheetSource(this.db, user, body.orderIds);
     if (!source || ('sourceHash' in body && cadDigest(source) !== body.sourceHash)) conflict();
     const rows = source.orders.flatMap((o) => o.details).filter((d) => body.detailIds.includes(d.id));
     if (rows.length !== body.detailIds.length) missing();
-    const parts = rows
-      .filter((d) => d.recipe)
-      .map((d) => ({
-        part_id: String(d.id),
-        side: 'front',
-        width_mm: d.w,
-        height_mm: d.h,
-        quantity: 1,
-        material: d.material,
-        thickness_mm: d.t,
-        recipe: d.recipe,
-        metadata: { detailId: d.id, edgeType: d.edge, excludedOperations: ['obkat'] },
-      }));
+    const parts = rows.flatMap((d) => {
+      const { recipe } = sheetDrawing(d);
+      if (!recipe) return [];
+      return [
+        {
+          part_id: String(d.id),
+          side: 'front',
+          width_mm: d.w,
+          height_mm: d.h,
+          quantity: 1,
+          material: d.material,
+          thickness_mm: d.t,
+          recipe,
+          metadata: { detailId: d.id, edgeType: d.edge, excludedOperations: ['obkat'] },
+        },
+      ];
+    });
     const geometry: SheetGeometry = {};
     if (!parts.length) return geometry;
     const { items } = await this.client.preview({ units: 'mm', parts });
     let budget = 50000;
-    for (const item of items) {
+    itemLoop: for (const item of items) {
       const paths = item.result?.geometry?.milling;
-      if (!paths || item.result?.errors?.length || !parts.some((p) => p.part_id === item.part_id)) continue;
-      const count = paths.reduce((sum, p) => sum + Math.max(1, p.points.length), 0);
-      if (count > budget || paths.some((p) => p.points.length < 2)) continue;
-      budget -= count;
-      geometry[Number(item.part_id)] = paths.map(({ closed, points }) => ({ closed, points }));
+      const part = parts.find((p) => p.part_id === item.part_id);
+      if (item.status !== 'succeeded' || !paths || item.result?.errors?.length || !part) continue;
+      if (!paths.length && part.recipe.code !== 'contour_only') continue;
+      let remaining = budget;
+      const lines: SheetGeometry[number] = [];
+      for (const path of paths) {
+        const points = sheetPolyline(path, remaining);
+        if (!points) continue itemLoop;
+        remaining -= points.length;
+        lines.push({ closed: path.closed, points });
+      }
+      budget = remaining;
+      geometry[Number(item.part_id)] = lines;
     }
     return geometry;
   }
@@ -130,7 +176,8 @@ export class CadSheetService {
         if (old) {
           if (old.request_hash !== hash) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Request changed');
           const plan = await this.read(db, user, old.result.id);
-          if (plan.order_ids.join() !== old.access_order_ids.join() || plan.order_ids.join() !== body.orderIds.join()) missing();
+          if (plan.order_ids.join() !== old.access_order_ids.join() || plan.order_ids.join() !== body.orderIds.join())
+            missing();
           return old.result;
         }
         const prior = body.id ? await this.read(db, user, body.id, true) : null;

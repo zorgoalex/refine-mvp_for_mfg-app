@@ -17,6 +17,10 @@ export class CadClient {
     const response = await this.transport(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(path.endsWith('/package') ? 120000 : 30000),
       headers: { 'Content-Type': 'application/json', ...options.headers, Authorization: `Bearer ${this.token}` } });
     if (!response.ok) {
+      if (path === '/api/v2/integration/preview' && response.status >= 500)
+        throw new ApiError(502, 'CAD_PREVIEW_UNAVAILABLE', 'CAD preview unavailable');
+      if (path === '/api/v2/integration/preview' && response.status === 429)
+        throw new ApiError(502, 'CAD_PREVIEW_RATE_LIMITED', 'CAD preview rate limit reached');
       const body: unknown = await response.json().catch(() => null);
       const parsed = z.object({ error: z.string() }).safeParse(body);
       throw new ApiError(response.status === 409 || response.status === 422 ? response.status : 502,
@@ -43,7 +47,12 @@ export class CadClient {
   async jobArtifact(id: string, artifactId: string) { return cadFileSchema.parse(await (await this.request(`/api/v2/jobs/${id}/artifacts/${artifactId}`)).json()); }
   async artifact(id: string) { return this.request(`/api/v2/artifacts/${id}`); }
   async preview(payload: unknown) {
-    return cadPreviewSchema.parse(await (await this.request('/api/v2/integration/preview', { method: 'POST', body: JSON.stringify(payload) })).json());
+    try {
+      return cadPreviewSchema.parse(await (await this.request('/api/v2/integration/preview', { method: 'POST', body: JSON.stringify(payload) })).json());
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(502, 'CAD_PREVIEW_UNAVAILABLE', 'CAD preview unavailable');
+    }
   }
   async evaluate(recipes: CadRecipeRef[]) {
     const items: z.infer<typeof cadEvaluationSchema>['items'] = [];

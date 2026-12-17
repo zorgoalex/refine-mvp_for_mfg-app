@@ -6,6 +6,8 @@ import type { SheetGeometry, SheetProject, SheetState } from '@shared/cad-sheets
 import { authSession } from '../../../api/authSession';
 import { cadApi } from '../../../api/cadApi';
 import { ordersApi } from '../../../api/ordersApi';
+import { sheetDrawing } from '@shared/cad-sheet-drawings';
+import { useTabStore } from '../../../stores/tabStore';
 import { SheetSession } from './sheetSession';
 import html from './studio.html?raw';
 import css from './studio.css?raw';
@@ -14,7 +16,16 @@ import './sheets.css';
 
 const src = html.replace('__STYLE__', () => css).replace('__STUDIO__', () => script);
 type OpenProject = { data: SheetProject; geometry: SheetGeometry };
-type Props = { active: boolean; initial?: number; onClose: () => void };
+type Props = {
+  tabKey?: string;
+  active: boolean;
+  initial?: number;
+  blocked?: boolean;
+  onProjects?: () => void;
+  direct?: boolean;
+  onWorkshop?: (name?: string) => void;
+  onClose: () => void;
+};
 function describeError(e: unknown) {
   const err = e as { status?: number; code?: string };
   if (err.status === 409) return 'Версия проекта, состав заказов или настройки изменились. Откройте проект заново.';
@@ -26,7 +37,18 @@ function describeError(e: unknown) {
   return 'Не удалось получить подтверждение от сервера. Повторите попытку.';
 }
 
-export default function CadSheets({ active, initial, onClose }: Props) {
+export default function CadSheets({
+  tabKey,
+  active: visible,
+  blocked = false,
+  initial,
+  direct,
+  onWorkshop,
+  onClose,
+  onProjects,
+}: Props) {
+  const active = visible && !blocked;
+  const [starting, begin] = useState(!!(direct && initial));
   const [selected, select] = useState<Map<number, string>>(() => new Map(initial ? [[initial, 'Открытый заказ']] : []));
   const [query, search] = useState(''),
     [page, setPage] = useState(1),
@@ -36,9 +58,17 @@ export default function CadSheets({ active, initial, onClose }: Props) {
     [error, fail] = useState('');
   const [project, open] = useState<OpenProject>();
   const sequence = useRef(0);
+  const inFlight = useRef(false);
+  React.useLayoutEffect(() => {
+    if (!blocked) return;
+    sequence.current++;
+    inFlight.current = false;
+    loading(false);
+  }, [blocked]);
   useEffect(
     () => () => {
       sequence.current++;
+      inFlight.current = false;
     },
     []
   );
@@ -49,7 +79,19 @@ export default function CadSheets({ active, initial, onClose }: Props) {
     }, 300);
     return () => clearTimeout(timer);
   }, [query]);
-  const enabled = active && !project;
+  // Only a newly mounted order enters directly. Returning to the picker or
+  // reactivating a cached workspace must not start a second draft.
+  useEffect(() => {
+    if (!starting || !active) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled && !inFlight.current) void load();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [starting, active]);
+  const enabled = active && !project && !starting && !direct;
   const plans = useQuery(['cad-sheets', page], () => cadApi.sheetList(page), { enabled, retry: false, cacheTime: 0 });
   const orders = useQuery(
     ['cad-sheet-orders', filter, orderPage],
@@ -57,53 +99,130 @@ export default function CadSheets({ active, initial, onClose }: Props) {
     { enabled, retry: false }
   );
   async function load(id?: string) {
+    if (blocked) return;
     const attempt = ++sequence.current;
+    inFlight.current = true;
     loading(true);
     fail('');
     try {
       const data = id ? await cadApi.sheetProject(id) : await cadApi.sheetPrepare([...selected.keys()]);
       const orderIds = data.source.orders.map((o) => o.id);
       const geometry: SheetGeometry = {};
-      const mapped = data.source.orders
-        .flatMap((o) => o.details)
-        .filter((d) => d.recipe)
-        .map((d) => d.id);
-      for (let i = 0; i < mapped.length; i += 20) {
-        if (attempt !== sequence.current) return;
-        const detailIds = mapped.slice(i, i + 20);
-        try {
-          Object.assign(
-            geometry,
-            await cadApi.sheetPreview(id ? { planId: id, detailIds } : { orderIds, sourceHash: data.sourceHash, detailIds })
-          );
-        } catch (e) {
-          if ([401, 403, 404, 409].includes((e as { status?: number })?.status ?? 0)) throw e;
-          break; // Missing previews are explicitly marked in the editor.
+      const assigned: number[] = [],
+        examples: number[] = [];
+      for (const row of data.source.orders.flatMap((o) => o.details)) {
+        const { kind } = sheetDrawing(row);
+        if (kind === 'assigned') assigned.push(row.id);
+        if (kind === 'example') examples.push(row.id);
+      }
+      // A failure in a batch of examples must never suppress an explicit assignment.
+      batches: for (const ids of [assigned, examples]) {
+        for (let i = 0; i < ids.length; i += 20) {
+          if (attempt !== sequence.current) return;
+          const detailIds = ids.slice(i, i + 20);
+          try {
+            Object.assign(
+              geometry,
+              await cadApi.sheetPreview(
+                id ? { planId: id, detailIds } : { orderIds, sourceHash: data.sourceHash, detailIds }
+              )
+            );
+          } catch (e) {
+            const { status, code } = (e ?? {}) as { status?: number; code?: string };
+            if ([401, 403, 404, 409].includes(status ?? 0)) throw e;
+            if (
+              !status ||
+              status === 429 ||
+              status === 503 ||
+              status === 500 ||
+              status === 504 ||
+              code === 'CAD_PREVIEW_UNAVAILABLE' ||
+              code === 'CAD_PREVIEW_RATE_LIMITED' ||
+              code === 'PREVIEW_BUSY'
+            )
+              break batches;
+            // Failed batches are marked explicitly, later independent batches may still succeed.
+          }
         }
       }
       if (attempt === sequence.current) open({ data, geometry });
     } catch (e) {
       if (attempt === sequence.current) fail(describeError(e));
     } finally {
-      if (attempt === sequence.current) loading(false);
+      if (attempt === sequence.current) {
+        inFlight.current = false;
+        begin(false);
+        loading(false);
+      }
     }
   }
   const close = () => {
     sequence.current++;
+    inFlight.current = false;
+    if (direct && initial && onWorkshop) {
+      select(new Map([[initial, 'Открытый заказ']]));
+      begin(true);
+    }
     onClose();
   };
+  const locked =
+    visible && blocked ? (
+      <Alert
+        type="warning"
+        message="Доступ к раскрою приостановлен"
+        description="До восстановления доступа оставьте вкладку открытой. Несохранённые изменения хранятся только в этой вкладке."
+      />
+    ) : null;
+  if (blocked && !project) return locked;
+  if (starting)
+    return active ? (
+      <div className="cad-sheet-opening">
+        <Spin />
+        Открываю заказ…<Button onClick={close}>Отмена</Button>
+      </div>
+    ) : null;
   if (project)
     return (
-      <Planner
-        {...project}
-        active={active}
-        onBack={() => {
-          open(undefined);
-          setPage(1);
-          void plans.refetch();
-        }}
-      />
+      <>
+        {locked}
+        <Planner
+          onProjects={onProjects}
+          blocked={blocked}
+          {...project}
+          tabKey={tabKey}
+          active={active}
+          onWorkshop={
+            direct && onWorkshop && project.data.source.orders.length === 1 && project.data.source.orders[0].id === initial
+              ? () => onWorkshop?.(project.data.source.orders[0].name)
+              : undefined
+          }
+          onBack={() => {
+            open(undefined);
+            if (direct) {
+              begin(true);
+              return;
+            }
+            setPage(1);
+            void plans.refetch();
+          }}
+        />
+      </>
     );
+  // An order tab never hosts a different project, even after a load error.
+  if (direct)
+    return active ? (
+      <Alert
+        type="error"
+        message={error}
+        action={
+          <Space>
+            <Button onClick={() => begin(true)}>Повторить</Button>
+            {onWorkshop && <Button onClick={() => onWorkshop()}>Редактор фрезеровок</Button>}
+            <Button onClick={close}>Закрыть</Button>
+          </Space>
+        }
+      />
+    ) : null;
   return (
     <Modal title="Раскрои CAD" open={active} onCancel={close} width={810} footer={null} maskClosable={false}>
       {error && <Alert type="error" message={error} />}
@@ -186,7 +305,23 @@ export default function CadSheets({ active, initial, onClose }: Props) {
   );
 }
 
-function Planner({ data, geometry, active, onBack }: OpenProject & { active: boolean; onBack: () => void }) {
+function Planner({
+  tabKey,
+  data,
+  geometry,
+  active,
+  onBack,
+  onProjects,
+  blocked,
+  onWorkshop,
+}: OpenProject & {
+  blocked: boolean;
+  onProjects?: () => void;
+  tabKey?: string;
+  active: boolean;
+  onBack: () => void;
+  onWorkshop?: () => void;
+}) {
   const [session] = useState(() => new SheetSession(data.plan));
   const port = useRef<MessagePort>();
   const [draft, setDraft] = useState<SheetState>(),
@@ -198,6 +333,42 @@ function Planner({ data, geometry, active, onBack }: OpenProject & { active: boo
   const [saved, remember] = useState({ name, state: '' });
   const dirty = !data.stale && !!draft && (name !== saved.name || JSON.stringify(draft) !== saved.state);
   useEffect(() => () => port.current?.close(), []);
+  const unsaved = dirty || !!session.pending;
+  // Keep the current edits (including an uncertain save) until the operator
+  // explicitly chooses to load the new source.
+  const [notice, setNotice] = useState('');
+  const inactive = useRef(false);
+  useEffect(() => {
+    if (!onProjects) return;
+    if (!active) {
+      inactive.current = true;
+      return;
+    }
+    if (!inactive.current) return;
+    inactive.current = false;
+    let cancelled = false;
+    setNotice('Проверяю актуальность заказа…');
+    void cadApi.sheetPrepare(data.source.orders.map((o) => o.id)).then(
+      (next) => {
+        if (!cancelled)
+          setNotice(next.sourceHash === data.sourceHash ? '' : 'Заказ или настройки изменились. Показан прежний состав.');
+      },
+      () => {
+        if (!cancelled) setNotice('Не удалось проверить актуальность заказа.');
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [active, data]);
+
+  // The workshop flushes and unmounts before an order enters the planner.
+  // Both order and multi-order routes have exactly one tab owner.
+  useEffect(() => {
+    if (!tabKey || !unsaved) return;
+    useTabStore.getState().setDirty(tabKey, true);
+    return () => useTabStore.getState().setDirty(tabKey, false);
+  }, [tabKey, unsaved]);
   useEffect(() => {
     if (!dirty && !session.pending) return;
     const warn = (e: BeforeUnloadEvent) => {
@@ -218,11 +389,19 @@ function Planner({ data, geometry, active, onBack }: OpenProject & { active: boo
         ready = true;
         const { orders, profiles } = data.source;
         const preferred = profiles.findIndex((p) => p.name === lastProfile());
-        port1.postMessage({ orders, profiles, geometry, state: data.state, preferred: Math.max(preferred, 0) });
+        const drawings = Object.fromEntries(
+          orders.flatMap((o) =>
+            o.details.map((d) => {
+              const { kind, label } = sheetDrawing(d);
+              return [d.id, { kind, label }];
+            })
+          )
+        );
+        port1.postMessage({ orders, drawings, profiles, geometry, state: data.state, preferred: Math.max(preferred, 0) });
       } else if (ready && m?.type === 'draft' && m.state?.format === 1 && Array.isArray(m.state.docs)) {
         // PostgreSQL JSONB changes object key order. Compare subsequent edits
         // against the rehydrated draft emitted by this exact editor instance.
-        if (first && data.state) remember((saved) => ({ ...saved, state: JSON.stringify(m.state) }));
+        if (first) remember((saved) => ({ ...saved, state: JSON.stringify(m.state) }));
         first = false;
         setDraft(m.state);
       }
@@ -230,7 +409,7 @@ function Planner({ data, geometry, active, onBack }: OpenProject & { active: boo
     frame.contentWindow?.postMessage('cad-sheet-init', '*', [port2]);
   }
   async function save() {
-    if (!draft || session.sending || data.stale) return;
+    if (blocked || !active || !draft || session.sending || data.stale) return;
     loading(true);
     fail('');
     try {
@@ -249,8 +428,8 @@ function Planner({ data, geometry, active, onBack }: OpenProject & { active: boo
       loading(false);
     }
   }
-  function back() {
-    if (!dirty && !session.pending) return onBack();
+  function back(leave: () => void) {
+    if (!dirty && !session.pending) return leave();
     Modal.confirm({
       title: 'Выйти из проекта?',
       content: session.pending
@@ -258,18 +437,23 @@ function Planner({ data, geometry, active, onBack }: OpenProject & { active: boo
         : 'Несохранённые изменения будут потеряны.',
       okText: 'Выйти',
       cancelText: 'Остаться',
-      onOk: onBack,
+      onOk: leave,
     });
   }
-  const missing = data.source.orders
-    .flatMap((o) => o.details)
-    .filter((d) => d.milling && d.milling !== 'Без фрезеровки' && !geometry[d.id]).length;
+  const details = data.source.orders.flatMap((o) => o.details);
+  const missing = details.filter((d) => sheetDrawing(d).kind !== 'plain' && !geometry[d.id]).length;
+  const examples = details.filter((d) => sheetDrawing(d).kind === 'example' && geometry[d.id]).length;
   return createPortal(
     <div className="cad-sheet-host" hidden={!active}>
       <header>
-        <Button size="small" onClick={back} disabled={busy}>
+        <Button size="small" onClick={onProjects ?? (() => back(onBack))} disabled={busy || blocked}>
           К проектам
         </Button>
+        {onWorkshop && (
+          <Button size="small" disabled={busy} onClick={() => back(onWorkshop)}>
+            Редактор фрезеровок
+          </Button>
+        )}
         <Input
           size="small"
           aria-label="Название проекта"
@@ -287,16 +471,29 @@ function Planner({ data, geometry, active, onBack }: OpenProject & { active: boo
             ? 'Версия ' + session.plan.revision
             : 'Новый проект'}
         </span>
+        {examples > 0 && (
+          <span title="Показаны типовые версии по названию. Для производства требуется проверка технолога.">
+            Типовые эскизы · {examples}
+          </span>
+        )}
         {missing > 0 && (
           <span title="Для этих позиций доступны только габариты. Проверьте соответствия в CAD.">
             Без эскиза · {missing}
+          </span>
+        )}
+        {notice && (
+          <span role="status">
+            {notice}{' '}
+            <Button size="small" disabled={busy || blocked} onClick={() => back(onBack)}>
+              Загрузить заново
+            </Button>
           </span>
         )}
         <span role="alert">{error}</span>
         <Button
           size="small"
           type="primary"
-          disabled={data.stale || !draft || (!session.pending && !name.trim())}
+          disabled={blocked || data.stale || !draft || (!session.pending && !name.trim())}
           loading={busy}
           onClick={() => void save()}
         >

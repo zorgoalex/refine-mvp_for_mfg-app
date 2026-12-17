@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Grid, Input, Modal, S
 import { EllipsisOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useKBar } from '@refinedev/kbar';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { CadVariant } from '@shared/cad-workspace';
 import { cadApi } from '../../api/cadApi';
 import { ordersApi } from '../../api/ordersApi';
@@ -25,8 +25,29 @@ import './cad.css';
 
 const CadSheets = React.lazy(() => import('./sheets/CadSheets'));
 export function CadEditorPage({sheetsEnabled=false}:{sheetsEnabled?:boolean}={}) {
-  const [planning, setPlanning] = useState(false);
+  const {orderId} = useParams();
+  const id = Number(orderId);
   const allowSheets = sheetsEnabled && can('cad.view') && can('cad.edit') && can('orders.view') && can('cut.view');
+  return <CadEntry key={orderId} orderId={id} allowSheets={allowSheets} />;
+}
+
+function CadEntry({orderId,allowSheets}:{orderId:number;allowSheets:boolean}) {
+  const {isActive,tabKey}=useKeepAlive();
+  const navigate=useNavigate();
+  // A capabilities refresh may enable planning while a workshop draft is
+  // open. Only switchTo (which flushes that draft) may leave the workshop.
+  const [workshop,showWorkshop]=useState<string | undefined>(()=>allowSheets ? undefined : '');
+  const isOrder = Number.isSafeInteger(orderId) && orderId>0;
+  if (isOrder && workshop===undefined)
+    return <React.Suspense fallback={<Spin />}>
+      <CadSheets active={isActive} blocked={!allowSheets} onProjects={()=>navigate('/cad',{state:{openCadProjects:true}})} tabKey={tabKey || `/cad/orders/${orderId}`} initial={orderId} direct onWorkshop={name=>showWorkshop(name ?? '')} onClose={()=>navigate('/cad')} />
+    </React.Suspense>;
+  return <Workshop allowSheets={allowSheets} orderName={workshop} onPlanning={isOrder ? ()=>showWorkshop(undefined) : undefined}/>;
+}
+
+function Workshop({allowSheets,orderName,onPlanning}:{allowSheets:boolean;orderName?:string;onPlanning?:()=>void}) {
+  const location = useLocation();
+  const [planning, setPlanning] = useState(() => !onPlanning && allowSheets && location.state?.openCadProjects === true);
   const editorRoot = useRef<HTMLDivElement>(null);
   const { orderId: rawId } = useParams(), orderId = Number(rawId), navigate = useNavigate();
   const activity = useKeepAlive(), active = activity.isActive && activity.documentVisible;
@@ -56,7 +77,12 @@ export function CadEditorPage({sheetsEnabled=false}:{sheetsEnabled?:boolean}={})
   const variant = variants.find(v => v.id === selectedVariant) ?? variants.find(v => v.kind === 'working') ?? variants[0];
   const switchTo = async (fn: () => void) => { try { await leave.current(); fn(); } catch (e) { message.warning(e instanceof Error ? e.message : 'Сначала сохраните или разрешите конфликт изменений'); } };
   const openOrder = useCallback((id: number) => void switchTo(() => navigate(`/cad/orders/${id}`)), [navigate]);
-  const orderPicker = <header className="cad-editor-header"><h1>CAD</h1><Select popupClassName="cad-compact" aria-label="Выбрать заказ" showSearch filterOption={false} onSearch={setSearch} placeholder="Найти заказ" value={orderId || undefined} options={orders.data?.data.map(o => ({ value: o.orderId, label: o.orderName }))} onChange={openOrder} />{allowSheets && <Button onClick={() => void switchTo(() => setPlanning(true))}>Раскрои</Button>}</header>;
+  const options = orders.data?.data.map(o => ({value:o.orderId, label:o.orderName})) ?? [];
+  if (orderId>0 && !options.some(o=>o.value===orderId)) {
+    const current = variant?.sources.find(s=>s.orderId===orderId);
+    options.unshift({value:orderId, label:orderName || current?.orderName || '—'});
+  }
+  const orderPicker = <header className="cad-editor-header"><h1>CAD</h1><Select popupClassName="cad-compact" aria-label="Выбрать заказ" showSearch filterOption={false} onSearch={setSearch} placeholder="Найти заказ" value={orderId || undefined} options={options} onChange={openOrder} />{allowSheets && <Button onClick={() => void switchTo(onPlanning ?? (() => setPlanning(true)))}>Раскрои</Button>}</header>;
   if (!allowed) return <Alert type="warning" message="Нет доступа к CAD" />;
   return <div ref={editorRoot} className="cad-page cad-editor">
     {!variant && <div className="cad-topbar">{orderPicker}{can('references.manage') && <Button className="cad-topbar-end" onClick={() => setMapping(true)}>Соответствия</Button>}</div>}
@@ -65,7 +91,7 @@ export function CadEditorPage({sheetsEnabled=false}:{sheetsEnabled?:boolean}={})
     {!orderId && <Empty description="Выберите заказ, чтобы отрисовать его детали и фрезеровки" />}
     {orderId > 0 && !variant && !workspace.isLoading && !workspace.isError && <Empty description="У заказа ещё нет отрисовки"><Button type="primary" disabled={!can('cad.edit')} loading={busy} onClick={async () => { setBusy(true); try { await cadApi.create(orderId); await workspace.refetch(); } catch { message.error('Не удалось отрисовать заказ'); } finally { setBusy(false); } }}>Отрисовать заказ</Button></Empty>}
     {variant && <CadEditorDocument orderPicker={orderPicker} onMapping={() => setMapping(true)} onOpenOrder={openOrder} key={variant.id} variant={variant} variants={variants} orderId={orderId} active={active && !planning} tabKey={activity.tabKey || `/cad/orders/${orderId}`} registerLeave={registerLeave} onActivate={id => setSelectedVariant(id)} />}
-    {planning && allowSheets && <React.Suspense fallback={<Spin />}><CadSheets active={activity.isActive} initial={workspace.data ? orderId : undefined} onClose={() => setPlanning(false)} /></React.Suspense>}
+    {planning && !onPlanning && <React.Suspense fallback={<Spin />}><CadSheets active={activity.isActive} blocked={!allowSheets} tabKey={activity.tabKey || '/cad'} onClose={() => setPlanning(false)} /></React.Suspense>}
     <CadMappingDialog open={mapping} active={active} onClose={() => setMapping(false)} />
   </div>;
 }

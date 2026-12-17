@@ -68,9 +68,9 @@ export function useCadEditorController({ variant, variants, orderId, active, tab
   useEffect(() => {
     useTabStore.getState().setDirty(tabKey, dirty);
     const warn = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
-    window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
+    window.addEventListener('beforeunload', warn); return () => { window.removeEventListener('beforeunload', warn); useTabStore.getState().setDirty(tabKey, false); };
   }, [dirty, tabKey]);
-  useEffect(() => { useTabStore.getState().openTab({ key: `/cad/orders/${orderId}`, path: `/cad/orders/${orderId}`, label: `CAD · ${base.sources.find(s => s.orderId === orderId)?.orderName ?? orderId}`, resource: 'cad', preserveLabel: true }); }, [base.id, orderId]);
+  useEffect(() => { useTabStore.getState().openTab({ key: `/cad/orders/${orderId}`, path: `/cad/orders/${orderId}`, label: `CAD · ${base.sources.find(s => s.orderId === orderId)?.orderName || '—'}`, resource: 'cad', preserveLabel: true }); }, [base.id, orderId]);
   const catalog = useCadRecipeCatalog(true, active, advanced);
   const run = useQuery(['cad-run', base.id, base.version], () => cadApi.run(base.id, base.version), { enabled: active, retry: false,
     refetchInterval: data => active && data?.run && ['queued', 'running'].includes(data.run.status) ? 2000 : false });

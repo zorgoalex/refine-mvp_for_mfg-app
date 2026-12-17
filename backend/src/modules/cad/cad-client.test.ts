@@ -2,6 +2,20 @@ import { describe, it, expect, vi } from 'vitest';
 import { CadClient } from './cad-client';
 
 describe('CAD private client', () => {
+  it('signals preview outages on timeouts and plain upstream 5xx responses', async () => {
+    const transport = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(new Response('offline', { status: 503 }))
+      .mockResolvedValueOnce(new Response('offline', { status: 500 }))
+      .mockResolvedValueOnce(new Response('offline', { status: 504 }));
+    const client = new CadClient('http://cad-service:8000', 'x'.repeat(40), transport);
+    for (let i = 0; i < 4; i++)
+      await expect(client.preview({})).rejects.toMatchObject({ statusCode: 502, code: 'CAD_PREVIEW_UNAVAILABLE' });
+  });
+  it('distinguishes preview throttling even when a proxy returns a non-JSON response', async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response('slow down', { status: 429 }));
+    const client = new CadClient('http://cad-service:8000', 'x'.repeat(40), transport);
+    await expect(client.preview({})).rejects.toMatchObject({ statusCode: 502, code: 'CAD_PREVIEW_RATE_LIMITED' });
+  });
   it('chunks large policy evaluation in order and rejects incomplete batches', async () => {
     const sizes: number[] = [];
     const transport = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {

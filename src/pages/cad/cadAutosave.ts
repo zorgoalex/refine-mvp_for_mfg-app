@@ -65,7 +65,9 @@ export class CadAutosave {
       this.update({ status: ['CAD_STALE_VERSION', 'CAD_CONCURRENT_CHANGE'].includes(code) ? 'conflict' : 'error', error });
       throw error;
     } finally { this.flight = undefined; }
-    if (this.state.status === 'dirty' && !this.state.incomplete) return this.flush();
+    // A user can start another edit while the server is acknowledging the
+    // previous draft. Re-enter the same validation before allowing navigation.
+    if (this.state.incomplete || this.state.status === 'dirty') return this.flush();
     return this.state.base;
   }
   /** Explicit discard only, never called by an automatic workspace refetch. */

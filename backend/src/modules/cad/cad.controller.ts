@@ -57,7 +57,7 @@ export class CadController {
   prepareSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown) {
     return this.cad.sheets.prepare(this.user(req),parse(prepareSheets,body).orderIds);
   }
-  @ApiOperation({ summary: 'Preview mapped sheet positions' })
+  @ApiOperation({ summary: 'Preview assigned or illustrative CAD sheet drawings' })
   @Post('sheets/preview')
   previewSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown) {
     return this.cad.sheets.preview(this.user(req),parse(previewSheets,body));

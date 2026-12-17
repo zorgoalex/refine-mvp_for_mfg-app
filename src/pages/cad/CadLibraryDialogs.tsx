@@ -3,6 +3,7 @@ import { Alert, Button, InputNumber, Modal, Select, Space, message } from 'antd'
 import { useQuery } from '@tanstack/react-query';
 import type { CadSourceSnapshot } from '@shared/cad-workspace';
 import { CAD_MAX_GROUPS, createGroups, validateComposition } from '@shared/cad-workspace';
+import { sheetDrawing } from '@shared/cad-sheet-drawings';
 import { cadApi } from '../../api/cadApi';
 import { ordersApi } from '../../api/ordersApi';
 import { useCadRecipeCatalog } from './useCadRecipeCatalog';
@@ -18,7 +19,8 @@ export function CadMappingDialog({ open, active, onClose }: { open: boolean; act
     <Space><span className="cad-hint">Список обновляется автоматически</span><Button loading={catalog.isFetching || mappings.isFetching} onClick={() => { void catalog.refetch(); void mappings.refetch(); }}>Обновить</Button></Space>
     {(catalog.isError || mappings.isError) && <Alert type="warning" message="Не удалось обновить данные. Показан последний доступный список." />}
     {catalog.data && !catalog.data.recipes.some(r => r.manager_ready) && <Alert type="info" message="Нет полных одобренных версий" description="Заполните обязательные параметры и одобрите версию в CAD-сервисе." />}
-    {mappings.data?.map(m => <label className="cad-import-row" key={m.milling_type_id}><span>{m.milling_type_name}</span><Select popupClassName="cad-compact" aria-label={`Рецепт CAD: ${m.milling_type_name}`} style={{ width: 350 }} disabled={busy} value={m.recipe ? `${m.recipe.code}@${m.recipe.version}` : undefined} placeholder="Не сопоставлено" options={catalog.data?.recipes.filter(r => r.manager_ready).map(r => ({ value: `${r.code}@${r.version}`, label: `${r.display_name} · версия ${r.version}` }))} onChange={async value => {
+    <p>Под названием указан эскиз для раскроя. Назначение справа имеет приоритет. Типовые эскизы требуют проверки перед производством.</p>
+    {mappings.data?.map(m => <label className="cad-import-row" key={m.milling_type_id}><span>{m.milling_type_name}<br/><small>{sheetDrawing({milling:m.milling_type_name, recipe:m.recipe}).label}</small></span><Select popupClassName="cad-compact" aria-label={`Рецепт CAD: ${m.milling_type_name}`} style={{ width: 350 }} disabled={busy} value={m.recipe ? `${m.recipe.code}@${m.recipe.version}` : undefined} placeholder="Не сопоставлено" options={catalog.data?.recipes.filter(r => r.manager_ready).map(r => ({ value: `${r.code}@${r.version}`, label: `${r.display_name} · версия ${r.version}` }))} onChange={async value => {
       const r = catalog.data?.recipes.find(r => `${r.code}@${r.version}` === value); if (!r) return;
       setBusy(true); try { await cadApi.map(m.milling_type_id, { code: r.code, version: r.version, parameters: {} }, m.revision ?? 0); await mappings.refetch(); } catch { message.error('Не удалось сохранить соответствие. Обновите список и повторите.'); } finally { setBusy(false); }
     }} /></label>)}

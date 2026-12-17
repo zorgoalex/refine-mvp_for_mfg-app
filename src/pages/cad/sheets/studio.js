@@ -71,9 +71,19 @@ const posLabel = (p) => nn(p.pos) + (p.n > 1 ? '.' + p.i : ''),
   same = (x, y) => x.k === y.k && x.m === y.m && equalFinish(x, y),
   diff = (i) => !same(a[i], original[i]),
   siblings = (p) => a.filter((x) => x.pos === p.pos && x.origin === p.origin);
+function drawing(p) {
+  return p.k === 7 ? input.drawings?.[p.row] : undefined;
+}
+function drawingLabel(p) {
+  const info = drawing(p);
+  return info && (info.kind === 'plain' || geometryByRow[p.row]) ? esc(info.label) : '';
+}
 function issue(p) {
-  if (p.k === 7 && !geometryByRow[p.row] && p.milling !== 'Без фрезеровки')
-    return 'Нет подтверждённого эскиза CAD. Показаны габариты.';
+  if (p.k === 7 && drawing(p)?.kind !== 'plain' && !geometryByRow[p.row])
+    return drawing(p)?.kind === 'unknown'
+      ? 'Нет привязки CAD. Показаны габариты.'
+      : 'Эскиз CAD недоступен. Показаны габариты.';
+  if (drawing(p)?.kind === 'example') return drawingLabel(p) + '. Проверьте вариант у технолога.';
   if (p.k === 6) return 'В заказе указан эскиз. Уточните рисунок или выберите согласованный шаблон.';
   if (p.k === 2 && Math.min(p.w, p.h) < p.m * 2 + 155) return 'Мало места для проёмов. Выберите другую фрезеровку.';
   if ([1, 4].includes(p.k) && Math.min(p.w, p.h) < 2 * p.m + 52)
@@ -204,6 +214,16 @@ function front(p, wire = false) {
   return html.replace(/url\(#(oak|grain|channel|shade)\)/g, (_, n) => 'url(#' + n + token(p) + ')');
 }
 function thumb(p) {
+  if (p.k === 7) {
+    return `<svg class="thumb" aria-hidden="true" viewBox="-4 -4 ${p.w + 8} ${p.h + 8}">${front(
+      p
+    )}<g fill="none" stroke="#0f5495" stroke-width="${Math.min(5, Math.max(p.w, p.h) / 120)}">${scheme(
+      p,
+      p.w,
+      p.h,
+      true
+    )}</g></svg>`;
+  }
   let w = 440,
     h = 620;
   return `<svg class="thumb" aria-hidden="true" viewBox="-4 -4 448 628">${front({ ...p, w, h })}</svg>`;
@@ -898,7 +918,7 @@ const sets = input.orders.map((order) => ({
       locked: row.locked,
       base: esc(row.material),
       thickness: row.t,
-      milling: esc(row.milling || 'Без фрезеровки'),
+      milling: esc(/^(модерн|modern)$/iu.test(row.milling?.trim()) ? 'Модерн' : row.milling || 'Не указана'),
       film: esc(row.film),
       edge: esc(row.edge),
       surface: sample(
@@ -2154,7 +2174,7 @@ function toolInfo() {
   let p = a[pick],
     r = recipes[p.k];
   return `<div class="block"><div class="row spread"><b>Деталь ${id(p)}</b><span>${size(p)} × ${finish(p).t} мм</span></div>
- <div class="kv"><span>Фрезеровка</span><b>${name(p)}</b><span>Исполнение</span><span>${r[1]}</span>${
+ <div class="kv"><span>Фрезеровка</span><b>${name(p)}</b><span>Исполнение</span><span>${drawingLabel(p) || r[1]}</span>${
     p.m
       ? `<span>Поле, мм</span><div class="row"><input type="range" min="${r[3]}" max="${r[4]}" value="${
           p.m
@@ -4077,7 +4097,16 @@ function partMaterial(p, t = finish(p).t) {
   return p.base + (p.thickness !== t ? ' · модель ' + t + ' мм' : '');
 }
 function partInfo(p, t = finish(p).t) {
-  return id(p) + ' · ' + name(p) + ' · ' + size(p) + ' мм · ' + partMaterial(p, t);
+  return (
+    id(p) +
+    ' · ' +
+    name(p) +
+    ' · ' +
+    size(p) +
+    ' мм · ' +
+    partMaterial(p, t) +
+    (drawingLabel(p) ? ' · ' + drawingLabel(p) : '')
+  );
 }
 function selectedAreaText() {
   let ids = marked.size ? [...marked] : activePick && !drag?.marquee ? expandIds([pick]) : [];
@@ -5248,7 +5277,10 @@ function switcher() {
   }" onclick="toggleView(true)" title="Заказы и листы · F6">${ic('list')}Задания</button></div>`;
 }
 function diagram(p) {
-  let k = p.k === 6 || issue(p) ? '<path d="M0 0L40 26M40 0L0 26" stroke="#925000"/>' : '';
+  let k =
+    issue(p) && !(drawing(p)?.kind === 'example' && geometryByRow[p.row])
+      ? '<path d="M0 0L40 26M40 0L0 26" stroke="#925000"/>'
+      : '';
   let w = p.w,
     h = p.h,
     f = Math.min(41 / w, 27 / h),
@@ -5375,7 +5407,7 @@ function listData() {
           links.length
             ? 'openRef(' + listRefs.indexOf(links[0]) + ',' + links[0].p.items[links[0].keys.indexOf(k)].i + ')'
             : 'goCad(-1,' + i + ')'
-        }">${name(p)}</button></td>
+        }">${name(p)}${drawing(p)?.kind === 'example' && geometryByRow[p.row] ? ' · типовой' : ''}</button></td>
  <td>${p.w} × ${p.h}</td><td>${finish(p).t}</td>
  <td class="assignments">${
    links.length

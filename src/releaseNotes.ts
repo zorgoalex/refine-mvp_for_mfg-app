@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-17", title: "CAD сразу из заказа",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp"],
+    changed: ["Заказ сразу открывается на холсте с переключателем «CAD / Задания». Для «Модерна» виден внешний контур. Для типовых фрезеровок без назначения технолога доступны предварительные эскизы. Редактор фрезеровок открывается отдельной кнопкой."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-16", title: "Раскрои в CAD",
     services: ["ERP", "Cutting"], repositories: ["repo_erp"],
     added: ["В CAD можно собрать детали из нескольких заказов, разложить их на листах и сохранить личный проект. В режиме «Задания» перетащите отмеченные позиции на лист. Если места мало, можно принять частичное заполнение."],

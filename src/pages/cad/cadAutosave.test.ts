@@ -47,6 +47,24 @@ describe('CAD autosave', () => {
     expect(transport.mock.calls[1][1][0].xMm).toBe(10); expect(transport.mock.calls[1][3]).toBe('key2');
     expect(queue.snapshot().status).toBe('saved'); queue.dispose();
   });
+  it('blocks navigation on an incomplete edit made while the previous revision is saving', async () => {
+    let ack!: (v: CadVariant) => void;
+    const transport = vi.fn().mockImplementationOnce(() => new Promise<CadVariant>(done => { ack = done; }))
+      .mockResolvedValueOnce({ ...base, ...draft(200), version: 3 });
+    const queue = new CadAutosave(base, transport, () => 'key');
+    queue.edit(draft(100));
+    const leave = queue.flush();
+    queue.edit(draft(200));
+    queue.setIncomplete(true);
+    ack({ ...base, ...draft(100), version: 2 });
+    await expect(leave).rejects.toThrow('Завершите ввод');
+    expect(queue.snapshot()).toMatchObject({ status: 'dirty', incomplete: true, draft: draft(200) });
+    expect(transport).toHaveBeenCalledTimes(1);
+    queue.setIncomplete(false);
+    expect((await queue.flush()).groups[0].xMm).toBe(200);
+    expect(transport.mock.calls[1][0].version).toBe(2);
+    queue.dispose();
+  });
   it('blocks export while a field is incomplete, never saves hidden older values', async () => {
     const transport = vi.fn(); const queue = new CadAutosave(base, transport); queue.setIncomplete(true);
     await expect(queue.flush()).rejects.toThrow('Завершите ввод'); expect(transport).not.toHaveBeenCalled(); queue.dispose();

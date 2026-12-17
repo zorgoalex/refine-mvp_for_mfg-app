@@ -571,8 +571,8 @@ paths:
     post:
       tags: [CAD preparation]
       operationId: previewCadSheetPlan
-      summary: Preview mapped sheet positions
-      description: Requires enabled CAD editor, plan ownership and current read access to every production order.
+      summary: Preview assigned or illustrative CAD sheet drawings
+      description: Requires enabled CAD editor, plan ownership and current read access to every production order. Positions without a recipe may include an illustrative drawing for planning only. This never approves a manufacturing recipe.
       security:
         - {bearerAuth: []}
       x-permissions: [cad.view, cad.edit, orders.view, cut.view]
@@ -593,7 +593,8 @@ paths:
                 - {required: [planId]}
                 - {required: [orderIds, sourceHash]}
       responses:
-        '201': {description: Preview mapped sheet positions}
+        '201': {description: Preview assigned or illustrative CAD sheet drawings}
+        '502': {description: Upstream preview unavailable, including CAD_PREVIEW_RATE_LIMITED or CAD_PREVIEW_UNAVAILABLE}
         '404': {description: Plan or order not accessible}
         '409': {description: Source or revision changed}
   /api/v1/cad/sheets/save:

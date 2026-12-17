@@ -8,6 +8,7 @@ export class SheetSession {
   constructor(public plan?: SheetAck) {}
   async save(draft: Omit<SheetSave, 'revision' | 'id'>, send: (body: SheetSave, key: string) => Promise<SheetAck>) {
     if (this.sending) return;
+    const replay = !!this.pending;
     this.sending = true;
     const request = (this.pending ??= {
       body: { ...draft, revision: this.plan?.revision ?? 0, id: this.plan?.id },
@@ -19,7 +20,10 @@ export class SheetSession {
       return request.body;
     } catch (error) {
       const status = (error as { status?: number })?.status;
-      if (status && [400, 403, 404, 409, 413, 422].includes(status)) this.pending = undefined;
+      // A retry can lose access to a project already created on the first attempt.
+      if (status && [400, 403, 404, 409, 413, 422].includes(status) && !(replay && [403, 404].includes(status))) {
+        this.pending = undefined;
+      }
       throw error;
     } finally {
       this.sending = false;
