@@ -267,11 +267,24 @@ export const PERMISSIONS = [
   'ldsp_board.view',
   /** Move a card to another stage, confirm its stage for a changed composition of the order. */
   'ldsp_board.manage',
+
+  // «Агенты чтения БД» (migration 319; plan db-reader §§17.9, 18.1): issue and revoke the keys of external agents
+  // that read the whole ERP database (no secrets) through the read-only replica. Explicit grant only — no role has it
+  // by default, superadmin included; whoever holds it opens the data to an outside program. Appended.
+  /** Issue a key of a DB reader agent (shown once), revoke it, see the agents and their last use. */
+  'db_reader.manage',
 ] as const;
 
 export type PermissionName = (typeof PERMISSIONS)[number];
 
-const ALL_PERMISSIONS = [...PERMISSIONS];
+/**
+ * Permissions no role gets by default — superadmin and admin included (plan db-reader §18.1). They are given to a
+ * role or a group explicitly in the roles matrix or the access groups; «reset the role to defaults» takes them off.
+ */
+export const EXPLICIT_GRANT_ONLY_PERMISSIONS = ['db_reader.manage'] as const satisfies readonly PermissionName[];
+const explicitGrantOnly = new Set<PermissionName>(EXPLICIT_GRANT_ONLY_PERMISSIONS);
+
+const ALL_PERMISSIONS = PERMISSIONS.filter((permission) => !explicitGrantOnly.has(permission));
 
 const ADMIN_SERVICE_EXCLUDED_PERMISSIONS = [
   'roles.manage',
@@ -291,7 +304,8 @@ const adminServicePermissions = ALL_PERMISSIONS.filter(
 );
 
 export const ROLE_PERMISSIONS = {
-  // Every permission, batch linking included (user decision 2026-10-12, migration 252; 0A.3 had kept it off).
+  // Every permission, batch linking included (user decision 2026-10-12, migration 252; 0A.3 had kept it off) —
+  // except the explicit-grant-only ones.
   superadmin: ALL_PERMISSIONS,
 
   // Service application administrator: manages users, settings, references,

@@ -19,6 +19,7 @@ import { MaterialSuppliersModule } from './modules/material-suppliers/material-s
 import { BazisSawOrdersModule } from './modules/bazis-saw-orders/bazis-saw-orders.module';
 import { LabelPrintModule } from './modules/label-print/label-print.module';
 import { DbReaderModule } from './modules/db-reader/db-reader.module';
+import { DbReaderAdminModule } from './modules/db-reader/db-reader-admin.module';
 import { LdspBoardModule } from './modules/ldsp-board/ldsp-board.module';
 import { ClientContactsModule } from './modules/client-contacts/client-contacts.module';
 import { IntegrationDuplicatesModule } from './modules/integration-duplicates/integration-duplicates.module';
@@ -76,6 +77,7 @@ import { OnecSyncModule } from './modules/onec-sync/onec-sync.module';
     BazisSawOrdersModule,
     LabelPrintModule,
     DbReaderModule,
+    DbReaderAdminModule,
     LdspBoardModule,
     ClientContactsModule,
     IntegrationDuplicatesModule,

@@ -1760,6 +1760,48 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '503': {description: 'BAZIS_SAW_ORDERS_DISABLED'}
+  /api/v1/db-reader/agents:
+    get:
+      tags: [DB reader agents]
+      operationId: listDbReaderAgents
+      summary: 'Agents that read the ERP database through the read-only replica; keys are never shown'
+      security: [{bearerAuth: []}]
+      x-permissions: [db_reader.manage]
+      responses:
+        '200': {description: 'Agents', content: {application/json: {schema: {type: object, required: [agents, apiEnabled], properties: {agents: {type: array, items: {$ref: '#/components/schemas/DbReaderAgent'}}, apiEnabled: {type: boolean}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [DB reader agents]
+      operationId: createDbReaderAgent
+      summary: 'Issue a key to a new agent: the key is in the answer once; a repeat with the same Idempotency-Key answers without it'
+      security: [{bearerAuth: []}]
+      x-permissions: [db_reader.manage]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, pattern: '^[A-Za-z0-9_.:-]{8,200}$'}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 120}, note: {type: string, maxLength: 500, nullable: true}}}}}
+      responses:
+        '201': {description: 'The agent and its key (null on a repeat)', content: {application/json: {schema: {type: object, required: [agent, key], properties: {agent: {$ref: '#/components/schemas/DbReaderAgent'}, key: {type: string, nullable: true}}}}}}
+        '409': {description: 'DB_READER_NOT_CONFIGURED, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_IN_PROGRESS'}
+        '422': {description: 'VALIDATION_ERROR'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/db-reader/agents/{agentId}/revoke:
+    post:
+      tags: [DB reader agents]
+      operationId: revokeDbReaderAgent
+      summary: 'Revoke the key of an agent (a repeat changes nothing); its running requests stop'
+      security: [{bearerAuth: []}]
+      x-permissions: [db_reader.manage]
+      parameters:
+        - {name: agentId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: 'The agent', content: {application/json: {schema: {$ref: '#/components/schemas/DbReaderAgent'}}}}
+        '404': {description: 'NOT_FOUND'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /api/v1/bazis-agents/{agentId}/revoke:
     post:
       tags: [Bazis saw orders]
@@ -27190,6 +27232,20 @@ components:
         materials: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
         revisions: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
         events: {type: array, description: 'Card only', items: {type: object, additionalProperties: true}}
+    DbReaderAgent:
+      type: object
+      required: [agentId, name, note, createdAt, createdBy, lastUsedAt, revokedAt, revokedBy, revokedReason, active]
+      properties:
+        agentId: {type: string, format: uuid}
+        name: {type: string}
+        note: {type: string, nullable: true}
+        createdAt: {type: string, format: date-time}
+        createdBy: {type: string, nullable: true}
+        lastUsedAt: {type: string, format: date-time, nullable: true}
+        revokedAt: {type: string, format: date-time, nullable: true}
+        revokedBy: {type: string, nullable: true}
+        revokedReason: {type: string, enum: [manual, restore, system, null], nullable: true}
+        active: {type: boolean}
     PermissionName:
       type: string
       enum:
@@ -27273,6 +27329,7 @@ components:
         - org.manage
         - settings.view
         - settings.manage
+        - db_reader.manage
 
     AuthUser:
       type: object

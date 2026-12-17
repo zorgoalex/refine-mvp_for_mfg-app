@@ -173,6 +173,8 @@ export const AUDIT_EVENT_TITLES: Record<string, string> = {
   'corel.pair.approval_requested': 'Запрошено подтверждение CorelDRAW',
   'corel.pair.exchange_requested': 'Запрошен обмен кода CorelDRAW',
   'corel.session.revoked': 'Отключён CorelDRAW',
+  'db_reader.agent.created': 'Выдан ключ агенту чтения БД',
+  'db_reader.agent.revoked': 'Отозван ключ агента чтения БД',
   'corel.read.admitted': 'Разрешён запрос CorelDRAW',
   'corel.read.finished': 'Завершено чтение для CorelDRAW',
   'corel.read.authorized': 'Проверен доступ к результату CorelDRAW',

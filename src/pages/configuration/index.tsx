@@ -43,6 +43,7 @@ import { bitrix24MenuConfig } from '../../config/bitrix24';
 import { VlmConfigTab } from './VlmConfigTab';
 import { ProductionWorkflowTab } from './components/ProductionWorkflowTab';
 import { ReworkReasonsConfigTab } from './components/ReworkReasonsConfigTab';
+import { DbReaderAgentsConfigTab } from './components/DbReaderAgentsConfigTab';
 import { DeadlineTransitionRulesConfig } from './components/DeadlineTransitionRulesConfig';
 import { StatusAutomationConfig } from './components/StatusAutomationConfig';
 import { MessageProcessingConfig } from './components/MessageProcessingConfig';
@@ -140,6 +141,8 @@ export const filterConfigurationTabItems = <T extends { key: string }>(
     if (item.key === 'procurement-settings') return procurementSettingsVisible;
     // Added only for holders of references.manage (backend permissions).
     if (item.key === 'rework-reasons') return true;
+    // Added only for holders of db_reader.manage (explicit grant only).
+    if (item.key === 'db-reader-agents') return true;
     if (generalSettingsVisible) return true;
     if (deadlineSettingsVisible && item.key === 'production') return true;
     return false;
@@ -938,6 +941,9 @@ export const ConfigurationPage: React.FC = () => {
       : []),
     ...(featureFlags.useBackendPermissions && can('references.manage')
       ? [{ key: 'rework-reasons', label: 'Причины переделки', children: <ReworkReasonsConfigTab /> }]
+      : []),
+    ...(can('db_reader.manage')
+      ? [{ key: 'db-reader-agents', label: 'Агенты чтения БД', children: <DbReaderAgentsConfigTab /> }]
       : []),
   ];
   const tabsByPermissions = filterConfigurationTabItems(

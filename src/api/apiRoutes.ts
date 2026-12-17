@@ -504,6 +504,10 @@ export const apiRoutes = {
     stage: (orderId: number) => backendApiPath(`/ldsp-board/cards/${orderId}/stage`),
     moves: (orderId: number) => backendApiPath(`/ldsp-board/cards/${orderId}/moves`),
   },
+  dbReader: {
+    agents: backendApiPath('/db-reader/agents'),
+    agentRevoke: (agentId: string) => backendApiPath(`/db-reader/agents/${encodeURIComponent(agentId)}/revoke`),
+  },
   labelPrint: {
     events: backendApiPath('/label-print/events'),
     daily: backendApiPath('/label-print/daily'),

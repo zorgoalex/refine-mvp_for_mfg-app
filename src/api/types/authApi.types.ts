@@ -55,6 +55,7 @@ export type PermissionName =
   | 'label_print.agents.manage'
   | 'ldsp_board.view'
   | 'ldsp_board.manage'
+  | 'db_reader.manage'
   | 'finance.analytics.view'
   | 'payments.onec.view'
   | 'payments.onec.manage'

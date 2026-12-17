@@ -121,5 +121,49 @@ describe('restore-prod-backup safety contract', () => {
     expect(step).toContain('UPDATE onec_etl_entity_state SET last_run_id = NULL');
     expect(step).not.toMatch(/onec_etl_entity_state SET[^;]*revoked_at/);
   });
-});
 
+  it('revokes every DB reader agent key and pauses the connector right after the data section, and again in the failure trap', () => {
+    const fn = source.indexOf('revoke_db_reader_keys() {');
+    const body = source.slice(fn, source.indexOf('\n}\n', fn));
+    expect(body).toContain('ON_ERROR_STOP=1');
+    expect(body).toContain("IF to_regclass('db_reader.agents') IS NULL THEN");
+    expect(body).toContain("UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = 'restore'");
+    expect(body).toContain("revoked_reason = 'restore'");
+    expect(body).toContain('WHERE revoked_at IS NULL');
+    expect(body).toContain("'db_reader.agent.revoked', 'db_reader_agent'");
+
+    const call = source.indexOf('\nrevoke_db_reader_keys\n');
+    expect(call).toBeGreaterThan(source.indexOf('--section=data <'));
+    expect(call).toBeLessThan(source.indexOf('--section=post-data <'));
+
+    const trap = source.slice(source.indexOf('cleanup_and_report_failure() {'), source.indexOf('trap cleanup_and_report_failure EXIT'));
+    expect(trap).toContain('revoke_db_reader_keys >/dev/null 2>&1 || true');
+    // only once the old database is gone: a failure before the drop leaves the live keys alone
+    expect(trap).toContain('if [[ "$DB_REPLACED" == "1" ]]; then');
+    expect(source.indexOf('DB_REPLACED=1')).toBeGreaterThan(source.indexOf('dropdb -U "$PG_USER" --force --if-exists "$PG_DB"'));
+    expect(source.indexOf('DB_REPLACED=1')).toBeLessThan(source.indexOf('createdb -U "$PG_USER"'));
+  });
+
+  it('treats a restarting backend as running and checks after the stop that no backend serves during the restore', () => {
+    expect(source).toContain('ps --services --status running --status restarting)"\nmapfile');
+    const check = source.indexOf('no backend may serve while the database is replaced');
+    expect(check).toBeGreaterThan(source.indexOf('stop_if_running hasura'));
+    expect(check).toBeLessThan(source.indexOf('dropdb -U'));
+    const block = source.slice(check, source.indexOf('\nfi\n', source.indexOf('still_up=', check) + 400));
+    expect(block).toContain('"${compose[@]}" stop backend');
+    expect(block).toContain('fail "backend is still running after stop');
+  });
+
+  it('refuses to restore with the backend running while the DB reader agents API is on (env file or running container, any truthy spelling)', () => {
+    const fence = source.indexOf('if [[ "$STOP_WRITERS" == "0" ]]; then\n  running_http=');
+    expect(fence).toBeGreaterThan(source.indexOf('mapfile -t running_services'));
+    expect(fence).toBeLessThan(source.indexOf('\nRESTORE_STARTED=1\n'));
+    const block = source.slice(fence, source.indexOf('\nRESTORE_STARTED=1\n'));
+    expect(block).toContain('exec -T backend sh -c');
+    expect(block).toContain('db_reader_http_on "${BACKEND_ENABLE_DB_READER_HTTP:-}" || db_reader_http_on "$running_http"');
+    expect(block.match(/fail /g)).toHaveLength(2);
+    const fn = source.slice(source.indexOf('db_reader_http_on() {'), source.indexOf('\n}\n', source.indexOf('db_reader_http_on() {')));
+    expect(fn).toContain('local value="${1,,}"');
+    for (const spelling of ['"1"', '"true"', '"yes"', '"on"']) expect(fn).toContain(`"$value" == ${spelling}`);
+  });
+});

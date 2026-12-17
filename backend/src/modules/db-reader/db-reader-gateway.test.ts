@@ -193,6 +193,7 @@ function serviceHarness(options: {
   quota?: 'ok' | 'limited' | 'unavailable';
   quotaDelay?: Promise<void>;
   finishFails?: boolean;
+  activeAtAnswer?: boolean | 'error';
 } = {}) {
   const events: string[] = [];
   const runner = {
@@ -222,7 +223,7 @@ function serviceHarness(options: {
       if (options.quota === 'unavailable') throw new ApiError(503, 'RATE_LIMIT_UNAVAILABLE', 'x');
     },
   };
-  const agents = { isActive: async () => true };
+  const agents = { isActive: async () => { if (options.activeAtAnswer === 'error') throw new Error('primary down'); return options.activeAtAnswer ?? true; } };
   const service = new DbReaderGatewayService({ enabled: false, port: 3004, keyEpoch: 'e1' } as never, runner as never, agents as never, log as never, rateLimit as never);
   const request = () => ({ headers: {}, dbReaderAgent: { agentId: 'a1', name: 'Агент' }, dbReaderClient: { clientIp: '100.64.0.9', requestId: 'req-1' } });
   const response = (options: { slowDelivery?: boolean } = {}) => {
@@ -237,6 +238,7 @@ function serviceHarness(options: {
       get writableEnded() { return out.writableEnded; },
       get writableFinished() { return finished; },
       get destroyed() { return out.destroyed; },
+      get headersSent() { return out.writableEnded; },
       status(code: number) { out.status = code; return res; },
       setHeader(name: string, value: string) { out.headers[name] = value; },
       type() { return res; },
@@ -319,6 +321,74 @@ describe('the gateway service', () => {
     await call;
     expect(signal?.aborted).toBe(true);
     expect(res.listeners).toHaveLength(0);
+  });
+
+  it('a revoked key stops the running reads of that agent at once (cancelAgent), not those of another agent', async () => {
+    let signal: AbortSignal | undefined;
+    const started = deferred();
+    const { service, request, response } = serviceHarness({
+      run: async (_sql, _params, opts) => {
+        signal = opts.signal;
+        started.resolve();
+        await new Promise((resolve) => opts.signal.addEventListener('abort', resolve, { once: true }));
+        throw new (await import('./db-reader.types')).DbReaderCanceledError();
+      },
+    });
+    const { res, out } = response();
+    const req = request();
+    const call = service.query(req as never, res as never, { sql: 'SELECT 1 AS a' });
+    await started.promise;
+    service.cancelAgent('someone-else');
+    expect(signal?.aborted).toBe(false);
+    service.cancelAgent((req as { dbReaderAgent: { agentId: string } }).dbReaderAgent.agentId);
+    await call;
+    expect(signal?.aborted).toBe(true);
+    expect(res.listeners).toHaveLength(0);
+    // nothing started yet: the documented 401, no data, nothing hangs
+    expect(out.status).toBe(401);
+    expect(out.body).toMatchObject({ code: 'DB_READER_AGENT_REVOKED' });
+  });
+
+  it('a key revoked after the read finished but before the answer went out: no data is delivered (401)', async () => {
+    const atJournal = deferred();
+    const release = deferred();
+    const { service, request, response } = serviceHarness({
+      run: async (_sql, _params, opts) => {
+        await opts.audit.onAdmit({} as never);
+        // the journal finish is slow: the revoke lands in between
+        atJournal.resolve();
+        await release.promise;
+        await opts.audit.onFinish({} as never, { outcome: 'ok', rowCount: 1, truncated: false, errorSqlState: null, durationMs: 1 });
+        return { columns: [{ name: 'a', type: 'int4' }], rowsJson: ['{"a":1}'], complete: true, replicaLagMs: 0, appliedLsn: '0/1' };
+      },
+    });
+    const { res, out } = response();
+    const req = request();
+    const call = service.query(req as never, res as never, { sql: 'SELECT 1 AS a' });
+    await atJournal.promise;
+    service.cancelAgent((req as { dbReaderAgent: { agentId: string } }).dbReaderAgent.agentId);
+    release.resolve();
+    await call;
+    expect(out.status).toBe(401);
+    expect(JSON.stringify(out.body ?? '')).not.toContain('"a":1');
+  });
+
+  it('a revoke committed while the journal row was finished (its COMMIT answer lost to the admin): no data is released', async () => {
+    const { service, request, response, events } = serviceHarness({ activeAtAnswer: false });
+    const { res, out } = response();
+    await service.query(request() as never, res as never, { sql: 'SELECT 1 AS a' });
+    expect(out.status).toBe(401);
+    expect(out.body).toMatchObject({ code: 'DB_READER_AGENT_REVOKED' });
+    expect(events).toContain('read');
+  });
+
+  it('the final key check failing on the primary withholds the result with a retryable 503', async () => {
+    const { service, request, response } = serviceHarness({ activeAtAnswer: 'error' });
+    const { res, out } = response();
+    await service.query(request() as never, res as never, { sql: 'SELECT 1 AS a' });
+    expect(out.status).toBe(503);
+    expect(out.headers['Retry-After']).toBe('30');
+    expect(JSON.stringify(out.body)).not.toContain('"a":1');
   });
 
   it('a refusal before admission (pause) answers its status and leaves one throttled journal row without SQL', async () => {

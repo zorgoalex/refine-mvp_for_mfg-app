@@ -62,7 +62,7 @@ const AUDIT_SOURCE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/telegram/, 'Telegram'],
   [/mdf-(job|baseline|allocation)/, 'МДФ-движок'],
   [/^(ops|migration|dbeaver)/, 'Обслуживание'],
-  [/^(backend|erp_|client_contacts|inventory)/, 'Интерфейс'],
+  [/^(backend|erp_|client_contacts|inventory|db_reader_screen)/, 'Интерфейс'],
 ];
 
 /** Источник записи журнала словами (мокап 19): «Интерфейс», «1С», «Автостатус»…; неизвестный код — как есть. */

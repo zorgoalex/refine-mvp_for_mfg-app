@@ -18,7 +18,7 @@ export const CONFIGURATION_SECTION_GROUPS: readonly ConfigurationSectionGroup[] 
   },
   { label: 'Снабжение', keys: ['procurement-settings'] },
   { label: 'Печать и экспорт', keys: ['labels', 'export-templates'] },
-  { label: 'Доступ', keys: ['table-visibility', 'roles-permissions'] },
+  { label: 'Доступ', keys: ['table-visibility', 'roles-permissions', 'db-reader-agents'] },
   { label: 'Другое', keys: ['vlm'] },
 ];
 
@@ -48,6 +48,7 @@ export const CONFIGURATION_SECTION_LABELS: Record<string, string> = {
   'roles-permissions': 'Права ролей',
   vlm: 'Анализ фото',
   'rework-reasons': 'Причины переделки',
+  'db-reader-agents': 'Агенты чтения БД',
 };
 
 /** Одна строка под заголовком раздела. */
@@ -66,6 +67,7 @@ export const CONFIGURATION_SECTION_DESCRIPTIONS: Record<string, string> = {
   labels: 'Шаблоны бирок деталей и их распознавание.',
   'table-visibility': 'Какие экраны видят роли и отдельные пользователи.',
   'roles-permissions': 'Что разрешено каждой роли.',
+  'db-reader-agents': 'Ключи внешних программ, читающих базу; только явно назначенное право.',
   vlm: 'Распознавание фото заказов и эскизов.',
 };
 

@@ -3,6 +3,7 @@ import { Inject, Injectable, Module, Optional, type OnModuleInit } from '@nestjs
 import { NestFactory } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { validateEnvForNest } from '../../config/env.validation';
+import { RequestContextModule } from '../../common/request-context/request-context.module';
 import { describe, expect, it } from 'vitest';
 import { DbReaderAdhocRunner, DbReaderExecutor, DisabledDbReaderAdhocRunner, DisabledDbReaderExecutor, OperationRegistry } from './db-reader-executor';
 import { DbReaderModule } from './db-reader.module';
@@ -135,13 +136,14 @@ describe('DB reader in the NestJS lifecycle', () => {
     }
   }
   @Module({
-    imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, validate: validateEnvForNest }), DbReaderModule],
+    // RequestContextModule is global in the app (DatabaseModule's telemetry needs it)
+    imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, validate: validateEnvForNest }), RequestContextModule, DbReaderModule],
     providers: [ConsumerOperations],
   })
   class ConsumerModule {}
 
   it('a consumer registers at onModuleInit; after init the injected executor is sealed and disabled; SQL runner is not exported', async () => {
-    const app = await NestFactory.createApplicationContext(ConsumerModule, { logger: false });
+    const app = await NestFactory.createApplicationContext(ConsumerModule, { logger: false, abortOnError: false });
     try {
       const executor = app.get(DbReaderExecutor);
       expect(() => executor.register('corel.orders.details', 'SELECT 1')).toThrow(/only at startup/);

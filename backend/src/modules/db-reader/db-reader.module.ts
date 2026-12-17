@@ -50,6 +50,7 @@ import { DbReaderRuntime } from './db-reader-runtime.service';
           : new DisabledDbReaderAdhocRunner()),
     },
   ],
-  exports: [DbReaderExecutor],
+  // the gateway config and service also serve «Агенты чтения БД» (DbReaderAdminModule: epoch, cancel on revoke)
+  exports: [DbReaderExecutor, DbReaderGatewayConfig, DbReaderGatewayService],
 })
 export class DbReaderModule {}

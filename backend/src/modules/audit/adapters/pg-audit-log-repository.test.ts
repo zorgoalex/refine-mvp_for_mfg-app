@@ -660,6 +660,8 @@ describe('PgAuditLogRepository.filterOptions', () => {
     expect(calls[0].text).toMatch(/WITH recent AS/i);
     expect(calls[0].text).toMatch(/audit_log_related_entity/i);
     expect(calls[0].text).toContain("JOIN recent ON recent.audit_id = r.audit_id AND recent.entity_type IS DISTINCT FROM 'cad_sheet_plan'");
+    // internal ids of DB reader agents (UUIDs) are never offered as «ID сущности» options
+    expect(calls[0].text).toContain("AND entity_type IS DISTINCT FROM 'db_reader_agent' GROUP BY entity_id");
     expect(calls[0].params).toEqual([5000, 200]);
     expect(res.requestId).toBe('rq-options');
     expect(res.data).toMatchObject({

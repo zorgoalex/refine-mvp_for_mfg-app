@@ -815,6 +815,36 @@ blocked until each agent sends a heartbeat after the restore. Then, per agent:
 Runs the agent had started before the restore are refused with `409 RUN_GENERATION_CLOSED`. The agent
 blocks them for the operator to resolve.
 
+### DB reader agents after a restore
+
+Right after the data section `restore-prod-backup.sh` revokes every key of the DB reader agents in the restored
+database (reason `restore`, one audit row each) and pauses the connector (`db_reader.state.operator_paused`); the
+failure trap does the same on a partly restored database (only once the original database was dropped). With
+`BACKEND_ENABLE_DB_READER_HTTP=true` the script refuses `--no-stop-writers`: a running backend would accept restored
+keys while the data loads. The agents' API answers `503` until the operator lifts the pause — only after all of:
+
+1. The reader replica follows the restored database. A restore through this script (drop/create/pg_restore in the
+   same cluster) is replayed by the streaming replica itself; check that `postgres-reader` is in recovery and
+   replaying (`SELECT pg_is_in_recovery(), pg_last_wal_replay_lsn();` on the replica, lag near zero). A restore onto a
+   new cluster or a new VPS needs the replica rebuilt instead: `ops/db-reader/bootstrap-roles.sh`, then
+   `ops/db-reader/replica-init.sh --reseed` (it recreates the slot `erp_reader_slot`).
+2. The connector roles are as intended: `erp_db_reader` may log in only if `bootstrap-roles.sh` gave it LOGIN on this
+   cluster (a globals restore leaves it NOLOGIN).
+3. Migrations of the restored database are applied (`ops/apply-migrations.sh`, which runs the connector's migration
+   barrier) and the column grants are refreshed: `SELECT db_reader.refresh_grants();` on the primary.
+
+Then lift **only the restore pause** — the statement must report `UPDATE 1`:
+
+```sql
+UPDATE db_reader.state SET operator_paused = false, operator_paused_reason = NULL
+ WHERE operator_paused AND operator_paused_reason = 'restore' AND NOT migration_paused;
+```
+
+`UPDATE 0` means the connector is paused for another reason — most importantly `refresh_grants()` pauses it itself
+when it finds column privileges wider than the policy allows (a restored dump with an extra `GRANT`): read
+`operator_paused_reason`, correct and verify the grants, run `refresh_grants()` again, and never clear such a pause
+by hand. Then issue new keys on «Конфигурация → Доступ → Агенты чтения БД» (permission `db_reader.manage`).
+
 ## Common Failures
 
 Hasura CORS still fails:

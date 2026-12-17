@@ -16,7 +16,7 @@ import {
   DbReaderSqlRejectedError, SQL_REJECT_MESSAGES, validateAgentSql, validateParams, type ValidatedSql,
 } from './db-reader-sql';
 import {
-  DB_READER_EXECUTOR_CONTRACT_VERSION, DbReaderError, dbReaderHttpAnswer, type DbReaderAuditFinish,
+  DB_READER_EXECUTOR_CONTRACT_VERSION, DbReaderAgentRevokedError, DbReaderError, dbReaderHttpAnswer, type DbReaderAuditFinish,
   type DbReaderOutcome,
 } from './db-reader.types';
 
@@ -63,6 +63,7 @@ export interface RawResponse {
   off(event: 'close' | 'finish', listener: () => void): void;
   writableEnded?: boolean;
   writableFinished?: boolean;
+  headersSent?: boolean;
   destroy?: () => void;
   getHeader?: (name: string) => unknown;
   destroyed?: boolean;
@@ -266,6 +267,16 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DbReaderGatewayService.name);
   private readonly inFlight = new Map<string, number>();
   private inFlightTotal = 0;
+  /** Running requests of each agent: a revoked key stops them at once (plan §14.8). */
+  private readonly running = new Map<string, Set<() => void>>();
+
+  /**
+   * Called after a key was revoked: every running request of the agent stops — its read is canceled (the query on the
+   * replica too), an answer still being delivered loses its connection.
+   */
+  cancelAgent(agentId: string): void {
+    for (const cancel of [...(this.running.get(agentId) ?? [])]) cancel();
+  }
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -405,6 +416,16 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
     this.inFlight.set(agent.agentId, running + 1);
     this.inFlightTotal += 1;
     const abort = new AbortController();
+    const mine = this.running.get(agent.agentId) ?? new Set<() => void>();
+    // a revoked key: the read stops at once and no data goes out — an answer not started yet is the documented
+    // 401 DB_READER_AGENT_REVOKED, one already being delivered loses its connection
+    const cancel = () => {
+      abort.abort();
+      if (!response.headersSent && !response.writableEnded && !response.destroyed) this.answerRevoked(response);
+      else response.destroy?.();
+    };
+    mine.add(cancel);
+    this.running.set(agent.agentId, mine);
     const onClose = () => { if (!response.writableEnded) abort.abort(); };
     response.once('close', onClose);
     try {
@@ -412,6 +433,8 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
       await this.delivered(response);
     } finally {
       response.off('close', onClose);
+      mine.delete(cancel);
+      if (mine.size === 0) this.running.delete(agent.agentId);
       this.inFlightTotal -= 1;
       const left = (this.inFlight.get(agent.agentId) ?? 1) - 1;
       if (left <= 0) this.inFlight.delete(agent.agentId);
@@ -502,6 +525,23 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
           },
         },
       });
+      // the key is still valid when the answer is released: a revoke committed while the journal row was being finished
+      // (even one whose COMMIT acknowledgement was lost to the admin) gives no data
+      if (abort.signal.aborted) return; // cancel() has answered or cut the connection
+      let stillActive: boolean;
+      try {
+        stillActive = await withTimeout(this.agents.isActive(agent.agentId, epoch), Math.max(1, deadline - Date.now()));
+      } catch {
+        // the primary is not reachable for the check: the result is withheld, retryable like every audit outage
+        response.setHeader('Retry-After', '30');
+        this.send(response, 503, { code: 'DB_READER_UNAVAILABLE', message: 'Проверка ключа временно недоступна, повторите позже' });
+        return;
+      }
+      if (!stillActive) {
+        await this.log.refused(agent.agentId, 'revoked_before_answer', client.clientIp, client.requestId, endpoint);
+        this.answerRevoked(response);
+        return;
+      }
       if (Date.now() >= deadline) {
         // finished in the database but too late to answer: no data after the deadline
         await this.log.refused(agent.agentId, 'late_result', client.clientIp, client.requestId, endpoint);
@@ -516,7 +556,7 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
         this.send(response, 422, { code: 'DB_READER_RESULT_TOO_LARGE', message: 'Ответ больше 16 МБ, сузьте запрос' });
         return;
       }
-      if (response.writableEnded || response.destroyed) return;
+      if (abort.signal.aborted || response.writableEnded || response.destroyed) return;
       if (Date.now() >= deadline) {
         // assembling a large answer took the rest of the time: still nothing after the deadline
         await this.log.refused(agent.agentId, 'late_result', client.clientIp, client.requestId, endpoint);
@@ -547,6 +587,11 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
     this.send(response, 429, { code: 'DB_READER_OVERLOADED', reason, message });
   }
 
+  private answerRevoked(response: RawResponse): void {
+    const answer = dbReaderHttpAnswer(new DbReaderAgentRevokedError());
+    this.send(response, answer.status, answer.body);
+  }
+
   private send(response: RawResponse, status: number, body: unknown): void {
     if (response.writableEnded || response.destroyed) return;
     response.setHeader('Cache-Control', 'no-store');
@@ -554,4 +599,13 @@ export class DbReaderGatewayService implements OnModuleInit, OnModuleDestroy {
     if (status === 503 && !response.getHeader?.('Retry-After')) response.setHeader('Retry-After', '30');
     response.status(status).json(body);
   }
+}
+
+/** Rejects when the promise does not settle in time (the final key check stays within the read deadline). */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    timer.unref?.();
+    promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
+  });
 }

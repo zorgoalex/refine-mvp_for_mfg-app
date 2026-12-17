@@ -81,9 +81,10 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 /** Entity types whose ids are technical (never shown): the journal names them by their label only. */
-export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan']);
+export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan', 'db_reader_agent']);
 
 const ENTITY_LABELS: Record<string, string> = {
+  db_reader_agent: 'Агент чтения БД',
   cad_sheet_plan: 'Проект раскроя CAD',
   corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
@@ -556,6 +557,11 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
   if (record.entityType === 'cad_sheet_plan') return 'Проект раскроя CAD';
   if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
+  if (record.entityType === 'db_reader_agent') {
+    // the agent by its name from the audit snapshot, never its internal id
+    const name = stringValue(objectOrEmpty(record.after).name) ?? stringValue(objectOrEmpty(record.before).name);
+    return name ? `Агент чтения БД «${name}»` : 'Агент чтения БД';
+  }
   const meta = metadata ?? objectOrEmpty(record.metadata);
   if (record.entityType === 'cut_job') {
     const number = stringValue(meta.cutJobDisplayNumber);

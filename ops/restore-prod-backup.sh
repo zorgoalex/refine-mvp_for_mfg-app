@@ -18,6 +18,8 @@ ENV_FILE_ARG_SET=0
 COMPOSE_FILE_ARG_SET=0
 RESTORE_STARTED=0
 RESTORE_COMPLETED=0
+# set when the old database is dropped: from then on a failure may leave restored data (DB reader keys) behind
+DB_REPLACED=0
 pre_dump=""
 pre_dump_candidate=""
 globals_log=""
@@ -112,6 +114,43 @@ writer_services=(backend cnc-telegram-worker)
 configured_services=()
 running_services=()
 
+# DB reader connector (plan §17.7): a restored database brings back keys of external agents that were revoked after
+# the backup was taken (or keys of another environment), and the connector's own pause flag of the backup. Right after
+# the data section — before anything else can fail — every key still open is revoked (reason «restore», system actor,
+# one audit row each) and the connector is paused by the operator flag (unpause: ops/db-reader, after a check); the
+# failure trap does the same best-effort, so even an interrupted restore leaves no restored key working.
+# A repeated run finds nothing left to revoke.
+revoke_db_reader_keys() {
+  "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+    psql -X -q -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -v restore_id="restore-$timestamp" <<'SQL'
+SELECT set_config('erp.db_reader_restore_id', :'restore_id', false);
+DO $$
+DECLARE
+  r record;
+  restore_id text := current_setting('erp.db_reader_restore_id');
+BEGIN
+  IF to_regclass('db_reader.state') IS NOT NULL THEN
+    UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = 'restore';
+  END IF;
+  IF to_regclass('db_reader.agents') IS NULL THEN
+    RETURN;
+  END IF;
+  FOR r IN
+    UPDATE db_reader.agents SET revoked_at = now(), revoked_by = NULL, revoked_reason = 'restore'
+     WHERE revoked_at IS NULL
+     RETURNING agent_id, name
+  LOOP
+    IF to_regclass('public.audit_log') IS NOT NULL THEN
+      INSERT INTO audit_log (event, entity_type, entity_id, username, request_id, source, before_json, after_json)
+      VALUES ('db_reader.agent.revoked', 'db_reader_agent', r.agent_id::text, 'restore-prod-backup', restore_id, 'ops_restore',
+              jsonb_build_object('name', r.name, 'revoked', false),
+              jsonb_build_object('name', r.name, 'revoked', true, 'reason', 'restore'));
+    END IF;
+  END LOOP;
+END $$;
+SQL
+}
+
 cleanup_and_report_failure() {
   local status=$?
   [[ -z "$globals_log" ]] || rm -f "$globals_log"
@@ -121,6 +160,10 @@ cleanup_and_report_failure() {
 
   if [[ "$RESTORE_STARTED" == "1" && "$RESTORE_COMPLETED" == "0" ]]; then
     printf '[%s] ERROR: Restore failed; database writers remain stopped\n' "$(date +'%F %T')" >&2
+    if [[ "$DB_REPLACED" == "1" ]]; then
+      printf '[%s] Revoking DB reader agent keys of the partly restored database (best effort)\n' "$(date +'%F %T')" >&2
+      revoke_db_reader_keys >/dev/null 2>&1 || true
+    fi
     if [[ -n "$pre_dump" ]]; then
       printf '[%s] Pre-restore backup: %s\n' "$(date +'%F %T')" "$pre_dump" >&2
       printf '[%s] Recovery command:' "$(date +'%F %T')" >&2
@@ -153,7 +196,8 @@ array_contains() {
 }
 
 configured_services_output="$("${compose[@]}" config --services)"
-running_services_output="$("${compose[@]}" ps --services --status running)"
+# a restarting container (restart: unless-stopped) comes back by itself: it counts as running and is stopped too
+running_services_output="$("${compose[@]}" ps --services --status running --status restarting)"
 mapfile -t configured_services <<<"$configured_services_output"
 mapfile -t running_services <<<"$running_services_output"
 
@@ -285,6 +329,25 @@ restore_globals() {
   globals_log=""
 }
 
+# DB reader connector (plan §17.7): a backend that keeps running through the restore would accept keys of the restored
+# database (revoked after the backup was taken) from the moment their table is loaded until they are revoked again.
+# With the agents' API on — in the env file or in the running container (it may run an older configuration), in any
+# spelling the backend accepts (1/true/yes/on, any case) — the backend must be stopped for the restore.
+db_reader_http_on() {
+  local value="${1,,}"
+  [[ "$value" == "1" || "$value" == "true" || "$value" == "yes" || "$value" == "on" ]]
+}
+if [[ "$STOP_WRITERS" == "0" ]]; then
+  running_http=""
+  if array_contains backend "${running_services[@]}"; then
+    running_http="$("${compose[@]}" exec -T backend sh -c 'printf %s "${BACKEND_ENABLE_DB_READER_HTTP:-}"' 2>/dev/null)" \
+      || fail "--no-stop-writers: cannot read the DB reader API flag of the running backend; stop writers (default) instead."
+  fi
+  if db_reader_http_on "${BACKEND_ENABLE_DB_READER_HTTP:-}" || db_reader_http_on "$running_http"; then
+    fail "--no-stop-writers with the DB reader agents API on: restored keys could be used during the restore. Stop writers (default) or turn the agents' API off and recreate the backend first."
+  fi
+fi
+
 RESTORE_STARTED=1
 
 if [[ "$STOP_WRITERS" == "1" ]]; then
@@ -294,6 +357,18 @@ if [[ "$STOP_WRITERS" == "1" ]]; then
 fi
 if [[ "$STOP_HASURA" == "1" ]]; then
   stop_if_running hasura
+fi
+
+# DB reader connector: no backend may serve while the database is replaced (restored keys would be accepted until
+# they are revoked again) — whatever its state was when the services were listed.
+if [[ "$STOP_WRITERS" == "1" ]]; then
+  still_up="$("${compose[@]}" ps --services --status running --status restarting)"
+  if grep -qx backend <<<"$still_up"; then
+    "${compose[@]}" stop backend >/dev/null
+    array_contains backend "${stopped_services[@]}" || stopped_services+=(backend)
+    still_up="$("${compose[@]}" ps --services --status running --status restarting)"
+    grep -qx backend <<<"$still_up" && fail "backend is still running after stop; the restore cannot continue safely"
+  fi
 fi
 
 if [[ "$SKIP_PRE_BACKUP" == "0" ]] && db_exists; then
@@ -320,6 +395,8 @@ log "Ensuring the DB reader role exists (NOLOGIN) for the grants in the dump"
 log "Dropping and recreating database $PG_DB"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
   dropdb -U "$PG_USER" --force --if-exists "$PG_DB"
+# only now is the original database gone (a failed drop leaves its keys and pause state alone)
+DB_REPLACED=1
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
   createdb -U "$PG_USER" -O "$PG_USER" "$PG_DB"
 
@@ -335,6 +412,9 @@ log "Restoring main dump: data"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
   pg_restore -U "$PG_USER" -d "$PG_DB" --no-owner --role "$PG_USER" \
     --exit-on-error --section=data < "$MAIN_DUMP"
+
+log "DB reader: revoking every agent key of the restored database, connector paused"
+revoke_db_reader_keys
 
 log "Restoring main dump: post-data"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \

@@ -69,6 +69,7 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   cad_sheet_plan: 'Проект раскроя CAD',
   corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
+  db_reader_agent: 'Агент чтения БД',
 };
 
 const EMPTY_FILTER_OPTIONS: AuditFilterOptions = {
