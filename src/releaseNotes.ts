@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-17", title: "Назначения фрезеровок для раскроя",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp"],
+    added: ["Технолог может назначать шаблоны для вида фрезеровки, по материалу и размеру или для конкретной позиции и экземпляра. Новые раскрои получают их автоматически. В CAD и «Заданиях» можно отобрать «Модерн», детали с фрезеровкой или конкретное название."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-17", title: "Все заказы в CAD",
     services: ["ERP", "Cutting"], repositories: ["repo_erp"],
     added: ["В CAD и «Заданиях» можно найти любой доступный заказ, посмотреть его детали и назначения по вариантам без создания раскроя. Меню ERP сворачивается до значков. В «Соответствиях» виден допуск версий."],

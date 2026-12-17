@@ -15,6 +15,8 @@ import type {
 } from '../../shared/cad-sheets';
 import type { CadClient } from './cad-client';
 import { allVisible, missing, sheetSource, validateSheets } from './cad-sheet-source';
+import { visibleBindingAccess } from './cad-binding.service';
+import { resolveDrawings, hasBindings, withoutBindings } from '../../shared/cad-bindings';
 import { sheetDrawing } from '../../shared/cad-sheet-drawings';
 import { cadDigest } from './cad-editor-rules';
 
@@ -60,7 +62,11 @@ export class CadSheetService {
   async available() {
     return (
       this.enabled &&
-      (await this.db.query<{ ready: boolean }>("SELECT to_regclass('cad_sheet_plans') IS NOT NULL AS ready")).rows[0].ready
+      (
+        await this.db.query<{ ready: boolean }>(
+          "SELECT to_regclass('cad_sheet_plans') IS NOT NULL AND to_regclass('cad_sheet_bindings') IS NOT NULL AS ready"
+        )
+      ).rows[0].ready
     );
   }
   async require(user: CurrentUser) {
@@ -94,15 +100,24 @@ export class CadSheetService {
     );
     return { plans: rows.slice(0, 25), more: rows.length > 25 };
   }
-  async prepare(user: CurrentUser, ids: number[]): Promise<SheetProject> {
+  async prepare(user: CurrentUser, ids: number[], aware = true): Promise<SheetProject> {
     await this.require(user);
-    const source = await sheetSource(this.db, user, ids);
+    const edges: Array<number | null> = [];
+    const source = await sheetSource(this.db, user, ids, edges);
     if (!source) throw new ApiError(422, 'CAD_SHEET_SOURCE', 'Check quantities, dimensions and sheet materials');
-    return { source, sourceHash: cadDigest(source) };
+    if (!aware && hasBindings(source)) conflict();
+    return {
+      source,
+      sourceHash: cadDigest(source),
+      ...(aware
+        ? { bindingHash: cadDigest({ source, edges }), bindingAccess: await visibleBindingAccess(this.db, user, ids) }
+        : {}),
+    };
   }
-  async get(user: CurrentUser, id: string): Promise<SheetProject> {
+  async get(user: CurrentUser, id: string, aware = true): Promise<SheetProject> {
     await this.require(user);
     const row = await this.read(this.db, user, id);
+    if (!aware && hasBindings(row.source)) conflict();
     const current = await sheetSource(this.db, user, row.order_ids.map(Number));
     return {
       plan: ack(row),
@@ -112,21 +127,25 @@ export class CadSheetService {
       stale: cadDigest(current) !== row.source_hash,
     };
   }
-  async preview(user: CurrentUser, body: SheetPreview): Promise<SheetGeometry> {
+  async preview(user: CurrentUser, body: SheetPreview, aware = true): Promise<SheetGeometry> {
     await this.require(user);
-    const source =
+    let source =
       'planId' in body
         ? (await this.read(this.db, user, body.planId)).source
         : await sheetSource(this.db, user, body.orderIds);
+    if (!aware && source && hasBindings(source)) {
+      if ('planId' in body) conflict();
+      source = withoutBindings(source);
+    }
     if (!source || ('sourceHash' in body && cadDigest(source) !== body.sourceHash)) conflict();
-    const rows = source.orders.flatMap((o) => o.details).filter((d) => body.detailIds.includes(d.id));
+    const rows = resolveDrawings(source).drawings.filter((d) => body.detailIds.includes(d.key));
     if (rows.length !== body.detailIds.length) missing();
-    const parts = rows.flatMap((d) => {
+    const parts = rows.flatMap(({ row: d, key }) => {
       const { recipe } = sheetDrawing(d);
       if (!recipe) return [];
       return [
         {
-          part_id: String(d.id),
+          part_id: String(key),
           side: 'front',
           width_mm: d.w,
           height_mm: d.h,
@@ -160,7 +179,7 @@ export class CadSheetService {
     }
     return geometry;
   }
-  async save(user: CurrentUser, key: string, requestId: string, body: SheetSave): Promise<SheetAck> {
+  async save(user: CurrentUser, key: string, requestId: string, body: SheetSave, aware = true): Promise<SheetAck> {
     await this.require(user);
     if (!key?.trim() || key.length > 200) throw new ApiError(422, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency key required');
     const hash = cadDigest({ operation: 'cad.sheet_plan.save', body });
@@ -188,7 +207,13 @@ export class CadSheetService {
             prior.source_hash !== body.sourceHash)
         )
           conflict();
-        const source = await sheetSource(db, user, body.orderIds);
+        let source = await sheetSource(db, user, body.orderIds);
+        // Existing tabs may still need to save a pre-deployment draft. Only the
+        // old, exact server hash is admissible and never over a layered plan.
+        if (!aware && source) {
+          if (prior && hasBindings(prior.source)) conflict();
+          source = withoutBindings(source);
+        }
         if (!source || cadDigest(source) !== body.sourceHash) conflict();
         const counts = validateSheets(body.state, source);
         const result = { id: body.id ?? randomUUID(), revision: body.revision + 1, name: body.name };

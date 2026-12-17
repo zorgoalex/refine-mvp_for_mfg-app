@@ -16,6 +16,7 @@
 <div id="objects">
 <div class="caption"><b>Объекты</b><span id="counter"></span><span class="grow"></span><span id="fold"></span></div>
 <div class="searchrow"><input type="search" id="query" placeholder="Поиск по деталям" aria-label="Поиск по деталям" oninput="tree()"><select id="scope" aria-label="Отбор деталей" onchange="tree()"></select></div>
+<select id="cadMill" class="millFilter" aria-label="Фрезеровка CAD" onchange="millChange('cad',this)"></select>
 <div id="tree"></div></div>
 <div id="tabs"></div><div id="props"></div>
 </aside>

@@ -22,6 +22,7 @@ export class CadDocumentError extends Error {
   constructor(readonly code: string, message: string, readonly issues: CadCompositionIssue[] = []) { super(message); }
 }
 const same = (a: unknown, b: unknown): boolean => canonical(a) === canonical(b);
+export { same as cadDocumentsEqual };
 export const recipesEqual = (a: CadRecipeRef | null | undefined, b: CadRecipeRef | null | undefined): boolean => same(a, b);
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;

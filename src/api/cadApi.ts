@@ -3,18 +3,20 @@ import { httpClient } from './httpClient';
 import type { CadGroup, CadRecipeRef, CadSourceSnapshot, CadVariant } from '@shared/cad-workspace';
 import { cadCatalogSchema, type CadJob, type CadFilePage, type CadReadiness, type CadPreview, type CadExportReview, type CadApprovalCommand } from '@shared/cad-api';
 
-import type { SheetProject, SheetSave, SheetAck, SheetPreview, SheetGeometry } from '@shared/cad-sheets';
+import type { BindingTarget, SheetBindingCommand, SheetProject, SheetSave, SheetAck, SheetPreview, SheetGeometry } from '@shared/cad-sheets';
 const path = (value: string) => backendApiPath(`/cad${value}`);
 const post = <T>(value: string, body: unknown = {}, key: string = crypto.randomUUID()) => httpClient.post<T>(path(value), body, { headers: { 'Idempotency-Key': key } });
 export interface CadRunResponse { run: { id: string; status: string; lastError: string | null; packageId: string | null; packageRequested: boolean } | null; job: CadJob | null }
 export interface CadMapping { milling_type_id: number; milling_type_name: string; recipe: CadRecipeRef | null; revision: number | null }
 export const cadApi = {
   capabilities: () => httpClient.get<{ enabled: boolean; editorEnabled?: boolean; independentInstances?: boolean; sheetsEnabled?: boolean }>(path('/capabilities')),
+  bindingImpact: (body:BindingTarget) => post<{total:number}>('/sheets/bindings/impact',body),
+  assignBinding: (body:SheetBindingCommand,key:string) => post<{count:number}>('/sheets/bindings',body,key),
   sheetList: (page: number) => httpClient.get<{plans:SheetAck[];more:boolean}>(path(`/sheets?page=${page}`)),
-  sheetProject: (id:string) => httpClient.get<SheetProject>(path(`/sheets/${id}`)),
-  sheetPrepare: (orderIds:number[]) => post<SheetProject>('/sheets/prepare',{orderIds}),
-  sheetPreview: (body:SheetPreview) => post<SheetGeometry>('/sheets/preview',body),
-  sheetSave: (body:SheetSave,key:string) => post<SheetAck>('/sheets/save',body,key),
+  sheetProject: (id:string) => httpClient.get<SheetProject>(path(`/sheets/${id}?bindings=1`)),
+  sheetPrepare: (orderIds:number[]) => post<SheetProject>('/sheets/prepare?bindings=1',{orderIds}),
+  sheetPreview: (body:SheetPreview) => post<SheetGeometry>('/sheets/preview?bindings=1',body),
+  sheetSave: (body:SheetSave,key:string) => post<SheetAck>('/sheets/save?bindings=1',body,key),
   workspace: (orderId: number) => httpClient.get<{ workspaceId: string | null; variants: CadVariant[] }>(path(`/orders/${orderId}`)),
   create: (orderId: number) => post<{ workspaceId: string }>(`/orders/${orderId}/render`),
   source: (orderId: number) => post<CadSourceSnapshot>(`/orders/${orderId}/source`),

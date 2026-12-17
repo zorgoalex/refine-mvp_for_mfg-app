@@ -780,3 +780,21 @@ it('retains distinct sheet event keys but hides request, project and transferred
     expect(row.metadata).toEqual({orders:2});
   }
 });
+
+it('keeps normalized binding links and traces out of audit projections', async () => {
+  const {client}=db([
+    {rows:[{total:2}]},
+    {rows:['cad_sheet_binding','cad_sheet_binding_import'].map((entity_type,i)=>({
+      audit_id:String(i),event:i?'cad.sheet_binding.imported':'cad.sheet_binding.updated',entity_type,
+      entity_id:'private-binding', request_id:'private-request',related_order_id:78901,related_order_name:'П-234',
+      metadata_json:{millingId:78903,target:'private-digest',position:3},after_json:{title:'Рамка',version:'1.0',digest:'private'},
+      related_entities:[{entityType:'order_detail',entityId:78902}],created_at:'2026-12-17T10:00:00Z'
+    }))},
+  ]);
+  const result=await new PgAuditLogRepository(client).list({currentUser:undefined,filters:{},page:1,pageSize:50,requestId:'test'});
+  expect(result.data).toHaveLength(2);
+  for(const item of result.data){
+    expect(item).toMatchObject({entityId:null,requestId:'',relatedOrderId:null,relatedOrderName:'П-234',relatedEntities:[],metadata:{position:3},after:{title:'Рамка',version:'1.0'}});
+    expect(JSON.stringify(item)).not.toMatch(/7890[123]|private/);
+  }
+});

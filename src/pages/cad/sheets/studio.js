@@ -70,13 +70,13 @@ const posLabel = (p) => nn(p.pos) + (p.n > 1 ? '.' + p.i : ''),
   size = (p) => p.w + ' × ' + p.h,
   same = (x, y) => x.k === y.k && x.m === y.m && equalFinish(x, y),
   diff = (i) => !same(a[i], original[i]),
-  siblings = (p) => a.filter((x) => x.pos === p.pos && x.origin === p.origin);
+  siblings = (p) => a.filter((x) => x.detailId === p.detailId);
 function drawing(p) {
   return p.k === 7 ? input.drawings?.[p.row] : undefined;
 }
 function drawingLabel(p) {
   const info = drawing(p);
-  return info && (info.kind === 'plain' || geometryByRow[p.row]) ? esc(info.label) : '';
+  return info && (info.kind === 'assigned' || info.kind === 'plain' || geometryByRow[p.row]) ? esc(info.label) : '';
 }
 function issue(p) {
   if (p.k === 7 && drawing(p)?.kind !== 'plain' && !geometryByRow[p.row])
@@ -342,7 +342,8 @@ function table(ps, comments = false) {
   let groups = [];
   for (let p of ps) {
     let last = groups.at(-1);
-    if (last && !p.origin && last[0].pos === p.pos && same(last[0], p) && last[0].note === p.note) last.push(p);
+    if (last && !p.origin && last[0].pos === p.pos && last[0].row === p.row && same(last[0], p) && last[0].note === p.note)
+      last.push(p);
     else groups.push([p]);
   }
   return `<table class="sheet"><thead><tr><th>Поз.</th><th>Ш × В, мм</th><th>Шт.</th><th>Фрезеровка и отделка</th></tr></thead><tbody>${groups
@@ -350,7 +351,9 @@ function table(ps, comments = false) {
       let p = g[0];
       return `<tr><td>${!p.origin && g.length === p.n ? nn(p.pos) : g.map(id).join(', ')}</td><td>${size(p)}</td><td>${
         g.length
-      }</td><td>${thumb(p)}${details(p)}${issue(p) ? ' ⚠' : ''}</td></tr>${
+      }</td><td>${thumb(p)}${details(p)}${drawing(p)?.kind === 'assigned' ? '<br>' + drawingLabel(p) : ''}${
+        issue(p) ? ' ⚠' : ''
+      }</td></tr>${
         comments && (p.note || issue(p))
           ? `<tr><td colspan="4" style="overflow-wrap:anywhere;white-space:pre-wrap">${
               issue(p) ? '<b>Уточнить. </b>' + issue(p) + ' ' : ''
@@ -911,7 +914,8 @@ const sets = input.orders.map((order) => ({
       i: i + 1,
       k: 7,
       m: 0,
-      row: row.id,
+      detailId: row.id,
+      row: input.drawingKeys?.[row.id]?.[i] ?? row.id,
       stock: row.stock,
       sheetW: row.sheetW,
       sheetH: row.sheetH,
@@ -1034,6 +1038,7 @@ function restore(state) {
 let db = restore(input.state),
   scheduled = false;
 function persist() {
+  if (input.readOnly) return;
   if (scheduled) return;
   scheduled = true;
   queueMicrotask(() => {
@@ -2280,7 +2285,35 @@ function inspector() {
   if (dock === 2) return modelPanel();
   $('props').innerHTML = dock === 3 ? nestInfo() : dock === 1 ? issueList() : toolInfo();
 }
+// Names are already escaped by the ERP adapter. Only numeric indices enter attributes.
+const millValues = {};
+const millFilters = { cad: '', jobs: '' };
+function millOptions(mode) {
+  const values = (millValues[mode] = [...new Set(a.map(name))].sort((a, b) => a.localeCompare(b, 'ru')));
+  if (millFilters[mode].startsWith('=') && !values.includes(millFilters[mode].slice(1))) millFilters[mode] = '';
+  const options = [
+    ['', 'Все фрезеровки'],
+    ['mill', 'С фрезеровкой'],
+    ['modern', 'Модерн'],
+    ...values.map((n) => ['=' + n, '· ' + n]),
+  ];
+  return options.map(([key, label], i) => opt(i, label, millFilters[mode] === key)).join('');
+}
+function millChange(mode, select) {
+  const i = select.selectedIndex;
+  millFilters[mode] = i < 3 ? ['', 'mill', 'modern'][i] : '=' + millValues[mode][i - 3];
+  if (mode === 'cad') tree();
+  else listData();
+}
+function millMatch(filter, value) {
+  if (!filter) return true;
+  const modern = /^(модерн|modern)$/iu.test(value.trim());
+  if (filter === 'modern') return modern;
+  if (filter === 'mill') return !modern && !/^(без фрезеровки|не указана|—|)$/iu.test(value.trim());
+  return filter === '=' + value;
+}
 function tree() {
+  $('cadMill').innerHTML = millOptions('cad');
   const byKey = placementIndex(),
     remaining = new Set(leftAt(tab));
   let faults = sheetPage(pg) ? geometryNotes(pg, a) : new Map();
@@ -2295,6 +2328,7 @@ function tree() {
       opt('picked', 'Выбрано');
   let list = all().filter(
     (i) =>
+      millMatch(millFilters.cad, name(a[i])) &&
       [id(a[i]), size(a[i]), name(a[i]), partMaterial(a[i])].join(' ').toLowerCase().includes(q) &&
       { all: true, free: !byKey.has(localKey(i)), here: !!onPage(i), rest: remaining.has(i), picked: marked.has(i) }[
         scope.value
@@ -2398,7 +2432,15 @@ function statusLine() {
   }</span>${selectedAreaText()}<span class="grow"></span><span id="coords">X —　Y —</span><span class="optional">мм</span>`;
 }
 function render() {
-  if (input.externalOrderList) port.postMessage({ type: 'display', jobs: listMode, index: listMode ? db.o : 0 });
+  if (input.externalOrderList)
+    port.postMessage({
+      type: 'display',
+      jobs: listMode,
+      index: listMode ? db.o : 0,
+      selection: listMode
+        ? undefined
+        : { order: db.o, variant: doc.v, page: tab, pick, activePick, clickedPick, ids: [...marked] },
+    });
   $('libraryDefs').innerHTML = defs();
   if (listMode) {
     viewObserver?.disconnect();
@@ -4906,7 +4948,7 @@ function jobWizard(n = -1, mode = 'new', move = false, dropped = false) {
   previewJob44();
 }
 function sameWorkingPart(x, y) {
-  return !!x && same(x, y) && (x.note || '') === (y.note || '');
+  return !!x && x.row === y.row && same(x, y) && (x.note || '') === (y.note || '');
 }
 function jobInput44(to, keys) {
   let labels = to.b.parts.slice(),
@@ -5359,6 +5401,7 @@ function jobRows(byKey = placementIndex()) {
         (managerFilter === 'busy' && o.length) ||
         (managerFilter === 'repeat' && o.length > 1) ||
         (managerFilter === 'chosen' && listSelection.has(localKey(i)))) &&
+      millMatch(millFilters.jobs, name(p)) &&
       [id(p), size(p), name(p)].join(' ').toLowerCase().includes(managerQuery)
     );
   });
@@ -5505,6 +5548,9 @@ function listRender() {
    .map(([v, n]) => opt(v, n, managerFilter === v))
    .join('')}</select>
  <button onclick="checkJob(free(),true)">+ Свободные</button><button onclick="checkJob(all(),false)" title="Снять отметки в текущем заказе">Снять в заказе</button></div>
+ <select id="jobsMill" class="millFilter" aria-label="Фрезеровка в задании" onchange="millChange('jobs',this)">${millOptions(
+   'jobs'
+ )}</select>
  <div id="jobscroll"><table class="jobtable"><thead><tr><th><input type="checkbox" id="allChecks" aria-label="Выбрать видимые" onchange="checkJob(jobRows(),this.checked)"></th><th>Поз.</th><th>Эскиз</th><th>Фрезеровка</th><th>Ш × В, мм</th><th>Т, мм</th><th>Размещения</th></tr></thead><tbody id="jobsBody"></tbody></table></div>
  <div class="jobBottom"><b id="selectedArea"></b><span class="grow"></span><button id="clearPicks" onclick="resetChoice()">Снять все</button><button class="blue" id="formJob" onclick="jobFromList()"></button></div></div>
  <div class="sheetPane"><div class="cap"><b id="sheetCount"></b><span class="grow"></span><label><input id="showAll" type="checkbox" onchange="showAllSheets=this.checked;rememberPanel();listData()">Все</label>${btn(
@@ -5841,6 +5887,17 @@ if (input.externalOrderList) {
   document.body.classList.add('externalOrders');
   port.onmessage = ({ data }) => {
     const n = data?.index;
+    if (input.readOnly) {
+      if (data?.type !== 'view' || !Number.isInteger(n) || !Number.isInteger(data.variant) || !Number.isInteger(data.page))
+        return;
+      const target = db.docs[n]?.vs[data.variant];
+      if (!target || data.variant < 1 || data.page < -1 || data.page >= target.pages.length) return;
+      db.o = n;
+      db.docs[n].v = data.variant;
+      init();
+      if (data.page >= 0) go(data.page);
+      return;
+    }
     if (
       data?.type !== 'focus' ||
       !Number.isInteger(n) ||
@@ -5858,4 +5915,22 @@ if (input.externalOrderList) {
   };
 }
 init();
+const restoredSelection = input.cadSelection;
+if (
+  restoredSelection &&
+  restoredSelection.order === db.o &&
+  restoredSelection.variant === doc.v &&
+  Array.isArray(restoredSelection.ids)
+) {
+  const { page, ids } = restoredSelection;
+  if (Number.isInteger(page) && page >= 0 && book.pages[page] && !book.pages[page].hidden) go(page);
+  const valid = ids.filter((i) => Number.isInteger(i) && i >= 0 && i < a.length);
+  if (valid.length) setMarks(valid, true);
+  if (Number.isInteger(restoredSelection.pick) && a[restoredSelection.pick]) {
+    pick = restoredSelection.pick;
+    activePick = !!restoredSelection.activePick;
+    clickedPick = activePick && !!restoredSelection.clickedPick;
+    render();
+  }
+}
 new ResizeObserver(() => draw()).observe(canvas);

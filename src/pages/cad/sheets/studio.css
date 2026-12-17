@@ -822,7 +822,7 @@ label {
 }
 #objects {
   display: grid;
-  grid-template-rows: 24px 29px minmax(0, 1fr);
+  grid-template-rows: 24px 29px 25px minmax(0, 1fr);
   min-height: 0;
 }
 .caption {
@@ -1369,7 +1369,13 @@ body {
   border: 0;
 }
 .partsPane {
-  grid-template-rows: 26px 33px minmax(0, 1fr) 36px;
+  grid-template-rows: 26px 33px 25px minmax(0, 1fr) 36px;
+}
+#app select.millFilter {
+  width:calc(100% - 10px);
+  margin:0 5px 3px;
+  min-width:0;
+  font-size:11px;
 }
 .cap,
 .find,

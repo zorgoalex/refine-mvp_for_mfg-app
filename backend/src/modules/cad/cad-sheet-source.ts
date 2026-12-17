@@ -26,6 +26,11 @@ function invalid(): never {
   throw new ApiError(422, 'CAD_SHEET_INVALID', 'Invalid sheet plan');
 }
 
+// Aliases d and s are shared by the read, impact count and binding command.
+export const bindingScope = (
+  level: string
+) => `cad_binding_scope(${level},d.sheet_material_type_id,s.thickness_mm::numeric,d.edge_type_id,
+ d.width::numeric,d.height::numeric,d.order_id,d.detail_id,d.detail_number::integer,d.quantity::numeric)`;
 type SourceRow = {
   orders: { id: number; name: string; details: unknown[] | null }[] | null;
   profiles: { name: string; params: unknown }[] | null;
@@ -33,7 +38,12 @@ type SourceRow = {
 };
 // One statement snapshot, including the eligibility predicate on every order.
 // Returning null for a changed/unsupported basis lets a saved project stay readable.
-export async function sheetSource(db: DatabaseClient, user: CurrentUser, ids: number[]): Promise<SheetSource | null> {
+export async function sheetSource(
+  db: DatabaseClient,
+  user: CurrentUser,
+  ids: number[],
+  edgeIds?: Array<number | null>
+): Promise<SheetSource | null> {
   const params: unknown[] = [ids];
   const result = await db.query<SourceRow>(
     `
@@ -45,7 +55,12 @@ export async function sheetSource(db: DatabaseClient, user: CurrentUser, ids: nu
        'stock',s.sheet_material_type_id,'material',s.name,'t',s.thickness_mm,'sheetW',s.width_mm,'sheetH',s.height_mm,
        'texture',s.texture::text,'film',coalesce(f.film_name,''),'filmId',d.film_id,'textured',coalesce(f.film_texture,false),
        'milling',coalesce(m.milling_type_name,''),'millingId',d.milling_type_id,'recipe',r.recipe,
-       'edge',coalesce(e.edge_type_name,'')) AS part
+       'bindings',(SELECT jsonb_agg(jsonb_build_object('level',b.level,'ordinal',b.ordinal,'revision',b.revision,
+          'recipe',b.recipe,'title',b.title) ORDER BY b.level,b.ordinal) FROM cad_sheet_bindings b
+          WHERE b.milling_id=d.milling_type_id AND b.scope IN (${['base', 'material', 'size', 'position']
+            .map((k) => bindingScope("'" + k + "'"))
+            .join(',')})),
+       'edgeId',d.edge_type_id,'edge',coalesce(e.edge_type_name,'')) AS part
      FROM order_details d JOIN eligible o ON o.order_id=d.order_id
      LEFT JOIN sheet_material_types s ON s.sheet_material_type_id=d.sheet_material_type_id
      LEFT JOIN films f ON f.film_id=d.film_id
@@ -89,7 +104,10 @@ export async function sheetSource(db: DatabaseClient, user: CurrentUser, ids: nu
     for (const raw of order.details) {
       const parsed = sheetRow.safeParse(raw);
       if (!parsed.success || (instances += parsed.data.n) > 1000) return null;
+      // Include identity in the binding confirmation, never in the legacy plan hash.
+      if (edgeIds) edgeIds.push((raw as { edgeId: number | null }).edgeId);
       const d = parsed.data;
+      if (!d.bindings) delete d.bindings;
       details.push({ ...d, locked: grain[d.textured ? 'textured' : 'plain'].rotation === 'forbid' });
     }
     orders.push({ ...order, details });

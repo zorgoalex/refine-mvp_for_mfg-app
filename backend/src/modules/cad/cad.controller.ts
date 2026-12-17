@@ -7,7 +7,7 @@ import { ApiError } from '../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import { cadGroupSchema, cadRecipeSchema } from '../../shared/cad-api';
 import { CAD_MAX_GROUPS } from '../../shared/cad-workspace';
-import { prepareSheets,previewSheets,saveSheets } from '../../shared/cad-sheets';
+import { bindingTarget,bindSheet,prepareSheets,previewSheets,saveSheets } from '../../shared/cad-sheets';
 import { CadService } from './cad.service';
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -42,6 +42,18 @@ export class CadController {
       editorEnabled: this.cad.editorEnabled && remote.editor_version === 2,
       independentInstances: this.cad.editorEnabled && remote.max_parts === CAD_MAX_GROUPS && remote.bounded_runs === true && remote.file_pages === true && remote.readiness_pages === true };
   }
+  @ApiOperation({summary:'Count matching positions for a sheet planning rule'})
+  @Post('sheets/bindings/impact')
+  async bindingImpact(@Req() req:RequestWithCurrentUser,@Body() body:unknown){
+    const user=this.user(req);await this.cad.sheets.require(user);
+    return this.cad.bindings.impact(user,parse(bindingTarget,body));
+  }
+  @ApiOperation({summary:'Assign a milling template to sheet planning'})
+  @Post('sheets/bindings')
+  async assignBinding(@Req() req:RequestWithCurrentUser,@Headers('idempotency-key') key:string,@Body() body:unknown){
+    const user=this.user(req);await this.cad.sheets.require(user);
+    return this.cad.bindings.assign(user,key,req.requestId??'unknown',parse(bindSheet,body));
+  }
   @ApiOperation({ summary: 'List personal CAD sheet plans' })
   @Get('sheets')
   sheets(@Req() req: RequestWithCurrentUser, @Query('page') page='1') {
@@ -49,23 +61,23 @@ export class CadController {
   }
   @ApiOperation({ summary: 'Get a personal CAD sheet plan' })
   @Get('sheets/:id')
-  getSheet(@Req() req: RequestWithCurrentUser,@Param('id') id:string) {
-    return this.cad.sheets.get(this.user(req),uuid(id));
+  getSheet(@Req() req: RequestWithCurrentUser,@Param('id') id:string,@Query('bindings') bindings?:string) {
+    return this.cad.sheets.get(this.user(req),uuid(id),bindings==='1');
   }
   @ApiOperation({ summary: 'Prepare sheet planning sources' })
   @Post('sheets/prepare')
-  prepareSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown) {
-    return this.cad.sheets.prepare(this.user(req),parse(prepareSheets,body).orderIds);
+  prepareSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown,@Query('bindings') bindings?:string) {
+    return this.cad.sheets.prepare(this.user(req),parse(prepareSheets,body).orderIds,bindings==='1');
   }
   @ApiOperation({ summary: 'Preview assigned or illustrative CAD sheet drawings' })
   @Post('sheets/preview')
-  previewSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown) {
-    return this.cad.sheets.preview(this.user(req),parse(previewSheets,body));
+  previewSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown,@Query('bindings') bindings?:string) {
+    return this.cad.sheets.preview(this.user(req),parse(previewSheets,body),bindings==='1');
   }
   @ApiOperation({ summary: 'Save a personal CAD sheet plan' })
   @Post('sheets/save')
-  saveSheet(@Req() req: RequestWithCurrentUser,@Headers('idempotency-key') key:string,@Body() body:unknown) {
-    return this.cad.sheets.save(this.user(req),key,req.requestId??'unknown',parse(saveSheets,body));
+  saveSheet(@Req() req: RequestWithCurrentUser,@Headers('idempotency-key') key:string,@Body() body:unknown,@Query('bindings') bindings?:string) {
+    return this.cad.sheets.save(this.user(req),key,req.requestId??'unknown',parse(saveSheets,body),bindings==='1');
   }
   @ApiOperation({ summary: 'List CAD recipes' })
   @Get('recipes')

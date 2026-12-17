@@ -121,11 +121,53 @@ export const saveSheets = prepareSheets
   .extend({ id: z.string().uuid().optional(), name: humanName(100), sourceHash, revision: index, state: sheetStateSchema })
   .strict()
   .refine((body) => Boolean(body.id) === body.revision > 0);
-const detailIds = z.array(id).min(1).max(20).refine(unique);
+const detailIds = z
+  .array(
+    z
+      .number()
+      .int()
+      .min(-1000)
+      .refine((n) => n !== 0)
+  )
+  .min(1)
+  .max(20)
+  .refine(unique);
 export const previewSheets = z.union([
   z.object({ planId: z.string().uuid(), detailIds }).strict(),
   prepareSheets.extend({ sourceHash, detailIds }).strict(),
 ]);
+const manualLevel = z.enum(['base', 'material', 'size', 'position', 'instance']);
+export const bindingTarget = z
+  .object({ orderId: id, detailId: id, sourceHash, level: manualLevel, ordinal: index.max(1000) })
+  .strict();
+export const bindSheet = bindingTarget
+  .extend({
+    choice: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('reset') }).strict(),
+      z
+        .object({
+          kind: z.literal('catalog'),
+          code: z.string().min(1).max(80),
+          version: z.string().min(1).max(40),
+          snapshot: z.string().min(1).max(256),
+        })
+        .strict(),
+      z
+        .object({ kind: z.literal('variant'), variantId: z.string().uuid(), revision: id, groupId: z.string().uuid() })
+        .strict(),
+    ]),
+  })
+  .strict();
+export type BindingTarget = z.infer<typeof bindingTarget>;
+export type SheetBindingCommand = z.infer<typeof bindSheet>;
+export const sheetLayer = z.object({
+  level: z.enum(['base', 'material', 'size', 'archive', 'position', 'instance']),
+  ordinal: index.max(1000),
+  revision: id,
+  recipe: cadRecipeSchema.nullable(),
+  title: z.string(),
+});
+export type SheetLayer = z.infer<typeof sheetLayer>;
 export const sheetRow = z.object({
   id,
   pos: id,
@@ -145,6 +187,7 @@ export const sheetRow = z.object({
   milling: z.string(),
   millingId: id.nullable(),
   recipe: cadRecipeSchema.nullable(),
+  bindings: z.array(sheetLayer).max(1005).nullish(),
 });
 export type SheetOrder = { id: number; name: string; details: Array<z.infer<typeof sheetRow> & { locked: boolean }> };
 export type SheetSource = {
@@ -156,5 +199,13 @@ export type SheetState = z.infer<typeof sheetStateSchema>;
 export type SheetSave = z.infer<typeof saveSheets>;
 export type SheetPreview = z.infer<typeof previewSheets>;
 export type SheetAck = { id: string; name: string; revision: number };
-export type SheetProject = { source: SheetSource; sourceHash: string; plan?: SheetAck; state?: SheetState; stale?: boolean };
+export type SheetProject = {
+  bindingHash?: string;
+  bindingAccess?: { individual: boolean; shared: boolean };
+  source: SheetSource;
+  sourceHash: string;
+  plan?: SheetAck;
+  state?: SheetState;
+  stale?: boolean;
+};
 export type SheetGeometry = Record<number, { closed: boolean; points: Array<{ x: number; y: number }> }[]>;

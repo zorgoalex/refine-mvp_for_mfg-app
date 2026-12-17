@@ -1,5 +1,6 @@
 import { recipesEqual, validateComposition, type CadGroup, type CadRecipeRef, type CadVariant } from '@shared/cad-workspace';
 import type { CadCatalog } from '@shared/cad-api';
+import { resolveDrawings, type EffectiveDrawing } from '@shared/cad-bindings';
 import type { SheetProject } from '@shared/cad-sheets';
 import type { OrderDto, OrderDetailDto } from '../../../api/types/orderApi.types';
 import { cadApi, type CadMapping } from '../../../api/cadApi';
@@ -31,6 +32,9 @@ export interface DrawingRow {
   group?: CadGroup;
   warning?: string;
   ordinal?: string;
+  start?: number;
+  drawing?: EffectiveDrawing;
+  canAssign?: boolean;
 }
 
 export function orderDrawings({ order, project, mappings, variants }: OrderSource, variant?: CadVariant) {
@@ -38,6 +42,13 @@ export function orderDrawings({ order, project, mappings, variants }: OrderSourc
   const source = variant?.sources.find((s) => s.orderId === id);
   const parts = new Map(source?.parts.map((p) => [p.detailId, p]));
   const live = new Map(project?.source.orders.find((o) => o.id === id)?.details.map((d) => [d.id, d]));
+  const drawings = new Map<number, EffectiveDrawing[]>();
+  if (!variant && project)
+    for (const item of resolveDrawings(project.source).drawings) {
+      const list = drawings.get(item.row.id) ?? [];
+      list.push(item);
+      drawings.set(item.row.id, list);
+    }
   const byType = new Map(mappings?.map((m) => [m.milling_type_id, m]));
   const groups = new Map<number, CadGroup[]>();
   for (const g of variant?.groups ?? []) {
@@ -65,8 +76,18 @@ export function orderDrawings({ order, project, mappings, variants }: OrderSourc
       d.stock === detail.sheetMaterialTypeId &&
       (!mapping || recipesEqual(mapping.recipe, d.recipe));
     if (!variant) {
-      if (!variants) return [basic];
-      const recipe = matches ? d.recipe : mapping?.recipe;
+      if (matches && (variants || d.bindings?.length))
+        return drawings.get(d.id)!.map((drawing) => ({
+          ...basic,
+          drawing,
+          warning: undefined,
+          recipe: drawing.row.recipe,
+          quantity: drawing.quantity,
+          ordinal: drawing.ordinal ? drawing.ordinal + '/' + d.n : undefined,
+        }));
+      if (!variants) return [{ ...basic, canAssign: !!matches }];
+      if (!project) return [{ ...basic, warning: 'Назначение для раскроя не проверено' }];
+      const recipe = matches ? d.recipe : undefined;
       return [
         {
           ...basic,
@@ -99,6 +120,7 @@ export function orderDrawings({ order, project, mappings, variants }: OrderSourc
       ordinal: selected.length > 1 ? index + 1 + '/' + selected.length : undefined,
       ...basic,
       group,
+      start: 1 + selected.slice(0, index).reduce((n, g) => n + g.quantity, 0),
       recipe: group.recipe,
       quantity: group.quantity,
     }));
@@ -137,10 +159,10 @@ export async function previewDrawings(
         const geometry = await cadApi.sheetPreview({
           orderIds: [orderId],
           sourceHash: project.sourceHash,
-          detailIds: batch.map((r) => r.detail.id),
+          detailIds: batch.map((r) => r.drawing?.key ?? r.detail.id),
         });
         for (const row of batch) {
-          const shape = geometry[row.detail.id];
+          const shape = geometry[row.drawing?.key ?? row.detail.id];
           if (shape?.length || (shape && row.recipe?.code === 'contour_only'))
             paths.set(
               row,

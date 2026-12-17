@@ -11,6 +11,7 @@ import { PgOrderReadRepository } from '../orders/adapters/pg-order-read-reposito
 import { CadDocumentError, applyVariantChanges, cloneVariant, createGroups, refreshVariant, validateComposition,
   type CadGroup, type CadRecipeRef, type CadSourceSnapshot, type CadVariant } from '../../shared/cad-workspace';
 import type { CadJob, CadExportReview, CadSourceStatus, CadApprovalReceipt, CadApprovalCommand } from '../../shared/cad-api';
+import { CadBindingService } from './cad-binding.service';
 import { CadSheetService } from './cad-sheet.service';
 import { CadClient } from './cad-client';
 import { cadRenderPart, compareCadSource, sourceComparisonHash, manufacturingChanges } from './cad-editor-rules';
@@ -36,7 +37,9 @@ export class CadService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setTimeout>;
   private stopping = false;
   readonly sheets: CadSheetService;
+  readonly bindings: CadBindingService;
   constructor(private readonly database: DatabaseService, readonly client: CadClient, readonly enabled: boolean, readonly editorEnabled = false) {
+    this.bindings=new CadBindingService(database,client);
     this.sheets = new CadSheetService(database,client,enabled && editorEnabled);
   }
   onModuleInit() { if (this.enabled) this.schedule(); }

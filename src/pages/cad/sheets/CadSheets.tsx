@@ -6,6 +6,8 @@ import type { SheetGeometry, SheetProject, SheetState } from '@shared/cad-sheets
 import { authSession } from '../../../api/authSession';
 import { cadApi } from '../../../api/cadApi';
 import { ordersApi } from '../../../api/ordersApi';
+import { cadDocumentsEqual } from '@shared/cad-workspace';
+import { resolveDrawings, levelLabel, withoutBindings } from '@shared/cad-bindings';
 import { sheetDrawing } from '@shared/cad-sheet-drawings';
 import { useTabStore } from '../../../stores/tabStore';
 import { SheetSession } from './sheetSession';
@@ -15,7 +17,23 @@ import script from './studio.js?raw';
 import './sheets.css';
 
 const src = html.replace('__STYLE__', () => css).replace('__STUDIO__', () => script);
-type OpenProject = { data: SheetProject; geometry: SheetGeometry };
+type CadSelection = {
+  clickedPick: boolean;
+  pick: number;
+  activePick: boolean;
+  order: number;
+  variant: number;
+  page: number;
+  ids: number[];
+};
+type OpenProject = {
+  cadSelection?: CadSelection;
+  data: SheetProject;
+  geometry: SheetGeometry;
+  generation: number;
+  copyName?: string;
+};
+type Recovery = { cadSelection?: CadSelection; state: SheetState; data: SheetProject; name: string };
 type Props = {
   tabKey?: string;
   active: boolean;
@@ -108,22 +126,28 @@ export default function CadSheets({
     () => ordersApi.list({ search: filter, page: orderPage, pageSize: 50, sortBy: 'orderDate', sortOrder: 'desc' }),
     { enabled, retry: false }
   );
-  async function load(id?: string) {
-    if (blocked) return;
+  async function load(id?: string, recovery?: Recovery) {
+    if (blocked || inFlight.current) return;
     const attempt = ++sequence.current;
     inFlight.current = true;
     loading(true);
     fail('');
     try {
-      const data = id ? await cadApi.sheetProject(id) : await cadApi.sheetPrepare([...selected.keys()]);
+      const data = id
+        ? await cadApi.sheetProject(id)
+        : await cadApi.sheetPrepare(recovery?.data.source.orders.map((o) => o.id) ?? [...selected.keys()]);
+      if (recovery && !cadDocumentsEqual(withoutBindings(data.source), withoutBindings(recovery.data.source))) {
+        fail('Изменились состав заказа или настройки. Перенос раскладки отменён.');
+        return;
+      }
       const orderIds = data.source.orders.map((o) => o.id);
       const geometry: SheetGeometry = {};
       const assigned: number[] = [],
         examples: number[] = [];
-      for (const row of data.source.orders.flatMap((o) => o.details)) {
+      for (const { row, key } of resolveDrawings(data.source).drawings) {
         const { kind } = sheetDrawing(row);
-        if (kind === 'assigned') assigned.push(row.id);
-        if (kind === 'example') examples.push(row.id);
+        if (kind === 'assigned') assigned.push(key);
+        if (kind === 'example') examples.push(key);
       }
       // A failure in a batch of examples must never suppress an explicit assignment.
       batches: for (const ids of [assigned, examples]) {
@@ -155,7 +179,35 @@ export default function CadSheets({
           }
         }
       }
-      if (attempt === sequence.current) open({ data, geometry });
+      if (attempt === sequence.current) {
+        if (recovery && assigned.some((k) => !geometry[k])) {
+          const missing = resolveDrawings(data.source).drawings.filter((d) => d.row.recipe && !geometry[d.key]);
+          const labels = missing.slice(0, 8).map(({ row, ordinal }) => {
+            const order = data.source.orders.find((o) => o.details.some((d) => d.id === row.id));
+            return '№ ' + (order?.name || '—') + ' · поз. ' + row.pos + (ordinal ? ' · экз. ' + ordinal : '');
+          });
+          if (
+            !window.confirm(
+              'Недоступны эскизы (' +
+                missing.length +
+                ') — ' +
+                labels.join(', ') +
+                (missing.length > labels.length ? '…' : '') +
+                '. Создать копию с габаритами этих деталей? Назначения сохранятся.'
+            )
+          ) {
+            fail('Обновление отменено. Раскладка сохранена в открытой вкладке.');
+            return;
+          }
+        }
+        open({
+          data: recovery ? { ...data, state: recovery.state } : data,
+          geometry,
+          generation: attempt,
+          copyName: recovery?.name,
+          cadSelection: recovery?.cadSelection,
+        });
+      }
     } catch (e) {
       if (attempt === sequence.current) fail(describeError(e));
     } finally {
@@ -196,6 +248,10 @@ export default function CadSheets({
       <>
         {locked}
         <Planner
+          key={project.generation}
+          refreshing={busy}
+          refreshError={error}
+          recover={(r) => void load(undefined, r)}
           onProjects={onProjects}
           blocked={blocked}
           {...project}
@@ -325,6 +381,11 @@ export default function CadSheets({
 }
 
 function Planner({
+  copyName,
+  cadSelection,
+  refreshing,
+  refreshError,
+  recover,
   tabKey,
   data,
   geometry,
@@ -334,6 +395,9 @@ function Planner({
   blocked,
   onWorkshop,
 }: OpenProject & {
+  refreshing: boolean;
+  refreshError: string;
+  recover: (r: Recovery) => void;
   blocked: boolean;
   onProjects?: () => void;
   tabKey?: string;
@@ -343,24 +407,25 @@ function Planner({
 }) {
   const [session] = useState(() => new SheetSession(data.plan));
   const port = useRef<MessagePort>();
+  const marks = useRef<CadSelection>();
   const frame = useRef<HTMLIFrameElement>(null);
   const [member, setMember] = useState<number>();
   const [selection, select] = useState<{ user: ReturnType<typeof cadUser>; id: number }>();
   const selected = selection?.user === cadUser() ? selection.id : undefined;
   const browsing = member !== undefined && !!selected;
   React.useLayoutEffect(() => {
-    frame.current?.toggleAttribute('inert', !active || browsing);
-    if (!active || browsing) frame.current?.blur();
+    frame.current?.toggleAttribute('inert', !active || browsing || !!data.stale || refreshing);
+    if (!active || browsing || !!data.stale || refreshing) frame.current?.blur();
     if (!active || member === undefined) select(undefined);
-  }, [active, browsing, member]);
-  const [draft, setDraft] = useState<SheetState>(),
+  }, [active, browsing, member, data.stale, refreshing]);
+  const [draft, setDraft] = useState<SheetState | undefined>(data.stale ? data.state : undefined),
     [busy, loading] = useState(false),
     [error, fail] = useState('');
   const [name, rename] = useState(
-    () => data.plan?.name ?? ('Раскрой ' + data.source.orders.map((o) => o.name).join(', ')).slice(0, 100)
+    () => copyName ?? data.plan?.name ?? ('Раскрой ' + data.source.orders.map((o) => o.name).join(', ')).slice(0, 100)
   );
   const [saved, remember] = useState({ name, state: '' });
-  const dirty = !data.stale && !!draft && (name !== saved.name || JSON.stringify(draft) !== saved.state);
+  const dirty = !data.stale && (draft ? name !== saved.name || JSON.stringify(draft) !== saved.state : !!copyName);
   useEffect(() => () => port.current?.close(), []);
   const unsaved = dirty || !!session.pending;
   // Keep the current edits (including an uncertain save) until the operator
@@ -418,18 +483,28 @@ function Planner({
         ready = true;
         const { orders, profiles } = data.source;
         const preferred = profiles.findIndex((p) => p.name === lastProfile());
+        const resolved = resolveDrawings(data.source);
         const drawings = Object.fromEntries(
-          orders.flatMap((o) =>
-            o.details.map((d) => {
-              const { kind, label } = sheetDrawing(d);
-              return [d.id, { kind, label }];
-            })
-          )
+          resolved.drawings.map(({ row, key, layer }) => {
+            const { kind, label } = sheetDrawing(row);
+            return [
+              key,
+              {
+                kind,
+                label: layer
+                  ? levelLabel[layer.level] + ' · ' + layer.title + ' · ' + layer.recipe?.version + ' · для раскроя'
+                  : label,
+              },
+            ];
+          })
         );
         port1.postMessage({
           externalOrderList: true,
+          readOnly: !!data.stale,
+          cadSelection,
           orders,
           drawings,
+          drawingKeys: resolved.keys,
           profiles,
           geometry,
           state: data.state,
@@ -443,11 +518,12 @@ function Planner({
         m.index >= 0 &&
         m.index < data.source.orders.length
       ) {
+        marks.current = !m.jobs && !data.stale ? m.selection : undefined;
         setMember(m.jobs ? m.index : undefined);
       } else if (ready && m?.type === 'draft' && m.state?.format === 1 && Array.isArray(m.state.docs)) {
         // PostgreSQL JSONB changes object key order. Compare subsequent edits
         // against the rehydrated draft emitted by this exact editor instance.
-        if (first) remember((saved) => ({ ...saved, state: JSON.stringify(m.state) }));
+        if (first && !copyName) remember((saved) => ({ ...saved, state: JSON.stringify(m.state) }));
         first = false;
         setDraft(m.state);
       }
@@ -487,19 +563,62 @@ function Planner({
       onOk: leave,
     });
   }
-  const details = data.source.orders.flatMap((o) => o.details);
-  const missing = details.filter((d) => sheetDrawing(d).kind !== 'plain' && !geometry[d.id]).length;
-  const examples = details.filter((d) => sheetDrawing(d).kind === 'example' && geometry[d.id]).length;
+  const details = resolveDrawings(data.source).drawings;
+  const missing = details.filter(({ row, key }) => sheetDrawing(row).kind !== 'plain' && !geometry[key]).length;
+  const examples = details.filter(({ row, key }) => sheetDrawing(row).kind === 'example' && geometry[key]).length;
   return (
     <div className="cad-sheet-host" hidden={!active}>
       <header>
-        <Button size="small" onClick={onProjects ?? (() => back(onBack))} disabled={busy || blocked}>
+        <Button
+          size="small"
+          loading={refreshing}
+          disabled={busy || blocked || !!session.pending || !draft}
+          onClick={() => {
+            if (
+              draft &&
+              window.confirm(
+                'Создать личную копию с актуальными назначениями? Расстановка, выделение и ручные изменения сохранятся. Исходный сохранённый проект останется без изменений.'
+              )
+            )
+              recover({ state: draft, cadSelection: marks.current, data, name: name.slice(0, 90) + ' · копия' });
+          }}
+        >
+          Обновить привязки
+        </Button>
+        <Button size="small" onClick={onProjects ?? (() => back(onBack))} disabled={busy || blocked || refreshing}>
           К проектам
         </Button>
         {onWorkshop && (
-          <Button size="small" disabled={busy} onClick={() => back(onWorkshop)}>
+          <Button size="small" disabled={busy || refreshing} onClick={() => back(onWorkshop)}>
             Редактор фрезеровок
           </Button>
+        )}
+        {data.stale && data.state && (
+          <select
+            aria-label="Страница сохранённого снимка"
+            defaultValue={data.state.o + ':' + data.state.docs[data.state.o].v + ':-1'}
+            onChange={(event) => {
+              const [index, variant, page] = event.target.value.split(':').map(Number);
+              port.current?.postMessage({ type: 'view', index, variant, page });
+            }}
+            style={{ maxWidth: 300 }}
+          >
+            {data.state.docs.map((doc, index) => (
+              <optgroup
+                key={index}
+                label={data.source.orders[index]?.name || 'Общий раскрой ' + (index - data.source.orders.length + 1)}
+              >
+                {doc.vs.flatMap((variant, i) =>
+                  ['Оригинал', ...variant.pages.map((p) => p.label)].map((label, j) => (
+                    <option key={i + ':' + j} value={index + ':' + (i + 1) + ':' + (j - 1)}>
+                      {data.source.orders[index]?.name || 'Общий ' + (index - data.source.orders.length + 1)} ·{' '}
+                      {variant.title} · {label}
+                    </option>
+                  ))
+                )}
+              </optgroup>
+            ))}
+          </select>
         )}
         <Input
           size="small"
@@ -507,7 +626,7 @@ function Planner({
           maxLength={100}
           value={name}
           onChange={(e) => rename(e.target.value)}
-          disabled={data.stale}
+          disabled={data.stale || refreshing}
         />
         <span>
           {data.stale
@@ -531,16 +650,16 @@ function Planner({
         {notice && (
           <span role="status">
             {notice}{' '}
-            <Button size="small" disabled={busy || blocked} onClick={() => back(onBack)}>
+            <Button size="small" disabled={busy || blocked || refreshing} onClick={() => back(onBack)}>
               Загрузить заново
             </Button>
           </span>
         )}
-        <span role="alert">{error}</span>
+        <span role="alert">{refreshError || error}</span>
         <Button
           size="small"
           type="primary"
-          disabled={blocked || data.stale || !draft || (!session.pending && !name.trim())}
+          disabled={refreshing || blocked || data.stale || !draft || (!session.pending && !name.trim())}
           loading={busy}
           onClick={() => void save()}
         >
@@ -550,6 +669,8 @@ function Planner({
       <div className="cad-sheet-body">
         {active && member !== undefined && (
           <CadDirectory
+            onBound={() => setNotice('Новые назначения доступны через «Обновить привязки».')}
+            readOnly={busy || refreshing || !!session.pending}
             selected={selected}
             select={(id) => select(id ? { user: cadUser(), id } : undefined)}
             project={{
@@ -563,6 +684,7 @@ function Planner({
         )}
         <iframe
           ref={frame}
+          style={{ pointerEvents: data.stale || refreshing ? 'none' : undefined }}
           hidden={browsing}
           title="Проект раскроя CAD"
           sandbox="allow-scripts"

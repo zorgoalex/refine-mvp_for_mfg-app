@@ -8,6 +8,8 @@ import { cadApi } from '../../../api/cadApi';
 import { parameterText, orderDrawings, previewDrawings, type OrderSource, type DrawingRow } from './orderDrawings';
 import type { CadCatalog } from '@shared/cad-api';
 import type { CadVariant } from '@shared/cad-workspace';
+import { levelLabel } from '@shared/cad-bindings';
+import BindingDialog from './BindingDialog';
 import './sheets.css';
 
 type ProjectMenu = {
@@ -22,6 +24,8 @@ type Props = {
   select?: (id?: number) => void;
   selected?: number;
   mappingRevision?: number;
+  readOnly?: boolean;
+  onBound?: () => void;
 };
 export function cadUser() {
   return authSession.getUser()?.id ?? 'anon';
@@ -30,7 +34,7 @@ export function cadUser() {
 export default function CadDirectory(props: Props) {
   return <Directory key={cadUser()} {...props} />;
 }
-function Directory({ initial, project, selected, select, mappingRevision }: Props) {
+function Directory({ initial, project, selected, select, mappingRevision, readOnly, onBound }: Props) {
   const [local, setLocal] = useState(initial);
   const current = project ? selected : local;
   const choose = select ?? setLocal;
@@ -124,7 +128,13 @@ function Directory({ initial, project, selected, select, mappingRevision }: Prop
         </div>
       </aside>
       {current ? (
-        <OrderDetails key={current + ':' + mappingRevision} id={current} alreadyOpen={current === initial} />
+        <OrderDetails
+          key={current + ':' + mappingRevision}
+          id={current}
+          alreadyOpen={current === initial}
+          readOnly={readOnly}
+          onBound={onBound}
+        />
       ) : (
         !project && <div className="cad-order-empty">Выберите заказ слева для просмотра деталей и назначений CAD</div>
       )}
@@ -132,9 +142,20 @@ function Directory({ initial, project, selected, select, mappingRevision }: Prop
   );
 }
 
-function OrderDetails({ id, alreadyOpen }: { id: number; alreadyOpen: boolean }) {
+function OrderDetails({
+  id,
+  alreadyOpen,
+  readOnly,
+  onBound,
+}: {
+  id: number;
+  alreadyOpen: boolean;
+  readOnly?: boolean;
+  onBound?: () => void;
+}) {
   const navigate = useNavigate();
   const [data, setData] = useState<OrderSource>();
+  const [result, notify] = useState(0);
   const [catalog, setCatalog] = useState<CadCatalog>();
   const [pending, wait] = useState(true);
   const [retry, again] = useState(0);
@@ -158,8 +179,9 @@ function OrderDetails({ id, alreadyOpen }: { id: number; alreadyOpen: boolean })
       const variants = workspace?.variants.filter((v) => v.sources.some((s) => s.orderId === id));
       setData({ order, project, mappings, variants });
       if (
+        project?.bindingAccess?.individual ||
         variants?.some((v) => v.groups.some((g) => g.orderId === id && g.recipe)) ||
-        project?.source.orders.some((o) => o.details.some((d) => d.recipe)) ||
+        project?.source.orders.some((o) => o.details.some((d) => d.recipe || d.bindings?.length)) ||
         mappings?.some((m) => m.recipe)
       ) {
         void cadApi
@@ -181,15 +203,14 @@ function OrderDetails({ id, alreadyOpen }: { id: number; alreadyOpen: boolean })
     };
   }, [id, retry]);
   const choices = data?.variants ?? [];
-  const variant =
-    choices.find((v) => v.id === choice) ?? (choice === undefined && choices.length === 1 ? choices[0] : undefined);
+  const variant = choices.find((v) => v.id === choice);
   return (
     <section className="cad-order-details">
       <div className="cad-detail-tools">
         <strong>Детали заказа № {data?.order.header.orderName || '—'}</strong>
         {choices.length > 0 && (
           <select aria-label="Источник назначений" value={variant?.id ?? ''} onChange={(e) => choose(e.target.value)}>
-            <option value="">Общие соответствия ERP</option>
+            <option value="">Для раскроя</option>
             {choices.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name} · версия {v.version}
@@ -206,6 +227,9 @@ function OrderDetails({ id, alreadyOpen }: { id: number; alreadyOpen: boolean })
           </Button>
         )}
       </div>
+      {result > 0 && (
+        <span role="status">Назначение обновлено · записей {result}. В новых проектах применяется автоматически.</span>
+      )}
       {pending ? (
         <span role="status">Загружаю детали и назначения…</span>
       ) : !data ? (
@@ -213,18 +237,60 @@ function OrderDetails({ id, alreadyOpen }: { id: number; alreadyOpen: boolean })
       ) : (
         <>
           {!data.variants && <span>Не удалось проверить сохранённые варианты CAD.</span>}
-          {!data.project && !data.mappings && <span>Общие соответствия недоступны.</span>}
+          {!data.project && !variant && (
+            <span role="alert">Назначения для раскроя недоступны. Нажмите «Обновить», чтобы повторить проверку.</span>
+          )}
           {!variant && choices.length > 1 && (
             <span>У заказа несколько вариантов. Выберите вариант для просмотра назначений.</span>
           )}
         </>
       )}
-      {data && <DetailsTable key={variant?.id ?? 'global'} data={data} catalog={catalog} variant={variant} />}
+      {data && (
+        <DetailsTable
+          canEdit={!readOnly && !!data.project?.bindingHash && !!data.project.bindingAccess?.individual}
+          done={(count) => {
+            notify(count);
+            choose('');
+            again((n) => n + 1);
+            onBound?.();
+          }}
+          key={variant?.id ?? 'global'}
+          data={data}
+          catalog={catalog}
+          variant={variant}
+        />
+      )}
     </section>
   );
 }
-function DetailsTable({ data, catalog, variant }: { data: OrderSource; catalog?: CadCatalog; variant?: CadVariant }) {
+function DetailsTable({
+  data,
+  catalog,
+  variant,
+  canEdit,
+  done,
+}: {
+  canEdit: boolean;
+  done: (count: number) => void;
+  data: OrderSource;
+  catalog?: CadCatalog;
+  variant?: CadVariant;
+}) {
   const { rows, conflict } = useMemo(() => orderDrawings(data, variant), [data, variant]);
+  const [edit, show] = useState<DrawingRow>();
+  const [filter, setFilter] = useState('');
+  const mills = Array.from(new Set(rows.map((r) => r.milling))).sort((a, b) => a.localeCompare(b, 'ru'));
+  const selected = filter.startsWith('=') && !mills.includes(filter.slice(1)) ? '' : filter;
+  const visible = rows.filter(({ milling }) => {
+    const modern = /^(модерн|modern)$/iu.test(milling.trim());
+    return (
+      !selected ||
+      selected === '=' + milling ||
+      (selected === 'modern'
+        ? modern
+        : selected === 'mill' && !modern && !/^(без фрезеровки|не указана|—|)$/iu.test(milling.trim()))
+    );
+  });
   const [changed, setChanged] = useState(false);
   const [paths, draw] = useState<Map<DrawingRow, string[]>>();
   useEffect(() => {
@@ -243,6 +309,31 @@ function DetailsTable({ data, catalog, variant }: { data: OrderSource; catalog?:
   }, [rows]);
   return (
     <>
+      {edit && canEdit && data.project && (
+        <BindingDialog
+          row={edit}
+          project={data.project}
+          variant={variant}
+          catalog={catalog}
+          close={() => show(undefined)}
+          done={done}
+        />
+      )}
+      <div className="cad-detail-tools">
+        <select aria-label="Фрезеровка заказа" value={selected} onChange={(e) => setFilter(e.target.value)}>
+          <option value="">Все фрезеровки</option>
+          <option value="mill">С фрезеровкой</option>
+          <option value="modern">Модерн</option>
+          {mills.map((m) => (
+            <option key={m} value={'=' + m}>
+              · {m}
+            </option>
+          ))}
+        </select>
+        <span>
+          {visible.length} / {rows.length}
+        </span>
+      </div>
       {changed && <span>Заказ или назначение изменилось. Обновите данные для просмотра эскизов.</span>}
       {conflict && <span>Состав варианта расходится с заказом. Проверьте количество и позиции в редакторе.</span>}
       <div className="cad-order-scroll">
@@ -255,17 +346,17 @@ function DetailsTable({ data, catalog, variant }: { data: OrderSource; catalog?:
               <th>Шт.</th>
               <th>Материал</th>
               <th>Фрезеровка ERP</th>
-              <th>{variant ? 'Назначение в варианте' : 'Общее назначение'}</th>
+              <th>{variant ? 'Назначение в варианте' : 'Для раскроя'}</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
+            {visible.map((row) => {
               const { detail: d, recipe, group } = row;
               const shape = paths?.get(row);
               const template =
                 recipe && catalog?.recipes.find((r) => r.code === recipe.code && r.version === recipe.version);
               return (
-                <tr key={group?.id ?? d.id}>
+                <tr key={group?.id ?? row.drawing?.key ?? d.id}>
                   <td>
                     {d.detailNumber ?? '—'}
                     {row.ordinal && ' · ' + row.ordinal}
@@ -291,7 +382,8 @@ function DetailsTable({ data, catalog, variant }: { data: OrderSource; catalog?:
                   <td>
                     {recipe ? (
                       <>
-                        {template?.display_name || 'Шаблон CAD'} · {recipe.version}
+                        {row.drawing?.layer && levelLabel[row.drawing.layer.level] + ' · '}
+                        {template?.display_name || row.drawing?.layer?.title || 'Шаблон CAD'} · {recipe.version}
                         {Object.keys(recipe.parameters).length > 0 && (
                           <details>
                             <summary>Параметры</summary>
@@ -305,6 +397,17 @@ function DetailsTable({ data, catalog, variant }: { data: OrderSource; catalog?:
                     ) : (
                       !row.warning && '—'
                     )}
+                    {canEdit &&
+                      !changed &&
+                      !row.warning &&
+                      !!d.millingTypeId &&
+                      (variant
+                        ? variant.kind === 'working' && variant.sources.length === 1 && group?.recipe
+                        : row.drawing || row.canAssign) && (
+                        <Button size="small" type="link" onClick={() => show(row)}>
+                          {variant ? 'В раскрой' : 'Назначить'}
+                        </Button>
+                      )}
                     {row.warning && <small>{row.warning}</small>}
                   </td>
                 </tr>

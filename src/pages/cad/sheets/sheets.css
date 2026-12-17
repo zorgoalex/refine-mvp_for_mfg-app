@@ -271,3 +271,22 @@
     display: none;
   }
 }
+
+.cad-bind {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+}
+.cad-bind select {
+  display: block;
+  width: 100%;
+  height: 29px;
+}
+.cad-bind input[type='number'] {
+  width: 75px;
+}
+.cad-bind small {
+  color: #526378;
+}

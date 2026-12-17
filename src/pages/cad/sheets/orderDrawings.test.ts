@@ -90,9 +90,9 @@ it('never promotes a label suggestion to an assigned version', () => {
   expect(orderDrawings(f).rows[0].recipe).toBeNull();
   const mappings = [{ milling_type_id: 4, milling_type_name: 'Неоклассика', recipe, revision: 1 }];
   expect(orderDrawings({ order: f.order, variants: [], mappings }).rows[0]).toMatchObject({
-    recipe,
-    warning: 'Геометрия не проверена',
+    warning: 'Назначение для раскроя не проверено',
   });
+  expect(orderDrawings({ order: f.order, variants: [], mappings }).rows[0].recipe).toBeUndefined();
   f.project.source.orders[0].details[0].recipe = recipe;
   expect(orderDrawings({ ...f, mappings }).rows[0]).toMatchObject({ recipe, warning: undefined });
 });
@@ -155,6 +155,7 @@ it('requires a successful workspace read for global drawings', () => {
   const f = fixture();
   f.project.source.orders[0].details[0].recipe = recipe;
   expect(orderDrawings({ ...f, variants: undefined }).rows[0].recipe).toBeUndefined();
+  expect(orderDrawings({ ...f, variants: undefined }).rows[0].canAssign).toBe(true);
   expect(orderDrawings(f).rows[0].recipe).toEqual(recipe);
 });
 it('discards all earlier previews after a source conflict in a later batch', async () => {
