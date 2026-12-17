@@ -312,7 +312,10 @@ class ErpClient:
         )
 
     async def claim_sawn_signals(self) -> dict[str, Any]:
-        return await self._authorized_post("/cnc-telegram/sawn-signals/worker/claim", payload={})
+        # «reactionSetAware»: this worker counts the configured reactions; an older backend ignores the body.
+        return await self._authorized_post(
+            "/cnc-telegram/sawn-signals/worker/claim", payload={"reactionSetAware": True},
+        )
 
     async def report_sawn_signals(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._authorized_post("/cnc-telegram/sawn-signals/worker/report", payload=payload)

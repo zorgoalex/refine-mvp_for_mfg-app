@@ -123,6 +123,8 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
       await client.query(readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), 'utf8'));
     }
     await client.query(migration('292_cnc_chat_sawn_signals.sql'));
+    // 317 qualifies its tables with public. — here they are the isolated copies.
+    await client.query(migration('317_cnc_chat_sawn_reactions.sql').replaceAll('public.', `${schema}.`));
     await other.connect();
     await other.query(`SET search_path=${schema},public`);
   }, 60_000);
@@ -579,6 +581,344 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
       await wait(300);
       await other.query('COMMIT');
       expect((await applying).result).toBe('applied');
+    });
+  });
+
+  describe('configurable «Распилено» reactions (plan 2026-12-16 v3.1)', () => {
+    const FIRE = '🔥';
+    const setReactions = (reactions: string[], expected: number, key = `E2E-react-${randomUUID()}`) =>
+      repository.updateSettings({ actor: worker, reactions, expectedReactionsRevision: expected, idempotencyKey: key,
+        requestId: 'E2E-settings' });
+    const awareReport = async (messages: Array<{ messageId: number; thumbsCount: number }>) => {
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      expect(claim.claim).not.toBeNull();
+      const report = {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => {
+          const thumbs = messages.find((message) => message.messageId === messageId)?.thumbsCount ?? 0;
+          return { messageId, present: true, thumbsCount: thumbs, canSeeList: true, readError: null,
+            authors: thumbs > 0 ? { state: 'complete' as const, reactors: [{ peerType: 'user' as const, peerId: '888',
+              displayName: 'E2E-Тест цех 2', username: null, reactedAt: null }] } : null };
+        }),
+      };
+      return { claim, report, result: await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report }) };
+    };
+    const repollNow = () => client.query('UPDATE cnc_chat_signal_messages SET next_poll_at=now() - interval \'1 second\'');
+
+    it('settings: a change raises the revision with audit; reorder is a no-op; a stale revision is 409; a retry replays', async () => {
+      const key = `E2E-react-${randomUUID()}`;
+      const changed = await setReactions([FIRE, '👍'], 0, key);
+      expect(changed).toMatchObject({ reactions: [FIRE, '👍'], reactionsRevision: 1 });
+      expect(await setReactions([FIRE, '👍'], 0, key)).toEqual(changed);
+      expect((await setReactions(['👍', '🔥️'], 1)).reactionsRevision).toBe(1);
+      await expect(setReactions(['👍'], 0)).rejects.toMatchObject({ code: 'CNC_SAWN_REACTIONS_CHANGED' });
+      const audit = (await client.query(`SELECT before_json, after_json FROM audit_log
+        WHERE event='cnc.chat_signal.setting_changed' AND entity_id='cnc_chat_signals.sawn_reactions'`)).rows;
+      expect(audit).toHaveLength(1);
+      expect(await repository.settings()).toMatchObject({ reactions: [FIRE, '👍'], reactionsRevision: 1 });
+    });
+
+    it('an older worker gets no claim once the set is not {👍}; an aware one gets the set and its revision', async () => {
+      await setReactions([FIRE], 0);
+      expect((await repository.claim({ currentUser: worker, lease, requestId: 'E2E-old' })).claim).toBeNull();
+      expect((await client.query("SELECT count(*)::int AS n FROM audit_log WHERE event='cnc.chat_signal.worker_outdated'"))
+        .rows[0].n).toBe(1);
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-new', reactionSetAware: true });
+      expect(claim.claim).toMatchObject({ reactions: [FIRE], reactionsRevision: 1 });
+      expect((await client.query('SELECT reactions_revision FROM cnc_chat_signal_claims')).rows)
+        .toEqual([{ reactions_revision: 1 }]);
+    });
+
+    it('a report of a claim issued under the previous set is stale (A→B→A included)', async () => {
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await setReactions([FIRE], 0);
+      await setReactions(['👍'], 1);
+      const report = { claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => ({ messageId, present: true, thumbsCount: 1, canSeeList: true,
+          readError: null, authors: null })) };
+      await expect(repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report }))
+        .rejects.toMatchObject({ code: 'CNC_SAWN_SIGNAL_CLAIM_STALE' });
+      expect(await packetSignal()).toEqual([]);
+    });
+
+    it('a reaction that became visible because it was added to the set is baseline: held, not applied, no order event', async () => {
+      await awareReport([]);                                   // observed with 0 👍 under the default set
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      const { claim } = await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      expect(claim.claim!.messages.find((message) => message.messageId === 101)?.authorsDue).toBe(false);
+      const [signal] = await packetSignal();
+      expect(signal).toMatchObject({ apply_state: 'held_baseline', origin: 'baseline', freshness: 'late' });
+      expect(await repository.dueAutoApplies(20)).toEqual([]);
+      expect(await outbox()).not.toContain('order.cnc_sawn_signal_received');
+      expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
+    });
+
+    it('authors are re-read on the first poll under a new set even when the count did not change', async () => {
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      await setReactions([FIRE], 0);
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      expect(claim.claim!.messages.find((message) => message.messageId === 101)).toMatchObject({ lastThumbsCount: 1,
+        authorsDue: true });
+    });
+
+    it('an automatic signal kept alive only by a reaction first seen under a new set is held, also on later polls', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query(`UPDATE cnc_chat_sawn_packet_signals SET apply_state='retry_wait',
+        last_positive_observed_at=now() - interval '1 hour', next_apply_at=now() - interval '1 minute'`);
+      await setReactions([FIRE], 0);
+      for (let poll = 0; poll < 2; poll += 1) {
+        await repollNow();
+        await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+        expect((await packetSignal()).map((row) => row.apply_state)).toEqual(['held_baseline']);
+        expect(await repository.dueAutoApplies(20)).toEqual([]);
+      }
+      expect((await client.query("SELECT count(*)::int AS n FROM audit_log WHERE event='cnc.chat_signal.held_by_reaction_change'"))
+        .rows[0].n).toBe(1);
+      expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
+    });
+
+    it('a message sent before the change but registered after it is baseline on its first poll', async () => {
+      await setReactions(['👍', FIRE], 0);                    // no claim yet: 101/102 are registered by the next claim
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      expect((await packetSignal())[0]).toMatchObject({ apply_state: 'held_baseline', origin: 'baseline', freshness: 'late' });
+      expect(await outbox()).not.toContain('order.cnc_sawn_signal_received');
+    });
+
+    it('positive → set change → missing → present with zero keeps the return barrier', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query('UPDATE cnc_telegram_packets SET mdf_completion_returned=true WHERE packet_id=$1', [packetId]);
+      await client.query(`INSERT INTO audit_log(event,entity_type,entity_id,request_id,source,created_at)
+        VALUES('mdf_board.production_returned','mdf_board_card',$1,'E2E-return','E2E',now())`, [`packet:${packetId}`]);
+      await setReactions([FIRE], 0);
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => ({ messageId, present: messageId !== 101, thumbsCount: 0,
+          canSeeList: true, readError: null, authors: null })) } });
+      await repollNow();
+      await awareReport([]);
+      expect((await client.query('SELECT count(*)::int AS n FROM cnc_chat_signal_return_resets')).rows[0].n).toBe(0);
+    });
+
+    it('removing the only reaction from the set closes the signal but never resets a return barrier, also on later polls', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query('UPDATE cnc_telegram_packets SET mdf_completion_returned=true WHERE packet_id=$1', [packetId]);
+      await client.query(`INSERT INTO audit_log(event,entity_type,entity_id,request_id,source,created_at)
+        VALUES('mdf_board.production_returned','mdf_board_card',$1,'E2E-return','E2E',now())`, [`packet:${packetId}`]);
+      await setReactions([FIRE], 0);
+      for (let poll = 0; poll < 2; poll += 1) {
+        await repollNow();
+        await awareReport([]);
+      }
+      expect((await packetSignal()).map((row) => row.apply_state)).toEqual(['closed']);
+      expect((await client.query('SELECT count(*)::int AS n FROM cnc_chat_signal_return_resets')).rows[0].n).toBe(0);
+      expect((await client.query('SELECT return_reset_suppressed FROM cnc_chat_signal_messages WHERE message_id=101'))
+        .rows[0].return_reset_suppressed).toBe(true);
+      // A real reaction under the current set lifts the suppression; its later removal resets as before.
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      expect((await client.query('SELECT return_reset_suppressed FROM cnc_chat_signal_messages WHERE message_id=101'))
+        .rows[0].return_reset_suppressed).toBe(false);
+      await repollNow();
+      await awareReport([]);
+      expect((await client.query('SELECT count(*)::int AS n FROM cnc_chat_signal_return_resets')).rows[0].n).toBe(1);
+    });
+
+    it('a send still running when the set changed is baseline even though it finished after the change', async () => {
+      await client.query(`UPDATE cnc_manual_svg_telegram_send_requests SET claimed_at=now() - interval '1 minute',
+        finished_at=now() + interval '1 second'`);
+      await setReactions(['👍', FIRE], 0);
+      await client.query("UPDATE cnc_manual_svg_telegram_send_requests SET finished_at=now()");
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      expect((await packetSignal())[0]).toMatchObject({ apply_state: 'held_baseline', origin: 'baseline' });
+    });
+
+    it('a message missing on its first poll under a new set keeps its baseline when it comes back with the reaction', async () => {
+      await awareReport([]);
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => ({ messageId, present: messageId !== 101, thumbsCount: 0,
+          canSeeList: true, readError: null, authors: null })) } });
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      expect((await packetSignal())[0]).toMatchObject({ apply_state: 'held_baseline', origin: 'baseline' });
+      expect(await outbox()).not.toContain('order.cnc_sawn_signal_received');
+    });
+
+    it('a still-fresh automatic retry is not applied before its file is read under the new set', async () => {
+      await client.query("UPDATE app_settings SET value_json='{\"value\": false}' WHERE setting_key='cnc_chat_signals.apply_to_packet'");
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query("UPDATE cnc_chat_sawn_packet_signals SET apply_state='retry_wait', next_apply_at=now() - interval '1 second'");
+      await setReactions([FIRE], 0);
+      expect(await repository.dueAutoApplies(20)).toEqual([]);
+      const id = Number((await packetSignal())[0].packet_signal_id);
+      const outcome = await repository.applySignal({ packetSignalId: id, mode: 'auto', actor: worker, requestId: 'E2E-auto',
+        idempotencyKey: `cnc-chat-signal:${id}` });
+      expect(outcome).toEqual({ result: 'blocked', reason: 'stale_observation' });
+      expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
+    });
+
+    it('the settings audit keeps the actor, the request and the real before/after of both fields', async () => {
+      await client.query("UPDATE app_settings SET value_json='{\"value\": false}' WHERE setting_key='cnc_chat_signals.apply_to_packet'");
+      await repository.updateSettings({ actor: worker, applyToPacket: true, reactions: ['👍', FIRE],
+        expectedReactionsRevision: 0, idempotencyKey: `E2E-both-${randomUUID()}`, requestId: 'E2E-settings-both' });
+      const rows = (await client.query(`SELECT entity_id, user_id::text AS actor_user_id, request_id, before_json, after_json, diff_json
+        FROM audit_log WHERE event='cnc.chat_signal.setting_changed' ORDER BY entity_id`)).rows;
+      expect(rows).toEqual([
+        expect.objectContaining({ entity_id: 'cnc_chat_signals.apply_to_packet', actor_user_id: '1',
+          request_id: 'E2E-settings-both', before_json: { applyToPacket: false }, after_json: { applyToPacket: true } }),
+        expect.objectContaining({ entity_id: 'cnc_chat_signals.sawn_reactions', actor_user_id: '1',
+          request_id: 'E2E-settings-both', before_json: { reactions: ['👍'], reactionsRevision: 0 },
+          diff_json: { added: [FIRE], removed: [] } }),
+      ]);
+    });
+
+    it('a baseline reaction stays baseline when its message goes missing and comes back unchanged', async () => {
+      await awareReport([]);
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      expect((await packetSignal()).map((row) => row.apply_state)).toEqual(['held_baseline']);
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => ({ messageId, present: messageId !== 101, thumbsCount: 0,
+          canSeeList: true, readError: null, authors: null })) } });
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      const states = (await packetSignal()).map((row) => row.apply_state);
+      expect(states[states.length - 1]).toBe('held_baseline');
+      expect(await repository.dueAutoApplies(20)).toEqual([]);
+      expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
+    });
+
+    it('missing under the old set, then the set changes and the message is back with zero: the barrier stays', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query('UPDATE cnc_telegram_packets SET mdf_completion_returned=true WHERE packet_id=$1', [packetId]);
+      await client.query(`INSERT INTO audit_log(event,entity_type,entity_id,request_id,source,created_at)
+        VALUES('mdf_board.production_returned','mdf_board_card',$1,'E2E-return','E2E',now())`, [`packet:${packetId}`]);
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => ({ messageId, present: messageId !== 101, thumbsCount: 0,
+          canSeeList: true, readError: null, authors: null })) } });
+      await setReactions([FIRE], 0);
+      for (let poll = 0; poll < 2; poll += 1) {
+        await repollNow();
+        await awareReport([]);
+      }
+      expect((await client.query('SELECT count(*)::int AS n FROM cnc_chat_signal_return_resets')).rows[0].n).toBe(0);
+    });
+
+    it('preview and manual confirmation wait until the file is read under the new set', async () => {
+      await client.query("UPDATE app_settings SET value_json='{\"value\": false}' WHERE setting_key='cnc_chat_signals.apply_to_packet'");
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      const id = Number((await packetSignal())[0].packet_signal_id);
+      await setReactions([FIRE], 0);
+      const preview = await repository.applySignal({ packetSignalId: id, mode: 'preview', actor: worker,
+        requestId: 'E2E-preview', idempotencyKey: `cnc-chat-signal:${id}` });
+      expect(preview).toMatchObject({ result: 'preview', eligible: false, reason: 'stale_observation' });
+      const manual = await repository.applySignal({ packetSignalId: id, mode: 'manual', actor: worker,
+        requestId: 'E2E-manual', idempotencyKey: `cnc-chat-signal:${id}`, expectedDigest: '0'.repeat(64) });
+      expect(manual).toEqual({ result: 'blocked', reason: 'stale_observation' });
+    });
+
+    it('an old reaction on a second file of the packet never renews an automatic signal (two files)', async () => {
+      await client.query(`UPDATE cnc_manual_svg_telegram_send_requests SET sent_message_ids_json='["101","103","102"]'`);
+      await client.query(`INSERT INTO cnc_manual_svg_telegram_send_request_files(request_id,file_id,send_order)
+        VALUES($1,gen_random_uuid(),2)`, [requestId]);
+      await awareReport([]);                                            // 101, 103 files; 102 comment — all 0
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      await awareReport([{ messageId: 103, thumbsCount: 1 }]);          // 103: old 🔥 → baseline
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }, { messageId: 103, thumbsCount: 1 }]);  // 101: live
+      await client.query(`UPDATE cnc_chat_sawn_packet_signals SET apply_state='retry_wait', next_apply_at=now() - interval '1 second'`);
+      await repollNow();
+      await awareReport([{ messageId: 103, thumbsCount: 1 }]);          // live 101 gone, only the old 🔥 remains
+      expect((await packetSignal()).map((row) => row.apply_state)).toEqual(['held_baseline']);
+      expect(await repository.dueAutoApplies(20)).toEqual([]);
+      expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
+    });
+
+    it('without a set change a message back from missing with zero still clears a return barrier as before', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query('UPDATE cnc_telegram_packets SET mdf_completion_returned=true WHERE packet_id=$1', [packetId]);
+      await client.query(`INSERT INTO audit_log(event,entity_type,entity_id,request_id,source,created_at)
+        VALUES('mdf_board.production_returned','mdf_board_card',$1,'E2E-return','E2E',now())`, [`packet:${packetId}`]);
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => ({ messageId, present: messageId !== 101, thumbsCount: 0,
+          canSeeList: true, readError: null, authors: null })) } });
+      await repollNow();
+      await awareReport([]);
+      expect((await client.query('SELECT count(*)::int AS n FROM cnc_chat_signal_return_resets')).rows[0].n).toBe(1);
+    });
+
+    it('an accumulated signal stays manually applicable while its old reaction keeps being read (aged baseline)', async () => {
+      await awareReport([]);
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query("UPDATE cnc_chat_sawn_packet_signals SET last_positive_observed_at=now() - interval '20 minutes'");
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);
+      const id = Number((await packetSignal())[0].packet_signal_id);
+      const preview = await repository.applySignal({ packetSignalId: id, mode: 'preview', actor: worker,
+        requestId: 'E2E-preview', idempotencyKey: `cnc-chat-signal:${id}` });
+      expect(preview).toMatchObject({ result: 'preview', eligible: true });
+      const applied = await repository.applySignal({ packetSignalId: id, mode: 'manual', actor: worker,
+        requestId: 'E2E-confirm', idempotencyKey: `cnc-chat-signal:${id}`,
+        expectedDigest: (preview as { effectDigest: string }).effectDigest });
+      expect(applied.result).toBe('applied');
+    });
+
+    it('a sibling file read error does not downgrade a signal that still has live evidence on that file', async () => {
+      await client.query(`UPDATE cnc_manual_svg_telegram_send_requests SET sent_message_ids_json='["101","103","102"]'`);
+      await client.query(`INSERT INTO cnc_manual_svg_telegram_send_request_files(request_id,file_id,send_order)
+        VALUES($1,gen_random_uuid(),2)`, [requestId]);
+      await awareReport([]);
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      await awareReport([{ messageId: 103, thumbsCount: 1 }]);          // 103 baseline
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }, { messageId: 103, thumbsCount: 1 }]);  // 101 live
+      await client.query("UPDATE cnc_chat_sawn_packet_signals SET apply_state='retry_wait', origin='live'");
+      await repollNow();
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+        claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => messageId === 101
+          ? { messageId, present: true, thumbsCount: 0, canSeeList: null, readError: 'READ_ERROR', authors: null }
+          : { messageId, present: true, thumbsCount: messageId === 103 ? 1 : 0, canSeeList: true, readError: null,
+              authors: null }) } });
+      expect((await packetSignal()).map((row) => row.apply_state)).toEqual(['retry_wait']);
+    });
+
+    it('the reaction set is pinned in the preview digest', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      const id = Number((await packetSignal())[0].packet_signal_id);
+      await client.query("UPDATE cnc_chat_sawn_packet_signals SET apply_state='held_disabled'");
+      const preview = await repository.applySignal({ packetSignalId: id, mode: 'preview', actor: worker,
+        requestId: 'E2E-preview', idempotencyKey: `cnc-chat-signal:${id}` });
+      expect(preview.result).toBe('preview');
+      await setReactions(['👍', FIRE], 0);
+      await repollNow();
+      await awareReport([{ messageId: 101, thumbsCount: 1 }]);   // 👍 is still in the set: current evidence exists
+      const confirmed = await repository.applySignal({ packetSignalId: id, mode: 'manual', actor: worker,
+        requestId: 'E2E-confirm', idempotencyKey: `cnc-chat-signal:${id}`,
+        expectedDigest: (preview as { effectDigest: string }).effectDigest });
+      expect(confirmed.result).toBe('stale_conflict');
     });
   });
 });

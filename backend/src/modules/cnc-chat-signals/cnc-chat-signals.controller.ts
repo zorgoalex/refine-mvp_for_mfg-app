@@ -8,7 +8,7 @@ import { parseWorkerSessionLeaseHeaders } from '../cnc-telegram/dto/cnc-telegram
 import { CncChatSignalsService } from './cnc-chat-signals.service';
 import {
   parseSawnSignalConfirm, parseSawnSignalListQuery, parseSawnSignalPreview, parseSawnSignalReport,
-  parseSawnSignalSettingsUpdate,
+  parseSawnSignalSettingsUpdate, parseSawnSignalClaimRequest,
   type SawnSignalClaimResponse, type SawnSignalConfirmResult, type SawnSignalListResponse, type SawnSignalPreviewItem,
   type SawnSignalSettingsDto,
 } from './cnc-chat-signals.dto';
@@ -24,7 +24,7 @@ export class CncChatSignalsController {
     @Inject(CncTelegramRuntimeConfigService) private readonly runtimeConfig: CncTelegramRuntimeConfigService,
   ) {}
 
-  @ApiOperation({ operationId: 'claimCncSawnSignals', summary: 'Claim bot-sent CNC chat messages to re-read their 👍' })
+  @ApiOperation({ operationId: 'claimCncSawnSignals', summary: 'Claim bot-sent CNC chat messages to re-read their «Распилено» reactions' })
   @Post('worker/claim')
   @HttpCode(200)
   claim(
@@ -33,13 +33,14 @@ export class CncChatSignalsController {
     @Headers('x-cnc-telegram-session-generation') generation: HeaderValue,
     @Headers('x-cnc-telegram-chat-id') sourceChatId: HeaderValue,
     @Headers('x-cnc-telegram-worker-instance') workerInstanceId: HeaderValue,
+    @Body() body: unknown,
   ): Promise<SawnSignalClaimResponse> {
     this.assertEnabled();
     return this.signals.claim(this.user(request), this.requestId(request),
-      parseWorkerSessionLeaseHeaders(token, generation, sourceChatId, workerInstanceId));
+      parseWorkerSessionLeaseHeaders(token, generation, sourceChatId, workerInstanceId), parseSawnSignalClaimRequest(body));
   }
 
-  @ApiOperation({ operationId: 'reportCncSawnSignals', summary: 'Report observed 👍 of the claimed CNC chat messages' })
+  @ApiOperation({ operationId: 'reportCncSawnSignals', summary: 'Report observed «Распилено» reactions of the claimed CNC chat messages' })
   @Post('worker/report')
   @HttpCode(200)
   report(
@@ -65,14 +66,14 @@ export class CncChatSignalsController {
     return this.signals.list(this.user(request), parseSawnSignalListQuery(query));
   }
 
-  @ApiOperation({ operationId: 'getCncSawnSignalSettings', summary: 'Read the «Распилено» by 👍 switch' })
+  @ApiOperation({ operationId: 'getCncSawnSignalSettings', summary: 'Read the «Распилено» chat signal settings (switch and reactions)' })
   @Get('settings')
   getSettings(@Req() request: RequestWithCurrentUser): Promise<SawnSignalSettingsDto> {
     this.assertEnabled();
     return this.signals.getSettings(this.user(request));
   }
 
-  @ApiOperation({ operationId: 'updateCncSawnSignalSettings', summary: 'Switch the automatic move to «Распилено» by 👍' })
+  @ApiOperation({ operationId: 'updateCncSawnSignalSettings', summary: 'Update the «Распилено» chat signal settings (switch and/or reactions)' })
   @Put('settings')
   @HttpCode(200)
   settings(@Req() request: RequestWithCurrentUser, @Body() body: unknown): Promise<SawnSignalSettingsDto> {

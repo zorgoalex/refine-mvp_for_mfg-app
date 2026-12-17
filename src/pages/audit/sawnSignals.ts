@@ -15,7 +15,7 @@ import type {
 export const SAWN_APPLY_STATE_LABELS: Record<CncSawnApplyState, string> = {
   pending: 'Ожидает переноса',
   held_disabled: 'Не перенесён: перенос выключен',
-  held_baseline: 'Не перенесён: 👍 был до запуска',
+  held_baseline: 'Не перенесён: накоплен до запуска или до смены реакций',
   held_history: 'Не перенесён: пакет возвращали вручную',
   held_return_barrier: 'Не перенесён: пакет возвращён в работу',
   held_engine: 'Не перенесён: пакеты ведёт движок',
@@ -23,7 +23,7 @@ export const SAWN_APPLY_STATE_LABELS: Record<CncSawnApplyState, string> = {
   failed_final: 'Ошибка переноса',
   applied: 'Перенесён',
   already_completed: 'Уже завершён',
-  closed: 'Закрыт (👍 снят)',
+  closed: 'Закрыт (реакция снята)',
 };
 
 export const SAWN_APPLY_STATE_COLORS: Record<CncSawnApplyState, string> = {
@@ -41,8 +41,8 @@ export const SAWN_APPLY_STATE_COLORS: Record<CncSawnApplyState, string> = {
 };
 
 export const SAWN_BLOCKED_REASON_LABELS: Record<CncSawnBlockedReason, string> = {
-  stale_observation: 'Сигнал устарел: ERP давно не видела 👍',
-  closed: '👍 уже снят',
+  stale_observation: 'Сигнал устарел: ERP давно не видела реакцию',
+  closed: 'Реакция уже снята',
   return_barrier: 'Пакет возвращён в работу',
   engine_mode: 'Пакеты ведёт движок',
   already_completed: 'Пакет уже завершён',
@@ -72,7 +72,7 @@ export const SAWN_ROLE_LABELS: Record<CncSawnMessageRole, string> = {
 
 export const SAWN_ORIGIN_LABELS: Record<CncSawnSignalOrigin, string> = {
   live: 'новый',
-  baseline: 'до запуска',
+  baseline: 'накоплен',
 };
 
 export const SAWN_APPLY_STATE_OPTIONS = (Object.keys(SAWN_APPLY_STATE_LABELS) as CncSawnApplyState[])
@@ -107,7 +107,7 @@ export function sawnReactorText(reactor: CncSawnSignalReactor | null): string {
   if (name && username) return `${name} (@${username})`;
   if (name) return name;
   if (username) return `@${username}`;
-  return `${reactor.peerType} #${reactor.peerId}`;
+  return '—';
 }
 
 export function sawnEligibleIds(items: readonly CncSawnApplyPreviewItem[]): number[] {

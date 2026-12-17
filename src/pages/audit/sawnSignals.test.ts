@@ -95,7 +95,10 @@ describe('sawn signals UI helpers', () => {
     expect(tab).toContain('скрыто Telegram');
     expect(tab).toContain('≈ при наблюдении');
     expect(tab).toContain('поздний');
-    expect(config).toContain('Переносить файл в «Распилено» по 👍 из чата');
+    expect(config).toContain('Переносить файл в «Распилено» по реакции из чата');
+    expect(config).toContain('canView={canViewSawnSettings}');
+    expect(config).toContain('onSettings={(settings) => { setSawnApplyToPacket(settings.applyToPacket);');
+    expect(config).toContain("const canViewSawnSettings = canManageSawnSignals || can('audit.view');");
     expect(config).toContain("can('cut.manage')");
     expect(config).toContain('cncSawnSignalsApi.settings()');
   });

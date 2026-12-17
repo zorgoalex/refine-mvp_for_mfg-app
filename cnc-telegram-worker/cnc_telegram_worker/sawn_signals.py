@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 import traceback
+import unicodedata
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ from .erp_client import ErpResponseError, SessionLeaseLost
 CAPABILITY = "cnc_sawn_signal_observation_v1"
 CLAIM_STALE_CODE = "CNC_SAWN_SIGNAL_CLAIM_STALE"
 THUMBS_UP = "\U0001F44D"
+DEFAULT_REACTIONS: frozenset[str] = frozenset({THUMBS_UP})
 MAX_AUTHOR_PAGES = 5
 AUTHOR_PAGE_LIMIT = 100
 MAX_CLAIM_MESSAGES = 100
@@ -31,14 +33,39 @@ def _telethon_api() -> SimpleNamespace:
     )
 
 
-def thumbs_count(message: Any) -> int:
-    reactions = getattr(message, "reactions", None)
-    if reactions is None:
-        return 0
-    for item in getattr(reactions, "results", None) or []:
-        if getattr(getattr(item, "reaction", None), "emoticon", None) == THUMBS_UP:
-            return max(int(getattr(item, "count", 0) or 0), 0)
-    return 0
+def canonical_reaction(value: str) -> str:
+    """Same canonical form as the backend: no variation selectors, NFC (Telegram sends «❤», pickers «❤️»)."""
+    return unicodedata.normalize("NFC", value.replace("\uFE0E", "").replace("\uFE0F", ""))
+
+
+def reaction_set(claim: dict[str, Any] | None) -> frozenset[str]:
+    """Reactions that mean «Распилено» for this claim; an older backend sends none → 👍."""
+    values = (claim or {}).get("reactions")
+    if not isinstance(values, list):
+        return DEFAULT_REACTIONS
+    result = frozenset(canonical_reaction(value) for value in values if isinstance(value, str) and value)
+    return result or DEFAULT_REACTIONS
+
+
+def _emoticon(reaction: Any) -> str | None:
+    value = getattr(reaction, "emoticon", None)
+    return canonical_reaction(value) if isinstance(value, str) else None
+
+
+def matching_results(message: Any, reactions: frozenset[str] = DEFAULT_REACTIONS) -> list[Any]:
+    """Reaction counters of the message whose emoji is in the set (premium/custom reactions have no emoticon)."""
+    container = getattr(message, "reactions", None)
+    if container is None:
+        return []
+    return [
+        item for item in getattr(container, "results", None) or []
+        if _emoticon(getattr(item, "reaction", None)) in reactions and int(getattr(item, "count", 0) or 0) > 0
+    ]
+
+
+def thumbs_count(message: Any, reactions: frozenset[str] = DEFAULT_REACTIONS) -> int:
+    """Number of reactions from the set (the report field keeps its historical name)."""
+    return sum(max(int(getattr(item, "count", 0) or 0), 0) for item in matching_results(message, reactions))
 
 
 def can_see_list(message: Any) -> bool | None:
@@ -98,6 +125,7 @@ def build_message_report(
     *,
     authors: dict[str, Any] | None = None,
     read_error: str | None = None,
+    reactions: frozenset[str] = DEFAULT_REACTIONS,
 ) -> dict[str, Any]:
     if read_error:
         return {
@@ -120,15 +148,17 @@ def build_message_report(
     return {
         "messageId": message_id,
         "present": True,
-        "thumbsCount": thumbs_count(message),
+        "thumbsCount": thumbs_count(message, reactions),
         "canSeeList": can_see_list(message),
         "authors": authors,
         "readError": None,
     }
 
 
-def authors_needed(message: Any, last_thumbs_count: int, authors_due: bool) -> bool:
-    count = thumbs_count(message)
+def authors_needed(
+    message: Any, last_thumbs_count: int, authors_due: bool, reactions: frozenset[str] = DEFAULT_REACTIONS,
+) -> bool:
+    count = thumbs_count(message, reactions)
     return count > 0 and (bool(authors_due) or count != last_thumbs_count)
 
 
@@ -140,27 +170,40 @@ async def fetch_authors(
     max_pages: int = MAX_AUTHOR_PAGES,
     page_limit: int = AUTHOR_PAGE_LIMIT,
     deadline: float | None = None,
+    reactions: frozenset[str] = DEFAULT_REACTIONS,
+    observed: list[Any] | None = None,
 ) -> dict[str, Any]:
+    """Who reacted with a reaction of the set. One reaction of the set on the message → that reaction is asked for
+    (as Telegram reported it); several → all reactions are listed and filtered. One entry per peer, earliest date."""
     api = _telethon_api()
-    reactors: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    by_peer: dict[tuple[str, str], dict[str, Any]] = {}
     offset: str | None = None
+    if observed is not None and len(observed) == 1:
+        requested = getattr(observed[0], "reaction", None)
+    elif observed is None and len(reactions) == 1:
+        requested = api.ReactionEmoji(emoticon=next(iter(reactions)))
+    else:
+        requested = None
+
+    def collected() -> list[dict[str, Any]]:
+        return list(by_peer.values())
+
     for _ in range(max_pages):
         if deadline is not None and time.monotonic() >= deadline:
-            return {"state": "partial", "reactors": reactors}
+            return {"state": "partial", "reactors": collected()}
         try:
             result = await client(api.GetMessageReactionsListRequest(
                 peer=entity,
                 id=message_id,
-                reaction=api.ReactionEmoji(emoticon=THUMBS_UP),
+                reaction=requested,
                 limit=page_limit,
                 offset=offset,
             ))
         except api.FloodWaitError:
-            return {"state": "partial", "reactors": reactors}
+            return {"state": "partial", "reactors": collected()}
         except api.RPCError:
-            if reactors:
-                return {"state": "partial", "reactors": reactors}
+            if by_peer:
+                return {"state": "partial", "reactors": collected()}
             return {"state": "unavailable", "reactors": []}
         lookup: dict[tuple[str, str], Any] = {}
         for user in getattr(result, "users", None) or []:
@@ -169,22 +212,29 @@ async def fetch_authors(
             kind = "channel" if type(chat).__name__ in {"Channel", "ChannelForbidden"} else "chat"
             lookup[(kind, str(abs(int(chat.id))))] = chat
         for item in getattr(result, "reactions", None) or []:
-            identity = peer_identity(getattr(item, "peer_id", None))
-            if identity is None or identity in seen:
+            if requested is None and _emoticon(getattr(item, "reaction", None)) not in reactions:
                 continue
-            seen.add(identity)
+            identity = peer_identity(getattr(item, "peer_id", None))
+            if identity is None:
+                continue
+            reacted_at = iso_utc(getattr(item, "date", None))
+            known = by_peer.get(identity)
+            if known is not None:
+                if reacted_at and (known["reactedAt"] is None or reacted_at < known["reactedAt"]):
+                    known["reactedAt"] = reacted_at
+                continue
             source = lookup.get(identity)
-            reactors.append({
+            by_peer[identity] = {
                 "peerType": identity[0],
                 "peerId": identity[1],
                 "displayName": display_name(source),
                 "username": username_of(source),
-                "reactedAt": iso_utc(getattr(item, "date", None)),
-            })
+                "reactedAt": reacted_at,
+            }
         offset = getattr(result, "next_offset", None)
         if not offset:
-            return {"state": "complete", "reactors": reactors}
-    return {"state": "partial", "reactors": reactors}
+            return {"state": "complete", "reactors": collected()}
+    return {"state": "partial", "reactors": collected()}
 
 
 def _is_flood_wait(exc: BaseException) -> bool:
@@ -224,6 +274,7 @@ async def run_sawn_signal_cycle(
     claim = claim_response.get("claim")
     if not claim:
         return 0
+    reactions = reaction_set(claim)
     started = time.monotonic()
     deadline = started + time_budget_seconds
 
@@ -259,22 +310,25 @@ async def run_sawn_signal_cycle(
     for index, item in enumerate(items):
         message_id = item["messageId"]
         if bad_response:
-            reports.append(build_message_report(message_id, None, read_error="BAD_RESPONSE"))
+            reports.append(build_message_report(message_id, None, read_error="BAD_RESPONSE", reactions=reactions))
             continue
         message = fetched[index]
         try:
             authors: dict[str, Any] | None = None
-            if message is not None and authors_needed(message, item["lastThumbsCount"], item["authorsDue"]):
+            if message is not None and authors_needed(message, item["lastThumbsCount"], item["authorsDue"], reactions):
                 if can_see_list(message) is False:
                     authors = {"state": "unavailable", "reactors": []}
                 elif time.monotonic() >= deadline:
                     authors = {"state": "partial", "reactors": []}
                 else:
-                    authors = await fetch_authors(client, entity, message_id, deadline=deadline)
-            reports.append(build_message_report(message_id, message, authors=authors))
+                    authors = await fetch_authors(
+                        client, entity, message_id, deadline=deadline, reactions=reactions,
+                        observed=matching_results(message, reactions),
+                    )
+            reports.append(build_message_report(message_id, message, authors=authors, reactions=reactions))
         except Exception as exc:
             print(f"sawn signals: message {message_id} read failed: {exc}", flush=True)
-            reports.append(build_message_report(message_id, None, read_error=_error_code(exc)))
+            reports.append(build_message_report(message_id, None, read_error=_error_code(exc), reactions=reactions))
 
     payload = {
         "claimId": claim["claimId"],
