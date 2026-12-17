@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Form, Input, Modal, Popconfirm, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Form, Input, Modal, Popconfirm, Space, Tag, Typography, message } from 'antd';
+import { Table } from '../../../ui/tooltipDelay';
 import type { ColumnsType } from 'antd/es/table';
 import { dbReaderApi, newDbReaderActionKey, type DbReaderAgent } from '../../../api/dbReaderApi';
 import { formatDateTime } from '../../../utils/dateFormat';

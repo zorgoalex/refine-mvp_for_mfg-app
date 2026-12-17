@@ -3,8 +3,27 @@ import { Inject, Injectable, Module, Optional, type OnModuleInit } from '@nestjs
 import { NestFactory } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { validateEnvForNest } from '../../config/env.validation';
-import { RequestContextModule } from '../../common/request-context/request-context.module';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// The lifecycle test needs only the module wiring: the database and the rate limits are replaced by stubs, so the
+// test does not depend on how other modules declare their injections (the root vitest config emits no decorator
+// metadata).
+vi.mock('../../database/database.module', async () => {
+  const { Module: NestModule } = await import('@nestjs/common');
+  const { DatabaseService } = await import('../../database/database.service');
+  // no decorator syntax inside a mock factory (the root config compiles without it)
+  class DatabaseModule {}
+  NestModule({ providers: [{ provide: DatabaseService, useValue: {} }], exports: [DatabaseService] })(DatabaseModule);
+  return { DatabaseModule };
+});
+vi.mock('../../rate-limit/rate-limit.module', async () => {
+  const { Global, Module: NestModule } = await import('@nestjs/common');
+  const { RateLimitService } = await import('../../rate-limit/rate-limit.service');
+  class RateLimitModule {}
+  NestModule({ providers: [{ provide: RateLimitService, useValue: {} }], exports: [RateLimitService] })(RateLimitModule);
+  Global()(RateLimitModule);
+  return { RateLimitModule };
+});
 import { DbReaderAdhocRunner, DbReaderExecutor, DisabledDbReaderAdhocRunner, DisabledDbReaderExecutor, OperationRegistry } from './db-reader-executor';
 import { DbReaderModule } from './db-reader.module';
 import {
@@ -135,8 +154,7 @@ describe('DB reader in the NestJS lifecycle', () => {
     }
   }
   @Module({
-    // RequestContextModule is global in the app (DatabaseModule's telemetry needs it)
-    imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, validate: validateEnvForNest }), RequestContextModule, DbReaderModule],
+    imports: [ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, validate: validateEnvForNest }), DbReaderModule],
     providers: [ConsumerOperations],
   })
   class ConsumerModule {}
