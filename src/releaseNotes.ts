@@ -29,7 +29,12 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-22", title: "Excel и PDF заказа: номера позиций как в заказе",
+    version: APP_VERSION, date: "2026-12-22", title: "Заказы Базис-распила: фильтр «Клиент ERP»",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: ["В списке «Заказы Базис-распила» появился фильтр «Клиент ERP: есть / нет». Вместе с «Заказ 1С: привязан» он показывает заказы, контрагент 1С которых ещё не связан с клиентом ERP. Фильтр виден тем, кому доступны клиенты."],
+  },
+  {
+    version: "0.5.99", date: "2026-12-22", title: "Excel и PDF заказа: номера позиций как в заказе",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: ["В Excel заказа и в PDF для производства колонка «№» показывает номер позиции из заказа. Раньше при группировке деталей в карточке заказа (а в PDF — всегда) позиции нумеровались заново по порядку строк файла."],
   },
