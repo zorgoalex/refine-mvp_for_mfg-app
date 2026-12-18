@@ -5,6 +5,7 @@ import type { CurrentUser } from '../../permissions/current-user';
 import { ApiError } from '../../common/errors/api-error';
 import { auditService } from '../../common/audit/audit.service';
 import type {
+  DrawingRequest,
   SheetAck,
   SheetSave,
   SheetSource,
@@ -18,6 +19,7 @@ import { allVisible, missing, sheetSource, validateSheets } from './cad-sheet-so
 import { visibleBindingAccess } from './cad-binding.service';
 import { resolveDrawings, hasBindings, withoutBindings } from '../../shared/cad-bindings';
 import { sheetDrawing } from '../../shared/cad-sheet-drawings';
+import { previewPart, sheetExport } from './cad-sheet-export';
 import { cadDigest } from './cad-editor-rules';
 
 import type { CadPath } from '../../shared/cad-api';
@@ -127,6 +129,10 @@ export class CadSheetService {
       stale: cadDigest(current) !== row.source_hash,
     };
   }
+  async drawing(user: CurrentUser, body: DrawingRequest, requestId: string) {
+    await this.require(user);
+    return sheetExport(this.db, this.client, user, body, requestId);
+  }
   async preview(user: CurrentUser, body: SheetPreview, aware = true): Promise<SheetGeometry> {
     await this.require(user);
     let source =
@@ -143,19 +149,7 @@ export class CadSheetService {
     const parts = rows.flatMap(({ row: d, key }) => {
       const { recipe } = sheetDrawing(d);
       if (!recipe) return [];
-      return [
-        {
-          part_id: String(key),
-          side: 'front',
-          width_mm: d.w,
-          height_mm: d.h,
-          quantity: 1,
-          material: d.material,
-          thickness_mm: d.t,
-          recipe,
-          metadata: { detailId: d.id, edgeType: d.edge, excludedOperations: ['obkat'] },
-        },
-      ];
+      return [previewPart(key, d, recipe)];
     });
     const geometry: SheetGeometry = {};
     if (!parts.length) return geometry;

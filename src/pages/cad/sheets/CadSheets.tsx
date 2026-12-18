@@ -10,6 +10,7 @@ import { cadDocumentsEqual } from '@shared/cad-workspace';
 import { resolveDrawings, levelLabel, withoutBindings } from '@shared/cad-bindings';
 import { sheetDrawing } from '@shared/cad-sheet-drawings';
 import { useTabStore } from '../../../stores/tabStore';
+import { useDrawingDownload } from './useDrawingDownload';
 import { SheetSession } from './sheetSession';
 import html from './studio.html?raw';
 import css from './studio.css?raw';
@@ -418,6 +419,7 @@ function Planner({
     if (!active || browsing || !!data.stale || refreshing) frame.current?.blur();
     if (!active || member === undefined) select(undefined);
   }, [active, browsing, member, data.stale, refreshing]);
+  const drawing = useDrawingDownload(data, active && !blocked && !refreshing && !browsing, port);
   const [draft, setDraft] = useState<SheetState | undefined>(data.stale ? data.state : undefined),
     [busy, loading] = useState(false),
     [error, fail] = useState('');
@@ -481,6 +483,7 @@ function Planner({
     port1.onmessage = ({ data: m }) => {
       if (!ready && m?.type === 'ready') {
         ready = true;
+        drawing.ready.current = true;
         const { orders, profiles } = data.source;
         const preferred = profiles.findIndex((p) => p.name === lastProfile());
         const resolved = resolveDrawings(data.source);
@@ -500,6 +503,7 @@ function Planner({
         );
         port1.postMessage({
           externalOrderList: true,
+          canExport: drawing.state.current.allowed,
           readOnly: !!data.stale,
           cadSelection,
           orders,
@@ -510,6 +514,8 @@ function Planner({
           state: data.state,
           preferred: Math.max(preferred, 0),
         });
+      } else if (ready && m?.type === 'drawing') {
+        void drawing.download(m.options);
       } else if (
         ready &&
         m?.type === 'display' &&

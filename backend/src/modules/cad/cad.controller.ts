@@ -1,5 +1,5 @@
 import { humanName } from '../../shared/human-name-schema';
-import { Body, Controller, Get, Headers, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -7,7 +7,7 @@ import { ApiError } from '../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import { cadGroupSchema, cadRecipeSchema } from '../../shared/cad-api';
 import { CAD_MAX_GROUPS } from '../../shared/cad-workspace';
-import { bindingTarget,bindSheet,prepareSheets,previewSheets,saveSheets } from '../../shared/cad-sheets';
+import { bindingTarget,bindSheet,exportDrawing,prepareSheets,previewSheets,saveSheets } from '../../shared/cad-sheets';
 import { CadService } from './cad.service';
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -68,6 +68,13 @@ export class CadController {
   @Post('sheets/prepare')
   prepareSheet(@Req() req: RequestWithCurrentUser,@Body() body:unknown,@Query('bindings') bindings?:string) {
     return this.cad.sheets.prepare(this.user(req),parse(prepareSheets,body).orderIds,bindings==='1');
+  }
+  @ApiOperation({ summary: 'Download a draft CAD sheet or part drawing' })
+  @Post('sheets/drawing')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  drawing(@Req() req: RequestWithCurrentUser, @Body() body: unknown) {
+    return this.cad.sheets.drawing(this.user(req), parse(exportDrawing, body), req.requestId ?? 'unknown');
   }
   @ApiOperation({ summary: 'Preview assigned or illustrative CAD sheet drawings' })
   @Post('sheets/preview')

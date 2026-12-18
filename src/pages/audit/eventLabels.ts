@@ -78,6 +78,7 @@ export const AUDIT_EVENT_TITLES: Record<string, string> = {
   'cad.source.captured': 'Сохранён оригинал CAD',
   'cad.sheet_binding.updated': 'Изменено назначение для раскроя',
   'cad.sheet_binding.imported': 'Импортированы назначения для раскроя',
+  'cad.sheet_drawing.downloaded': 'Выгружен чертёж CAD',
   'cad.sheet_plan_saved': 'Сохранён проект раскроя CAD',
   'cad.variant.created': 'Создана рабочая версия CAD',
   'cad.variant.refreshed': 'Обновлена рабочая версия CAD',

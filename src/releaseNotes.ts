@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-18", title: "Чертежи деталей и листов раскроя",
+    services: ["ERP", "SVG/DXF"], repositories: ["repo_erp"],
+    added: ["В CAD и «Заданиях» можно скачать отдельную деталь или весь лист в SVG и DXF. В DXF доступен общий слой или разделение по фрезам и параметрам обработки."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-18", title: "Фрезы ArtCAM и станка",
     services: ["ERP", "SVG/DXF"], repositories: ["repo_erp", "repo_svgdxf"],
     added: ["При выборе новой версии шаблона технолог видит модель ArtCAM для траектории и физическую фрезу для симуляции. Архивные назначения сохраняют прежние версии."],

@@ -14,7 +14,9 @@ export class CadClient {
     const url = new URL(this.baseUrl);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new ApiError(503, 'CAD_URL_INVALID', 'Invalid CAD origin');
     url.pathname = path;
-    const response = await this.transport(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(path.endsWith('/package') ? 120000 : 30000),
+    const timeout = AbortSignal.timeout(path.endsWith('/package') ? 120000 : 30000);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const response = await this.transport(url, { ...options, redirect: 'error', signal,
       headers: { 'Content-Type': 'application/json', ...options.headers, Authorization: `Bearer ${this.token}` } });
     if (!response.ok) {
       if (path === '/api/v2/integration/preview' && response.status >= 500)
@@ -46,10 +48,11 @@ export class CadClient {
   async files(id: string, offset: number) { return cadFilePageSchema.parse(await (await this.request(`/api/v2/jobs/${id}/files/${offset}`)).json()); }
   async jobArtifact(id: string, artifactId: string) { return cadFileSchema.parse(await (await this.request(`/api/v2/jobs/${id}/artifacts/${artifactId}`)).json()); }
   async artifact(id: string) { return this.request(`/api/v2/artifacts/${id}`); }
-  async preview(payload: unknown) {
+  async preview(payload: unknown, signal?: AbortSignal) {
     try {
-      return cadPreviewSchema.parse(await (await this.request('/api/v2/integration/preview', { method: 'POST', body: JSON.stringify(payload) })).json());
+      return cadPreviewSchema.parse(await (await this.request('/api/v2/integration/preview', { method: 'POST', signal, body: JSON.stringify(payload) })).json());
     } catch (error) {
+      if (signal?.aborted) throw new ApiError(504, 'CAD_DRAWING_TIMEOUT', 'Drawing time limit exceeded');
       if (error instanceof ApiError) throw error;
       throw new ApiError(502, 'CAD_PREVIEW_UNAVAILABLE', 'CAD preview unavailable');
     }

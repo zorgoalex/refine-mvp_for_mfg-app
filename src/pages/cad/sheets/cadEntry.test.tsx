@@ -6,7 +6,10 @@ const api = vi.hoisted(() => ({ setDirty: vi.fn(), sheetPrepare: vi.fn(), sheetP
 vi.mock('../../../stores/tabStore', () => ({ useTabStore: { getState: () => api } }));
 vi.mock('../../../api/cadApi', () => ({ cadApi: api }));
 vi.mock('../../../api/ordersApi', () => ({ ordersApi: {} }));
-vi.mock('../../../api/authSession', () => ({ authSession: { getUser: () => ({ id: 1 }) } }));
+vi.mock('../../../api/authSession', () => {
+  const user = { id: 1 };
+  return { authSession: { getUser: () => user, subscribe: () => () => {} } };
+});
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
 vi.mock('antd', () => ({
   Alert: 'aside',

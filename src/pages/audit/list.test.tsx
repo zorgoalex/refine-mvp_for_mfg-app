@@ -295,6 +295,14 @@ it('keeps audit keys out of request details and user and order filter labels', (
   expect(orderLookupSelectOptions([{ orderId: 45678, orderName: 'П-023' }])[0].label).toBe('Заказ П-023');
 });
 
+it('displays the drawing export without technical ids in either mode', () => {
+  const record=event({entityType:'cad_sheet_drawing',entityId:'private-id',event:'cad.sheet_drawing.downloaded',
+    requestId:'private-request',username:null,userId:96887,relatedOrderId:78789,statusCode:'tools',metadata:{itemCount:3}});
+  const html=renderToString(<><ReadableAuditEvent record={record}/><AuditPrimaryEntity record={record}/><RelatedIds record={record}/><AuditRequestInfo record={record}/></>);
+  expect(html).toContain('DXF по фрезам и параметрам');
+  expect(html).not.toMatch(/private|96887|78789/);
+});
+
 it.each(['cad_sheet_binding', 'cad_sheet_binding_import'])('shows %s in both journal modes without internal keys', entityType => {
   const record=event({ entityType, entityId:'private-trace', event:entityType.endsWith('import')?'cad.sheet_binding.imported':'cad.sheet_binding.updated',
     requestId:'private-request', username:null, userId:96887, relatedOrderId:78789, relatedOrderName:'П-023', metadata:{millingId:88776,position:2},

@@ -81,7 +81,7 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 /** Entity types whose ids are technical (never shown): the journal names them by their label only. */
-export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan', 'cad_sheet_binding', 'cad_sheet_binding_import', 'db_reader_agent']);
+export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan', 'cad_sheet_drawing', 'cad_sheet_binding', 'cad_sheet_binding_import', 'db_reader_agent']);
 
 export function isBindingAudit(record: AuditLogEventDto) {
   return record.entityType === 'cad_sheet_binding' || record.entityType === 'cad_sheet_binding_import';
@@ -91,6 +91,7 @@ const ENTITY_LABELS: Record<string, string> = {
   cad_sheet_binding: 'Назначение для раскроя',
   cad_sheet_binding_import: 'Импорт назначений для раскроя',
   db_reader_agent: 'Агент чтения БД',
+  cad_sheet_drawing: 'Чертёж CAD',
   cad_sheet_plan: 'Проект раскроя CAD',
   corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
@@ -182,6 +183,12 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
     if (Number.isSafeInteger(metadata.position)) notes.push(`Позиция · ${metadata.position}`);
     if (stringValue(after.title)) notes.push(`Шаблон · ${after.title}`);
     if (stringValue(after.version)) notes.push(`Версия · ${after.version}`);
+    return { title: auditEventTitle(record.event, record.entityType), actor: auditActor(record), object: auditObject(record), changes, notes, related: [] };
+  }
+  if (record.entityType === 'cad_sheet_drawing') {
+    const format = record.statusCode === 'tools' ? 'DXF по фрезам и параметрам' : record.statusCode === 'flat' ? 'DXF без слоёв' : 'SVG';
+    notes.push(format);
+    if (Number.isSafeInteger(metadata.itemCount)) notes.push(`Деталей · ${metadata.itemCount}`);
     return { title: auditEventTitle(record.event, record.entityType), actor: auditActor(record), object: auditObject(record), changes, notes, related: [] };
   }
   if (record.entityType === 'cad_sheet_plan') {
@@ -553,7 +560,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
   if (record.username) {
     return record.role ? `${record.username} (${record.role})` : record.username;
   }
-  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan' || isBindingAudit(record)) return '—';
+  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing' || isBindingAudit(record)) return '—';
   if (record.userId != null) return `Пользователь #${record.userId}`;
 
   const meta = metadata ?? objectOrEmpty(record.metadata);
@@ -569,6 +576,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
   if (isBindingAudit(record)) return 'Заказ ' + (record.relatedOrderName?.trim() || '—');
+  if (record.entityType === 'cad_sheet_drawing') return 'Чертёж CAD';
   if (record.entityType === 'cad_sheet_plan') return 'Проект раскроя CAD';
   if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
   if (record.entityType === 'db_reader_agent') {

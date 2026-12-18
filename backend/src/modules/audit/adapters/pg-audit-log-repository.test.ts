@@ -781,6 +781,15 @@ it('retains distinct sheet event keys but hides request, project and transferred
   }
 });
 
+it('projects only drawing counters without request, source or order identifiers', async () => {
+  const {client}=db([{rows:[{total:1}]},{rows:[{audit_id:'a',entity_type:'cad_sheet_drawing',event:'cad.sheet_drawing.downloaded',
+    entity_id:'private-id',request_id:'private-request',related_order_id:'28797',related_entities:[{entityType:'order_detail',entityId:14188}],
+    metadata_json:{itemCount:3,sourceHash:'private-hash',digest:'private-digest'},created_at:'2026-12-18T10:00:00Z'}]}]);
+  const result = await new PgAuditLogRepository(client).list({ currentUser: undefined, filters: {}, page: 1, pageSize: 50, requestId: 'test' });
+  expect(result.data[0]).toMatchObject({ entityId:null,requestId:'',relatedOrderId:null,relatedEntities:[] });
+  expect(result.data[0].metadata).toEqual({itemCount:3});
+});
+
 it('keeps normalized binding links and traces out of audit projections', async () => {
   const {client}=db([
     {rows:[{total:2}]},

@@ -136,6 +136,19 @@ export const previewSheets = z.union([
   z.object({ planId: z.string().uuid(), detailIds }).strict(),
   prepareSheets.extend({ sourceHash, detailIds }).strict(),
 ]);
+const drawingKey = z.number().int().min(-1000).refine(n => n !== 0);
+export const drawingTarget = z.union([
+  z.object({ key: drawingKey }).strict(),
+  z.object({
+    w: size, h: size,
+    items: z.array(z.object({ key: drawingKey, x: coord, y: coord, r: z.boolean() }).strict()).min(1).max(1000),
+  }).strict(),
+]);
+export const drawingOptions = z.object({ format: z.enum(['svg', 'flat', 'tools']), target: drawingTarget }).strict();
+export const exportDrawing = prepareSheets.extend({ sourceHash, ...drawingOptions.shape }).strict();
+export type DrawingRequest = z.infer<typeof exportDrawing>;
+export type DrawingFile = { name: string; text: string };
+
 const manualLevel = z.enum(['base', 'material', 'size', 'position', 'instance']);
 export const bindingTarget = z
   .object({ orderId: id, detailId: id, sourceHash, level: manualLevel, ordinal: index.max(1000) })

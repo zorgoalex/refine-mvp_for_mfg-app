@@ -2018,7 +2018,7 @@ function bars() {
     'orders()'
   )}<select id="order" aria-label="Заказ" onchange="switchOrder(+this.value)">${sets
     .map((x, i) => opt(i, '№ ' + x.num + ' · ' + x.name, i === db.o))
-    .join('')}</select>${btn('paper', 'Лист согласования', 'sheet()')}${sep}${btn(
+    .join('')}</select>${btn('paper', 'Лист согласования', 'sheet()')}${input.canExport ? btn('download','Скачать чертёж · SVG или DXF','drawingMenu(this)') : ''}${sep}${btn(
     'undo',
     'Отменить · Ctrl+Z',
     'undo()',
@@ -2849,6 +2849,45 @@ function penMenu(el) {
       .join('')}<button onclick="$('pen').select()">Своё значение…</button>`
   );
 }
+// Individual drawings use their native orientation. A sheet uses the exact
+// displayed placements, including copies, grouped members and shared orders.
+function drawingButtons(kind, index, enabled = true) {
+  if (!input.canExport) return '';
+  const part = kind === 'part';
+  return '<hr><b>Чертёж · ' + (part ? 'деталь ' + id(a[index]) : 'весь лист') + '</b>' +
+    [['svg','SVG'],['flat','DXF без слоёв'],['tools','DXF по фрезам и параметрам']].map(([format,label]) =>
+      `<button data-drawing="${part ? 'part' : 'sheet'}-${format}" onclick="getDrawing('${kind}',${index},'${format}')" ${enabled?'':'disabled'}>${ic('download')}${label}</button>`
+    ).join('');
+}
+
+function drawingMenu(el, card) {
+  const box = el.getBoundingClientRect();
+  const content = card != null
+    ? drawingButtons('card', card, listRefs[card].p.items.length)
+    : (a[pick] ? drawingButtons('part', pick) : '') +
+      (sheetPage(pg) ? drawingButtons('page', tab, pg.items.length) : '');
+  if (content) pop(box.left,box.bottom,content);
+  else toast('Выберите деталь или откройте лист.');
+}
+
+function getDrawing(kind, index, format) {
+  if (!input.canExport) return;
+  const ref = kind === 'card' ? listRefs[index] : null;
+  const parts = ref ? ref.b.parts : kind === 'page' ? book.parts : a;
+  const page = ref ? ref.p : book.pages[index];
+  const part = kind === 'part';
+  const selected = part ? [parts[index]] : page.items.map(o => parts[o.i]);
+  if (!selected.length) return toast('Лист пуст.');
+  const local = selected.find(p => p.k !== 7);
+  if (local) return show('Чертёж не выгружен', 'У детали ' + id(local) +
+    ' показан сравнительный эскиз. Верните рисунок из заказа или назначьте шаблон.');
+  const target = part ? { key: parts[index].row } : {
+    w: page.w, h: page.h,
+    items: page.items.map(o => ({ key: parts[o.i].row, x:o.x, y:o.y, r:!!o.r })),
+  };
+  port.postMessage({type:'drawing', options:{format,target}});
+}
+
 function pageMenu(n, e) {
   e.preventDefault();
   e.stopPropagation();
@@ -2856,7 +2895,7 @@ function pageMenu(n, e) {
   pop(
     e.clientX,
     e.clientY,
-    `<b>${title(p)}</b>${textBtn('leftadd', 'Добавить перед', 'insert(' + n + ')', n < 0)}${textBtn(
+    `<b>${title(p)}</b>${sheetPage(p) ? drawingButtons('page', n, p.items.length) : ''}${textBtn('leftadd', 'Добавить перед', 'insert(' + n + ')', n < 0)}${textBtn(
       'rightadd',
       'Добавить после',
       'insert(' + (n + 1) + ')'
@@ -3308,8 +3347,13 @@ function canvasMenu(e) {
     gs = selectedGroups(),
     on = !!onPage(pick),
     single = gs.length === 1 && ids.length === gs[0].parts.length;
-  if (!ids.length) return;
+  if (!ids.length) {
+    if (sheetPage(pg) && input.canExport) pop(e.clientX, e.clientY, drawingButtons('page',tab,pg.items.length));
+    return;
+  }
   let h = `<b>${single ? 'Группа ' + gs[0].id : 'Выбрано'} · ${ids.length} дет.</b>`;
+  if (i != null && el && !el.hasAttribute('data-group')) h += drawingButtons('part', i);
+  if (sheetPage(pg)) h += drawingButtons('page',tab,pg.items.length);
   if (swapReady()) h += textBtn('swap', 'Поменять местами', 'swapSelected()');
   if (!single) h += textBtn('group', 'Сгруппировать    Ctrl+G', 'makeGroup()', ids.length < 2 || !!gs.length);
   if (gs.length) h += textBtn('ungroup', 'Разгруппировать    Ctrl+Shift+G', 'splitGroups()');
@@ -5146,6 +5190,10 @@ function commitJob44(directSources) {
       (plan.left.length ? ' · осталось ' + plan.left.length : '')
   );
 }
+function moveJobRow(i, n) {
+  if (!listSelection.size) checkJob([i], true);
+  jobWizard(n, n < 0 ? 'new' : 'existing', true);
+}
 $('jobDesk').oncontextmenu = (e) => {
   let row = e.target.closest('[data-job]'),
     card = e.target.closest('.miniCard');
@@ -5154,27 +5202,27 @@ $('jobDesk').oncontextmenu = (e) => {
   let h = '';
   if (row) {
     let i = +row.dataset.job;
-    if (!listSelection.size) checkJob([i], true);
-    h =
+    const targets = listSelection.size ? listSelection : new Set(expandIds([i], k => memberGroup(k)).map(localKey));
+    h = drawingButtons('part',i) +
       '<b>Перенести · ' +
-      listSelection.size +
+      targets.size +
       ' дет.</b>' +
-      textBtn('plus', 'На новый лист…', "jobWizard(-1,'new',true)") +
+      textBtn('plus', 'На новый лист…', 'moveJobRow(' + i + ',-1)') +
       '<hr>';
     listRefs.forEach((r, n) => {
-      let count = r.keys.filter((k) => listSelection.has(k)).length,
+      let count = r.keys.filter((k) => targets.has(k)).length,
         free = r.p.w * r.p.h - occupied(r.p);
       h += textBtn(
         'right',
         sheetName(r) + (r.p.items.length ? ' · ' + r.p.items[0].t + ' мм' : ' · Пустой') + ' · свободно ' + m244(free),
-        'jobWizard(' + n + ",'existing',true)",
-        count === listSelection.size
+        'moveJobRow(' + i + ',' + n + ')',
+        count === targets.size
       );
     });
   } else {
     let n = +card.dataset.target,
       r = listRefs[n];
-    h = '<b>' + sheetName(r) + '</b>' + textBtn('nest', 'Переразложить…', 'jobWizard(' + n + ",'repack')", !r.keys.length);
+    h = '<b>' + sheetName(r) + '</b>' + drawingButtons('card',n,r.p.items.length) + textBtn('nest', 'Переразложить…', 'jobWizard(' + n + ",'repack')", !r.keys.length);
     if (listSelection.size)
       h += textBtn(
         'plus',
@@ -5346,7 +5394,7 @@ function tinySheet(ref, n) {
   return `<section class="miniCard ${p === focusSheet ? 'activeSheet' : ''}" data-faults="${notes.size}" data-target="${n}">
  <div class="miniHead"><button onclick="openRef(${n})" title="Открыть в CAD">${ic('nest')}<b class="ell">${sheetName(
     ref
-  )}</b></button>${btn('full', 'Открыть в CAD', 'openRef(' + n + ')')}</div>
+  )}</b></button>${input.canExport ? btn('download','Скачать чертёж листа','drawingMenu(this,' + n + ')',false,!p.items.length) : ''}${btn('full', 'Открыть в CAD', 'openRef(' + n + ')')}</div>
  ${
    j >= orderCount
      ? ' <div class="miniSources ell">' + (orders.includes(' · ') ? 'Заказы' : 'Заказ') + ' · ' + (orders || '—') + '</div>'
@@ -5886,6 +5934,19 @@ function wood(u, v) {
 if (input.externalOrderList) {
   document.body.classList.add('externalOrders');
   port.onmessage = ({ data }) => {
+    if (data?.type === 'drawingAccess') {
+      if (input.canExport !== data.allowed) {
+        input.canExport = data.allowed;
+        hideMenu();
+        render();
+      }
+      return;
+    }
+    if (data?.type === 'drawingStatus') {
+      if (data.error && !$('dlg').open) show('Чертёж не выгружен',esc(data.message));
+      else toast(data.message);
+      return;
+    }
     const n = data?.index;
     if (input.readOnly) {
       if (data?.type !== 'view' || !Number.isInteger(n) || !Number.isInteger(data.variant) || !Number.isInteger(data.page))
