@@ -1,3 +1,4 @@
+import { CadCutters, cutterName } from './CadCutters';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Checkbox, Empty, Input, InputNumber, Modal, Select, Space, Spin, Tabs, Tag, Typography, message } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -127,7 +128,8 @@ export function CadLegacyPage() {
             <p>Заказ №{group.orderId} · позиция {sourcePart.detailNumber}<br />{sourcePart.widthMm} × {sourcePart.heightMm} мм · {sourcePart.thicknessMm ?? '?'} мм<br />{sourcePart.material}</p>
             <p className="cad-hint">Исходная: {sourcePart.millingName}<br />Обкат: {sourcePart.edgeName || '—'} · справочно, без траекторий</p>
             {sceneJob?.items.find(i => i.part_id === group.id)?.snapshot_hash && <Typography.Paragraph className="cad-hint" copyable={{ text: sceneJob.items.find(i => i.part_id === group.id)!.snapshot_hash! }}>Хеш проверки CAD: <code>{sceneJob.items.find(i => i.part_id === group.id)!.snapshot_hash}</code></Typography.Paragraph>}
-            {toolHints.map(p => <p className="cad-tool-hint" key={`${p.layer}:${p.tool_id}:${p.slot}:${p.depth_mm}`}><strong>{p.layer}</strong><br />Слот: {p.slot ?? '—'} · {p.tool_id ?? 'фреза не указана'}<br />Глубина: {p.depth_mm ?? '—'} мм</p>)}
+            <CadCutters recipe={recipe} />
+            {toolHints.map(p => <p className="cad-tool-hint" key={`${p.layer}:${p.tool_id}:${p.slot}:${p.depth_mm}`}><strong>{p.layer}</strong><br />Слот: {p.slot ?? '—'} · {cutterName(recipe, p.tool_id)}<br />Глубина: {p.depth_mm ?? '—'} мм</p>)}
             <label>Количество в группе<InputNumber aria-label="Количество в группе" min={1} max={sourcePart.quantity} value={group.quantity} disabled={readOnly} onChange={value => { if (value) changeGroup({ quantity: value }); }} /></label>
             <Button disabled={readOnly || group.quantity < 2} onClick={() => { const qty = Math.floor(group.quantity / 2); const id = crypto.randomUUID(); changeGroups([...current.groups.map(g => g.id === group.id ? { ...g, quantity: g.quantity - qty } : g), { ...structuredClone(group), id, quantity: qty, xMm: group.xMm + sourcePart.widthMm + 50 }]); setSelected([id]); }}>Разделить количество</Button>
             <label>Фрезеровка рабочей версии<Select popupClassName="cad-compact" aria-label="Фрезеровка рабочей версии" style={{ width: '100%' }} disabled={readOnly} value={group.recipe ? `${group.recipe.code}@${group.recipe.version}` : undefined} options={catalog.data?.recipes.map(r => ({ value: `${r.code}@${r.version}`, label: `${r.display_name} · ${r.version} · ${r.status}` }))} onChange={value => { const r = catalog.data?.recipes.find(r => `${r.code}@${r.version}` === value); if (r) changeGroup({ recipe: { code: r.code, version: r.version, parameters: {} } }); }} /></label>

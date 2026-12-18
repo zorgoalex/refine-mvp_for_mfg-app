@@ -1,3 +1,4 @@
+import { CadCutters } from '../CadCutters';
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Checkbox, Modal } from 'antd';
 import { levelLabel } from '@shared/cad-bindings';
@@ -50,7 +51,7 @@ export default function BindingDialog({
     ) ?? [];
   const current = layers.find((b) => b.level === level);
   const recipes = catalog?.recipes.filter((r) => !r.configuration_errors.length) ?? [];
-  const recipe = pick !== '' && pick !== 'reset' ? recipes[Number(pick)] : undefined;
+  const recipe = pick !== '' && pick !== 'reset' ? recipes.find((r) => r.snapshot_hash === pick) : undefined;
   useEffect(() => {
     if (!shared) return;
     let cancelled = false;
@@ -198,8 +199,8 @@ export default function BindingDialog({
               >
                 <option value="">{catalog ? 'Выберите версию со стандартными параметрами' : 'Каталог недоступен'}</option>
                 {current && <option value="reset">Сбросить назначение этого уровня</option>}
-                {recipes.map((r, i) => (
-                  <option key={i} value={i}>
+                {recipes.map((r) => (
+                  <option key={r.snapshot_hash} value={r.snapshot_hash}>
                     {r.display_name} · {r.version}
                   </option>
                 ))}
@@ -207,6 +208,7 @@ export default function BindingDialog({
             </label>
           </>
         )}
+        <CadCutters recipe={recipe} expanded />
         {shared && (
           <Checkbox disabled={busy || impact === undefined} checked={confirmed} onChange={(e) => confirm(e.target.checked)}>
             Применить во всех заказах для «{d.milling}»

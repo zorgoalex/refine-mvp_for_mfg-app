@@ -1,3 +1,4 @@
+import { CadCutters } from '../CadCutters';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Input } from 'antd';
 import { useQuery } from '@tanstack/react-query';
@@ -384,6 +385,7 @@ function DetailsTable({
                       <>
                         {row.drawing?.layer && levelLabel[row.drawing.layer.level] + ' · '}
                         {template?.display_name || row.drawing?.layer?.title || 'Шаблон CAD'} · {recipe.version}
+                        <CadCutters recipe={template} />
                         {Object.keys(recipe.parameters).length > 0 && (
                           <details>
                             <summary>Параметры</summary>
