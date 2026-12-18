@@ -218,6 +218,8 @@ export interface SawListQuery {
   tzOffset?: number;
   /** Only orders of this ERP client (the client of the 1C counterparty of the linked 1C order). */
   clientId?: number;
+  /** Orders with an ERP client in the «Клиент» column, or without one. */
+  client?: 'with' | 'without';
 }
 
 export function sawOrdersSearch(query: SawListQuery): string {
@@ -228,6 +230,7 @@ export function sawOrdersSearch(query: SawListQuery): string {
   if (query.onec) params.set('onec', query.onec);
   if (query.cutSet) params.set('cutSet', query.cutSet);
   if (query.workshopCopy) params.set('workshopCopy', 'true');
+  if (query.client) params.set('client', query.client);
   if (query.dateFrom) params.set('dateFrom', query.dateFrom);
   if (query.dateTo) params.set('dateTo', query.dateTo);
   if ((query.dateFrom || query.dateTo) && typeof query.tzOffset === 'number') params.set('tzOffset', String(query.tzOffset));

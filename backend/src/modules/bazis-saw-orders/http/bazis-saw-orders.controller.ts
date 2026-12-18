@@ -384,7 +384,7 @@ function parseAgentId(value: string): string {
   return value.toLowerCase();
 }
 
-/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `cutSet` (linked|unlinked), `workshopCopy` (true), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
+/** `q`, `page`, `pageSize` (≤ 100), `onec` (linked|unlinked), `cutSet` (linked|unlinked), `workshopCopy` (true), `client` (with|without), `dateFrom`, `dateTo` (YYYY-MM-DD), `tzOffset` (minutes ahead of UTC). */
 export function parseListQuery(query: Record<string, unknown>): BazisSawListQuery {
   const int = (value: unknown, fallback: number, max: number): number => {
     const parsed = Number(value);
@@ -411,6 +411,7 @@ export function parseListQuery(query: Record<string, unknown>): BazisSawListQuer
     onec: query.onec === 'linked' || query.onec === 'unlinked' ? query.onec : null,
     cutSet: query.cutSet === 'linked' || query.cutSet === 'unlinked' ? query.cutSet : null,
     workshopCopy: query.workshopCopy === 'true',
+    client: query.client === 'with' || query.client === 'without' ? query.client : null,
     dateFrom: date(query.dateFrom),
     dateTo: date(query.dateTo),
     tzOffsetMinutes: offset(query.tzOffset),

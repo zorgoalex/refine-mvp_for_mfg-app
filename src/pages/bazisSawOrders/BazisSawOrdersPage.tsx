@@ -136,6 +136,8 @@ export function BazisSawOrdersPage() {
               options={[{ value: 'all', label: 'Заказ 1С: все' }, { value: 'linked', label: 'Заказ 1С: привязан' }, { value: 'unlinked', label: 'Заказ 1С: не привязан' }]} />
             {can('cut.view') ? <Select style={{ width: 230 }} value={query.cutSet ?? 'all'} onChange={(value) => update({ cutSet: value === 'all' ? undefined : (value as 'linked' | 'unlinked') })}
               options={[{ value: 'all', label: 'Базис-раскрой: все' }, { value: 'linked', label: 'Базис-раскрой: найден' }, { value: 'unlinked', label: 'Базис-раскрой: не найден' }]} /> : null}
+            {can('clients.view') ? <Select style={{ width: 210 }} value={query.client ?? 'all'} onChange={(value) => update({ client: value === 'all' ? undefined : (value as 'with' | 'without') })}
+              options={[{ value: 'all', label: 'Клиент ERP: все' }, { value: 'with', label: 'Клиент ERP: есть' }, { value: 'without', label: 'Клиент ERP: нет' }]} /> : null}
             <Checkbox checked={Boolean(query.workshopCopy)} onChange={(event) => update({ workshopCopy: event.target.checked || undefined })}>
               только переданные в новый цех
             </Checkbox>

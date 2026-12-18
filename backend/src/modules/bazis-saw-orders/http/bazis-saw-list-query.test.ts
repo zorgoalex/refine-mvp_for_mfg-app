@@ -21,4 +21,10 @@ describe('«Заказы Базис-распила» list query: the client filt
       expect(codeOf(() => parseListQuery({ clientId: bad }))).toBe('VALIDATION_ERROR');
     }
   });
+
+  it('«Клиент ERP: есть / нет» takes only its two values', () => {
+    expect(parseListQuery({ client: 'with' }).client).toBe('with');
+    expect(parseListQuery({ client: 'without' }).client).toBe('without');
+    for (const other of [undefined, '', 'all', 'WITH', ['with']]) expect(parseListQuery({ client: other }).client).toBeNull();
+  });
 });

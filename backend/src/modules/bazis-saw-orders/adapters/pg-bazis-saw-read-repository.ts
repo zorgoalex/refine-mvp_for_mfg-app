@@ -46,7 +46,18 @@ export interface BazisSawListQuery {
    * empty, never the whole list.
    */
   clientId?: number | null;
+  /**
+   * `with` | `without`: the order has an ERP client in the «Клиент» column (the client of the 1C counterparty of its
+   * linked 1C order), or has none. Works only for a reader of clients, like the column itself.
+   */
+  client?: 'with' | 'without' | null;
 }
+
+/** The order has the ERP client of its linked 1C order; `client` narrows it to one client. Same join as the column. */
+const ORDER_CLIENT_EXISTS = (client = ''): string => `EXISTS (SELECT 1 FROM bazis_saw_order_onec_links l
+          JOIN onec_documents d ON d.source_id = l.source_id AND d.onec_ref_key = l.onec_ref_key AND d.doc_kind = 'customer_order'
+          JOIN clients c ON c.ref_key_1c = d.counterparty_ref_key
+         WHERE l.bazis_saw_order_id = o.bazis_saw_order_id AND l.removed_at IS NULL AND l.kind = 'linked'${client})`;
 
 /**
  * What the reader may see on the screen besides the saw orders themselves. Data of other screens is read only with
@@ -215,13 +226,12 @@ export class PgBazisSawReadRepository {
         where.push('false');
       } else {
         // The same join as `clients` of the 1C link in a row, so the client card and the «Клиент» column agree.
-        where.push(`EXISTS (SELECT 1 FROM bazis_saw_order_onec_links l
-          JOIN onec_documents d ON d.source_id = l.source_id AND d.onec_ref_key = l.onec_ref_key AND d.doc_kind = 'customer_order'
-          JOIN clients c ON c.ref_key_1c = d.counterparty_ref_key
-         WHERE l.bazis_saw_order_id = o.bazis_saw_order_id AND l.removed_at IS NULL AND l.kind = 'linked'
-           AND c.client_id = ${add(query.clientId)})`);
+        where.push(ORDER_CLIENT_EXISTS(`
+           AND c.client_id = ${add(query.clientId)}`));
       }
     }
+    // Whether the «Клиент» column has a client: it tells about clients, so it works only for a reader of clients.
+    if (query.client && scope.clients) where.push(`${query.client === 'with' ? '' : 'NOT '}${ORDER_CLIENT_EXISTS()}`);
     const condition = where.join(' AND ');
     const total = await this.db.query<{ total: string }>(
       `SELECT count(*) AS total FROM bazis_saw_orders o WHERE ${condition}`, params);
