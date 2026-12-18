@@ -45,7 +45,7 @@ Windows:
       "command": "node",
       "args": ["C:\\Users\\<вы>\\erp-db-reader-mcp\\erp-db-reader-mcp.mjs"],
       "env": {
-        "ERP_DB_READER_URL": "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1",
+        "ERP_DB_READER_URL": "https://<адрес-шлюза-stage>/api/integration/db-reader/v1",
         "ERP_DB_READER_KEY": "<ключ агента>"
       }
     }
@@ -62,7 +62,7 @@ macOS:
       "command": "node",
       "args": ["/Users/<вы>/erp-db-reader-mcp/erp-db-reader-mcp.mjs"],
       "env": {
-        "ERP_DB_READER_URL": "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1",
+        "ERP_DB_READER_URL": "https://<адрес-шлюза-stage>/api/integration/db-reader/v1",
         "ERP_DB_READER_KEY": "<ключ агента>"
       }
     }
@@ -87,7 +87,7 @@ Windows:
 [mcp_servers.erp-db-reader]
 command = "node"
 args = ['C:\Users\<вы>\erp-db-reader-mcp\erp-db-reader-mcp.mjs']
-env = { ERP_DB_READER_URL = "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1", ERP_DB_READER_KEY = "<ключ агента>" }
+env = { ERP_DB_READER_URL = "https://<адрес-шлюза-stage>/api/integration/db-reader/v1", ERP_DB_READER_KEY = "<ключ агента>" }
 ```
 
 macOS:
@@ -96,7 +96,7 @@ macOS:
 [mcp_servers.erp-db-reader]
 command = "node"
 args = ["/Users/<вы>/erp-db-reader-mcp/erp-db-reader-mcp.mjs"]
-env = { ERP_DB_READER_URL = "https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1", ERP_DB_READER_KEY = "<ключ агента>" }
+env = { ERP_DB_READER_URL = "https://<адрес-шлюза-stage>/api/integration/db-reader/v1", ERP_DB_READER_KEY = "<ключ агента>" }
 ```
 
 (В TOML путь Windows — в одинарных кавычках, тогда `\` писать как есть.) Перезапустите Codex; в сессии команда
@@ -105,7 +105,8 @@ env = { ERP_DB_READER_URL = "https://erp-stage.taila00411.ts.net/api/integration
 ## Адрес стенда
 
 `ERP_DB_READER_URL` обязателен: сервер отправляет ключ только на явно указанный адрес. В примерах выше — stage
-(`https://erp-stage.taila00411.ts.net/api/integration/db-reader/v1`); для прода — адрес прод-шлюза из гайда выкатки,
+(`https://<адрес-шлюза-stage>/api/integration/db-reader/v1`; сам адрес выдаёт владелец ERP вместе с ключом,
+в репозитории его нет); для прода — адрес прод-шлюза из гайда выкатки,
 ключ прода — с экрана «Агенты чтения БД» прода. Ключ stage на проде не работает и наоборот.
 
 ## Безопасность

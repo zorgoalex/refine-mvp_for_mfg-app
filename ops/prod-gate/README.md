@@ -278,11 +278,11 @@ findmnt /mnt/data
 ### Установка
 
 ```
-sudo DATA_MOUNT=/mnt/data bash bootstrap.sh
+sudo DATA_MOUNT=/mnt/data DEV_IP=<адрес сервера разработки в Tailscale> bash bootstrap.sh
 ```
 
-Параметры: `DATA_MOUNT` (обязательный), `DATA_DIR` (по умолчанию `DATA_MOUNT/erp-prod`),
-`DEV_IP` (адрес сервера разработки в Tailscale), `IMAGE_PREFIXES`, `WATCH_INTERVAL_SECONDS`,
+Параметры: `DATA_MOUNT` и `DEV_IP` (обязательные; `DEV_IP` — адрес сервера разработки в Tailscale,
+его выдаёт `tailscale ip -4` на сервере разработки; в репозитории адресов нет), `DATA_DIR` (по умолчанию `DATA_MOUNT/erp-prod`), `IMAGE_PREFIXES`, `WATCH_INTERVAL_SECONDS`,
 `ENTRY_SLOTS`, `AGENT_TASKS_MAX`.
 
 Скрипт сначала выполняет все проверки и только потом что-то меняет. Он останавливается, если:
