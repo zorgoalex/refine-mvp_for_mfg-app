@@ -15,9 +15,10 @@ import { SheetSession } from './sheetSession';
 import html from './studio.html?raw';
 import css from './studio.css?raw';
 import script from './studio.js?raw';
+import clearance from './clearance.js?raw';
 import './sheets.css';
 
-const src = html.replace('__STYLE__', () => css).replace('__STUDIO__', () => script);
+const src = html.replace('__STYLE__', () => css).replace('__STUDIO__', () => clearance + '\n' + script);
 type CadSelection = {
   clickedPick: boolean;
   pick: number;

@@ -221,4 +221,13 @@ export type SheetProject = {
   state?: SheetState;
   stale?: boolean;
 };
-export type SheetGeometry = Record<number, { closed: boolean; points: Array<{ x: number; y: number }> }[]>;
+type SheetPoint = { x: number; y: number };
+export type SheetCut = {
+  quality: 'exact' | 'estimated' | 'area';
+  radius: number;
+  depth?: number;
+  slot?: number;
+  tolerance: number;
+  axis?: SheetPoint[];
+};
+export type SheetGeometry = Record<number, { closed: boolean; points: SheetPoint[]; cut?: SheetCut }[]>;

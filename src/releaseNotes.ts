@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-18", title: "Зазоры для фрезеровок на листе",
+    services: ["ERP", "SVG/DXF"], repositories: ["repo_erp", "repo_svgdxf"],
+    added: ["CAD и «Задания» показывают, где фреза задевает соседнюю заготовку, где пересекаются зоны проходов и где фреза выходит за лист. В «Проверках» можно выбрать деталь и посмотреть предлагаемое смещение."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-18", title: "Чертежи деталей и листов раскроя",
     services: ["ERP", "SVG/DXF"], repositories: ["repo_erp"],
     added: ["В CAD и «Заданиях» можно скачать отдельную деталь или весь лист в SVG и DXF. В DXF доступен общий слой или разделение по фрезам и параметрам обработки."],

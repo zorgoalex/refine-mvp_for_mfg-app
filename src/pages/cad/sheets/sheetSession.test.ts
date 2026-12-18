@@ -43,5 +43,5 @@ it('does not grant access to same-origin storage, network or parent commands', (
   const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
   expect(read('CadSheets.tsx')).toContain('sandbox="allow-scripts"');
   expect(read('studio.html')).toContain("connect-src 'none'");
-  expect(read('studio.js')).not.toMatch(/localStorage|sessionStorage|fetch\(|parent\.postMessage/);
+  expect(read('clearance.js') + read('studio.js')).not.toMatch(/localStorage|sessionStorage|fetch\(|parent\.postMessage/);
 });

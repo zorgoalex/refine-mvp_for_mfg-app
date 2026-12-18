@@ -780,7 +780,7 @@ paths:
                 - {required: [planId]}
                 - {required: [orderIds, sourceHash]}
       responses:
-        '201': {description: Preview assigned or illustrative CAD sheet drawings}
+        '201': {description: 'Polylines by drawing key. Optional cut contains advisory radius, depth and chord tolerance in mm, optional slot and corrected Y-up axis, and quality (exact, estimated, area). Missing cut means unchecked. Area means compensated boundary only.'}
         '502': {description: Upstream preview unavailable, including CAD_PREVIEW_RATE_LIMITED or CAD_PREVIEW_UNAVAILABLE}
         '404': {description: Plan or order not accessible}
         '409': {description: Source or revision changed}

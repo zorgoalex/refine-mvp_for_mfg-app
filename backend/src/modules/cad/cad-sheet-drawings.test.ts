@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { cadPreviewSchema } from '../../shared/cad-api';
 import { sheetDrawing } from '../../shared/cad-sheet-drawings';
 import { CadSheetService, sheetPolyline } from './cad-sheet.service';
 import type { CurrentUser } from '../../permissions/current-user';
@@ -48,7 +49,11 @@ it('uses assigned recipes first, renders only illustrative known types, and leav
       result: { geometry: { milling: Number(part_id) >= 7 ? [] : [path] } },
     })),
   });
-  const service = new CadSheetService({ query } as unknown as DatabaseService, { preview } as unknown as CadClient, true);
+  const service = new CadSheetService(
+    { query } as unknown as DatabaseService,
+    { preview } as unknown as CadClient,
+    true
+  );
   const user = {
     id: '1',
     role: 'superadmin',
@@ -90,4 +95,71 @@ it.each([
   const reverse = sheetPolyline({ ...path, segments: [{ ...arc, start: end, end: start, clockwise: true }] }, 100)!;
   expect(reverse.length).toBe(line.length);
   expect(reverse[1].x).toBeCloseTo(line.at(-2)!.x, 6);
+});
+
+it('isolates bad advisory entries and preserves all 50000 drawing points even when axes overflow', async () => {
+  const path = {
+    path_id: 'p',
+    layer: 'a',
+    operation: 'integrated_handle_clear',
+    closed: false,
+    depth_mm: 6,
+    points: [
+      { x: 1, y: 0 },
+      { x: 2, y: 0 },
+    ],
+  };
+  const entry = {
+    path_id: 'p',
+    quality: 'estimated',
+    radius_mm: 20,
+    axis: [
+      { x: 1, y: 20 },
+      { x: 2, y: 20 },
+    ],
+  };
+  const milling = Array.from({ length: 515 }, (_, i) => ({ ...path, path_id: String(i) }));
+  const clearance = milling.map((p, i) => ({
+    ...entry,
+    path_id: p.path_id,
+    quality: i === 1 ? 'future' : 'estimated',
+  }));
+  const last = { ...path, points: Array(50000 - 2 * milling.length).fill({ x: 1, y: 1 }) };
+  const items = [
+    [milling, clearance],
+    [[last], { unexpected: true }],
+  ].map(([paths, data], index) => ({
+    part_id: String(index + 1),
+    status: 'succeeded',
+    result: { geometry: { milling: paths, boundaries: [] }, clearance: data },
+  }));
+  const preview = vi.fn().mockResolvedValue(cadPreviewSchema.parse({ items }));
+  const details = [1, 2].map((id) => ({
+    id,
+    w: 400,
+    h: 700,
+    t: 16,
+    recipe: { code: 'integrated_handle', version: '1.1.0', parameters: {} },
+  }));
+  const query = vi
+    .fn()
+    .mockResolvedValueOnce({ rows: [{ ready: true }] })
+    .mockResolvedValueOnce({ rows: [{ source: { orders: [{ details }] } }] });
+  const service = new CadSheetService(
+    { query } as unknown as DatabaseService,
+    { preview } as unknown as CadClient,
+    true
+  );
+  const user = {
+    id: '1',
+    role: 'superadmin',
+    permissions: ['cad.view', 'cad.edit', 'orders.view', 'cut.view'],
+  } as CurrentUser;
+  const lines = await service.preview(user, { planId: 'test', detailIds: [1, 2] });
+  expect(lines[1][0].cut).toMatchObject({ radius: 20, axis: entry.axis, depth: 6 });
+  expect(lines[1][1].cut).toBeUndefined();
+  expect(lines[1][2].cut?.radius).toBe(20);
+  expect(lines[1][514].cut).toBeUndefined();
+  expect(lines[2][0].points.length).toBe(last.points.length);
+  expect(lines[2][0].cut).toBeUndefined();
 });

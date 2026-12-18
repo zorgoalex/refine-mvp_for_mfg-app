@@ -155,20 +155,40 @@ export class CadSheetService {
     if (!parts.length) return geometry;
     const { items } = await this.client.preview({ units: 'mm', parts });
     let budget = 50000;
+    let axisBudget = 1024; // Never displace a drawing to fit a clearance axis.
     itemLoop: for (const item of items) {
       const paths = item.result?.geometry?.milling;
       const part = parts.find((p) => p.part_id === item.part_id);
       if (item.status !== 'succeeded' || !paths || item.result?.errors?.length || !part) continue;
       if (!paths.length && part.recipe.code !== 'contour_only') continue;
       let remaining = budget;
+      let remainingAxis = axisBudget;
       const lines: SheetGeometry[number] = [];
-      for (const path of paths) {
+      for (const [index, path] of paths.entries()) {
         const points = sheetPolyline(path, remaining);
         if (!points) continue itemLoop;
         remaining -= points.length;
-        lines.push({ closed: path.closed, points });
+        const line: SheetGeometry[number][number] = { closed: path.closed, points };
+        lines.push(line);
+        const cut = item.result?.clearance?.[index];
+        if (!cut || cut.path_id !== path.path_id || (cut.axis?.length ?? 0) > remainingAxis) continue;
+        const area = path.closed && ['through_cut', 'pocket'].includes(path.operation);
+        const shifted = path.operation === 'integrated_handle_clear' || !!path.metadata?.inward_shift_mm;
+        if (area !== (cut.quality === 'area') || shifted !== !!cut.axis) continue;
+        const depth = path.depth_mm ?? undefined;
+        if (area ? cut.radius_mm !== 0 : !depth || depth <= 0 || cut.radius_mm <= 0) continue;
+        remainingAxis -= cut.axis?.length ?? 0;
+        line.cut = {
+          quality: cut.quality,
+          radius: cut.radius_mm,
+          depth,
+          slot: path.slot ?? undefined,
+          tolerance: path.segments?.some((s) => s.segment_type === 'arc') ? 0.1 : 0,
+          axis: cut.axis,
+        };
       }
       budget = remaining;
+      axisBudget = remainingAxis;
       geometry[Number(item.part_id)] = lines;
     }
     return geometry;

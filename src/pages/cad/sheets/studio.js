@@ -294,10 +294,87 @@ function preview(val) {
 function details(p) {
   return name(p) + (p.m ? ' · ' + p.m + ' мм' : '') + ' · ' + finish(p).t + ' мм · ' + filmLabel(p);
 }
+const clearanceCache = new WeakMap();
+const riskInk = { edge:'#ad5800', stock:'#c61720', zones:'#7136ae' };
+const cutMm = v => (Math.ceil(v*100-1e-7)/100).toLocaleString('ru-RU')+' мм';
+function clearanceText(e,parts,preview=false) {
+  function tool(c) {
+    if (c.quality==='area') return 'граница выборки';
+    return (c.slot?'T'+nn(c.slot):'фреза')+' · сечение Ø'+cutMm(c.radius*2)+' · глубина '+cutMm(c.depth);
+  }
+  const who='№ '+id(parts[e.i])+' · '+tool(e.cut);
+  if (e.kind==='edge') {
+    const over=e.side+' на '+cutMm(e.amount);
+    if (preview) return who+'. Выход за деталь '+over+'. Оставьте место для прохода при раскладке.';
+    return who+'. Выход за лист '+over+'. Возможен контакт с оснасткой. Проверьте крепления и допустимость вылета. Если выход не предусмотрен, увеличьте отступ от края или измените раскладку.';
+  }
+  const target='№ '+id(parts[e.j]);
+  const detail=e.kind==='stock' ? 'Затронута заготовка '+target : 'Пересечение проходов с '+target+' ('+tool(e.other)+')';
+  const advice=e.grouped?'Проверьте положение группы. Для изменения внутреннего зазора разгруппируйте детали.':e.target==null?'Измените раскладку или разнесите детали по листам.':
+    'Попробуйте сдвинуть № '+id(parts[e.target])+' '+e.dir+' на '+cutMm(e.move+0.01)+' или разнести детали по листам.';
+  return who+'. '+detail+'. '+advice+' Проверьте остальные зазоры.';
+}
+
+function sheetClearance(page,parts,items=page.items) {
+  const key=JSON.stringify([page.w,page.h,page.g,page.b,page.right,page.top,page.bottom,items.map(o=>{
+    const p=parts[o.i];
+    return [o.i,o.x,o.y,o.w,o.h,o.r,o.gid,p.k,p.row,p.h,p.thickness,finish(p).t];
+  })]);
+  const cached=clearanceCache.get(page);
+  if (cached?.key===key && cached.parts===parts) return cached;
+  const r=cutterClearance(page,items,parts,input.drawings,geometryByRow);
+  const tips=new Map();
+  function tip(i,text) {
+    if (!tips.has(i)) tips.set(i,[]);
+    if (tips.get(i).length<8) tips.get(i).push(text);
+  }
+  const events=[...r.events.values()].sort((a,b)=>Number(b.kind==='stock')-Number(a.kind==='stock'));
+  for (const e of events) {
+    e.text=clearanceText(e,parts);
+    tip(e.i,e.text);
+    if (e.j!=null) tip(e.j,e.text);
+  }
+  for (const [i,text] of r.missing) tip(i,'Не проверено. '+text);
+  const summary='Фрезы · '+events.length+(r.limited||r.missing.size?' · неполная проверка':r.areas.size||r.estimates.size?' · оценка':'');
+  const data={...r,events,tips,key,parts,summary};
+  if (items===page.items) clearanceCache.set(page,data);
+  return data;
+}
+
+function clearanceTip(r,i) {
+  return r?.tips.has(i)?'&#10;'+r.tips.get(i).join('&#10;'):'';
+}
+
+function clearanceMarkers(r,size) {
+  return r.events.map(e=>{
+    const k=e.kind==='zones'?1.45:e.kind==='edge'?1.9:1;
+    return `<g pointer-events="none" data-clearance="${e.kind}" transform="translate(${e.x} ${e.y})" stroke="${riskInk[e.kind]}" fill="none">
+      <circle r="${size*k}" vector-effect="non-scaling-stroke" stroke-width="1.8"/>
+      ${e.kind==='stock'?`<path d="M-${size} 0H${size} M0 -${size}V${size}" vector-effect="non-scaling-stroke" stroke-width="1.5"/>`:''}</g>`;
+  }).join('');
+}
+function clearanceInfo(preview=false) {
+  if (!preview && (!sheetPage(pg)||!pg.items.length)) return '';
+  const p=a[pick];
+  const r=preview
+    ? cutterClearance(p,[{i:pick,x:0,y:0,w:p.w,h:p.h}],a,input.drawings,geometryByRow)
+    : sheetClearance(pg,a);
+  const events=preview?[...r.events.values()]:r.events;
+  if (preview && !events.length && !r.missing.size && !r.limited && !r.areas.size && !r.estimates.size) return '';
+  const go=i=>preview?'':`<button class="link" onclick="marked.clear();selectPart(${i},true);showDock(1)">Показать № ${id(a[i])}</button>`;
+  return `<div class="block clearance"><b>${preview?'Вылет фрезы':r.summary}</b>
+    ${r.limited?'<div class="flag">Проверка неполная. Превышен лимит расчёта или вывода. Проверьте детали на отдельных листах.</div>':''}
+    ${r.areas.size?'<div>Карманы и окна проверены по границе выборки. Внутренние проходы и подводы не учтены.</div>':''}
+    ${r.estimates.size?'<div>Есть расчётные профили или дуги с запасом до 0,1 мм.</div>':''}
+    ${events.map(e=>`<div class="risk" style="border-color:${riskInk[e.kind]}">${preview?clearanceText(e,a,true):e.text}${go(e.i)}${e.j==null?'':go(e.j)}</div>`).join('')}
+    ${[...r.missing].map(([i,msg])=>`<div class="risk">№ ${id(a[i])} · Не проверено. ${msg}${go(i)}</div>`).join('')}
+    ${preview?'':'<div class="hint">Проверка фрезеровок в плане. Финальный рез, подводы и крепления проверьте отдельно.</div>'}</div>`;
+}
+
 function issueList() {
   let bad = errors(),
     ed = changes();
-  return `<div class="block"><div class="row spread"><h2>Проверка комплекта</h2><span class="${
+  return `${clearanceInfo()}<div class="block"><div class="row spread"><h2>Проверка комплекта</h2><span class="${
     bad.length ? 'warn' : 'pill'
   }">${a.length - bad.length} из ${a.length}</span></div>${
     bad.length
@@ -2194,7 +2271,7 @@ function toolInfo() {
   )}</span><span>Раскрой</span><span>${own(pick) ? title(own(pick)) : 'Свободна'}</span></div>
  ${issue(p) ? '<div class="flag">' + issue(p) + '</div>' : ''}${p.note ? '<div class="note">' + esc(p.note) + '</div>' : ''}
  ${ro ? textBtn('dup', 'Открыть рабочую копию', 'work()') : textBtn('tool', 'Выбрать фрезеровку', 'catalog()')}</div>
- <div class="block"><b>Слои чертежа</b>${[
+ ${clearanceInfo(true)}<div class="block"><b>Слои чертежа</b>${[
    ['Контуры', '#000000', true],
    ['Фрезеровки', '#000000', geometry],
    ['Размеры', '#087161', dims],
@@ -2228,6 +2305,7 @@ function nestInfo() {
   } мм</div><div>На листе ${amount(l.items)} · осталось ${leftAt(tab).length}</div>
  ${l.kind === 'alt' ? '<div class="flag">Сравнение · без списания деталей</div>' : ''}${violationInfo(l)}
  <div class="row">${textBtn('nest', 'Разложить', 'batch(1)')}${textBtn('plus', 'Следующий', 'insert(tab+1)')}</div></div>
+ ${clearanceInfo()}
  ${
    activePick
      ? ` <div class="block"><div class="row spread"><b>${
@@ -2270,11 +2348,13 @@ function inspector() {
   large = false;
   spin = null;
   viewObserver?.disconnect();
+  const risk=sheetPage(pg)?sheetClearance(pg,a):null;
+  const checks=errors().length+(risk?risk.events.length+risk.missing.size+Number(risk.limited):0);
   $('tabs').innerHTML = ['Свойства', 'Проверки', '3D', 'Раскрой']
     .map(
       (t, i) =>
         `<button class="${dock === i ? 'sel' : ''}" onclick="showDock(${i})">${t}${
-          i === 1 && errors().length ? ' ' + errors().length : ''
+          i === 1 && checks ? ' ' + checks : ''
         }</button>`
     )
     .join('');
@@ -2316,6 +2396,7 @@ function tree() {
   $('cadMill').innerHTML = millOptions('cad');
   const byKey = placementIndex(),
     remaining = new Set(leftAt(tab));
+  const risk=sheetPage(pg)?sheetClearance(pg,a):null;
   let faults = sheetPage(pg) ? geometryNotes(pg, a) : new Map();
   $('tree').classList.toggle('mixed', db.o >= orderCount);
   let q = $('query').value.toLowerCase(),
@@ -2356,7 +2437,7 @@ function tree() {
       )}" title="${partInfo(p)} · ${links.length ? links.map(sheetName).join(', ') : 'Свободна'}${reason44(
         faults,
         i
-      )}" onclick="rowPick(${i},event)" ondblclick="jump(${i})">
+      )}${clearanceTip(risk,i)}" onclick="rowPick(${i},event)" ondblclick="jump(${i})">
  <input type="checkbox" aria-label="Для раскроя ${id(
    p
  )}" onclick="event.stopPropagation()" onchange="markList([${i}],this.checked)" ${marked.has(i) ? 'checked' : ''}>
@@ -2596,6 +2677,7 @@ function draw(override) {
   let visible = cut ? pg.items : [];
   if (cut && ['sheet', 'board'].includes(drag?.stage))
     visible = visible.filter((o) => !drag.ids.includes(o.i)).concat(drag.stage === 'sheet' ? drag.trial : []);
+  const risk=cut?sheetClearance(pg,a,visible):null;
   let faults = cut ? geometryNotes(pg, a, visible) : new Map();
   let tx = (x) => (x - W / 2) * view + W / 2 + pan[0],
     ty = (y) => (y - H / 2) * view + H / 2 + pan[1];
@@ -2618,7 +2700,7 @@ function draw(override) {
     cache.push({ x, y, w: u, h, i, mx: X / f, my: Y / f, angle, where });
     let html = `<g data-error="${invalid}" data-i="${i}" tabindex="0" role="button" aria-label="Деталь ${partInfo(
       p
-    )}"><title>${partInfo(p)}${used ? ' · ' + title(used) : ''}${reason44(faults, i)}</title>
+    )}"><title>${partInfo(p)}${used ? ' · ' + title(used) : ''}${reason44(faults, i)}${clearanceTip(risk,i)}</title>
  <g transform="translate(${x} ${y}) scale(${f * view}) ${angle ? 'translate(' + p.h + ' 0) rotate(90)' : ''}">
  ${paint ? front(p) : ''}<rect class="hair" width="${p.w}" height="${p.h}" fill="${
       paint ? 'transparent' : '#fff'
@@ -2740,6 +2822,11 @@ function draw(override) {
         out += `<rect class="errorEdge" x="${boxPos.x + o.x * scale}" y="${boxPos.y + o.y * scale}" width="${
           o.w * scale
         }" height="${o.h * scale}" />`;
+  if (risk && boxPos) {
+    out += `<g transform="translate(${boxPos.x} ${boxPos.y}) scale(${scale})">${clearanceMarkers(risk,5/scale)}</g>`;
+    if (boxPos.w>225 && (risk.events.length || risk.missing.size || risk.limited))
+      out += `<text x="${boxPos.x+boxPos.w}" y="${boxPos.y-12}" text-anchor="end" font-size="11" fill="#993000" style="cursor:pointer;pointer-events:auto" onpointerdown="event.stopPropagation()" onclick="showDock(1)">${boxPos.w>340?risk.summary:"Фрезы · "+risk.events.length+(risk.limited||risk.missing.size?" !":"")}</text>`;
+  }
   if (zoomRect)
     out += `<rect x="${zoomRect.x}" y="${zoomRect.y}" width="${zoomRect.w}" height="${zoomRect.h}" stroke="#126abd" stroke-width=".7" stroke-dasharray="3 3" fill="none"/>`;
   canvas.style.setProperty('--pen', db.pen + 'px');
@@ -4802,6 +4889,7 @@ function fitPlan(p, os) {
 function planPreview(p, items, labels) {
   let total = p.items.concat(items),
     area = occupied(p, total),
+    risk=sheetClearance(p,labels,total),
     notes = geometryNotes(p, labels, total);
   return `<div class="plan44"><svg viewBox="0 0 ${p.w} ${p.h}"><rect width="${p.w}" height="${
     p.h
@@ -4812,10 +4900,10 @@ function planPreview(p, items, labels) {
           items.includes(o) ? '#c8e4ff' : '#e5e9ec'
         }" stroke="${notes.has(o.i) ? '#cf1717' : '#283a49'}" vector-effect="non-scaling-stroke" stroke-width="${
           notes.has(o.i) ? 1.7 : 0.6
-        }"><title>${id(labels[o.i])}${reason44(notes, o.i)}</title></rect>`
+        }"><title>${id(labels[o.i])}${reason44(notes, o.i)}${clearanceTip(risk,o.i)}</title></rect>`
     )
-    .join('')}</svg>
- <div><b>Поместится ${items.length} дет. · ${m244(sum44(items))}</b><p>Заполнение ${pct44(p, occupied(p))} → <b>${pct44(
+    .join('')}${clearanceMarkers(risk,Math.max(p.w,p.h)/65)}</svg>
+ <div><p>${risk.summary}${risk.areas.size?' · Для выборок проверена только граница':''}</p><b>Поместится ${items.length} дет. · ${m244(sum44(items))}</b><p>Заполнение ${pct44(p, occupied(p))} → <b>${pct44(
     p,
     area
   )}</b><br>Свободно ${m244(p.w * p.h - area)}</p><span class="legend44"></span> Добавляемые детали<p class="pick44">${
@@ -5078,6 +5166,7 @@ function previewJob44() {
     sum44(r.items)
   )}</span></div><div class="roll44">${Array.from({ length: r.sheetTotal }, (_, s) => {
     let os = r.items.filter((o) => o.s === s);
+    const risk=sheetClearance(config,target.parts,os);
     return `<div><svg viewBox="0 0 ${config.w} ${config.h}">${os
       .map(
         (o) =>
@@ -5085,9 +5174,9 @@ function previewJob44() {
             o.h
           }" fill="#d9e8f7" stroke="#253749" stroke-width=".75" vector-effect="non-scaling-stroke"><title>${id(
             target.parts[o.i]
-          )}</title></rect>`
+          )}${clearanceTip(risk,o.i)}</title></rect>`
       )
-      .join('')}</svg><b>${s + 1} · ${target.parts[os[0].i].base}</b><span>${os.length} шт. · ${pct44(
+      .join('')}${clearanceMarkers(risk,Math.max(config.w,config.h)/50)}</svg><span>${risk.summary}${risk.areas.size?' · Выборки только по границе':''}</span><b>${s + 1} · ${target.parts[os[0].i].base}</b><span>${os.length} шт. · ${pct44(
       config,
       sum44(os)
     )}</span></div>`;
@@ -5389,6 +5478,7 @@ function tinySheet(ref, n) {
   let { p, b, j, keys } = ref,
     selected = keys.filter((k) => listSelection.has(k)).length,
     sum = occupied(p),
+    risk=sheetClearance(p,b.parts),
     notes = geometryNotes(p, b.parts);
   let orders = [...new Set(keys.map(orderLabel))].sort().join(' · ');
   return `<section class="miniCard ${p === focusSheet ? 'activeSheet' : ''}" data-faults="${notes.size}" data-target="${n}">
@@ -5414,7 +5504,7 @@ function tinySheet(ref, n) {
      })"><title>№ ${orderLabel(keys[z])} · ${posLabel(part)} · ${size(part)} · ${name(part)} · ${partMaterial(
        part,
        o.t
-     )}${reason44(notes, o.i)}</title>
+     )}${reason44(notes, o.i)}${clearanceTip(risk,o.i)}</title>
  <rect width="${o.w}" height="${o.h}" fill="${
        sel ? '#c3dfff' : '#fff'
      }" stroke="#000" vector-effect="non-scaling-stroke" stroke-width=".65"/>
@@ -5429,7 +5519,8 @@ function tinySheet(ref, n) {
        sel ? '#03487f' : '#30414e'
      }" font-size="${r}" font-weight="${sel ? 700 : 400}">${posLabel(part)}</text></g>`;
    })
-   .join('')}</svg></div>
+   .join('')}${clearanceMarkers(risk,Math.max(p.w,p.h)/60)}</svg></div>
+ ${p.items.length?`<button class="cutReview" onclick="openRef(${n});showDock(1)">${risk.summary}</button>`:''}
  <div class="miniInfo"><b>${
    notes.size ? '<span class="warn44" title="Есть нарушения">! ' + notes.size + ' · </span>' : ''
  }${amount(p.items)} ${selected ? ' · выбрано ' + selected : ''}</b><span>${((sum * 100) / (p.w * p.h)).toFixed(

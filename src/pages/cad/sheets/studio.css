@@ -2298,3 +2298,17 @@ body.carrying * {
     grid-template-rows: minmax(0, 1fr) minmax(145px, 35vh);
   }
 }
+.clearance .risk {
+  border-left: 3px solid #8794a0;
+  padding: 3px 6px;
+  margin: 4px 0;
+  white-space: normal;
+  line-height: 1.4;
+}
+.clearance .risk button { display: block; }
+.miniCard .cutReview {
+  width: 100%;
+  color: #854000;
+  justify-content: flex-start;
+  font-size: 11px;
+}

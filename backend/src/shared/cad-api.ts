@@ -26,7 +26,15 @@ export const cadFileSchema = z.object({ id: z.string(), name: z.string(), media_
 export const cadFilePageSchema = z.object({ files: z.array(cadFileSchema).max(100), total: z.number().int().nonnegative(), offset: z.number().int().nonnegative() });
 export type CadFilePage = z.infer<typeof cadFilePageSchema>;
 const diagnostic = z.object({ code: z.string(), message: z.string().optional() }).passthrough();
+// Advisory preview data must fail independently of CAD drawings and export.
+const clearanceSection = z.object({
+  path_id: z.string().min(1).max(256),
+  quality: z.enum(['exact', 'estimated', 'area']),
+  radius_mm: z.number().finite().min(0).max(1000),
+  axis: z.array(point).min(2).max(8).optional(),
+}).strict().optional().catch(undefined);
 export const cadPartResultSchema = z.object({
+  clearance: z.array(clearanceSection).max(25000).optional().catch(undefined),
   input_recipe: cadRecipeSchema.nullable().optional(),
   geometry: z.object({ boundaries: z.array(cadPathSchema), milling: z.array(cadPathSchema), group_metadata: z.record(z.string(), z.unknown()).optional() }).optional(),
   visualization: cadVisualizationSchema.optional(), manufacturing_hash: z.string().optional(),
