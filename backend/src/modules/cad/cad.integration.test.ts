@@ -31,8 +31,10 @@ d('CAD real PostgreSQL + private CAD HTTP', () => {
     // Never print the source env or URL. Fixed test-host allowlist rejects prod.
     const env = dotenvParse(readFileSync('/home/ovhtest/projects/erp_dev/.env'));
     const url = new URL(process.env.CAD_INTEGRATION_DATABASE_URL ?? env.HASURA_GRAPHQL_DATABASE_URL ?? '');
-    if (!process.env.CAD_INTEGRATION_DATABASE_URL && url.hostname === 'postgresdb') url.hostname = '100.99.106.72';
-    if (!['127.0.0.1', 'localhost', '100.99.106.72'].includes(url.hostname) || url.pathname !== '/erpdb') throw new Error('CAD test DB target denied');
+    // The stage DB host (Tailscale) is private: it comes from the environment or .env, never from the repository.
+    const stageDbHost = (process.env.ERP_STAGE_DB_HOST ?? env.ERP_STAGE_DB_HOST ?? '').trim().toLowerCase();
+    if (!process.env.CAD_INTEGRATION_DATABASE_URL && url.hostname === 'postgresdb' && stageDbHost) url.hostname = stageDbHost;
+    if (!['127.0.0.1', 'localhost', ...(stageDbHost ? [stageDbHost] : [])].includes(url.hostname) || url.pathname !== '/erpdb') throw new Error('CAD test DB target denied');
     admin = new Client({ connectionString: url.toString() }); await admin.connect();
     await admin.query(`CREATE SCHEMA ${schema}`);
     await admin.query(`SET search_path TO ${schema},public`);

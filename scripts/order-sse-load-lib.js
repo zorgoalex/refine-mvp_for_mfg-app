@@ -1,9 +1,13 @@
 const { existsSync, readFileSync, statSync } = require('node:fs');
 const { lookup } = require('node:dns').promises;
+const { isIP } = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
-const SHARED_RUNNER_HOSTNAME = 'vps-01fca05c';
+// The shared host's name and public addresses are private: they come from the
+// environment (.env), never from the repository. Missing values fail closed.
+const SHARED_RUNNER_HOSTNAME_ENV = 'ORDER_SSE_SHARED_RUNNER_HOSTNAME';
+const SHARED_HOST_ADDRESSES_ENV = 'ORDER_SSE_SHARED_HOST_ADDRESSES';
 const SHARED_RUNNER_MARKER = '/home/ovhtest/projects/erp_dev/.shared-host-no-sse-load';
 const SHARED_STAGE_TARGET_HOST = 'backend-test.mebelkz.app';
 const SHARED_STAGE_TARGET_ENV = 'shared-stage';
@@ -19,19 +23,46 @@ const SHARED_STAGE_SATURATED_CPU_PERCENT = 85;
 const SHARED_STAGE_MAX_SATURATED_CPUS = 2;
 const IMMUTABLE_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const RUN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{7,79}$/;
-const SHARED_TARGET_HOSTS = new Set([
-  'localhost',
-  '127.0.0.1',
-  '0.0.0.0',
-  '[::1]',
-  '135.125.181.241',
-]);
-const SHARED_TARGET_ADDRESSES = new Set([
-  '0.0.0.0',
-  '127.0.0.1',
-  '::1',
-  '135.125.181.241',
-]);
+const LOCAL_TARGET_HOSTS = ['localhost'];
+const LOCAL_TARGET_ADDRESSES = ['0.0.0.0', '127.0.0.1', '::1'];
+
+function sharedRunnerHostname(env) {
+  const hostname = String(env[SHARED_RUNNER_HOSTNAME_ENV] ?? '').trim();
+  if (!hostname) throw new Error(`${SHARED_RUNNER_HOSTNAME_ENV} is required (the ERP shared host name, from .env)`);
+  return hostname;
+}
+
+function sharedHostAddresses(env) {
+  const entries = String(env[SHARED_HOST_ADDRESSES_ENV] ?? '').split(/[\s,]+/).filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error(`${SHARED_HOST_ADDRESSES_ENV} is required (the ERP shared host addresses, from .env)`);
+  }
+  return entries.map((entry) => {
+    const address = canonicalIp(entry);
+    if (!address) throw new Error(`${SHARED_HOST_ADDRESSES_ENV} must list plain IP addresses only`);
+    return address;
+  });
+}
+
+function sharedTargetAddresses(env) {
+  return new Set([...LOCAL_TARGET_ADDRESSES, ...sharedHostAddresses(env)]);
+}
+
+// One spelling per address, so a Set lookup cannot be dodged by an equivalent form:
+// IPv6 in RFC 5952 form (URL serializer), IPv4-mapped IPv6 as plain IPv4. Not an IP -> ''.
+function canonicalIp(value) {
+  let address = String(value ?? '').trim().toLowerCase();
+  if (address.startsWith('[') && address.endsWith(']')) address = address.slice(1, -1);
+  const kind = isIP(address);
+  if (kind === 4) return address;
+  if (kind !== 6) return '';
+  const v6 = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+  if (!mapped) return v6;
+  const high = Number.parseInt(mapped[1], 16);
+  const low = Number.parseInt(mapped[2], 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
 
 function parseOrderSseLoadArgs(rawArgs) {
   const result = {
@@ -102,7 +133,8 @@ function assertSharedStageLoadAllowed(config, env = process.env, runner = defaul
   if (env.ORDER_SSE_LOAD_APPROVE_SHARED_STAGE !== 'true') {
     throw new Error('ORDER_SSE_LOAD_APPROVE_SHARED_STAGE=true is required');
   }
-  if (runner.hostname !== SHARED_RUNNER_HOSTNAME || !runner.sharedMarkerPresent) {
+  sharedHostAddresses(env);
+  if (runner.hostname !== sharedRunnerHostname(env) || !runner.sharedMarkerPresent) {
     throw new Error('Shared-stage load must run on the guarded ERP shared host');
   }
   if (
@@ -152,12 +184,15 @@ function assertSharedStageCleanupAllowed(config, env = process.env, runner = def
   if (env.ORDER_SSE_LOAD_APPROVE_SHARED_STAGE !== 'true') {
     throw new Error('ORDER_SSE_LOAD_APPROVE_SHARED_STAGE=true is required');
   }
-  if (runner.hostname !== SHARED_RUNNER_HOSTNAME || !runner.sharedMarkerPresent) {
+  sharedHostAddresses(env);
+  if (runner.hostname !== sharedRunnerHostname(env) || !runner.sharedMarkerPresent) {
     throw new Error('Shared-stage cleanup must run on the ERP shared host');
   }
 }
 
-async function assertSharedStageTargetResolution(config, lookupHost = lookup) {
+async function assertSharedStageTargetResolution(config, lookupHost = lookup, env = process.env) {
+  sharedRunnerHostname(env);
+  const allowed = sharedTargetAddresses(env);
   const hostname = new URL(config.backendUrl).hostname.toLowerCase();
   const records = await lookupHost(hostname, { all: true, verbatim: true });
   if (!Array.isArray(records) || records.length === 0) {
@@ -165,7 +200,7 @@ async function assertSharedStageTargetResolution(config, lookupHost = lookup) {
   }
   for (const record of records) {
     const address = normalizeAddress(record?.address);
-    if (!SHARED_TARGET_ADDRESSES.has(address)) {
+    if (!allowed.has(address)) {
       throw new Error(`Shared-stage target resolves outside the ERP shared host: ${address}`);
     }
   }
@@ -178,7 +213,7 @@ function assertIsolatedLoadAllowed(config, env = process.env, runner = defaultRu
   if (env.ORDER_SSE_LOAD_APPROVE_ISOLATED !== 'true') {
     throw new Error('ORDER_SSE_LOAD_APPROVE_ISOLATED=true is required');
   }
-  if (runner.hostname === SHARED_RUNNER_HOSTNAME || runner.sharedMarkerPresent) {
+  if (runner.hostname === sharedRunnerHostname(env) || runner.sharedMarkerPresent) {
     throw new Error('200-client Order SSE load is forbidden on the ERP shared host');
   }
   if (!config.backendUrl || !config.credentialFile || !config.logRoot) {
@@ -186,7 +221,7 @@ function assertIsolatedLoadAllowed(config, env = process.env, runner = defaultRu
   }
   const url = new URL(config.backendUrl);
   const hostname = url.hostname.toLowerCase();
-  if (SHARED_TARGET_HOSTS.has(hostname) || hostname === 'mebelkz.app' || hostname.endsWith('.mebelkz.app')) {
+  if (LOCAL_TARGET_HOSTS.includes(hostname) || sharedTargetAddresses(env).has(canonicalIp(hostname)) || hostname === 'mebelkz.app' || hostname.endsWith('.mebelkz.app')) {
     throw new Error(`Shared/stage/production target is forbidden: ${hostname}`);
   }
   if (url.protocol !== 'https:' && env.ORDER_SSE_LOAD_ALLOW_PRIVATE_HTTP !== 'true') {
@@ -194,7 +229,9 @@ function assertIsolatedLoadAllowed(config, env = process.env, runner = defaultRu
   }
 }
 
-async function assertIsolatedTargetResolution(config, lookupHost = lookup) {
+async function assertIsolatedTargetResolution(config, lookupHost = lookup, env = process.env) {
+  sharedRunnerHostname(env);
+  const forbidden = sharedTargetAddresses(env);
   const hostname = new URL(config.backendUrl).hostname.toLowerCase();
   const records = await lookupHost(hostname, { all: true, verbatim: true });
   if (!Array.isArray(records) || records.length === 0) {
@@ -202,7 +239,7 @@ async function assertIsolatedTargetResolution(config, lookupHost = lookup) {
   }
   for (const record of records) {
     const address = normalizeAddress(record?.address);
-    if (SHARED_TARGET_ADDRESSES.has(address)) {
+    if (forbidden.has(address)) {
       throw new Error(`Isolated load target resolves to a forbidden shared address: ${address}`);
     }
   }
@@ -392,20 +429,18 @@ function normalizeBaseUrl(value) {
 }
 
 function normalizeAddress(value) {
-  const address = String(value || '').trim().toLowerCase();
-  return address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address;
+  return canonicalIp(value) || String(value || '').trim().toLowerCase();
 }
 
 module.exports = {
-  SHARED_RUNNER_HOSTNAME,
+  SHARED_HOST_ADDRESSES_ENV,
+  SHARED_RUNNER_HOSTNAME_ENV,
   SHARED_RUNNER_MARKER,
   SHARED_STAGE_CONNECTIONS_PER_USER,
   SHARED_STAGE_RAMP_CLIENTS,
   SHARED_STAGE_REQUIRED_CLIENTS,
   SHARED_STAGE_TARGET_ENV,
   SHARED_STAGE_TARGET_HOST,
-  SHARED_TARGET_ADDRESSES,
-  SHARED_TARGET_HOSTS,
   assertIsolatedLoadAllowed,
   assertIsolatedTargetResolution,
   assertSharedStageCleanupAllowed,

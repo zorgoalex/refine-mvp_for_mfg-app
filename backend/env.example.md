@@ -38,10 +38,11 @@ BACKEND_ENABLE_PERFORMANCE_RUM=false
 READINESS_REQUIRE_DATABASE=true
 ```
 
-If the database is exposed through the PRD compose bind address, use:
+If the database is exposed through the PRD compose bind address, use it as `PG_BIND_HOST`
+(the private address lives in `.env` only, never in the repository):
 
 ```env
-DATABASE_URL=postgres://PG_USER:PG_PASSWORD@100.70.138.94:5432/PG_DB
+DATABASE_URL=postgres://PG_USER:PG_PASSWORD@PG_BIND_HOST:5432/PG_DB
 DATABASE_SSL=false
 ```
 

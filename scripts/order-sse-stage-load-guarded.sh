@@ -132,6 +132,12 @@ rtk node --env-file="$PROJECT_ENV" "$SCRIPT_DIR/order-sse-load.js" \
   "${LOAD_ARGS[@]}" \
   --preflight-only
 
+# The shared host name and addresses (private, from .env or the caller) must reach the
+# delayed cleanup too: without them it refuses to run.
+SHARED_HOST_SETENV=()
+for name in ORDER_SSE_SHARED_RUNNER_HOSTNAME ORDER_SSE_SHARED_HOST_ADDRESSES; do
+  if [[ -n "${!name:-}" ]]; then SHARED_HOST_SETENV+=("--setenv=$name=${!name}"); fi
+done
 rtk systemd-run --user \
   --unit="$CLEANUP_UNIT" \
   --on-active=30m \
@@ -140,6 +146,7 @@ rtk systemd-run --user \
   --property=TimeoutStartSec=60s \
   --setenv=PATH="$PATH" \
   --setenv=ORDER_SSE_LOAD_APPROVE_SHARED_STAGE=true \
+  "${SHARED_HOST_SETENV[@]}" \
   "$(rtk which node)" --env-file="$PROJECT_ENV" "$SCRIPT_DIR/order-sse-load.js" \
     --target-env shared-stage \
     --cleanup-run-id "$RUN_ID"

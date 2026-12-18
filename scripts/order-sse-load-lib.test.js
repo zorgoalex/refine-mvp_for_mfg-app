@@ -19,6 +19,14 @@ const {
   readLoadCredentials,
 } = loadLib;
 
+// Documentation-range stand-ins: the real shared host name and addresses live in .env only.
+const SHARED_HOST = 'shared-runner.test';
+const SHARED_ADDRESS = '203.0.113.10';
+const sharedEnv = {
+  ORDER_SSE_SHARED_RUNNER_HOSTNAME: SHARED_HOST,
+  ORDER_SSE_SHARED_HOST_ADDRESSES: `${SHARED_ADDRESS}, 2001:db8::10`,
+};
+
 describe('Order SSE isolated load safety', () => {
   const validConfig = () => parseOrderSseLoadArgs([
     '--target-env', 'isolated-load',
@@ -30,12 +38,12 @@ describe('Order SSE isolated load safety', () => {
   it('accepts only explicit isolated target approval', () => {
     expect(() => assertIsolatedLoadAllowed(
       validConfig(),
-      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
       { hostname: 'isolated-runner', sharedMarkerPresent: false },
     )).not.toThrow();
     expect(() => assertIsolatedLoadAllowed(
       validConfig(),
-      {},
+      { ...sharedEnv },
       { hostname: 'isolated-runner', sharedMarkerPresent: false },
     )).toThrow(/APPROVE_ISOLATED/);
   });
@@ -43,23 +51,23 @@ describe('Order SSE isolated load safety', () => {
   it('hard-denies this runner and every mebelkz target', () => {
     expect(() => assertIsolatedLoadAllowed(
       validConfig(),
-      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
-      { hostname: 'vps-01fca05c', sharedMarkerPresent: true },
+      { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      { hostname: SHARED_HOST, sharedMarkerPresent: true },
     )).toThrow(/forbidden on the ERP shared host/);
     const sharedTarget = { ...validConfig(), backendUrl: 'https://backend-test.mebelkz.app/api/v1' };
     expect(() => assertIsolatedLoadAllowed(
       sharedTarget,
-      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
       { hostname: 'isolated-runner', sharedMarkerPresent: false },
     )).toThrow(/target is forbidden/);
     expect(() => assertIsolatedLoadAllowed(
       { ...validConfig(), backendUrl: 'https://mebelkz.app/api/v1' },
-      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
       { hostname: 'isolated-runner', sharedMarkerPresent: false },
     )).toThrow(/target is forbidden/);
     expect(() => assertIsolatedLoadAllowed(
-      { ...validConfig(), backendUrl: 'https://135.125.181.241/api/v1' },
-      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      { ...validConfig(), backendUrl: `https://${SHARED_ADDRESS}/api/v1` },
+      { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
       { hostname: 'isolated-runner', sharedMarkerPresent: false },
     )).toThrow(/target is forbidden/);
   });
@@ -67,14 +75,72 @@ describe('Order SSE isolated load safety', () => {
   it('rejects a DNS alias that resolves to the ERP shared address', async () => {
     await expect(assertIsolatedTargetResolution(
       validConfig(),
-      async () => [{ address: '::ffff:135.125.181.241', family: 6 }],
+      async () => [{ address: `::ffff:${SHARED_ADDRESS}`, family: 6 }],
+      sharedEnv,
     )).rejects.toThrow(/forbidden shared address/);
+  });
+
+  it('fails closed when the shared host name or addresses are not configured', async () => {
+    const runner = { hostname: 'isolated-runner', sharedMarkerPresent: false };
+    expect(() => assertIsolatedLoadAllowed(
+      validConfig(),
+      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true', ORDER_SSE_SHARED_HOST_ADDRESSES: SHARED_ADDRESS },
+      runner,
+    )).toThrow(/ORDER_SSE_SHARED_RUNNER_HOSTNAME is required/);
+    expect(() => assertIsolatedLoadAllowed(
+      validConfig(),
+      { ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true', ORDER_SSE_SHARED_RUNNER_HOSTNAME: SHARED_HOST, ORDER_SSE_SHARED_HOST_ADDRESSES: ' , ' },
+      runner,
+    )).toThrow(/ORDER_SSE_SHARED_HOST_ADDRESSES is required/);
+    await expect(assertIsolatedTargetResolution(
+      validConfig(),
+      async () => [{ address: '192.0.2.25', family: 4 }],
+      { ORDER_SSE_SHARED_RUNNER_HOSTNAME: SHARED_HOST },
+    )).rejects.toThrow(/ORDER_SSE_SHARED_HOST_ADDRESSES is required/);
+    await expect(assertIsolatedTargetResolution(
+      validConfig(),
+      async () => [{ address: '192.0.2.25', family: 4 }],
+      { ORDER_SSE_SHARED_HOST_ADDRESSES: SHARED_ADDRESS },
+    )).rejects.toThrow(/ORDER_SSE_SHARED_RUNNER_HOSTNAME is required/);
+  });
+
+  it('matches the shared address in any equivalent spelling and rejects a malformed list', async () => {
+    const runner = { hostname: 'isolated-runner', sharedMarkerPresent: false };
+    const longFormEnv = { ...sharedEnv, ORDER_SSE_SHARED_HOST_ADDRESSES: '2001:0DB8:0:0:0:0:0:10' };
+    await expect(assertIsolatedTargetResolution(
+      validConfig(),
+      async () => [{ address: '2001:db8::10', family: 6 }],
+      longFormEnv,
+    )).rejects.toThrow(/forbidden shared address/);
+    await expect(assertIsolatedTargetResolution(
+      validConfig(),
+      async () => [{ address: '::ffff:cb00:710a', family: 6 }],
+      sharedEnv,
+    )).rejects.toThrow(/forbidden shared address/);
+    expect(() => assertIsolatedLoadAllowed(
+      { ...validConfig(), backendUrl: 'https://[2001:db8::10]/api/v1' },
+      { ...longFormEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      runner,
+    )).toThrow(/target is forbidden/);
+    expect(() => assertIsolatedLoadAllowed(
+      { ...validConfig(), backendUrl: 'https://[::1]/api/v1' },
+      { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+      runner,
+    )).toThrow(/target is forbidden/);
+    for (const bad of [`${SHARED_ADDRESS}/32`, `${SHARED_ADDRESS}:443`, 'backend-test.mebelkz.app']) {
+      expect(() => assertIsolatedLoadAllowed(
+        validConfig(),
+        { ...sharedEnv, ORDER_SSE_SHARED_HOST_ADDRESSES: bad, ORDER_SSE_LOAD_APPROVE_ISOLATED: 'true' },
+        runner,
+      )).toThrow(/plain IP addresses only/);
+    }
   });
 
   it('accepts DNS resolution to a distinct isolated address', async () => {
     await expect(assertIsolatedTargetResolution(
       validConfig(),
       async () => [{ address: '192.0.2.25', family: 4 }],
+      sharedEnv,
     )).resolves.toBeUndefined();
   });
 
@@ -152,12 +218,12 @@ describe('Order SSE guarded shared-stage load safety', () => {
     '--run-id', '20260822t180000z-stage-load',
     '--order-id', '11569',
   ]);
-  const sharedRunner = { hostname: 'vps-01fca05c', sharedMarkerPresent: true };
-  const approval = { ORDER_SSE_LOAD_APPROVE_SHARED_STAGE: 'true' };
+  const sharedRunner = { hostname: SHARED_HOST, sharedMarkerPresent: true };
+  const approval = { ...sharedEnv, ORDER_SSE_LOAD_APPROVE_SHARED_STAGE: 'true' };
 
   it('accepts only the exact shared runner, stage target and bounded gate shape', () => {
     expect(() => assertSharedStageLoadAllowed(validStageConfig(), approval, sharedRunner)).not.toThrow();
-    expect(() => assertSharedStageLoadAllowed(validStageConfig(), {}, sharedRunner)).toThrow(/APPROVE_SHARED_STAGE/);
+    expect(() => assertSharedStageLoadAllowed(validStageConfig(), { ...sharedEnv }, sharedRunner)).toThrow(/APPROVE_SHARED_STAGE/);
     expect(() => assertSharedStageLoadAllowed(
       validStageConfig(),
       approval,
@@ -185,14 +251,44 @@ describe('Order SSE guarded shared-stage load safety', () => {
     )).toThrow(/ramp must be/);
   });
 
+  it('fails closed on shared-stage load, DNS check and cleanup without the shared host settings', async () => {
+    const approvalOnly = { ORDER_SSE_LOAD_APPROVE_SHARED_STAGE: 'true' };
+    const noAddresses = { ...approvalOnly, ORDER_SSE_SHARED_RUNNER_HOSTNAME: SHARED_HOST };
+    const noHostname = { ...approvalOnly, ORDER_SSE_SHARED_HOST_ADDRESSES: SHARED_ADDRESS };
+    expect(() => assertSharedStageLoadAllowed(validStageConfig(), noAddresses, sharedRunner))
+      .toThrow(/ORDER_SSE_SHARED_HOST_ADDRESSES is required/);
+    expect(() => assertSharedStageLoadAllowed(validStageConfig(), noHostname, sharedRunner))
+      .toThrow(/ORDER_SSE_SHARED_RUNNER_HOSTNAME is required/);
+    await expect(assertSharedStageTargetResolution(
+      validStageConfig(),
+      async () => [{ address: SHARED_ADDRESS, family: 4 }],
+      { ORDER_SSE_SHARED_RUNNER_HOSTNAME: SHARED_HOST },
+    )).rejects.toThrow(/ORDER_SSE_SHARED_HOST_ADDRESSES is required/);
+    await expect(assertSharedStageTargetResolution(
+      validStageConfig(),
+      async () => [{ address: SHARED_ADDRESS, family: 4 }],
+      { ORDER_SSE_SHARED_HOST_ADDRESSES: SHARED_ADDRESS },
+    )).rejects.toThrow(/ORDER_SSE_SHARED_RUNNER_HOSTNAME is required/);
+    const cleanup = parseOrderSseLoadArgs([
+      '--target-env', 'shared-stage',
+      '--cleanup-run-id', '20260822t180000z-stage-load',
+    ]);
+    expect(() => assertSharedStageCleanupAllowed(cleanup, noAddresses, sharedRunner))
+      .toThrow(/ORDER_SSE_SHARED_HOST_ADDRESSES is required/);
+    expect(() => assertSharedStageCleanupAllowed(cleanup, noHostname, sharedRunner))
+      .toThrow(/ORDER_SSE_SHARED_RUNNER_HOSTNAME is required/);
+  });
+
   it('requires shared DNS and allows exact-run fixture cleanup only on this host', async () => {
     await expect(assertSharedStageTargetResolution(
       validStageConfig(),
-      async () => [{ address: '::ffff:135.125.181.241', family: 6 }],
+      async () => [{ address: `::ffff:${SHARED_ADDRESS}`, family: 6 }],
+      sharedEnv,
     )).resolves.toBeUndefined();
     await expect(assertSharedStageTargetResolution(
       validStageConfig(),
       async () => [{ address: '192.0.2.25', family: 4 }],
+      sharedEnv,
     )).rejects.toThrow(/outside the ERP shared host/);
 
     const cleanup = parseOrderSseLoadArgs([
