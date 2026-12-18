@@ -1,0 +1,4662 @@
+[
+  {
+    "name": "packet only, not yet cut (parsed)",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "parsed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 1,
+                  "matchDetailId": 11
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 3,
+                  "matchOrderId": 1,
+                  "matchDetailId": 12
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 1,
+          "orderName": "Z-1",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 11,
+              "quantity": 2
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 12,
+              "quantity": 3
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          1,
+          {
+            "totalDetails": 5,
+            "cutDetails": 0,
+            "rolledDetails": 0,
+            "remainingDetails": 5,
+            "positionQuantities": [
+              [
+                "id:11",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:12",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 1,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 5,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "packet only, cut (completed) covers whole order",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 1,
+                  "matchDetailId": 11
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 3,
+                  "matchOrderId": 1,
+                  "matchDetailId": 12
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 1,
+          "orderName": "Z-1",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 11,
+              "quantity": 2
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 12,
+              "quantity": 3
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          1,
+          {
+            "totalDetails": 5,
+            "cutDetails": 5,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:11",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:12",
+                {
+                  "cut": 3,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 1,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 5,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 5,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "packet falls back to orderId and detailNumber when match ids are absent",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": 1,
+                  "detailNumber": 5,
+                  "quantity": 2,
+                  "matchOrderId": null,
+                  "matchDetailId": null
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 1,
+          "orderName": "Z-1",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": 5,
+              "bazisCutQuantity": 0,
+              "detailId": 51,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          1,
+          {
+            "totalDetails": 2,
+            "cutDetails": 2,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "number:5",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 1,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 2,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "bazis set only, completed",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [],
+          "baths": [],
+          "bazisCutSets": [
+            {
+              "bazisCutSetId": 100,
+              "items": [
+                {
+                  "orderId": 2,
+                  "detailId": 21,
+                  "detailNumber": null,
+                  "materialName": "МДФ 16 мм белый",
+                  "quantity": 4
+                },
+                {
+                  "orderId": 2,
+                  "detailId": 22,
+                  "detailNumber": null,
+                  "materialName": "МДФ 16 мм белый",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 2,
+          "orderName": "Z-2",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 21,
+              "quantity": 4
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 22,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          2,
+          {
+            "totalDetails": 5,
+            "cutDetails": 5,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:21",
+                {
+                  "cut": 4,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:22",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 2,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 5,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 5,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "bazis set only, parsed (not cut) and non-MDF row ignored",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "parsed",
+          "packets": [],
+          "baths": [],
+          "bazisCutSets": [
+            {
+              "bazisCutSetId": 100,
+              "items": [
+                {
+                  "orderId": 2,
+                  "detailId": 21,
+                  "detailNumber": null,
+                  "materialName": "МДФ 16 мм белый",
+                  "quantity": 4
+                },
+                {
+                  "orderId": 2,
+                  "detailId": 22,
+                  "detailNumber": null,
+                  "materialName": "ЛДСП 16",
+                  "quantity": 1
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 2,
+          "orderName": "Z-2",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 21,
+              "quantity": 4
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 22,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          2,
+          {
+            "totalDetails": 4,
+            "cutDetails": 0,
+            "rolledDetails": 0,
+            "remainingDetails": 4,
+            "positionQuantities": [
+              [
+                "id:21",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 2,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 5,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "bath only, laminated (rolled)",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "baths_laminated",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 3,
+                  "detailId": 31,
+                  "detailNumber": null,
+                  "quantity": 2
+                },
+                {
+                  "bathItemId": "B1-b1",
+                  "orderId": 3,
+                  "detailId": 32,
+                  "detailNumber": null,
+                  "quantity": 2
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 3,
+          "orderName": "Z-3",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 4,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 31,
+              "quantity": 2
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 32,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          3,
+          {
+            "totalDetails": 4,
+            "cutDetails": 0,
+            "rolledDetails": 4,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:31",
+                {
+                  "cut": 0,
+                  "rolled": 2
+                }
+              ],
+              [
+                "id:32",
+                {
+                  "cut": 0,
+                  "rolled": 2
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 3,
+            "readiness": {
+              "totalDetails": 4,
+              "cutDetails": 0,
+              "rolledDetails": 4,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 4
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "bath only, waiting (baths column) gives no rolled credit",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "baths",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 3,
+                  "detailId": 31,
+                  "detailNumber": null,
+                  "quantity": 2
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 3,
+          "orderName": "Z-3",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 31,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          3,
+          {
+            "totalDetails": 2,
+            "cutDetails": 0,
+            "rolledDetails": 0,
+            "remainingDetails": 2,
+            "positionQuantities": [
+              [
+                "id:31",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 3,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 2,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "packet + bath: max rule on total",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 4,
+                  "matchDetailId": 41
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "baths_laminated",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 4,
+                  "detailId": 41,
+                  "detailNumber": null,
+                  "quantity": 3
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 4,
+          "orderName": "Z-4",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 3,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 41,
+              "quantity": 3
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          4,
+          {
+            "totalDetails": 3,
+            "cutDetails": 0,
+            "rolledDetails": 3,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:41",
+                {
+                  "cut": 2,
+                  "rolled": 3
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 4,
+            "readiness": {
+              "totalDetails": 3,
+              "cutDetails": 0,
+              "rolledDetails": 3,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 3
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "two packets for the same detail, one cut one not",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 5,
+                  "matchDetailId": 51
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "parsed",
+          "packets": [
+            {
+              "packetId": "P2",
+              "externalPacketKey": "key-P2",
+              "programName": "P2.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P2-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 5,
+                  "matchDetailId": 51
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 5,
+          "orderName": "Z-5",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 51,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          5,
+          {
+            "totalDetails": 2,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 1,
+            "positionQuantities": [
+              [
+                "id:51",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 5,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "two packets for the same detail, both cut",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 5,
+                  "matchDetailId": 51
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "completed_laminated",
+          "packets": [
+            {
+              "packetId": "P2",
+              "externalPacketKey": "key-P2",
+              "programName": "P2.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P2-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 5,
+                  "matchDetailId": 51
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 5,
+          "orderName": "Z-5",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 51,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          5,
+          {
+            "totalDetails": 2,
+            "cutDetails": 2,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:51",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 5,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 2,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "rolled vs cut: cut 4, rolled 2 of the same detail",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 4,
+                  "matchOrderId": 6,
+                  "matchDetailId": 61
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "completed_baths",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 6,
+                  "detailId": 61,
+                  "detailNumber": null,
+                  "quantity": 2
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 6,
+          "orderName": "Z-6",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 4,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 61,
+              "quantity": 4
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          6,
+          {
+            "totalDetails": 4,
+            "cutDetails": 2,
+            "rolledDetails": 2,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:61",
+                {
+                  "cut": 4,
+                  "rolled": 2
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 6,
+            "readiness": {
+              "totalDetails": 4,
+              "cutDetails": 2,
+              "rolledDetails": 2,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 2
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "packet + bazis independent portions of one position",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 3,
+                  "matchOrderId": 7,
+                  "matchDetailId": 71
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": [
+            {
+              "bazisCutSetId": 200,
+              "items": [
+                {
+                  "orderId": 7,
+                  "detailId": 71,
+                  "detailNumber": null,
+                  "materialName": "МДФ 16 мм белый",
+                  "quantity": 2
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 7,
+          "orderName": "Z-7",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 71,
+              "quantity": 5
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          7,
+          {
+            "totalDetails": 5,
+            "cutDetails": 5,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:71",
+                {
+                  "cut": 5,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 7,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 5,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 5,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "rework packet is skipped (round 2+ never counts)",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": true,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 8,
+                  "matchDetailId": 81
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 8,
+          "orderName": "Z-8",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 81,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 8,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 2,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "non-MDF packet (LDSP marker in program name) is skipped",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "ЛДСП-1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 9,
+                  "matchDetailId": 91
+                }
+              ]
+            },
+            {
+              "packetId": "P2",
+              "externalPacketKey": "key-P2",
+              "programName": "P2.nc",
+              "materialName": "ЛДСП 16",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P2-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 9,
+                  "matchDetailId": 92
+                }
+              ]
+            },
+            {
+              "packetId": "P3",
+              "externalPacketKey": "key-P3",
+              "programName": "P3.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [
+                "фанера"
+              ],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P3-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 9,
+                  "matchDetailId": 93
+                }
+              ]
+            },
+            {
+              "packetId": "P4",
+              "externalPacketKey": "key-P4",
+              "programName": "P4.nc",
+              "materialName": "не определён",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P4-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 9,
+                  "matchDetailId": 94
+                }
+              ]
+            },
+            {
+              "packetId": "P5",
+              "externalPacketKey": "key-P5",
+              "programName": null,
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P5-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 9,
+                  "matchDetailId": 95
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 9,
+          "orderName": "Z-9",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 91,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 92,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 93,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 94,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 95,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          9,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:95",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 9,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 4,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "whole-order: packet without order match makes a fallback key, card has no composition",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": 10,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": null,
+                  "matchDetailId": null
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": 10,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": null,
+                  "matchDetailId": null
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 10,
+          "orderName": "Z-10",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 3,
+          "details": []
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          10,
+          {
+            "totalDetails": 3,
+            "cutDetails": 3,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "fallback:packet:P1:P1-i0:0",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ],
+              [
+                "fallback:packet:P1:P1-i1:1",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 10,
+            "readiness": {
+              "totalDetails": 3,
+              "cutDetails": 3,
+              "rolledDetails": 0,
+              "remainingDetails": 3,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "card with no readiness source and partsCount only",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 11,
+          "orderName": "Z-11",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 4,
+          "details": []
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 11,
+            "readiness": {
+              "totalDetails": 4,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 4,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "empty order: no columns, no details, partsCount 0",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 12,
+          "orderName": "Z-12",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 0,
+          "details": []
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 12,
+            "readiness": {
+              "totalDetails": 0,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "partsCount larger than composition leaves uncovered remainder",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 13,
+                  "matchDetailId": 131
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 13,
+          "orderName": "Z-13",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 5,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 131,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          13,
+          {
+            "totalDetails": 2,
+            "cutDetails": 2,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:131",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 13,
+            "readiness": {
+              "totalDetails": 5,
+              "cutDetails": 2,
+              "rolledDetails": 0,
+              "remainingDetails": 3,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "cut over demand is capped, unmatched source position grants nothing",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 7,
+                  "matchOrderId": 14,
+                  "matchDetailId": 141
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 3,
+                  "matchOrderId": 14,
+                  "matchDetailId": 999
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 14,
+          "orderName": "Z-14",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 3,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 141,
+              "quantity": 2
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 142,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          14,
+          {
+            "totalDetails": 10,
+            "cutDetails": 10,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:141",
+                {
+                  "cut": 7,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:999",
+                {
+                  "cut": 3,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 14,
+            "readiness": {
+              "totalDetails": 3,
+              "cutDetails": 10,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "duplicate detail ids in composition keep the larger quantity; ambiguous detail number",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": 15,
+                  "detailNumber": 3,
+                  "quantity": 1,
+                  "matchOrderId": null,
+                  "matchDetailId": null
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 15,
+                  "matchDetailId": 151
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 15,
+          "orderName": "Z-15",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 6,
+          "details": [
+            {
+              "detailNumber": 3,
+              "bazisCutQuantity": 0,
+              "detailId": 151,
+              "quantity": 1
+            },
+            {
+              "detailNumber": 3,
+              "bazisCutQuantity": 0,
+              "detailId": 151,
+              "quantity": 4
+            },
+            {
+              "detailNumber": 3,
+              "bazisCutQuantity": 0,
+              "detailId": 152,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          15,
+          {
+            "totalDetails": 3,
+            "cutDetails": 3,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "number:3",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:151",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 15,
+            "readiness": {
+              "totalDetails": 6,
+              "cutDetails": 3,
+              "rolledDetails": 0,
+              "remainingDetails": 4,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "fractional and negative quantities are truncated / clamped",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2.7,
+                  "matchOrderId": 16,
+                  "matchDetailId": 161
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": -3,
+                  "matchOrderId": 16,
+                  "matchDetailId": 162
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 16,
+          "orderName": "Z-16",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 3.9,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 161,
+              "quantity": 2.9
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 162,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          16,
+          {
+            "totalDetails": 2,
+            "cutDetails": 2,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:161",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:162",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 16,
+            "readiness": {
+              "totalDetails": 3,
+              "cutDetails": 2,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "manual move of packet parsed->completed counts as cut",
+    "input": {
+      "manualMoves": {
+        "packet:P1": "completed"
+      },
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "parsed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 2,
+                  "matchOrderId": 17,
+                  "matchDetailId": 171
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 17,
+          "orderName": "Z-17",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 171,
+              "quantity": 2
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          17,
+          {
+            "totalDetails": 2,
+            "cutDetails": 2,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:171",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 17,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 2,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "manual move of bazis set parsed->completed_laminated and bath baths->baths_laminated",
+    "input": {
+      "manualMoves": {
+        "bazisCutSet:300": "completed_laminated",
+        "bath:B1": "baths_laminated"
+      },
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "parsed",
+          "packets": [],
+          "baths": [],
+          "bazisCutSets": [
+            {
+              "bazisCutSetId": 300,
+              "items": [
+                {
+                  "orderId": 18,
+                  "detailId": 181,
+                  "detailNumber": null,
+                  "materialName": "МДФ 16 мм белый",
+                  "quantity": 2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "key": "baths",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 18,
+                  "detailId": 182,
+                  "detailNumber": null,
+                  "quantity": 1
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 18,
+          "orderName": "Z-18",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 3,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 181,
+              "quantity": 2
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 182,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          18,
+          {
+            "totalDetails": 3,
+            "cutDetails": 2,
+            "rolledDetails": 1,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:181",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:182",
+                {
+                  "cut": 0,
+                  "rolled": 1
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 18,
+            "readiness": {
+              "totalDetails": 3,
+              "cutDetails": 2,
+              "rolledDetails": 1,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 1
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "manual moves ignored: terminal auto column, wrong target kind",
+    "input": {
+      "manualMoves": {
+        "packet:P1": "parsed",
+        "packet:P2": "baths_laminated",
+        "bath:B1": "completed"
+      },
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed_laminated",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 19,
+                  "matchDetailId": 191
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "parsed",
+          "packets": [
+            {
+              "packetId": "P2",
+              "externalPacketKey": "key-P2",
+              "programName": "P2.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P2-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 19,
+                  "matchDetailId": 192
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "baths",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 19,
+                  "detailId": 193,
+                  "detailNumber": null,
+                  "quantity": 1
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 19,
+          "orderName": "Z-19",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 3,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 191,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 192,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 193,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          19,
+          {
+            "totalDetails": 3,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 2,
+            "positionQuantities": [
+              [
+                "id:191",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:192",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:193",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 19,
+            "readiness": {
+              "totalDetails": 3,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 2,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "manual order move to issued / ready, overriding the readiness column",
+    "input": {
+      "manualMoves": {
+        "order:20": "orders_issued",
+        "order:21": "orders_ready",
+        "order:22": "parsed"
+      },
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 22,
+                  "matchDetailId": 221
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 20,
+          "orderName": "Z-20",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 201,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 21,
+          "orderName": "Z-21",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 211,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 22,
+          "orderName": "Z-22",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 221,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          22,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:221",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 20,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 21,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [
+          {
+            "orderId": 22,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "order status Выдан overrides readiness and manual move",
+    "input": {
+      "manualMoves": {
+        "order:23": "orders"
+      },
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 23,
+          "orderName": "Z-23",
+          "orderStatusName": "Выдан",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 231,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [],
+        "orders_ready": [],
+        "orders_issued": [
+          {
+            "orderId": 23,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "order status Готов к выдаче overrides readiness (nothing cut)",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 24,
+          "orderName": "Z-24",
+          "orderStatusName": "Готов к выдаче",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 241,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 24,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "order status Готов (short) and padded/uppercased names",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 25,
+          "orderName": "Z-25",
+          "orderStatusName": "Готов",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 251,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 26,
+          "orderName": "Z-26",
+          "orderStatusName": "  ВЫДАН ",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 261,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 27,
+          "orderName": "Z-27",
+          "orderStatusName": "готов   к  выдаче",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 271,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [],
+        "orders_ready": [
+          {
+            "orderId": 25,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 27,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": [
+          {
+            "orderId": 26,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "order status В производстве overrides full readiness",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 28,
+                  "matchDetailId": 281
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 28,
+          "orderName": "Z-28",
+          "orderStatusName": "В производстве",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 281,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          28,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:281",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 28,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "order status other (Новый / Завершён) uses readiness",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 29,
+                  "matchDetailId": 291
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 29,
+          "orderName": "Z-29",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 291,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 30,
+          "orderName": "Z-30",
+          "orderStatusName": "Завершён",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 301,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          29,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:291",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 30,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [
+          {
+            "orderId": 29,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "all details covered vs partial in one board",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 31,
+                  "matchDetailId": 311
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 31,
+                  "matchDetailId": 312
+                },
+                {
+                  "packetItemId": "P1-i2",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 32,
+                  "matchDetailId": 321
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 31,
+          "orderName": "Z-31",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 311,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 312,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 32,
+          "orderName": "Z-32",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 321,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 322,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          31,
+          {
+            "totalDetails": 2,
+            "cutDetails": 2,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:311",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:312",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ],
+        [
+          32,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:321",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 32,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [
+          {
+            "orderId": 31,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 2,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 2,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "historical bath readiness and sources",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [
+        {
+          "bathCardId": "HB1",
+          "items": [
+            {
+              "orderId": 33,
+              "detailId": 331,
+              "detailNumber": null,
+              "quantity": 2
+            }
+          ]
+        },
+        {
+          "bathCardId": "B1",
+          "items": [
+            {
+              "orderId": 33,
+              "detailId": 331,
+              "detailNumber": null,
+              "quantity": 9
+            }
+          ]
+        }
+      ],
+      "historicalSources": [
+        {
+          "kind": "packet",
+          "cardId": "HP1",
+          "column": "completed",
+          "items": [
+            {
+              "orderId": 34,
+              "detailId": 341,
+              "detailNumber": null,
+              "quantity": 2
+            }
+          ]
+        },
+        {
+          "kind": "packet",
+          "cardId": "P1",
+          "column": "completed",
+          "items": [
+            {
+              "orderId": 34,
+              "detailId": 341,
+              "detailNumber": null,
+              "quantity": 5
+            }
+          ]
+        },
+        {
+          "kind": "bazisCutSet",
+          "cardId": "400",
+          "column": "completed_laminated",
+          "items": [
+            {
+              "orderId": 34,
+              "detailId": 342,
+              "detailNumber": null,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "kind": "bath",
+          "cardId": "HB2",
+          "column": "baths_laminated",
+          "items": [
+            {
+              "orderId": 35,
+              "detailId": null,
+              "detailNumber": 7,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "kind": "bath",
+          "cardId": "HB1",
+          "column": "baths_laminated",
+          "items": [
+            {
+              "orderId": 35,
+              "detailId": 351,
+              "detailNumber": null,
+              "quantity": 8
+            }
+          ]
+        }
+      ],
+      "columns": [
+        {
+          "key": "parsed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 34,
+                  "matchDetailId": 341
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        },
+        {
+          "key": "baths",
+          "packets": [],
+          "baths": [
+            {
+              "bathCardId": "B1",
+              "items": [
+                {
+                  "bathItemId": "B1-b0",
+                  "orderId": 33,
+                  "detailId": 331,
+                  "detailNumber": null,
+                  "quantity": 1
+                }
+              ]
+            }
+          ],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 33,
+          "orderName": "Z-33",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 331,
+              "quantity": 2
+            }
+          ]
+        },
+        {
+          "orderId": 34,
+          "orderName": "Z-34",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 4,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 341,
+              "quantity": 3
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 342,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 35,
+          "orderName": "Z-35",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": 7,
+              "bazisCutQuantity": 0,
+              "detailId": 351,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          34,
+          {
+            "totalDetails": 4,
+            "cutDetails": 3,
+            "rolledDetails": 0,
+            "remainingDetails": 1,
+            "positionQuantities": [
+              [
+                "id:341",
+                {
+                  "cut": 2,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:342",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ],
+        [
+          33,
+          {
+            "totalDetails": 3,
+            "cutDetails": 0,
+            "rolledDetails": 2,
+            "remainingDetails": 1,
+            "positionQuantities": [
+              [
+                "id:331",
+                {
+                  "cut": 0,
+                  "rolled": 2
+                }
+              ]
+            ]
+          }
+        ],
+        [
+          35,
+          {
+            "totalDetails": 1,
+            "cutDetails": 0,
+            "rolledDetails": 1,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "number:7",
+                {
+                  "cut": 0,
+                  "rolled": 1
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 34,
+            "readiness": {
+              "totalDetails": 4,
+              "cutDetails": 3,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 3,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [
+          {
+            "orderId": 33,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 0,
+              "rolledDetails": 2,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 2
+              }
+            }
+          },
+          {
+            "orderId": 35,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 1,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 1
+              }
+            }
+          }
+        ],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "historical packet source honours manual move; terminal historical column wins",
+    "input": {
+      "manualMoves": {
+        "packet:HP1": "parsed",
+        "packet:HP2": "parsed"
+      },
+      "historicalBathReadiness": [],
+      "historicalSources": [
+        {
+          "kind": "packet",
+          "cardId": "HP1",
+          "column": "completed",
+          "items": [
+            {
+              "orderId": 36,
+              "detailId": 361,
+              "detailNumber": null,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "kind": "packet",
+          "cardId": "HP2",
+          "column": "completed_laminated",
+          "items": [
+            {
+              "orderId": 36,
+              "detailId": 362,
+              "detailNumber": null,
+              "quantity": 1
+            }
+          ]
+        }
+      ],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 36,
+          "orderName": "Z-36",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 2,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 361,
+              "quantity": 1
+            },
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 362,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          36,
+          {
+            "totalDetails": 2,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 1,
+            "positionQuantities": [
+              [
+                "id:361",
+                {
+                  "cut": 0,
+                  "rolled": 0
+                }
+              ],
+              [
+                "id:362",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 36,
+            "readiness": {
+              "totalDetails": 2,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "ids that are not positive integers are ignored",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 0,
+                  "matchDetailId": 1
+                },
+                {
+                  "packetItemId": "P1-i1",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": -1,
+                  "matchDetailId": 1
+                },
+                {
+                  "packetItemId": "P1-i2",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 1.5,
+                  "matchDetailId": 1
+                },
+                {
+                  "packetItemId": "P1-i3",
+                  "orderId": null,
+                  "detailNumber": 0,
+                  "quantity": 1,
+                  "matchOrderId": 37,
+                  "matchDetailId": 0
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 37,
+          "orderName": "Z-37",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 371,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          37,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "fallback:packet:P1:P1-i3:3",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 37,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "sort by order number (numeric, ru) default, ties by orderId desc",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 41,
+          "orderName": "10",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 411,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 42,
+          "orderName": "2",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 421,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 43,
+          "orderName": "А-5",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 431,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 44,
+          "orderName": "2",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 441,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 45,
+          "orderName": "  ",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 451,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 44,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 42,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 41,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 45,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 43,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "sort by planned date desc with nulls last",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "sortPreference": {
+        "sortBy": "plannedDate",
+        "sortOrder": "desc"
+      },
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 46,
+          "orderName": "Z-46",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": "2026-12-10",
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 461,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 47,
+          "orderName": "Z-47",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 471,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 48,
+          "orderName": "Z-48",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": "2026-12-20",
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 481,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 49,
+          "orderName": "Z-49",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": "2026-12-10",
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 491,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 48,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 49,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 46,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 47,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "sort by updatedAt asc and by priority desc",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "sortPreference": {
+        "sortBy": "updatedAt",
+        "sortOrder": "asc"
+      },
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 51,
+          "orderName": "Z-51",
+          "orderStatusName": "Новый",
+          "priority": 1,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-03T00:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 511,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 52,
+          "orderName": "Z-52",
+          "orderStatusName": "Новый",
+          "priority": 9,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T00:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 521,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 53,
+          "orderName": "Z-53",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "garbage",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 531,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 52,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 51,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 53,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "sort by priority desc",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "sortPreference": {
+        "sortBy": "priority",
+        "sortOrder": "desc"
+      },
+      "columns": [],
+      "cards": [
+        {
+          "orderId": 54,
+          "orderName": "Z-54",
+          "orderStatusName": "Новый",
+          "priority": 1,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 541,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 55,
+          "orderName": "Z-55",
+          "orderStatusName": "Новый",
+          "priority": 9,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 551,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 56,
+          "orderName": "Z-56",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 561,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 57,
+          "orderName": "Z-57",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 571,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 55,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 56,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 57,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 54,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  },
+  {
+    "name": "forceOriginal puts every order in the first column sorted by source creation time",
+    "input": {
+      "manualMoves": {},
+      "historicalBathReadiness": [],
+      "historicalSources": [],
+      "options": {
+        "forceOriginal": true,
+        "sourceCreatedAtByOrderId": {
+          "61": "2026-12-01",
+          "62": "2026-12-05"
+        }
+      },
+      "columns": [
+        {
+          "key": "completed",
+          "packets": [
+            {
+              "packetId": "P1",
+              "externalPacketKey": "key-P1",
+              "programName": "P1.nc",
+              "materialName": "МДФ 16 мм белый",
+              "comments": [],
+              "rework": false,
+              "items": [
+                {
+                  "packetItemId": "P1-i0",
+                  "orderId": null,
+                  "detailNumber": null,
+                  "quantity": 1,
+                  "matchOrderId": 61,
+                  "matchDetailId": 611
+                }
+              ]
+            }
+          ],
+          "baths": [],
+          "bazisCutSets": []
+        }
+      ],
+      "cards": [
+        {
+          "orderId": 61,
+          "orderName": "Z-61",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 611,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 62,
+          "orderName": "Z-62",
+          "orderStatusName": "Выдан",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 621,
+              "quantity": 1
+            }
+          ]
+        },
+        {
+          "orderId": 63,
+          "orderName": "Z-63",
+          "orderStatusName": "Новый",
+          "priority": 5,
+          "plannedCompletionDate": null,
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "partsCount": 1,
+          "details": [
+            {
+              "detailNumber": null,
+              "bazisCutQuantity": 0,
+              "detailId": 631,
+              "quantity": 1
+            }
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "readiness": [
+        [
+          61,
+          {
+            "totalDetails": 1,
+            "cutDetails": 1,
+            "rolledDetails": 0,
+            "remainingDetails": 0,
+            "positionQuantities": [
+              [
+                "id:611",
+                {
+                  "cut": 1,
+                  "rolled": 0
+                }
+              ]
+            ]
+          }
+        ]
+      ],
+      "columns": {
+        "orders": [
+          {
+            "orderId": 62,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 61,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 1,
+              "rolledDetails": 0,
+              "remainingDetails": 0,
+              "creditedQuantities": {
+                "cut": 1,
+                "rolled": 0
+              }
+            }
+          },
+          {
+            "orderId": 63,
+            "readiness": {
+              "totalDetails": 1,
+              "cutDetails": 0,
+              "rolledDetails": 0,
+              "remainingDetails": 1,
+              "creditedQuantities": {
+                "cut": 0,
+                "rolled": 0
+              }
+            }
+          }
+        ],
+        "orders_ready": [],
+        "orders_issued": []
+      }
+    }
+  }
+]

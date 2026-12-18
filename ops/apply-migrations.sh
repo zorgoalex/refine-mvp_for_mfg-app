@@ -3176,6 +3176,16 @@ probe_file() {
       "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc f ON f.oid = t.tgfoid WHERE n.nspname = 'public' AND f.pronamespace = n.oid AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND t.tgname = 'mdf_ledger_truncate_guard' AND f.proname = 'mdf_ledger_write_guard' AND t.tgtype = 34 AND c.relname IN ('mdf_ledger_detail_owners', 'mdf_card_membership', 'mdf_card_progress', 'mdf_card_evidence', 'mdf_signal_observations', 'mdf_supply_allocations', 'mdf_reattribution_ops', 'mdf_card_states', 'mdf_card_hold_episodes', 'mdf_card_hold_reasons', 'mdf_work_items', 'mdf_quarantine')) = 12;" \
       "SELECT (SELECT count(*) FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace WHERE n.nspname = 'public' AND f.proname LIKE 'mdf_ledger_%' AND f.proconfig = ARRAY['search_path=public, pg_catalog, pg_temp']) = 12;" \
       "SELECT (SELECT count(*) FROM pg_constraint c WHERE c.conname = 'mdf_ledger_membership_detail_owner_fk' AND c.contype = 'f' AND c.convalidated AND c.conrelid = to_regclass('public.mdf_card_membership') AND c.confrelid = to_regclass('public.mdf_ledger_detail_owners') AND c.conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid = to_regclass('public.mdf_card_membership') AND attname = 'detail_id')]) = 1;" ;;
+    # 316: MDF ledger shadow reconstructor (source state under the ledger write guard; report tables outside it).
+    316_mdf_ledger_shadow*) probe_all \
+      "$(q_tbl mdf_ledger_shadow_source_state)" \
+      "$(q_tbl mdf_ledger_shadow_runs)" \
+      "$(q_tbl mdf_ledger_shadow_mismatches)" \
+      "$(q_idx idx_mdf_ledger_shadow_runs_started)" \
+      "$(q_idx idx_mdf_ledger_shadow_mismatches_run)" \
+      "SELECT (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = to_regclass('public.mdf_ledger_shadow_source_state') AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()') AND t.tgname IN ('mdf_ledger_write_guard', 'mdf_ledger_truncate_guard')) = 2;" \
+      "SELECT NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid IN (to_regclass('public.mdf_ledger_shadow_runs'), to_regclass('public.mdf_ledger_shadow_mismatches')) AND NOT t.tgisinternal AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()'));" \
+      "SELECT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('public.mdf_ledger_shadow_mismatches') AND c.confrelid = to_regclass('public.mdf_ledger_shadow_runs') AND c.contype = 'f' AND c.confdeltype = 'c' AND c.convalidated);" ;;
     # 299: Bazis product names compared without the .b3d model-file extension (function body only).
     299_bazis_product_name_b3d*) probe_all \
       "$(q_fun_hash 'reconcile_bazis_panel_order_links(bigint,bigint[],text,bigint,text)' 1499ff1d0ac9346e1bdb1280e9b33068)" \
@@ -3427,6 +3437,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     315_mdf_ledger_foundation*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    316_mdf_ledger_shadow*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     304_label_print_tracking*)
