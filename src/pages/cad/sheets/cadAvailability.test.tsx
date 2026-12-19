@@ -4,6 +4,8 @@ import { it, expect, vi } from 'vitest';
 import { CadPage } from '../CadPage';
 import { CadEditorPage } from '../CadEditorPage';
 
+const tab = vi.hoisted(() => ({ isActive: true }));
+vi.mock('../../../components/workspace/KeepAliveContext', () => ({ useKeepAlive: () => tab }));
 const query = vi.hoisted(() => vi.fn());
 vi.mock('@tanstack/react-query', () => ({ useQuery: query }));
 vi.mock('../../../utils/permissions', () => ({ can: () => true }));
@@ -28,12 +30,13 @@ it('retains a mounted editor on background outages but closes on revoked access'
 
 it('suspends a mounted direct planner on loss of capabilities and recovers the same instance', () => {
   const data = { enabled: true, editorEnabled: true, independentInstances: true, sheetsEnabled: true };
-  query.mockReturnValue({ data });
+  query.mockReturnValue({ data, isSuccess: true });
   const root = create(<CadPage />);
   const planner = root.root.findByType(CadEditorPage);
   planner.props.plannerMounted.current = true;
   for (const result of [
     { data, isError: true, error: { status: 403 } },
+    { data, isError: true, error: { status: 502 } },
     { data: { ...data, enabled: false } },
     { data: { ...data, editorEnabled: false } },
     { data: { ...data, independentInstances: false } },
@@ -44,7 +47,16 @@ it('suspends a mounted direct planner on loss of capabilities and recovers the s
     expect(root.root.findByType(CadEditorPage)).toBe(planner);
     expect(planner.props.sheetsEnabled).toBe(false);
   }
-  query.mockReturnValue({ data });
+  tab.isActive = false;
+  act(() => root.update(<CadPage />));
+  expect(query.mock.lastCall?.[2].enabled).toBe(false);
+  query.mockReturnValue({ data, isFetching: true });
+  tab.isActive = true;
+  act(() => root.update(<CadPage />));
+  expect(query.mock.lastCall?.[2].enabled).toBe(true);
+  expect(planner.props.checkingAccess).toBe(true);
+  expect(planner.props.sheetsEnabled).toBe(false);
+  query.mockReturnValue({ data, isSuccess: true });
   act(() => root.update(<CadPage />));
   expect(root.root.findByType(CadEditorPage)).toBe(planner);
   expect(planner.props.sheetsEnabled).toBe(true);

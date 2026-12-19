@@ -4,7 +4,7 @@ import { afterEach, it, vi, expect } from 'vitest';
 import CadSheets from './CadSheets';
 import { createTransfer } from '../orderEntry';
 
-const entry = vi.hoisted(() => ({ key: '', revision: 1, tier: 'desktop', warning: vi.fn() }));
+const entry = vi.hoisted(() => ({ key: '', revision: 1, tier: 'desktop', refetch: vi.fn(), warning: vi.fn() }));
 vi.mock('../../../ui-variant/UiVariantProvider', () => ({ useOptionalUiVariant: () => ({ variant: 'evolution' }) }));
 vi.mock('../../../hooks/useDeviceTier', () => ({ useDeviceTier: () => entry.tier }));
 vi.mock('../../../workspace/workspaceStateNamespace', () => ({ getWorkspaceStateNamespace: () => 'test' }));
@@ -21,10 +21,10 @@ vi.mock('../../../stores/tabStore', () => ({ useTabStore: { getState: () => api 
 vi.mock('../../../api/cadApi', () => ({ cadApi: api }));
 vi.mock('../../../api/ordersApi', () => ({ ordersApi: {} }));
 vi.mock('../../../api/authSession', () => {
-  const user = { id: 1 };
+  const user = { id: 1, permissions: ['cad.edit', 'cut.view', 'cad.view', 'orders.view'] };
   return { authSession: { getUser: () => user, subscribe: () => () => {} } };
 });
-vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
+vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ refetch: entry.refetch }) }));
 vi.mock('antd', () => ({
   message: { warning: entry.warning },
   Alert: 'aside',
@@ -150,6 +150,11 @@ it('opens an order directly, skips plain fronts and preserves the session across
   });
   expect(root.root.findByProps({ className: 'cad-sheet-host' }).props.hidden).toBe(true);
   expect(saveButton().props.disabled).toBe(true);
+  const action = root.root.findByProps({ message: 'Доступ к раскрою приостановлен' }).props.action;
+  const retry = create(action);
+  act(() => retry.root.findByType('button').props.onClick());
+  expect(entry.refetch).toHaveBeenCalledOnce();
+  retry.unmount();
   await act(async () => {
     saveButton().props.onClick();
   });

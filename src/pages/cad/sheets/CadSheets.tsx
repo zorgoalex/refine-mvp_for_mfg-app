@@ -47,6 +47,7 @@ type Props = {
   active: boolean;
   initial?: number;
   blocked?: boolean;
+  checkingAccess?: boolean;
   onProjects?: () => void;
   direct?: boolean;
   onProjectChange?: (open: boolean) => void;
@@ -64,10 +65,18 @@ function describeError(e: unknown) {
   return 'Не удалось получить подтверждение от сервера. Повторите попытку.';
 }
 
+function CheckPlannerAccess() {
+  const desktop = useCadDesktop();
+  const status = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: false, retry: false });
+  if (!desktop || !can('orders.view') || !can('cad.view') || !can('cad.edit') || !can('cut.view')) return null;
+  return <Button size="small" loading={status.isFetching} onClick={() => void status.refetch()}>Проверить доступ</Button>;
+}
+
 export default function CadSheets({
   tabKey,
   active: visible,
   blocked = false,
+  checkingAccess,
   initial,
   direct,
   onProjectChange,
@@ -242,7 +251,8 @@ export default function CadSheets({
       <Alert
         type="warning"
         message="Доступ к раскрою приостановлен"
-        description={<>{direct && <OrderArrival />}До восстановления доступа оставьте вкладку открытой. Несохранённые изменения хранятся только в этой вкладке.</>}
+        action={direct && <CheckPlannerAccess />}
+        description={<>{direct && <OrderArrival wait={checkingAccess} />}До восстановления доступа оставьте вкладку открытой. Несохранённые изменения хранятся только в этой вкладке.</>}
       />
     ) : null;
   if (blocked && !project) return locked;

@@ -42,14 +42,15 @@ function useCadHeight(editorRoot:React.RefObject<HTMLDivElement>,active:boolean)
 }
 const CadSheets = React.lazy(() => import('./sheets/CadSheets'));
 type PlannerMount = React.MutableRefObject<boolean>;
-export function CadEditorPage({sheetsEnabled=false,plannerMounted}:{sheetsEnabled?:boolean;plannerMounted?:PlannerMount}={}) {
+type PlannerAccess = { checkingAccess?: boolean; plannerMounted?: PlannerMount };
+export function CadEditorPage({sheetsEnabled=false,plannerMounted,checkingAccess}:PlannerAccess & {sheetsEnabled?:boolean}={}) {
   const {orderId} = useParams();
   const id = Number(orderId);
   const allowSheets = sheetsEnabled && can('cad.view') && can('cad.edit') && can('orders.view') && can('cut.view');
-  return <CadEntry plannerMounted={plannerMounted} key={orderId} orderId={id} allowSheets={allowSheets} />;
+  return <CadEntry checkingAccess={checkingAccess} plannerMounted={plannerMounted} key={orderId} orderId={id} allowSheets={allowSheets} />;
 }
 
-function CadEntry({orderId,allowSheets,plannerMounted}:{orderId:number;allowSheets:boolean;plannerMounted?:PlannerMount}) {
+function CadEntry({orderId,allowSheets,plannerMounted,checkingAccess}:PlannerAccess & {orderId:number;allowSheets:boolean}) {
   const {isActive,tabKey}=useKeepAlive();
   const navigate=useNavigate();
   // A capabilities refresh may enable planning while a workshop draft is
@@ -69,7 +70,7 @@ function CadEntry({orderId,allowSheets,plannerMounted}:{orderId:number;allowShee
   useCadHeight(plannerRoot,isActive && isOrder && workshop===undefined);
   if (isOrder && workshop===undefined)
     return <div ref={plannerRoot} className="cad-sheet-root"><React.Suspense fallback={<Spin />}>
-      <CadSheets active={isActive} blocked={!allowSheets} onProjects={()=>navigate('/cad',{state:{openCadProjects:true}})} tabKey={tabKey || `/cad/orders/${orderId}`} initial={orderId} direct onWorkshop={name=>showWorkshop(name ?? '')} onClose={()=>navigate('/cad')} />
+      <CadSheets checkingAccess={checkingAccess} active={isActive} blocked={!allowSheets} onProjects={()=>navigate('/cad',{state:{openCadProjects:true}})} tabKey={tabKey || `/cad/orders/${orderId}`} initial={orderId} direct onWorkshop={name=>showWorkshop(name ?? '')} onClose={()=>navigate('/cad')} />
     </React.Suspense></div>;
   return <Workshop allowSheets={allowSheets} orderName={workshop} onPlanning={isOrder ? ()=>showWorkshop(undefined) : undefined}/>;
 }
