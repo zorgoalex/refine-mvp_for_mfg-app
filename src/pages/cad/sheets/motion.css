@@ -1,0 +1,142 @@
+.motion {
+  height: min(740px, calc(100vh - 132px));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 8px;
+  font: 12px/1.45 Arial, sans-serif;
+  color: #1b334d;
+  font-variant-numeric: tabular-nums;
+}
+.mo-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(270px, 30%, 344px);
+  min-height: 0;
+  border: 1px solid #c7d0dc;
+}
+.mo-board {
+  position: relative;
+  background: #fff;
+  min-width: 0;
+  overflow: hidden;
+}
+.mo-board canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.mo-body aside {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-left: 1px solid #c7d0dc;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  background: #f6f8fb;
+}
+.mo-list,
+.motion pre {
+  flex: 1;
+  min-height: 80px;
+  margin: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.motion pre {
+  font: 12px/1.6 monospace;
+  background: #fff;
+  padding: 6px;
+}
+.mo-current {
+  background: #d9ecff;
+  color: #003d75;
+}
+.mo-list p {
+  margin: 8px 0;
+  color: #46596f;
+}
+.mo-tools,
+.mo-bar,
+.mo-top,
+.mo-foot {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.mo-tools {
+  margin: 3px 0;
+}
+.mo-top,
+.mo-foot {
+  gap: 16px;
+  justify-content: space-between;
+}
+.mo-top strong {
+  color: #805609;
+}
+.motion .mo-error {
+  color: #b2281e;
+}
+.mo-bar input {
+  flex: 1;
+  min-width: 60px;
+  accent-color: #1465b7;
+}
+.mo-bar span {
+  min-width: 289px;
+  text-align: right;
+}
+.motion button,
+.motion select {
+  cursor: pointer;
+  background: white;
+  font: inherit;
+  line-height: 1.45;
+  padding: 3px 8px;
+  border: 1px solid #bec9d6;
+  border-radius: 3px;
+  color: #1a3e61;
+}
+.motion button:hover:not(:disabled),
+.motion button.chosen {
+  background: #dfedff;
+  border-color: #6295c7;
+}
+.motion button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.mo-list button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 4px;
+}
+.mo-list .block {
+  color: #91261a;
+  border-left: 3px solid #be2317;
+}
+.mo-list .warn {
+  color: #7d5309;
+  border-left: 3px solid #cf840c;
+}
+.mo-foot {
+  border-top: 1px solid #dfe4eb;
+  padding-top: 8px;
+  color: #892817;
+  font-weight: bold;
+}
+.mo-foot button:enabled {
+  color: #fff;
+  background: #175eab;
+}
+.mo-foot button:enabled:hover:not(:disabled) {
+  background: #18497b;
+}
+.mo-foot input {
+  vertical-align: middle;
+}

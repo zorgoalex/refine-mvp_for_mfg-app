@@ -82,7 +82,7 @@ function setup() {
   });
   const run = (actor = user) =>
     sheetExport(db, { preview } as unknown as CadClient, actor, exportDrawing.parse(request), 'test');
-  return { run, snapshot, query, preview, transaction };
+  return { db, run, snapshot, query, preview, transaction };
 }
 it('authorizes actual keys, renders an override once for two variants and audits only original links', async () => {
   const { run, query, preview, transaction } = setup();
@@ -164,7 +164,8 @@ it('uses all mixed card items, even if filtered, and blocks local comparisons on
   const run = runInNewContext(
     script.slice(script.indexOf('function getDrawing('), script.indexOf('function pageMenu(')) + '\ngetDrawing',
     {
-      input: { canExport: true },
+      input: { canExport: true, motionAvailable: true },
+      finish: () => ({ t: 18 }),
       listRefs: [{ p, b: { parts } }],
       a,
       book: { parts, pages: [p] },
@@ -178,6 +179,11 @@ it('uses all mixed card items, even if filtered, and blocks local comparisons on
     { key: 22, x: 16, y: 20, r: true },
     { key: -1, x: 500, y: 82, r: false },
   ]);
+  run('part', 0, 'motion');
+  expect(show).not.toHaveBeenCalled();
+  run('card', 0, 'motion');
+  expect(show).toHaveBeenCalledWith('Толщина изменена', expect.any(String));
+  show.mockClear();
   parts[1].k = 1;
   run('card', 0, 'svg');
   run('page', 0, 'tools'); // active original has no local overrides
@@ -185,4 +191,53 @@ it('uses all mixed card items, even if filtered, and blocks local comparisons on
   run('part', 0, 'flat');
   expect(show).toHaveBeenCalledTimes(3);
   expect(postMessage).toHaveBeenCalledOnce();
+});
+
+it('calculates only bound sheet instances and sends blocked diagnostics without a second render', async () => {
+  const { db, preview, transaction } = setup();
+  const data = {
+    orders: source.orders.map((o) => ({
+      ...o,
+      details: o.details.map((d) => ({ ...d, stock: 'МДФ 16', material: 'МДФ', t: 16 })),
+    })),
+  };
+  vi.mocked(sheetSource).mockResolvedValue(data as unknown as NonNullable<Awaited<ReturnType<typeof sheetSource>>>);
+  const motion = vi.fn().mockResolvedValue({
+    w: 2070,
+    h: 2800,
+    t: 16,
+    passes: [],
+    text: null,
+    issues: [{ code: 'recipe', part: 0, other: null }],
+  });
+  const body = { ...request, format: 'motion', sourceHash: cadDigest(data) };
+  const run = (items: typeof request.target.items) =>
+    sheetExport(
+      db,
+      { preview, motion } as unknown as CadClient,
+      user,
+      exportDrawing.parse({ ...body, target: { ...request.target, items } }),
+      'test'
+    );
+  expect(exportDrawing.safeParse({ ...body, target: { key: -1 } }).success).toBe(false);
+  await expect(run(request.target.items)).rejects.toMatchObject({ statusCode: 422, code: 'CAD_MOTION_DUPLICATE' });
+  expect(motion).not.toHaveBeenCalled();
+  await expect(run(Array.from({ length: 151 }, () => item))).rejects.toMatchObject({ statusCode: 413 });
+  data.orders[1].details[0].t = 18;
+  body.sourceHash = cadDigest(data);
+  await expect(run([item, request.target.items[2]])).rejects.toMatchObject({ code: 'CAD_MOTION_MIXED' });
+  data.orders[1].details[0].t = 16;
+  body.sourceHash = cadDigest(data);
+  const file = await run([{ ...item, r: true }, request.target.items[2]]);
+  expect(preview).not.toHaveBeenCalled();
+  expect(motion.mock.calls[0][0].items.map((p: { recipe: unknown }) => p.recipe)).toEqual([recipe, null]);
+  expect(file.name).toBe('sheet-motion.json');
+  motion.mockResolvedValueOnce({ w: 2070, h: 2800, t: 16, passes: [], issues: [], text: 'partial' });
+  await expect(run([item])).rejects.toMatchObject({ statusCode: 422 });
+  expect(JSON.parse(file.text)).toMatchObject({ text: null, parts: [{ x: 10, y: 2285, w: 800, h: 500 }, { x: 1210 }] });
+  expect(transaction).toHaveBeenCalledOnce();
+  vi.mocked(sheetSource)
+    .mockResolvedValueOnce(data as unknown as NonNullable<Awaited<ReturnType<typeof sheetSource>>>)
+    .mockResolvedValueOnce(null);
+  await expect(run([item])).rejects.toMatchObject({ statusCode: 409 });
 });

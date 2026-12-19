@@ -52,3 +52,17 @@ describe('CAD private client', () => {
     expect(transport.mock.calls[0][1]).toMatchObject({ redirect: 'error', headers: { Authorization: `Bearer ${'x'.repeat(40)}` } });
   });
 });
+
+it('bounds motion data and refuses a program returned with a blocking diagnosis', async () => {
+  const result = { w: 1, h: 2, t: 3, safeZ: 10, tools: [], passes: [], text: null,
+    issues: [{ code: 'recipe', part: 0, index: null, other: null, warning: false }] };
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify(result)))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ...result, text: 'M30' })))
+    .mockResolvedValueOnce(new Response('busy', { status: 429 }))
+    .mockResolvedValueOnce(new Response(' '.repeat(7000001)));
+  const client = new CadClient('https://cad.example.invalid', 'x'.repeat(40), transport);
+  const run = () => client.motion({}, new AbortController().signal);
+  expect(await run()).toEqual(result);
+  for (const statusCode of [502, 429, 413]) await expect(run()).rejects.toMatchObject({ statusCode });
+});

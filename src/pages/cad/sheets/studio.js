@@ -2302,7 +2302,7 @@ function nestInfo() {
   return `<div class="block"><div class="row spread"><b>${title(pg)}</b><b>${pct.toFixed(1)} %</b></div>
  <div>${esc(db.presets[l.profile].name)} · зазор ${l.g} мм</div><div>Лист ${l.w} × ${l.h}${
     l.items.length ? ' × ' + l.items[0].t : ''
-  } мм</div><div>На листе ${amount(l.items)} · осталось ${leftAt(tab).length}</div>
+  } мм</div>${motionButton('page',tab,l.items.length)}<div>На листе ${amount(l.items)} · осталось ${leftAt(tab).length}</div>
  ${l.kind === 'alt' ? '<div class="flag">Сравнение · без списания деталей</div>' : ''}${violationInfo(l)}
  <div class="row">${textBtn('nest', 'Разложить', 'batch(1)')}${textBtn('plus', 'Следующий', 'insert(tab+1)')}</div></div>
  ${clearanceInfo()}
@@ -2938,11 +2938,15 @@ function penMenu(el) {
 }
 // Individual drawings use their native orientation. A sheet uses the exact
 // displayed placements, including copies, grouped members and shared orders.
+function motionButton(kind,index,enabled) {
+  if (!input.canExport || !input.motionAvailable || kind==='part') return '';
+  return `<button data-drawing="sheet-motion" onclick="getDrawing('${kind}',${index},'motion')" ${enabled?'':'disabled'}>${ic('tool')}Проверить технологию</button>`;
+}
 function drawingButtons(kind, index, enabled = true) {
   if (!input.canExport) return '';
   const part = kind === 'part';
   return '<hr><b>Чертёж · ' + (part ? 'деталь ' + id(a[index]) : 'весь лист') + '</b>' +
-    [['svg','SVG'],['flat','DXF без слоёв'],['tools','DXF по фрезам и параметрам']].map(([format,label]) =>
+    motionButton(kind,index,enabled)+[['svg','SVG'],['flat','DXF без слоёв'],['tools','DXF по фрезам и параметрам']].map(([format,label]) =>
       `<button data-drawing="${part ? 'part' : 'sheet'}-${format}" onclick="getDrawing('${kind}',${index},'${format}')" ${enabled?'':'disabled'}>${ic('download')}${label}</button>`
     ).join('');
 }
@@ -2965,6 +2969,9 @@ function getDrawing(kind, index, format) {
   const part = kind === 'part';
   const selected = part ? [parts[index]] : page.items.map(o => parts[o.i]);
   if (!selected.length) return toast('Лист пуст.');
+  if (format==='motion' && (part || !input.motionAvailable)) return;
+  if (format==='motion' && selected.some(p=>finish(p).t!==p.thickness))
+    return show('Толщина изменена','Для проверки технологии верните толщину материала из заказа.');
   const local = selected.find(p => p.k !== 7);
   if (local) return show('Чертёж не выгружен', 'У детали ' + id(local) +
     ' показан сравнительный эскиз. Верните рисунок из заказа или назначьте шаблон.');
@@ -6025,6 +6032,14 @@ function wood(u, v) {
 if (input.externalOrderList) {
   document.body.classList.add('externalOrders');
   port.onmessage = ({ data }) => {
+    if (data?.type==='motionAccess') {
+      if (input.motionAvailable !== data.allowed) {
+        input.motionAvailable = data.allowed;
+        hideMenu();
+        render();
+      }
+      return;
+    }
     if (data?.type === 'drawingAccess') {
       if (input.canExport !== data.allowed) {
         input.canExport = data.allowed;

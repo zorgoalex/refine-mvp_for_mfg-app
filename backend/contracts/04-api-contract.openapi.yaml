@@ -509,6 +509,7 @@ paths:
         When disabled, returns enabled=false after checking cad.view. When enabled, orders.view is also
         required. independentInstances is true only when editorEnabled and the CAD service reports
         max_parts=5000, bounded_runs=true, file_pages=true and readiness_pages=true.
+        Optional boolean motion indicates availability of the sheet trajectory simulator.
       security:
         - {bearerAuth: []}
       x-permission: cad.view
@@ -683,7 +684,7 @@ paths:
       tags: [CAD preparation]
       operationId: exportCadSheetDrawing
       summary: Download a draft drawing of an assigned part or a complete layout in millimetres
-      description: Requires current access to every order and a matching source hash. Flat DXF uses layer 0. Layered DXF groups paths by cutter and machining settings. Does not publish production artifacts.
+      description: Requires current access to every order and a matching source hash. Flat DXF uses layer 0. Layered DXF groups paths by cutter and machining settings. Motion requires the full sheet and returns a JSON snapshot in text with passes, diagnostics and nullable preview program. Does not publish production artifacts.
       security:
         - {bearerAuth: []}
       x-permissions: [cad.view, cad.edit, orders.view, cut.view, cad.export]
@@ -695,10 +696,22 @@ paths:
               type: object
               additionalProperties: false
               required: [orderIds, sourceHash, format, target]
+              oneOf:
+                - properties:
+                    format: {enum: [svg, flat, tools]}
+                - properties:
+                    format: {enum: [motion]}
+                    target:
+                      type: object
+                      required: [w, h, items]
+                      properties:
+                        w: {type: number, maximum: 20000}
+                        h: {type: number, maximum: 20000}
+                        items: {type: array, items: {type: object}, maxItems: 150}
               properties:
                 orderIds: {type: array, items: {type: integer, minimum: 1}, uniqueItems: true, minItems: 1, maxItems: 25}
                 sourceHash: {type: string, pattern: '^[0-9a-f]{64}$'}
-                format: {type: string, enum: [svg, flat, tools]}
+                format: {type: string, enum: [svg, flat, tools, motion]}
                 target:
                   oneOf:
                     - type: object
@@ -727,7 +740,7 @@ paths:
                               r: {type: boolean}
       responses:
         '201':
-          description: Complete draft drawing
+          description: Complete draft drawing or sheet-motion.json with a serialized simulator result, passes, tools, diagnostics and nullable LNC text
           headers:
             Cache-Control: {schema: {type: string, example: 'private, no-store'}}
             X-Content-Type-Options: {schema: {type: string, example: nosniff}}
@@ -746,6 +759,7 @@ paths:
         '409': {description: Source changed}
         '413': {description: Drawing exceeds the size limit}
         '422': {description: Invalid request or incomplete geometry or assignment}
+        '429': {description: Motion planner busy}
         '502': {description: CAD preview failed}
         '503': {description: Sheet planning disabled}
         '504': {description: CAD preview exceeded its time budget}

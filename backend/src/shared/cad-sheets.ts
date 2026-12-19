@@ -144,8 +144,10 @@ export const drawingTarget = z.union([
     items: z.array(z.object({ key: drawingKey, x: coord, y: coord, r: z.boolean() }).strict()).min(1).max(1000),
   }).strict(),
 ]);
-export const drawingOptions = z.object({ format: z.enum(['svg', 'flat', 'tools']), target: drawingTarget }).strict();
-export const exportDrawing = prepareSheets.extend({ sourceHash, ...drawingOptions.shape }).strict();
+const formats = z.object({ format: z.enum(['svg', 'flat', 'tools', 'motion']), target: drawingTarget }).strict();
+const validScope = (options: z.infer<typeof formats>) => options.format !== 'motion' || 'items' in options.target;
+export const drawingOptions = formats.refine(validScope);
+export const exportDrawing = prepareSheets.extend({ sourceHash, ...formats.shape }).strict().refine(validScope);
 export type DrawingRequest = z.infer<typeof exportDrawing>;
 export type DrawingFile = { name: string; text: string };
 

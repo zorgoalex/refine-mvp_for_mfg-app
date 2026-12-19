@@ -9,13 +9,14 @@ const post = <T>(value: string, body: unknown = {}, key: string = crypto.randomU
 export interface CadRunResponse { run: { id: string; status: string; lastError: string | null; packageId: string | null; packageRequested: boolean } | null; job: CadJob | null }
 export interface CadMapping { milling_type_id: number; milling_type_name: string; recipe: CadRecipeRef | null; revision: number | null }
 export const cadApi = {
-  capabilities: () => httpClient.get<{ enabled: boolean; editorEnabled?: boolean; independentInstances?: boolean; sheetsEnabled?: boolean }>(path('/capabilities')),
+  capabilities: () => httpClient.get<{ enabled: boolean; editorEnabled?: boolean; independentInstances?: boolean; sheetsEnabled?: boolean; motion?: boolean }>(path('/capabilities')),
   bindingImpact: (body:BindingTarget) => post<{total:number}>('/sheets/bindings/impact',body),
   assignBinding: (body:SheetBindingCommand,key:string) => post<{count:number}>('/sheets/bindings',body,key),
   sheetList: (page: number) => httpClient.get<{plans:SheetAck[];more:boolean}>(path(`/sheets?page=${page}`)),
   sheetProject: (id:string) => httpClient.get<SheetProject>(path(`/sheets/${id}?bindings=1`)),
   sheetPrepare: (orderIds:number[]) => post<SheetProject>('/sheets/prepare?bindings=1',{orderIds}),
-  sheetDrawing: (body:DrawingRequest) => post<DrawingFile>('/sheets/drawing',body),
+  sheetDrawing: (body:DrawingRequest, signal?:AbortSignal) => httpClient.post<DrawingFile>(path('/sheets/drawing'),body,
+    {signal,headers:{'Idempotency-Key':crypto.randomUUID()}}),
   sheetPreview: (body:SheetPreview) => post<SheetGeometry>('/sheets/preview?bindings=1',body),
   sheetSave: (body:SheetSave,key:string) => post<SheetAck>('/sheets/save?bindings=1',body,key),
   workspace: (orderId: number) => httpClient.get<{ workspaceId: string | null; variants: CadVariant[] }>(path(`/orders/${orderId}`)),

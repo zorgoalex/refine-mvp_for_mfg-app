@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-19", title: "Симуляция обработки листа",
+    services: ["ERP", "SVG/DXF"], repositories: ["repo_erp", "repo_svgdxf"],
+    added: ["Команда «Проверить технологию» в CAD и «Заданиях» показывает проходы фрезы, глубины и конфликты. Для поддерживаемых раскладок доступен G-код только для симулятора."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-18", title: "Зазоры для фрезеровок на листе",
     services: ["ERP", "SVG/DXF"], repositories: ["repo_erp", "repo_svgdxf"],
     added: ["CAD и «Задания» показывают, где фреза задевает соседнюю заготовку, где пересекаются зоны проходов и где фреза выходит за лист. В «Проверках» можно выбрать деталь и посмотреть предлагаемое смещение."],

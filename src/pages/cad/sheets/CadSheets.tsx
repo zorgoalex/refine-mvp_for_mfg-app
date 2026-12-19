@@ -10,6 +10,7 @@ import { cadDocumentsEqual } from '@shared/cad-workspace';
 import { resolveDrawings, levelLabel, withoutBindings } from '@shared/cad-bindings';
 import { sheetDrawing } from '@shared/cad-sheet-drawings';
 import { useTabStore } from '../../../stores/tabStore';
+import MotionDialog from './MotionDialog';
 import { useDrawingDownload } from './useDrawingDownload';
 import { SheetSession } from './sheetSession';
 import html from './studio.html?raw';
@@ -415,12 +416,14 @@ function Planner({
   const [selection, select] = useState<{ user: ReturnType<typeof cadUser>; id: number }>();
   const selected = selection?.user === cadUser() ? selection.id : undefined;
   const browsing = member !== undefined && !!selected;
+  const motionAvailable = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: active, retry: false }).data?.motion === true;
+  const drawing = useDrawingDownload(data, active && !blocked && !refreshing && !browsing, port, motionAvailable);
   React.useLayoutEffect(() => {
-    frame.current?.toggleAttribute('inert', !active || browsing || !!data.stale || refreshing);
-    if (!active || browsing || !!data.stale || refreshing) frame.current?.blur();
+    frame.current?.toggleAttribute('inert', !active || browsing || !!data.stale || refreshing || !!drawing.motion);
+    if (!active || browsing || !!data.stale || refreshing || !!drawing.motion) frame.current?.blur();
     if (!active || member === undefined) select(undefined);
-  }, [active, browsing, member, data.stale, refreshing]);
-  const drawing = useDrawingDownload(data, active && !blocked && !refreshing && !browsing, port);
+  }, [active, browsing, member, data.stale, refreshing,drawing.motion]);
+
   const [draft, setDraft] = useState<SheetState | undefined>(data.stale ? data.state : undefined),
     [busy, loading] = useState(false),
     [error, fail] = useState('');
@@ -505,6 +508,7 @@ function Planner({
         port1.postMessage({
           externalOrderList: true,
           canExport: drawing.state.current.allowed,
+          motionAvailable: drawing.capability.current,
           readOnly: !!data.stale,
           cadSelection,
           orders,
@@ -575,6 +579,7 @@ function Planner({
   const examples = details.filter(({ row, key }) => sheetDrawing(row).kind === 'example' && geometry[key]).length;
   return (
     <div className="cad-sheet-host" hidden={!active}>
+      {drawing.motion && <MotionDialog value={drawing.motion} onClose={drawing.closeMotion}/>}
       <header>
         <Button
           size="small"

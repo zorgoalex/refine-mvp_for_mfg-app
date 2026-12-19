@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useSyncExternalStore, type MutableRefObject } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { drawingOptions, type DrawingFile, type SheetProject } from '@shared/cad-sheets';
+import type { SheetMotion } from '@shared/cad-motion';
 import { authSession } from '../../../api/authSession';
 import { cadApi } from '../../../api/cadApi';
 import { canAll } from '../../../utils/permissions';
@@ -10,6 +11,11 @@ function explain(error: unknown) {
     status?: number;
     details?: { order?: string; pos?: number };
   };
+  if (code === 'CAD_MOTION_MIXED') return 'Проверьте материал и толщину всех деталей на листе.';
+  if (code === 'CAD_MOTION_DUPLICATE') return 'На листе больше экземпляров, чем в исходном заказе.';
+  if (status === 429) return 'Движок занят расчётом. Повторите проверку позже.';
+  if (code === 'CAD_MOTION_UNAVAILABLE' && status === 502)
+    return 'Сервис траекторий недоступен. Повторите проверку позже.';
   if (code === 'CAD_DRAWING_ASSIGNMENT') {
     const where = details?.order && details.pos ? 'Заказ ' + details.order + ', позиция ' + details.pos + '. ' : '';
     return where + 'Назначьте шаблон фрезеровки. Типовые эскизы не выгружаются.';
@@ -38,7 +44,8 @@ function saveDrawing(file: DrawingFile, svg: boolean) {
 export function useDrawingDownload(
   data: SheetProject,
   enabled: boolean,
-  port: MutableRefObject<MessagePort | undefined>
+  port: MutableRefObject<MessagePort | undefined>,
+  motionAvailable = false
 ) {
   const user = useSyncExternalStore(authSession.subscribe, authSession.getUser, authSession.getUser);
   const owner = useRef(user?.id);
@@ -47,13 +54,27 @@ export function useDrawingDownload(
     !data.stale &&
     user?.id === owner.current &&
     canAll(['cad.view', 'cad.edit', 'cut.view', 'orders.view', 'cad.export'], user);
+  const [motion, setMotion] = useState<SheetMotion | 'pending'>();
   const ready = useRef(false);
+  const capability = useRef(motionAvailable);
+  const calculation = useRef<AbortController>();
+  useLayoutEffect(() => {
+    capability.current = motionAvailable;
+    if (!motionAvailable) {
+      calculation.current?.abort();
+      setMotion(undefined);
+    }
+    if (ready.current) port.current?.postMessage({ type: 'motionAccess', allowed: motionAvailable });
+  }, [port, motionAvailable]);
+  const controller = useRef<AbortController>();
   const state = useRef({ allowed, busy: false, data });
   useLayoutEffect(() => {
+    setMotion(undefined);
     const current = (state.current = { allowed, busy: false, data });
     if (ready.current) port.current?.postMessage({ type: 'drawingAccess', allowed });
     return () => {
       current.allowed = false;
+      controller.current?.abort();
     };
   }, [allowed, data, port]);
 
@@ -70,20 +91,33 @@ export function useDrawingDownload(
       });
       return;
     }
+    const simulation = parsed.data.format === 'motion';
+    if (simulation && !capability.current) return;
+    if (simulation) setMotion('pending');
+    const abort = (controller.current = new AbortController());
+    if (simulation) calculation.current = abort;
     current.busy = true;
-    channel.postMessage({ type: 'drawingStatus', message: 'Строю чертёж…' });
+    channel.postMessage({ type: 'drawingStatus', message: simulation ? 'Рассчитываю проходы…' : 'Строю чертёж…' });
     try {
-      const file = await cadApi.sheetDrawing({
+      const body = {
         ...parsed.data,
         orderIds: current.data.source.orders.map((o) => o.id),
         sourceHash: current.data.sourceHash,
-      });
+      };
+      const file = simulation ? await cadApi.sheetDrawing(body, abort.signal) : await cadApi.sheetDrawing(body);
       if (
+        (!simulation || capability.current) &&
+        !abort.signal.aborted &&
         current.allowed &&
         current === state.current &&
         channel === port.current &&
         authSession.getUser()?.id === owner.current
       ) {
+        if (simulation) {
+          if (file.name !== 'sheet-motion.json') throw Error('Unsupported motion API');
+          setMotion(JSON.parse(file.text) as SheetMotion);
+          return;
+        }
         saveDrawing(file, parsed.data.format === 'svg');
         channel.postMessage({
           type: 'drawingStatus',
@@ -91,15 +125,21 @@ export function useDrawingDownload(
         });
       }
     } catch (error) {
-      if (current.allowed && current === state.current)
+      if (current.allowed && current === state.current && simulation) setMotion(undefined);
+      if (current.allowed && current === state.current && !abort.signal.aborted)
         channel.postMessage({
           type: 'drawingStatus',
           message: explain(error),
           error: true,
         });
     } finally {
+      if (simulation && current === state.current) setMotion((value) => (value === 'pending' ? undefined : value));
       current.busy = false;
     }
   }
-  return { ready, state, download };
+  function closeMotion() {
+    controller.current?.abort();
+    setMotion(undefined);
+  }
+  return { ready, capability, state, download, motion: allowed && motionAvailable ? motion : undefined, closeMotion };
 }
