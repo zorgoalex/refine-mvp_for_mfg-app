@@ -21,7 +21,7 @@ describe('parseSawOrderIds', () => {
   });
 });
 
-describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label prints (PostgreSQL, isolated schema, the view of migration 309)', () => {
+describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label prints (PostgreSQL, isolated schema, the view of migration 320)', () => {
   const schema = `e2e_label_saw_${randomUUID().replaceAll('-', '')}`;
   let pool: Pool;
   let client: PoolClient;
@@ -50,7 +50,7 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
     await q(`CREATE TABLE bazis_saw_orders(bazis_saw_order_id bigint PRIMARY KEY, version integer NOT NULL DEFAULT 1, merged_into_order_id bigint NULL,
         number_prefix text NOT NULL DEFAULT '', number_value bigint NULL);
       CREATE TABLE bazis_saw_order_sources(bazis_saw_order_source_id bigint PRIMARY KEY, bazis_saw_order_id bigint NOT NULL, order_key text NOT NULL,
-        replaced_by_source_id bigint NULL);
+        replaced_by_source_id bigint NULL, role text NOT NULL DEFAULT 'intake', copy_state text NULL);
       CREATE TABLE bazis_saw_order_materials(bazis_saw_order_id bigint NOT NULL, material_key text NOT NULL, name text, piece_count integer,
         is_active boolean NOT NULL DEFAULT true, UNIQUE(bazis_saw_order_id, material_key));
       CREATE TABLE bazis_saw_order_source_files(bazis_saw_order_source_id bigint NOT NULL, relative_path text NOT NULL, sha256 text NOT NULL,
@@ -61,9 +61,9 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
         PRIMARY KEY(station_id, event_id));
       CREATE TABLE bazis_cut_sets(bazis_cut_set_id bigint PRIMARY KEY, name varchar(200) NOT NULL);
       INSERT INTO label_print_stations VALUES (1, 'KS828D-01', 'Пильный центр');`);
-    // The contract view exactly as migration 309 creates it, and the index of migration 307 (rerun-safe).
-    const migration309 = (await readFile(new URL('../../../db/migrations/309_bazis_saw_part_labels.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
-    const view = /CREATE OR REPLACE VIEW bazis_saw_order_cutting_files AS[\s\S]*?;/.exec(migration309.replace(/--.*$/gm, ''));
+    // The contract view exactly as migration 320 creates it, and the index of migration 307 (rerun-safe).
+    const migration320 = (await readFile(new URL('../../../db/migrations/320_bazis_saw_cutting_files_in_force.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
+    const view = /CREATE OR REPLACE VIEW bazis_saw_order_cutting_files AS[\s\S]*?;/.exec(migration320.replace(/--.*$/gm, ''));
     expect(view).not.toBeNull();
     await q(view![0]);
     const migration307 = (await readFile(new URL('../../../db/migrations/307_label_print_events_xbir_index.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
@@ -318,5 +318,31 @@ describe.skipIf(!databaseUrl)('«Распилено» of saw orders from label p
     expect(await labelsOf(7)).toEqual([]); // two sets of that name: neither has the labels
     expect(await labelsOf(15)).toEqual([]); // not a «БР-N» set
     expect(await labelsOf(999)).toBeNull();
+  });
+  it('an original that is not the main source does not count, even of the same parts: its prints are «недействующий раскрой»; a copy at the saw still counts', async () => {
+    // Order 40: the main original (the freshest version), an older original of the same parts but another cutting and
+    // a copy of the new workshop; one material of two pieces, a file of its own at each of them.
+    await q(`INSERT INTO bazis_saw_orders VALUES (40, 1, NULL);
+      INSERT INTO bazis_saw_order_sources VALUES (400, 40, '2001-Дуб', NULL, 'intake', NULL), (401, 40, '2001-Дуб', NULL, 'intake', 'same'),
+        (402, 40, '2001-Дуб', NULL, 'workshop_copy', 'differs');
+      INSERT INTO bazis_saw_order_materials VALUES (40, 'Дуб', 'ЛДСП Дуб', 2, true);
+      INSERT INTO bazis_saw_order_source_files VALUES (400, 'Дуб/map.xbir', '${sha('p')}', 'Дуб'), (401, 'Дуб/map.xbir', '${sha('q')}', 'Дуб'),
+        (402, 'Дуб/map.xbir', '${sha('r')}', 'Дуб');`);
+    await printed('2026-12-16T05:00:00Z', { folder: '2001-Дуб', label: 1, hash: sha('q') });
+    await printed('2026-12-16T05:01:00Z', { folder: '2001-Дуб', label: 2, hash: sha('r') });
+    const card = await api.prints('40');
+    expect(card).toMatchObject({ pieceCount: 2, printedCount: 1 });
+    expect(card.prints.map((print) => [print.labelNo, print.kind])).toEqual([[1, 'other_cutting'], [2, 'counted']]);
+  });
+  it('one file at the main and at another original: in force, with the label numbers of whichever source has them', async () => {
+    // Order 41: the main original stored the file without label numbers, the other original with them.
+    await q(`INSERT INTO bazis_saw_orders VALUES (41, 1, NULL);
+      INSERT INTO bazis_saw_order_sources VALUES (410, 41, '2002-Бук', NULL, 'intake', NULL), (411, 41, '2002-Бук', NULL, 'intake', 'same');
+      INSERT INTO bazis_saw_order_materials VALUES (41, 'Бук', 'ЛДСП Бук', 2, true);
+      INSERT INTO bazis_saw_order_source_files VALUES (410, 'Бук/map.xbir', '${sha('u')}', 'Бук', '{}'), (411, 'Бук/map.xbir', '${sha('u')}', 'Бук', '{1,2}');`);
+    await printed('2026-12-16T06:00:00Z', { folder: '2002-Бук', label: 3, hash: sha('u') }); // an offcut
+    expect(await api.prints('41')).toMatchObject({ pieceCount: 2, printedCount: 0 });
+    await printed('2026-12-16T06:01:00Z', { folder: '2002-Бук', label: 1, hash: sha('u') });
+    expect(await api.prints('41')).toMatchObject({ pieceCount: 2, printedCount: 1 });
   });
 });
