@@ -134,6 +134,12 @@ services:
     networks:
       - back
       - edge
+    # query-log writes every SQL statement: without rotation the json log reached 3.9 GB in production.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
 
   backend:
     image: ${BACKEND_BUILD_IMAGE:-erp-backend:local}
