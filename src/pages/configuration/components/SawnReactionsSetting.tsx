@@ -18,8 +18,11 @@ function errorCode(error: unknown): string | null {
  * `onSettings` passes the snapshots this editor obtains after a user action (its own save, the reload after a 409) to
  * the parent switch. The initial read is not passed on: it may complete after the user already toggled the switch.
  */
-export function SawnReactionsSetting({ canManage, canView, onSettings }: {
+export function SawnReactionsSetting({ canManage, canView, onSettings, snapshot }: {
   canManage: boolean; canView: boolean; onSettings?: (settings: CncSawnSignalSettings) => void;
+  /** A newer snapshot obtained by the parent (switch command): a newer reaction set replaces the shown one, unsaved
+   * edits stay (final review #4). */
+  snapshot?: CncSawnSignalSettings | null;
 }) {
   const [saved, setSaved] = useState<CncSawnSignalSettings | null>(null);
   const [draft, setDraft] = useState<string[]>([]);
@@ -47,6 +50,13 @@ export function SawnReactionsSetting({ canManage, canView, onSettings }: {
     void load(() => cancelled);
     return () => { cancelled = true; };
   }, [canView]);
+
+  useEffect(() => {
+    if (!snapshot || !saved || snapshot.reactionsRevision <= saved.reactionsRevision) return;
+    const unsaved = !sameSawnReactionSet(saved.reactions ?? ['👍'], draft);
+    setSaved(snapshot);
+    if (!unsaved) setDraft(snapshot.reactions ?? ['👍']);
+  }, [snapshot]);
 
   const changed = useMemo(() => saved !== null && !sameSawnReactionSet(saved.reactions ?? ['👍'], draft), [saved, draft]);
 

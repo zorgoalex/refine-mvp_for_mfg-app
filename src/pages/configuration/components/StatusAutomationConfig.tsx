@@ -62,6 +62,7 @@ import {
 
 import { STATUS_AUTOMATION_SECTIONS, statusAutomationSection } from './statusAutomationSections';
 import { SawnReactionsSetting } from './SawnReactionsSetting';
+import type { CncSawnSignalSettings } from '../../../api/types/cncSawnSignals.types';
 
 const { Text } = Typography;
 
@@ -262,6 +263,8 @@ export function StatusAutomationConfig() {
   const [sawnApplyToPacket, setSawnApplyToPacket] = useState<boolean | null>(null);
   const [sawnApplySaving, setSawnApplySaving] = useState(false);
   const [sawnSettingsError, setSawnSettingsError] = useState<string | null>(null);
+  // The snapshot returned by a successful switch command: the reaction editor adopts a newer reaction set from it.
+  const [sawnSwitchSnapshot, setSawnSwitchSnapshot] = useState<CncSawnSignalSettings | null>(null);
   const canViewSawnSettings = canManageSawnSignals || can('audit.view');
   useEffect(() => {
     // The settings endpoint needs cut.manage or audit.view; without them the switch stays hidden-state (no 403).
@@ -883,6 +886,7 @@ export function StatusAutomationConfig() {
     try {
       const result = await cncSawnSignalsApi.setApplyToPacket(enabled);
       setSawnApplyToPacket(result.applyToPacket);
+      setSawnSwitchSnapshot(result);
       message.success(result.applyToPacket
         ? 'Перенос файла в «Распилено» по реакции из чата включён'
         : 'Перенос файла в «Распилено» по реакции из чата выключен');
@@ -1020,6 +1024,7 @@ export function StatusAutomationConfig() {
           <SawnReactionsSetting
             canManage={canManageSawnSignals}
             canView={canViewSawnSettings}
+            snapshot={sawnSwitchSnapshot}
             onSettings={(settings) => { setSawnApplyToPacket(settings.applyToPacket); setSawnSettingsError(null); }}
           />
           {!cutProductionStatusAvailable && !productionStatusesLoading && (
