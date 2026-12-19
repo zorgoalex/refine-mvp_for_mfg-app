@@ -920,5 +920,58 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
         expectedDigest: (preview as { effectDigest: string }).effectDigest });
       expect(confirmed.result).toBe('stale_conflict');
     });
+
+    it('final #1: a pre-activation reaction read first on a sibling file never keeps an automatic signal applicable', async () => {
+      await client.query(`UPDATE cnc_manual_svg_telegram_send_requests SET sent_message_ids_json='["101","103","102"]'`);
+      await client.query(`INSERT INTO cnc_manual_svg_telegram_send_request_files(request_id,file_id,send_order)
+        VALUES($1,gen_random_uuid(),2)`, [requestId]);
+      await client.query(`UPDATE app_settings SET value_json=jsonb_build_object('value', to_char(now() AT TIME ZONE 'UTC',
+        'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) WHERE setting_key='cnc_chat_signals.activated_at'`);
+      const reportWith = async (files: Record<number, number | 'error'>) => {
+        const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+        await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report: {
+          claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+          messages: claim.claim!.messages.map(({ messageId }) => (files[messageId] === 'error'
+            ? { messageId, present: true, thumbsCount: 0, canSeeList: null, readError: 'READ_ERROR', authors: null }
+            : { messageId, present: true, thumbsCount: Number(files[messageId] ?? 0), canSeeList: true, readError: null,
+                authors: null })) } });
+        await repollNow();
+      };
+      await reportWith({ 101: 0, 103: 'error' });                  // 101 read as zero, 103 unreadable
+      await reportWith({ 101: 1, 103: 'error' });                  // a live reaction on 101 opens the signal
+      expect((await packetSignal()).map((row) => row.origin)).toEqual(['live']);
+      await client.query("UPDATE cnc_chat_sawn_packet_signals SET apply_state='retry_wait', next_apply_at=now() - interval '1 second'");
+      await reportWith({ 101: 0, 103: 1 });                        // 101 cleared; 103 first read with its old reaction
+      expect((await client.query('SELECT reaction_baseline FROM cnc_chat_signal_messages WHERE message_id=103')).rows)
+        .toEqual([{ reaction_baseline: true }]);
+      expect((await packetSignal()).map((row) => row.apply_state)).toEqual(['held_baseline']);
+      expect(await repository.dueAutoApplies(20)).toEqual([]);
+      expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
+    });
+
+    it('final #1: a pre-activation positive file stored before the flag existed is not live evidence', async () => {
+      await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+      await client.query("UPDATE cnc_chat_sawn_packet_signals SET apply_state='retry_wait', next_apply_at=now() - interval '1 second'");
+      expect(await repository.dueAutoApplies(20)).toHaveLength(1);
+      // The same row as a pre-activation reaction read before migration 317 (flag false, never seen at zero).
+      await client.query(`UPDATE app_settings SET value_json=jsonb_build_object('value', to_char((now() + interval '1 minute')
+        AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) WHERE setting_key='cnc_chat_signals.activated_at'`);
+      await client.query('UPDATE cnc_chat_signal_messages SET reaction_baseline=false, last_negative_observed_at=NULL');
+      expect(await repository.dueAutoApplies(20)).toEqual([]);
+    });
+
+    it('final #3: a deferred return reset is cancelled when the set changed before it ran (barrier stays)', async () => {
+      await recordReturn(30);
+      await awareReport([]);                                       // zero under {👍} → reset intent
+      const [reset] = (await client.query('SELECT reset_id FROM cnc_chat_signal_return_resets')).rows;
+      await client.query("UPDATE mdf_engine_state SET mode='read_only'");
+      expect(await repository.runReturnReset({ resetId: Number(reset.reset_id), actor: worker, requestId: 'E2E-r1' }))
+        .toBe('retry_wait');
+      await setReactions(['👍', FIRE], 0);                         // 🔥 may already sit on the file
+      await client.query("UPDATE mdf_engine_state SET mode='legacy'");
+      expect(await repository.runReturnReset({ resetId: Number(reset.reset_id), actor: worker, requestId: 'E2E-r2' }))
+        .toBe('cancelled_stale');
+      expect(await barrier()).toBe(true);
+    });
   });
 });

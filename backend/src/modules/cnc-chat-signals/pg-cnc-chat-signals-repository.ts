@@ -26,6 +26,14 @@ import type {
 export const CNC_SAWN_SIGNAL_CAPABILITY = 'cnc_sawn_signal_observation_v1';
 const APPLY_TO_PACKET_KEY = 'cnc_chat_signals.apply_to_packet';
 const ACTIVATED_AT_KEY = 'cnc_chat_signals.activated_at';
+/** A file whose positive reading is live evidence, not accumulated: neither flagged baseline (after a set change or
+ * a missing message) nor sent before activation and positive since its first reading (activation baseline; also
+ * covers rows read before the flag existed). `alias` is the table alias with its dot, or ''. Final review #1. */
+function liveFileSql(alias: string): string {
+  return `NOT ${alias}reaction_baseline AND NOT (${alias}last_negative_observed_at IS NULL AND ${alias}send_finished_at <
+    COALESCE((SELECT (s.value_json->>'value')::timestamptz FROM app_settings s WHERE s.setting_key='${ACTIVATED_AT_KEY}'),
+             '-infinity'::timestamptz))`;
+}
 /** Reactions that mean «Распилено» + their server revision (plan 2026-12-16 §1). */
 export const SAWN_REACTIONS_KEY = 'cnc_chat_signals.sawn_reactions';
 const WORKER_OUTDATED_EVENT = 'cnc.chat_signal.worker_outdated';
@@ -455,7 +463,11 @@ export class PgCncChatSignalsRepository {
         const positive = entry.thumbsCount > 0;
         // A reaction read first after a set change or after the message was missing stays baseline (flag) on its
         // file until the file shows zero (code review R4 #2): it never makes the packet applicable automatically.
-        const baselineEvidence = positive && (firstUnderRevision || message.reaction_baseline === true);
+        // An activation baseline (first reading of a message sent before activation) is baseline evidence too (final
+        // review #1): otherwise a pre-activation reaction could keep or make a signal automatically applicable.
+        const activationBaseline = firstPoll && sendFinishedAt.getTime() < activatedAt.getTime();
+        const baselineEvidence = positive
+          && (firstUnderRevision || activationBaseline || message.reaction_baseline === true);
         // The packet signal is opened from a live file when there is one (baseline only if all positives are).
         if (positive && message.packet_id && roleOpensPacketSignal(message.message_role)
           && (!firstPositive.has(message.packet_id)
@@ -554,6 +566,7 @@ export class PgCncChatSignalsRepository {
           await this.maybeCreateReturnReset(tx, {
             packetId, claimId: report.claimId, claimRef: claim.packet_return_refs[packetId] ?? null,
             observedAt, claimIssuedAt: new Date(claim.issued_at), packetSignalId: open ? Number(open.packet_signal_id) : null,
+            reactionsRevision: claimRevision,
           });
         }
       }
@@ -634,14 +647,14 @@ export class PgCncChatSignalsRepository {
   /** F16/F18: a reset is bound to the return generation captured at claim issue and to this negative observation. */
   private async maybeCreateReturnReset(tx: TransactionClient, input: {
     packetId: string; claimId: string; claimRef: string | null; observedAt: Date; claimIssuedAt: Date;
-    packetSignalId: number | null;
+    packetSignalId: number | null; reactionsRevision: number;
   }): Promise<void> {
     const packet = (await tx.query<{ returned: boolean }>(
       'SELECT mdf_completion_returned AS returned FROM cnc_telegram_packets WHERE packet_id=$1::uuid', [input.packetId])).rows[0];
     if (!packet?.returned) return;
     // Negative evidence (R2 #2): every file message of the packet was successfully read as present with 0 👍 by a
     // claim issued after… at least this claim. A read error, a missing message or a cached zero is not evidence.
-    if (!await hasFreshNegativeEvidence(tx, input.packetId, input.claimIssuedAt)) return;
+    if (!await hasFreshNegativeEvidence(tx, input.packetId, input.claimIssuedAt, input.reactionsRevision)) return;
     const current = (await this.latestReturnRefs(tx, [input.packetId])).get(input.packetId) ?? null;
     if (!current) return;
     if (current !== input.claimRef) {
@@ -703,6 +716,9 @@ export class PgCncChatSignalsRepository {
     const head = (await tx.query<{ packet_id: string }>(
       'SELECT packet_id::text FROM cnc_chat_sawn_packet_signals WHERE packet_signal_id=$1', [input.packetSignalId])).rows[0];
     if (!head) throw new ApiError(404, 'CNC_SAWN_SIGNAL_NOT_FOUND', 'Сигнал не найден');
+    // The set lock comes before the packet lock, as in report (set, then packet): a waiting settings command must
+    // not close a lock cycle between a report and this command (final review, lock order).
+    const set = await readReactionSet(tx, 'shared');
     const packet = (await tx.query<{ completion_status: string; thumbs_up: boolean; returned: boolean }>(`
       SELECT completion_status, thumbs_up, mdf_completion_returned AS returned
         FROM cnc_telegram_packets WHERE packet_id=$1::uuid FOR UPDATE`, [head.packet_id])).rows[0];
@@ -719,12 +735,11 @@ export class PgCncChatSignalsRepository {
     {
       // Any application (auto, preview, manual) needs a reaction of the current set actually seen on a file
       // (code review R2 #3, R3 #3): a signal opened under a previous set waits for the next poll of its files.
-      const set = await readReactionSet(tx, 'shared');
       // Automatic application additionally needs live (non-baseline) evidence (code review R4 #2).
       const current = (await tx.query<{ positive: boolean }>(`
         SELECT EXISTS (SELECT 1 FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'
                         AND observation_state='present' AND thumbs_count > 0 AND reactions_revision=$2
-                        AND ($3::boolean OR (NOT reaction_baseline
+                        AND ($3::boolean OR (${liveFileSql('')}
                           AND last_positive_observed_at > now() - make_interval(secs => $4)))) AS positive`,
       [head.packet_id, set.revision, input.mode !== 'auto', POSITIVE_OBSERVATION_MAX_AGE_MS / 1000])).rows[0]?.positive === true;
       if (!current) {
@@ -844,7 +859,7 @@ export class PgCncChatSignalsRepository {
          AND EXISTS (SELECT 1 FROM cnc_chat_signal_messages m
                       WHERE m.packet_id=cnc_chat_sawn_packet_signals.packet_id AND m.message_role='file'
                         AND m.observation_state='present' AND m.thumbs_count > 0 AND m.reactions_revision=$3
-                        AND NOT m.reaction_baseline AND m.last_positive_observed_at > now() - make_interval(secs => $2))
+                        AND ${liveFileSql('m.')} AND m.last_positive_observed_at > now() - make_interval(secs => $2))
        ORDER BY COALESCE(next_apply_at, opened_at), packet_signal_id LIMIT $1`,
     [limit, POSITIVE_OBSERVATION_MAX_AGE_MS / 1000, await this.currentReactionsRevision()]);
     return rows.rows.map((row) => Number(row.packet_signal_id));
@@ -867,6 +882,8 @@ export class PgCncChatSignalsRepository {
         const head = (await tx.query<{ packet_id: string }>(
           'SELECT packet_id::text FROM cnc_chat_signal_return_resets WHERE reset_id=$1', [input.resetId])).rows[0];
         if (!head) return 'noop';
+        // Set lock before the packet lock (same order as report and apply).
+        const set = await readReactionSet(tx, 'shared');
         const packet = (await tx.query<{ returned: boolean }>(`SELECT mdf_completion_returned AS returned
           FROM cnc_telegram_packets WHERE packet_id=$1::uuid FOR UPDATE`, [head.packet_id])).rows[0];
         // State is (re)read under the lock: a concurrent runner that already finished leaves nothing to do (R4 #2).
@@ -891,7 +908,11 @@ export class PgCncChatSignalsRepository {
                           AND last_positive_observed_at > $2)
               OR EXISTS (SELECT 1 FROM cnc_chat_sawn_packet_signals WHERE packet_id=$1::uuid AND closed_observed_at IS NULL)
             AS positive`, [intent.packet_id, intent.negative_observed_at])).rows[0]?.positive === true;
-        const negative = await hasFreshNegativeEvidence(tx, intent.packet_id, new Date(intent.negative_observed_at));
+        // The zeros must be readings under the current reaction set (final review #3): a reaction added to the set
+        // after the intent was created may already sit on a file: such an intent is cancelled (the barrier stays) and
+        // the repoll under the current set decides again.
+        const negative = await hasFreshNegativeEvidence(tx, intent.packet_id, new Date(intent.negative_observed_at),
+          set.revision);
         if (!packet?.returned || current !== intent.return_ref || freshPositive || !negative) {
           return finish('cancelled_stale', 'cnc.chat_signal.return_reset_cancelled', {
             reason: !packet?.returned ? 'barrier_gone' : current !== intent.return_ref ? 'newer_return'
@@ -1222,16 +1243,19 @@ async function hasLiveEvidence(tx: TransactionClient, packetId: string, revision
   return (await tx.query<{ live: boolean }>(`
     SELECT EXISTS (SELECT 1 FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'
                     AND observation_state='present' AND thumbs_count > 0 AND reactions_revision=$2
-                    AND NOT reaction_baseline AND last_positive_observed_at > now() - make_interval(secs => $3)) AS live`,
+                    AND ${liveFileSql('')} AND last_positive_observed_at > now() - make_interval(secs => $3)) AS live`,
   [packetId, revision, POSITIVE_OBSERVATION_MAX_AGE_MS / 1000])).rows[0]?.live === true;
 }
 
-async function hasFreshNegativeEvidence(tx: TransactionClient, packetId: string, since: Date): Promise<boolean> {
+async function hasFreshNegativeEvidence(tx: TransactionClient, packetId: string, since: Date,
+  revision: number): Promise<boolean> {
   const row = (await tx.query<{ files: number; negative: number }>(`
     SELECT count(*)::int AS files,
            count(*) FILTER (WHERE observation_state='present' AND thumbs_count=0 AND NOT return_reset_suppressed
+                              AND reactions_revision=$3
                               AND last_negative_observed_at IS NOT NULL AND last_negative_observed_at >= $2)::int AS negative
-      FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'`, [packetId, since])).rows[0];
+      FROM cnc_chat_signal_messages WHERE packet_id=$1::uuid AND message_role='file'`,
+  [packetId, since, revision])).rows[0];
   return !!row && row.files > 0 && row.files === row.negative;
 }
 
