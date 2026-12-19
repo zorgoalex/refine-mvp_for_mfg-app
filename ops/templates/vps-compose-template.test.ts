@@ -55,6 +55,11 @@ describe('VPS compose backend runtime flags', () => {
       )
       .map(([name]) => name);
     expect(egressUsers).toEqual(['waha']);
+    // Hasura's query-log grew its json log to 3.9 GB in production without rotation.
+    expect(rendered.services.hasura.logging).toEqual({
+      driver: 'json-file',
+      options: { 'max-size': '50m', 'max-file': '3' },
+    });
   });
 
   it('passes the DB reader connector settings to the backend, flags off and the URL empty by default', () => {
