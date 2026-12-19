@@ -50,7 +50,7 @@ describe('OrderShow cut detail-picker guards', () => {
   it('renders embedded cut screen as a top order info tab', () => {
     expect(source).toContain("key: 'cut', label: 'Раскрой'");
     expect(source).toContain('import { CutPage }');
-    expect(source).toContain('<CutPage embeddedOrderId={record.order_id} />');
+    expect(source).toContain('<CutPage embeddedOrderId={record.order_id} onDirtyChange={cadVisible ? reportCutDirty : undefined} />');
     expect(source).toContain("activeInfoPanel === 'cut'");
   });
 

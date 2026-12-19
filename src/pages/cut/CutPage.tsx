@@ -981,9 +981,10 @@ async function fetchCutOrderOptions(dateFrom: string, dateTo: string): Promise<C
  */
 interface CutPageProps {
   embeddedOrderId?: number;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
+export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId, onDirtyChange }) => {
   const ordinaryReadActive = useOrderLifecycleReadActive();
   const cutPageResourceScope = `cut-page:${embeddedOrderId ?? 'root'}`;
   const cutPageReadGuard = useOrderAsyncReadGuard(cutPageResourceScope);
@@ -3974,6 +3975,10 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
       if (!g.manualLayout) return false;
       return (showAlternativeByGroup[g.cutGroupId] ?? false) !== g.manualLayout.isActive;
     });
+  useLayoutEffect(() => {
+    onDirtyChange?.(anyGroupDirty);
+    return () => onDirtyChange?.(false);
+  }, [anyGroupDirty, onDirtyChange]);
   const jobPdfPreviewBlockReason = cutPdfPreviewBlockReason({
     isFrozenResult: isHistoricalResult,
     hasUnsavedChanges: anyGroupDirty,

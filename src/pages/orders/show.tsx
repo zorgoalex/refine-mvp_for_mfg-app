@@ -8,7 +8,7 @@ import { LeftOutlined, WalletOutlined, FolderOutlined, ApartmentOutlined, Scisso
 import type { ColumnsType } from "antd/es/table";
 import { getTableColumnDataIndex, getTableStickyOffsetHeader } from './utils/tableCompatibility';
 import { resolveStickySummaryStuck } from './utils/stickySummaryStuck';
-import { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useReactToPrint } from "react-to-print";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTabStore } from "../../stores/tabStore";
@@ -112,7 +112,11 @@ import { runOrderSend } from './whatsappOrderSendModel';
 import { announceWhatsAppSendQueued, currentOwner } from '../../components/whatsapp/myWhatsAppSendsModel';
 import { invalidateOrderSendMenu, useOrderClientContacts, useOrderSendMenu } from './whatsappOrderSendSupport';
 import { OrderCatalogLinesTable } from './components/OrderCatalogLinesTable';
-import { useIsMobile } from '../../hooks/useDeviceTier';
+import { useDeviceTier } from '../../hooks/useDeviceTier';
+import { useQuery } from '@tanstack/react-query';
+import { cadApi } from '../../api/cadApi';
+import { canPlan, createTransfer, snapshotRows } from '../cad/orderEntry';
+import { getWorkspaceStateNamespace } from '../../workspace/workspaceStateNamespace';
 import { DetailCardList } from './mobile/DetailCardList';
 import { WorkbenchQuickPaymentSheet } from './mobile/WorkbenchQuickPaymentSheet';
 import { WorkbenchOrderPaymentsSection } from './mobile/WorkbenchOrderPaymentsSection';
@@ -174,7 +178,7 @@ import {
   useShow,
 } from "../../query/orderLifecycleQueries";
 import { useWorkspaceCheckpointAdapter } from '../../workspace/workspaceCheckpointReact';
-import { readWorkspaceCheckpointAdapterState } from '../../workspace/workspaceCheckpointRegistry';
+import { captureWorkspaceCheckpoint, readWorkspaceCheckpointAdapterState } from '../../workspace/workspaceCheckpointRegistry';
 import {
   restoreWorkspaceDomCheckpoint,
 } from '../../workspace/workspaceDomCheckpoint';
@@ -783,12 +787,26 @@ function asWorkspaceRecord(value: unknown): WorkspaceSerializableRecord | null {
     : null;
 }
 
+// Table cells are memoized independently of capabilities. Subscribe only the number cell.
+const CadFocus = createContext<((id: number) => void) | null>(null);
+function CadPosition({ id, number }: { id: number; number: number }) {
+  const focus = useContext(CadFocus);
+  if (!focus) return <>{number}</>;
+  return <Button type="link" size="small" style={{ height: 'auto', padding: 0 }}
+    aria-label={`Открыть позицию ${number} в CAD`} title="Показать деталь в CAD"
+    onDoubleClick={e => e.stopPropagation()}
+    onClick={e => { e.stopPropagation(); focus(id); }}>{number}</Button>;
+}
+
 export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const navigate = useNavigate();
   const dataProvider = useDataProvider();
   const isOperational = useOperationalUi();
-  const isWorkbench = useOptionalUiVariant()?.variant === 'workbench';
-  const isMobile = useIsMobile();
+  const variant = useOptionalUiVariant()?.variant;
+  const isWorkbench = variant === 'workbench';
+  const tier = useDeviceTier();
+  const isMobile = tier === 'phone';
+  const desktopEvolution = variant === 'evolution' && tier === 'desktop';
   const [quickPaymentOpen, setQuickPaymentOpen] = useState(false);
   const { isActive: isWorkspaceTabActive } = useKeepAlive();
   const ordinaryReadActive = useOrderLifecycleReadActive();
@@ -1837,7 +1855,19 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const bazisCutManage = can('cut.manage');
   const bazisCutLinkEnabled = bazisCutVisible && can('cut.view');
   const bazisProjectLinkEnabled = featureFlags.useBackendBazis && can('bazis.view');
-  const detailSelectionEnabled = cutEnabled || bazisCutVisible;
+  const cadOrderId = Number(record?.order_id);
+  const cadVisible = desktopEvolution && !deletedOrder && cadOrderId > 0 && cadOrderId === Number(currentOrderId)
+    && can('orders.view') && can('cad.view');
+  // A background read from the order card must never evict a cached CAD editor.
+  const capabilities = useQuery(['cad-order-capabilities', getWorkspaceStateNamespace()], cadApi.capabilities, {
+    enabled: cadVisible && ordinaryReadActive && isWorkspaceTabActive && can('cad.edit') && can('cut.view'),
+    retry: false,
+  });
+  const cadPlanning = cadVisible && !capabilities.isError && canPlan(capabilities.data, can);
+  const detailSelectionEnabled = cutEnabled || bazisCutVisible || cadPlanning;
+  const cutDirty = useRef(false);
+  const reportCutDirty = useCallback((dirty: boolean) => { cutDirty.current = dirty; }, []);
+  const returnDom = useRef<WorkspaceSerializableRecord | null>(asWorkspaceRecord(restoredShowCheckpoint?.dom));
   const [cutSelectMode, setCutSelectMode] = useState(
     () => restoredShowCheckpoint?.cutSelectMode === true,
   );
@@ -1878,10 +1908,42 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       dom: captureOrderShowDomCheckpoint(),
     }),
   });
-  useLayoutEffect(() => restoreWorkspaceDomCheckpoint(
-    tabKey,
-    asWorkspaceRecord(restoredShowCheckpoint?.dom),
-  ), [restoredShowCheckpoint, tabKey]);
+  const waitForOrder = desktopEvolution && (showLoading || !record);
+  const inactiveOrder = desktopEvolution && !isWorkspaceTabActive;
+  useLayoutEffect(() => {
+    if (inactiveOrder) {
+      returnDom.current = captureOrderShowDomCheckpoint();
+      return;
+    }
+    if (waitForOrder) return;
+    const dom = returnDom.current;
+    returnDom.current = null;
+    return restoreWorkspaceDomCheckpoint(tabKey, dom);
+  }, [captureOrderShowDomCheckpoint, inactiveOrder, tabKey, waitForOrder]);
+
+  const openCad = useCallback((mode?: 'focus' | 'jobs', ids: number[] = []) => {
+    if (!isWorkspaceTabActive || !cadVisible || !can('orders.view') || !can('cad.view')) return;
+    if (cutDirty.current) {
+      message.warning('Сначала сохраните или отмените ручные изменения раскроя.');
+      return;
+    }
+    const rows = mode && cadPlanning && canPlan(capabilities.data, can) ? snapshotRows(details, ids) : null;
+    if (mode && !rows) {
+      message.warning('Проверьте выбранные позиции, размеры, тираж и листовой материал. Обновите заказ и повторите выбор.');
+      return;
+    }
+    // A clean order can be evicted even while the workspace tab stays open.
+    if (!captureWorkspaceCheckpoint(tabKey)) {
+      message.warning('Не удалось запомнить состояние заказа. Повторите переход.');
+      return;
+    }
+    returnDom.current = captureOrderShowDomCheckpoint();
+    const state = mode && rows ? { cadTransfer: createTransfer({
+      owner: getWorkspaceStateNamespace(), orderId: cadOrderId, mode, rows,
+    }) } : undefined;
+    navigate(`/cad/orders/${cadOrderId}`, { state });
+  }, [cadOrderId, cadPlanning, cadVisible, capabilities.data, captureOrderShowDomCheckpoint, details, isWorkspaceTabActive, navigate, tabKey]);
+  const focusCad = useCallback((id: number) => openCad('focus', [id]), [openCad]);
 
 
   const cutSelectionOrderIdRef = useRef(Number(currentOrderId) || null);
@@ -2841,6 +2903,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       title: '№',
       dataIndex: 'detail_number',
       key: 'detail_number',
+      render: variant === 'evolution' ? (value, detail) => <CadPosition id={detail.detail_id} number={value} /> : undefined,
       width: 43,
       fixed: 'left',
       align: 'center',
@@ -3218,6 +3281,16 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
         },
       })
     : null;
+  const cadActions = cadVisible && (
+    <Space size={4}>
+      <Button size="small" onClick={() => openCad()}>Фрезеровки CAD</Button>
+      {cadPlanning && cutSelectionShown && cutSelectedDetailIds.length > 0 && (
+        <Button size="small" type="primary" onClick={() => openCad('jobs', cutSelectedDetailIds)}>
+          В CAD · {cutSelectedDetailIds.length} поз.
+        </Button>
+      )}
+    </Space>
+  );
   const orderShowDetailsToolbar = (
     <div ref={orderShowDetailsToolbarRef} className="order-show-details-toolbar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
       <div className="order-show-details-toolbar__title" style={{ fontSize: 14, fontWeight: 600, color: '#1890ff' }}>
@@ -3261,6 +3334,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               )}
             </>
           )}
+          {activeInfoPanel !== 'cut' && cadActions}
           <OrderDetailColumnSettingsButton
             tableKey="orderShow"
             definitions={orderDetailShowColumnDefinitions}
@@ -4231,9 +4305,10 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                   </div>
                 )}
 
+                {activeInfoPanel === 'cut' && cadActions && <div style={{ marginBottom: 8 }}>{cadActions}</div>}
                 {activeInfoPanel === 'cut' && (
                   cutColumnEnabled ? (
-                    <CutPage embeddedOrderId={record.order_id} />
+                    <CutPage embeddedOrderId={record.order_id} onDirtyChange={cadVisible ? reportCutDirty : undefined} />
                   ) : (
                     <span style={{ color: 'var(--app-text-muted)', fontStyle: 'italic' }}>Раскрой недоступен</span>
                   )
@@ -4653,6 +4728,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                 bazisProjectLinkEnabled={bazisProjectLinkEnabled} />
             ) : (
             <TableTopScroll className="order-show-details-table-wrap" horizontalEdgeScrollButton horizontalBackScrollButton={isWorkbench}>
+            <CadFocus.Provider value={cadPlanning ? focusCad : null}>
             <MemoizedOrderShowTable
               renderVersion={orderShowDetailTableRenderVersion}
               className={`${groupingActive ? 'details-grouped ' : ''}order-show-details-table`}
@@ -4779,6 +4855,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                 );
               }}
             />
+            </CadFocus.Provider>
             </TableTopScroll>
             )}
           </div>

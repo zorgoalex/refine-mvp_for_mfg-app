@@ -1124,6 +1124,19 @@ function persist() {
   });
 }
 
+// Temporary order-card focus is independent of checkboxes and serialized group folding.
+let orderFocus = null;
+function focusedOrderPart(i) {
+  return orderFocus === i && i === pick && activePick && !listMode && tab === -1;
+}
+function groupFolded(g) {
+  return g.fold && !(focusedOrderPart(pick) && memberIds(g).includes(pick));
+}
+function clearOrderFocus() {
+  orderFocus = null;
+}
+document.addEventListener('pointerdown', clearOrderFocus, true);
+document.addEventListener('keydown', clearOrderFocus, true);
 let listMode = false,
   managerFilter = 'all',
   managerQuery = '',
@@ -2691,7 +2704,7 @@ function draw(override) {
         activePick &&
         (i === pick || (!!groupAt(i) && groupAt(i) === groupAt(pick))) &&
         !drag?.marquee &&
-        (!marked.size || marked.has(i)),
+        (!marked.size || marked.has(i) || focusedOrderPart(i)),
       small = where === 'rest',
       used = small && own(i),
       wire = '#000000',
@@ -3383,20 +3396,20 @@ function setMarks(ids, b) {
 function groupHeader(g) {
   let ids = memberIds(g),
     checked = ids.every((i) => marked.has(i)),
-    fold = !!g.fold;
+    fold = groupFolded(g);
   return `<div class="groupRow ${checked ? 'chosen' : ''}" data-group="${g.id}" onclick="chooseGroup(${
     g.id
   })"><input type="checkbox" aria-label="Группа ${g.id}" ${
     checked ? 'checked' : ''
   } onclick="event.stopPropagation()" onchange="markList([${ids}],this.checked)"><button title="${
     fold ? 'Развернуть' : 'Свернуть'
-  }" aria-expanded="${!fold}" onclick="event.stopPropagation();foldGroup(${g.id})">${ic(
+  }" aria-expanded="${!fold}" onclick="event.stopPropagation();foldGroup(${g.id},${!!fold})">${ic(
     fold ? 'right' : 'down'
   )}</button>${ic('group')}<b>Группа ${g.id}</b><span>${ids.length} дет.</span></div>`;
 }
-function foldGroup(n) {
+function foldGroup(n, displayedFold) {
   let g = groupsOf().find((g) => g.id === n);
-  g.fold = !g.fold;
+  g.fold = !displayedFold;
   tree();
   persist();
 }
@@ -3415,7 +3428,7 @@ function treeNodes(list, row) {
       done.add(g.id);
       return (
         groupHeader(g) +
-        (g.fold
+        (groupFolded(g)
           ? ''
           : `<div class="children">${memberIds(g)
               .filter((j) => list.includes(j))
@@ -5428,6 +5441,48 @@ function checkJob(ids, enable) {
   rememberPanel();
   listData();
 }
+// Only the direct order tab accepts ERP positions. Check the whole operation before changing views.
+function applyOrderSelection({ mode, ids, variant, adding }) {
+  if (!input.orderEntry || input.readOnly || orderCount !== 1) return;
+  if (db.o !== 0 || variant !== doc.v || pending || drag || dragCard || large ||
+      $('dlg').open || document.body.classList.contains('carrying'))
+    return toast('Вернитесь к деталям заказа и завершите текущую операцию. Повторите выбор из заказа.');
+  if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || new Set(ids).size !== ids.length ||
+      ids.some(i => !Number.isInteger(i) || i < 0 || i >= book.parts.length)) return;
+  const first = ids[0];
+  if (mode === 'focus' && ids.length === 1) {
+    millFilters.cad = '';
+    if (listMode) {
+      focusSheet = previousCAD = null;
+      toggleView(false);
+    }
+    const savedMarked = new Set(marked);
+    go(-1, first);
+    selectPart(first);
+    // Focusing a grouped part must not add its group to the next F6 selection.
+    marked = savedMarked;
+    orderFocus = first;
+    render();
+    reveal();
+    return;
+  }
+  if (mode !== 'jobs') return;
+  const current = new Set(listSelection);
+  if (!listMode) for (const i of marked) current.add(localKey(i));
+  const next = new Set([...current, ...ids.map(localKey)]);
+  if (current.size && next.size > current.size && !adding)
+    return toast('Отметки изменились. Повторите выбор из заказа.');
+  if (next.size > 1000) return toast('Можно отметить до 1 000 деталей. Снимите часть отметок и повторите выбор.');
+  if (expandIds(ids, i => memberGroup(i)).some(i => !next.has(localKey(i))))
+    return toast('Выбрана часть группы CAD. Выберите всю группу или разгруппируйте её.');
+  orderFocus = null;
+  managerFilter = 'all';
+  managerQuery = millFilters.jobs = '';
+  toggleView(true);
+  checkJob(ids, true);
+  render();
+  $('jobsBody').querySelector('[data-job="' + first + '"]')?.scrollIntoView({ block: 'nearest' });
+}
 function resetChoice() {
   listSelection.clear();
   rememberPanel();
@@ -6053,6 +6108,7 @@ if (input.externalOrderList) {
       else toast(data.message);
       return;
     }
+    if (data?.type === 'orderSelection') return applyOrderSelection(data);
     const n = data?.index;
     if (input.readOnly) {
       if (data?.type !== 'view' || !Number.isInteger(n) || !Number.isInteger(data.variant) || !Number.isInteger(data.page))

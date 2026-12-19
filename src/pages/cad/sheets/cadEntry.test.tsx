@@ -2,6 +2,20 @@ import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, it, vi, expect } from 'vitest';
 import CadSheets from './CadSheets';
+import { createTransfer } from '../orderEntry';
+
+const entry = vi.hoisted(() => ({ key: '', revision: 1, tier: 'desktop', warning: vi.fn() }));
+vi.mock('../../../ui-variant/UiVariantProvider', () => ({ useOptionalUiVariant: () => ({ variant: 'evolution' }) }));
+vi.mock('../../../hooks/useDeviceTier', () => ({ useDeviceTier: () => entry.tier }));
+vi.mock('../../../workspace/workspaceStateNamespace', () => ({ getWorkspaceStateNamespace: () => 'test' }));
+vi.mock('../../../components/workspace/KeepAliveContext', () => ({
+  useKeepAlive: () => ({ isActive: true, activationRevision: entry.revision }),
+}));
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => vi.fn(),
+  useNavigationType: () => 'PUSH',
+  useLocation: () => ({ pathname: '/cad/orders/12', state: { cadTransfer: entry.key } }),
+}));
 const api = vi.hoisted(() => ({ setDirty: vi.fn(), sheetPrepare: vi.fn(), sheetPreview: vi.fn(), sheetSave: vi.fn() }));
 vi.mock('../../../stores/tabStore', () => ({ useTabStore: { getState: () => api } }));
 vi.mock('../../../api/cadApi', () => ({ cadApi: api }));
@@ -12,6 +26,7 @@ vi.mock('../../../api/authSession', () => {
 });
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
 vi.mock('antd', () => ({
+  message: { warning: entry.warning },
   Alert: 'aside',
   Button: 'button',
   Checkbox: 'input',
@@ -141,6 +156,9 @@ it('opens an order directly, skips plain fronts and preserves the session across
   expect(api.sheetSave).toHaveBeenCalledTimes(1);
   expect(api.setDirty).toHaveBeenLastCalledWith('/cad/orders/12', true);
   api.sheetPrepare.mockResolvedValueOnce({ sourceHash: 'changed' });
+  entry.tier = 'phone';
+  entry.revision++;
+  entry.key = createTransfer({ owner: 'test', orderId: 12, mode: 'jobs', rows: [{ id: 1, n: 1, pos: 1, w: 300, h: 400, stock: 1 }] });
   await act(async () => {
     root.update(render(true));
   });
@@ -148,6 +166,18 @@ it('opens an order directly, skips plain fronts and preserves the session across
   expect(root.root.findByProps({ className: 'cad-sheet-host' }).props.hidden).toBe(false);
   expect(root.root.findByProps({ role: 'status' }).children[0]).toContain('прежний состав');
   expect(saveButton().children).toContain('Повторить сохранение');
+  expect(saveButton().props.disabled).toBe(false);
+  expect(frame.props.style.pointerEvents).toBe('none');
+  entry.tier = 'desktop';
+  act(() => root.update(render(true)));
+  expect(frame.props.style.pointerEvents).toBe('none');
+  entry.tier = 'phone';
+  act(() => root.update(render(true)));
+  expect(frame.props.style.pointerEvents).toBe('none');
+  entry.tier = 'desktop';
+  act(() => root.update(render(true)));
+  expect(entry.warning).toHaveBeenCalledOnce();
+  expect(port.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'orderSelection' }));
   act(() => {
     root.root
       .findAllByType('button')

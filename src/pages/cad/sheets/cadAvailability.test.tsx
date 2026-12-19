@@ -1,3 +1,5 @@
+import React from 'react';
+import { act, create } from 'react-test-renderer';
 import { it, expect, vi } from 'vitest';
 import { CadPage } from '../CadPage';
 import { CadEditorPage } from '../CadEditorPage';
@@ -14,8 +16,37 @@ it('retains a mounted editor on background outages but closes on revoked access'
   const data = { enabled: true, editorEnabled: true, independentInstances: true, sheetsEnabled: true };
   for (const status of [undefined, 502, 403, 401]) {
     query.mockReturnValue({ data, isError: true, error: { status } });
-    expect(CadPage().type === CadEditorPage).toBe(status !== 403 && status !== 401);
+    const root = create(<CadPage />);
+    expect(root.root.findAllByType(CadEditorPage).length > 0).toBe(status !== 403 && status !== 401);
+    root.unmount();
   }
   query.mockReturnValue({ isError: true });
-  expect(CadPage().type).not.toBe(CadEditorPage);
+  const root = create(<CadPage />);
+  expect(root.root.findAllByType(CadEditorPage)).toHaveLength(0);
+  root.unmount();
+});
+
+it('suspends a mounted direct planner on loss of capabilities and recovers the same instance', () => {
+  const data = { enabled: true, editorEnabled: true, independentInstances: true, sheetsEnabled: true };
+  query.mockReturnValue({ data });
+  const root = create(<CadPage />);
+  const planner = root.root.findByType(CadEditorPage);
+  planner.props.plannerMounted.current = true;
+  for (const result of [
+    { data, isError: true, error: { status: 403 } },
+    { data: { ...data, enabled: false } },
+    { data: { ...data, editorEnabled: false } },
+    { data: { ...data, independentInstances: false } },
+    { data: { ...data, sheetsEnabled: false } },
+  ]) {
+    query.mockReturnValue(result);
+    act(() => root.update(<CadPage />));
+    expect(root.root.findByType(CadEditorPage)).toBe(planner);
+    expect(planner.props.sheetsEnabled).toBe(false);
+  }
+  query.mockReturnValue({ data });
+  act(() => root.update(<CadPage />));
+  expect(root.root.findByType(CadEditorPage)).toBe(planner);
+  expect(planner.props.sheetsEnabled).toBe(true);
+  root.unmount();
 });

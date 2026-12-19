@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-19", title: "Из заказа в CAD и обратно",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: ["В настольной Evolution можно открыть CAD по номеру позиции или передать отмеченные позиции в «Задания». Кнопка «К заказу» возвращает к подбору деталей."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-19", title: "Симуляция обработки листа",
     services: ["ERP", "SVG/DXF"], repositories: ["repo_erp", "repo_svgdxf"],
     added: ["Команда «Проверить технологию» в CAD и «Заданиях» показывает проходы фрезы, глубины и конфликты. Для поддерживаемых раскладок доступен G-код только для симулятора."],

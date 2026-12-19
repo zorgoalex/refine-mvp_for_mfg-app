@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import CadDirectory, { cadUser } from './CadDirectory';
-import { Alert, Button, Checkbox, Input, Modal, Space, Spin } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Space, Spin, message } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import type { SheetGeometry, SheetProject, SheetState } from '@shared/cad-sheets';
 import { authSession } from '../../../api/authSession';
+import { useKeepAlive } from '../../../components/workspace/KeepAliveContext';
+import { can } from '../../../utils/permissions';
+import { canPlan, resolveTransfer } from '../orderEntry';
+import { OrderArrival, ReturnToOrder, useCadDesktop } from '../OrderNavigation';
 import { cadApi } from '../../../api/cadApi';
 import { ordersApi } from '../../../api/ordersApi';
 import { cadDocumentsEqual } from '@shared/cad-workspace';
@@ -34,6 +38,7 @@ type OpenProject = {
   data: SheetProject;
   geometry: SheetGeometry;
   generation: number;
+  openedAt: number;
   copyName?: string;
 };
 type Recovery = { cadSelection?: CadSelection; state: SheetState; data: SheetProject; name: string };
@@ -71,6 +76,7 @@ export default function CadSheets({
   onProjects,
 }: Props) {
   const active = visible && !blocked;
+  const { activationRevision } = useKeepAlive();
   const [starting, begin] = useState(!!(direct && initial));
   const [selected, select] = useState<Map<number, string>>(() => new Map(initial ? [[initial, 'Открытый заказ']] : []));
   const [query, search] = useState(''),
@@ -207,6 +213,7 @@ export default function CadSheets({
           data: recovery ? { ...data, state: recovery.state } : data,
           geometry,
           generation: attempt,
+          openedAt: activationRevision,
           copyName: recovery?.name,
           cadSelection: recovery?.cadSelection,
         });
@@ -235,7 +242,7 @@ export default function CadSheets({
       <Alert
         type="warning"
         message="Доступ к раскрою приостановлен"
-        description="До восстановления доступа оставьте вкладку открытой. Несохранённые изменения хранятся только в этой вкладке."
+        description={<>{direct && <OrderArrival />}До восстановления доступа оставьте вкладку открытой. Несохранённые изменения хранятся только в этой вкладке.</>}
       />
     ) : null;
   if (blocked && !project) return locked;
@@ -281,6 +288,7 @@ export default function CadSheets({
   if (direct)
     return active ? (
       <>
+        <OrderArrival reason="Не удалось открыть планирование. После загрузки повторите выбор из заказа." />
         <Alert
           type="error"
           message={error}
@@ -384,6 +392,7 @@ export default function CadSheets({
 }
 
 function Planner({
+  openedAt,
   copyName,
   cadSelection,
   refreshing,
@@ -416,13 +425,30 @@ function Planner({
   const [selection, select] = useState<{ user: ReturnType<typeof cadUser>; id: number }>();
   const selected = selection?.user === cadUser() ? selection.id : undefined;
   const browsing = member !== undefined && !!selected;
-  const motionAvailable = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: active, retry: false }).data?.motion === true;
-  const drawing = useDrawingDownload(data, active && !blocked && !refreshing && !browsing, port, motionAvailable);
+  const desktop = useCadDesktop();
+  const directEntry = desktop && !!onProjects;
+  const { activationRevision } = useKeepAlive();
+  const capabilities = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: active, retry: false });
+  // A return to a cached project must finish checking the current source before accepting new positions.
+  const [verifiedAt, verify] = useState(openedAt);
+  const [sourceChanged, markChanged] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  // The document keeps its freshness guard even if a resize hides the desktop controls.
+  const [wasDesktop, rememberDesktop] = useState(directEntry);
   React.useLayoutEffect(() => {
-    frame.current?.toggleAttribute('inert', !active || browsing || !!data.stale || refreshing || !!drawing.motion);
-    if (!active || browsing || !!data.stale || refreshing || !!drawing.motion) frame.current?.blur();
+    if (directEntry) rememberDesktop(true);
+  }, [directEntry]);
+  const protectSource = directEntry || wasDesktop;
+  const checking = protectSource && verifiedAt !== activationRevision;
+  const sourceLocked = checking || (protectSource && sourceChanged);
+  const readOnly = !!data.stale || sourceLocked;
+  const drawing = useDrawingDownload(data, active && !blocked && !refreshing && !browsing && !sourceLocked, port, capabilities.data?.motion === true);
+  React.useLayoutEffect(() => {
+    const inert = !active || browsing || readOnly || refreshing || !!drawing.motion;
+    frame.current?.toggleAttribute('inert', inert);
+    if (inert) frame.current?.blur();
     if (!active || member === undefined) select(undefined);
-  }, [active, browsing, member, data.stale, refreshing,drawing.motion]);
+  }, [active, browsing, member, readOnly, refreshing, drawing.motion]);
 
   const [draft, setDraft] = useState<SheetState | undefined>(data.stale ? data.state : undefined),
     [busy, loading] = useState(false),
@@ -444,23 +470,30 @@ function Planner({
       inactive.current = true;
       return;
     }
-    if (!inactive.current) return;
+    if (!inactive.current && !checking) return;
     inactive.current = false;
     let cancelled = false;
     setNotice('Проверяю актуальность заказа…');
     void cadApi.sheetPrepare(data.source.orders.map((o) => o.id)).then(
       (next) => {
-        if (!cancelled)
-          setNotice(next.sourceHash === data.sourceHash ? '' : 'Заказ или настройки изменились. Показан прежний состав.');
+        if (cancelled) return;
+        const changed = next.sourceHash !== data.sourceHash;
+        markChanged(changed);
+        setCheckFailed(false);
+        verify(activationRevision);
+        setNotice(changed ? 'Заказ или настройки изменились. Показан прежний состав.' : '');
       },
       () => {
-        if (!cancelled) setNotice('Не удалось проверить актуальность заказа.');
+        if (cancelled) return;
+        setCheckFailed(true);
+        verify(activationRevision);
+        setNotice('Не удалось проверить актуальность заказа.');
       }
     );
     return () => {
       cancelled = true;
     };
-  }, [active, data]);
+  }, [active, data, activationRevision, checking]);
 
   // The workshop flushes and unmounts before an order enters the planner.
   // Both order and multi-order routes have exactly one tab owner.
@@ -507,6 +540,7 @@ function Planner({
         );
         port1.postMessage({
           externalOrderList: true,
+          orderEntry: !!onProjects,
           canExport: drawing.state.current.allowed,
           motionAvailable: drawing.capability.current,
           readOnly: !!data.stale,
@@ -542,7 +576,7 @@ function Planner({
     frame.contentWindow?.postMessage('cad-sheet-init', '*', [port2]);
   }
   async function save() {
-    if (blocked || !active || !draft || session.sending || data.stale) return;
+    if (blocked || !active || !draft || session.sending || data.stale || (sourceLocked && !session.pending)) return;
     loading(true);
     fail('');
     try {
@@ -579,8 +613,34 @@ function Planner({
   const examples = details.filter(({ row, key }) => sheetDrawing(row).kind === 'example' && geometry[key]).length;
   return (
     <div className="cad-sheet-host" hidden={!active}>
+      {directEntry && active && (
+        <OrderArrival
+          wait={!draft || checking || capabilities.isFetching}
+          receive={intent => {
+            const variant = draft?.docs[0]?.v;
+            if (!draft || !Number.isInteger(variant) || !port.current || readOnly || checkFailed || busy || refreshing || drawing.motion ||
+                session.pending || session.sending || capabilities.isError || !canPlan(capabilities.data, can)) {
+              message.warning('Выбор не передан. Проверьте доступ и состояние проекта, затем повторите выбор в заказе.');
+              return;
+            }
+            const ids = resolveTransfer(intent, data.source.orders);
+            if (!ids) {
+              message.warning('Выбор не передан. Изменились позиции, размеры, тираж или листовой материал. Обновите заказ.');
+              return;
+            }
+            const current = new Set(draft.checked);
+            const marked = marks.current;
+            if (marked) for (const id of marked.ids) current.add(`${marked.order}:${marked.variant}:${id}`);
+            const adding = intent.mode === 'jobs' && current.size > 0 && ids.some(i => !current.has(`0:${variant}:${i}`));
+            if (adding && !window.confirm('В CAD уже есть отметки. Добавить к ним выбранные позиции? Отмена оставит текущий выбор.')) return;
+            select(undefined);
+            port.current.postMessage({ type: 'orderSelection', mode: intent.mode, ids, variant, adding });
+          }}
+        />
+      )}
       {drawing.motion && <MotionDialog value={drawing.motion} onClose={drawing.closeMotion}/>}
       <header>
+        {desktop && <ReturnToOrder orders={data.source.orders} />}
         <Button
           size="small"
           loading={refreshing}
@@ -635,10 +695,11 @@ function Planner({
         <Input
           size="small"
           aria-label="Название проекта"
+          style={desktop ? { flex: '1 1 152px', minWidth: 112, maxWidth: 360 } : undefined}
           maxLength={100}
           value={name}
           onChange={(e) => rename(e.target.value)}
-          disabled={data.stale || refreshing}
+          disabled={readOnly || refreshing}
         />
         <span>
           {data.stale
@@ -671,7 +732,7 @@ function Planner({
         <Button
           size="small"
           type="primary"
-          disabled={refreshing || blocked || data.stale || !draft || (!session.pending && !name.trim())}
+          disabled={refreshing || blocked || data.stale || !draft || (!session.pending && (sourceLocked || !name.trim()))}
           loading={busy}
           onClick={() => void save()}
         >
@@ -682,7 +743,7 @@ function Planner({
         {active && member !== undefined && (
           <CadDirectory
             onBound={() => setNotice('Новые назначения доступны через «Обновить привязки».')}
-            readOnly={busy || refreshing || !!session.pending}
+            readOnly={sourceLocked || busy || refreshing || !!session.pending}
             selected={selected}
             select={(id) => select(id ? { user: cadUser(), id } : undefined)}
             project={{
@@ -696,7 +757,7 @@ function Planner({
         )}
         <iframe
           ref={frame}
-          style={{ pointerEvents: data.stale || refreshing ? 'none' : undefined }}
+          style={{ pointerEvents: readOnly || refreshing ? 'none' : undefined }}
           hidden={browsing}
           title="Проект раскроя CAD"
           sandbox="allow-scripts"
