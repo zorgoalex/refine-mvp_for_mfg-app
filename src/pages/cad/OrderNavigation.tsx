@@ -7,12 +7,12 @@ import { useTabStore } from '../../stores/tabStore';
 import { useOptionalUiVariant } from '../../ui-variant/UiVariantProvider';
 import { can } from '../../utils/permissions';
 import { getWorkspaceStateNamespace } from '../../workspace/workspaceStateNamespace';
-import { takeTransfer } from './orderEntry';
+import { supportsCadEntry, takeTransfer } from './orderEntry';
 
 export function useCadDesktop() {
   const ui = useOptionalUiVariant();
   const tier = useDeviceTier();
-  return ui?.variant === 'evolution' && tier === 'desktop';
+  return supportsCadEntry(ui?.variant) && tier === 'desktop';
 }
 
 type Order = { id: number; name: string };

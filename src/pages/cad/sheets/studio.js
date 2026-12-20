@@ -646,7 +646,7 @@ function modelPanel() {
   };
   c.ondblclick = () => orient(-17, -30, -7);
   c.onkeydown = (e) => {
-    if (e.ctrlKey || e.metaKey) return;
+    if (e.ctrlKey || e.metaKey || (workbench && (e.code === 'F6' || e.key === 'F6'))) return;
     e.stopPropagation();
     if (e.key === 'Escape' && large) enlarge();
     if (e.key === '+' || e.key === '-') modelZoom(e.key === '+' ? 1.2 : 0.83);
@@ -976,6 +976,9 @@ function sheetCount(l) {
 // stable index in that order. Never serialize an ERP name, dimension or path.
 const input = window.studioInput,
   port = window.studioPort;
+let workbench = input.workbench === true && input.externalOrderList === true;
+let viewEnabled = input.viewEnabled === true;
+document.body.classList.toggle('workbench', workbench);
 const geometryByRow = input.geometry;
 const sets = input.orders.map((order) => ({
   num: esc(order.name),
@@ -1120,6 +1123,7 @@ function persist() {
   scheduled = true;
   queueMicrotask(() => {
     scheduled = false;
+    if (workbench && listMode && previousCAD?.book) previousCAD.updated = true;
     port.postMessage({ type: 'draft', state: draft() });
   });
 }
@@ -1136,7 +1140,9 @@ function clearOrderFocus() {
   orderFocus = null;
 }
 document.addEventListener('pointerdown', clearOrderFocus, true);
-document.addEventListener('keydown', clearOrderFocus, true);
+document.addEventListener('keydown', (event) => {
+  if (!workbench || (event.code !== 'F6' && event.key !== 'F6')) clearOrderFocus();
+}, true);
 let listMode = false,
   managerFilter = 'all',
   managerQuery = '',
@@ -1189,7 +1195,7 @@ function optionsBar(c) {
     db.presets[c.profile].name
   )}" onchange="useProfile(+this.value)">${db.presets
     .map((t, i) => opt(i, esc(t.name), i === c.profile))
-    .join('')}</select></label>${btn('gear', 'Параметры профилей', 'editProfile()')}${sep}
+    .join('')}</select></label>${btn('gear', 'Параметры профилей', 'editProfile()')}${workbench && !listMode ? '<span class="sheetOptions">' : ''}${sep}
  <label title="Ориентация листа"><select aria-label="Ориентация" id="orientation" onchange="orientSheet(this.value)">${opt(
    'v',
    'Вертикально',
@@ -1201,7 +1207,7 @@ function optionsBar(c) {
  }</span> <label title="Разрешить поворот отдельных деталей"><input type="checkbox" name="turn" ${
     c.turn ? 'checked' : ''
   }  onchange="configure(this)">90°</label>
- ${btn('ok', 'Применить параметры листа', 'applyCfg()')}<span id="pending" ${pending ? '' : 'hidden'}>• Enter</span>`;
+ ${btn('ok', 'Применить параметры листа', 'applyCfg()')}<span id="pending" ${pending ? '' : 'hidden'}>• Enter</span>${workbench && !listMode ? '</span>' : ''}`;
 }
 function editProfile(n = cfg().profile, restore = false) {
   let p = (restore ? presetSeed : db.presets)[n].params,
@@ -1645,6 +1651,7 @@ let s,
   scale = 1,
   cache = [],
   marked = new Set(),
+  explicitMarks = null,
   pending = null,
   activeUid = 0;
 const all = () => a.map((_, i) => i),
@@ -1814,6 +1821,7 @@ function undo(redo = false) {
   (redo ? undoStack : future).push(snapshot());
   let back = from.pop();
   db.docs = back.docs;
+  jobPick = null;
   refreshGroups();
   listSelection = new Set(back.checked);
   focusSheet = null;
@@ -2087,6 +2095,7 @@ function penSet(value, refresh = true) {
     draw();
   } else if (refresh) toast('Допустимая толщина от 0,35 до 4 пикселей');
   if (refresh && $('pen')) $('pen').value = db.pen;
+  if (workbench && $('pen') && +$('pen').value === db.pen) $('pen').defaultValue = $('pen').value;
 }
 function cfgField(n, label, tip) {
   let value = cfg()[n];
@@ -2094,6 +2103,12 @@ function cfgField(n, label, tip) {
     Number.isFinite(value) ? value : ''
   }" oninput="configure(this)" onkeydown="if(event.key==='Enter')applyCfg()"></label>`;
 }
+function toggleMore() {
+  wide = !wide;
+  bars();
+  $('moreToggle').focus({ preventScroll: true });
+}
+
 function bars() {
   if (listMode) {
     $('tools').innerHTML = optionsBar(cfg());
@@ -2102,7 +2117,8 @@ function bars() {
   let p = a[pick],
     cut = sheetPage(pg),
     c = cfg();
-  $('bar').innerHTML = `${switcher()}${sep}<b class="brand">${ic('layers')} Zhihaz <em>CAD</em></b>${sep}${btn(
+  const brand = workbench ? '' : `${switcher()}${sep}<b class="brand">${ic('layers')} Zhihaz <em>CAD</em></b>${sep}`;
+  $('bar').innerHTML = `${brand}${btn(
     'folder',
     'Открыть заказ',
     'orders()'
@@ -2119,7 +2135,7 @@ function bars() {
    'minus',
    'Уменьшить',
    'zoom(.8)'
- )}<input id="zoomVal" title="Масштаб относительно вписанного вида" aria-label="Масштаб" onchange="setZoom(this.value)" value="${Math.round(
+ )}<input id="zoomVal" title="Масштаб относительно вписанного вида" aria-label="Масштаб" onchange="setZoom(this.value)" onkeydown="if(workbench && event.key==='Enter')this.blur()" value="${Math.round(
     view * 100
   )}%">${btn('plus', 'Увеличить', 'zoom(1.25)')}${btn('fit', 'Вписать всё · F', 'fit()')}${sep}
  <button id="gridToggle" title="Показать или скрыть сетку · G" aria-pressed="${gridOn}" class="${
@@ -2153,7 +2169,9 @@ function bars() {
     'Просмотр в 3D',
     'showDock(2)',
     dock === 2
-  )}${btn('dock', 'Панель объектов · Tab', 'toggleDock()')}${btn(
+  )}${btn('dock', 'Панель объектов · Tab', 'toggleDock()')}${workbench
+    ? `<button id="moreToggle" aria-controls="more" aria-expanded="${wide}" title="Дополнительные инструменты и параметры листа" onclick="toggleMore()">Ещё ${ic(wide ? 'up' : 'down')}</button>`
+    : btn(
     wide ? 'up' : 'down',
     wide ? 'Свернуть инструменты' : 'Дополнительные инструменты',
     'wide=!wide;bars()',
@@ -2180,6 +2198,7 @@ function bars() {
         ro || p.n === 1 || !!issue(p) || siblings(p).every((x) => same(x, p))
       )}${sep}${textBtn('list', 'Все страницы', 'allPages()')}${btn('gear', 'Справка по управлению', 'help()')}`
     : '';
+  $('tools').classList.toggle('sheetActive', workbench && !!cut);
   $('tools').innerHTML = `${optionsBar(c)}${cut ? allowSwitch() : ''}${sep}${btn(
     'snap',
     'Привязка при переносе',
@@ -2198,7 +2217,7 @@ function bars() {
  ${marked.size ? `<button class="sel" onclick="clearPick()" title="Снять выделение">Выбрано ${marked.size} ×</button>` : ''}
 
 
- <label>Шаг <input aria-label="Шаг смещения" type="number" min="1" value="${step}" onchange="step=clamp(Math.round(+this.value),1,1000);this.value=step"></label>${sep}
+ <label>Шаг <input aria-label="Шаг смещения" type="number" min="1" value="${step}" onchange="step=clamp(Math.round(+this.value),1,1000);this.value=step;if(workbench)this.defaultValue=this.value" onkeydown="if(workbench && event.key==='Enter')this.blur()"></label>${sep}
  ${
    cut
      ? textBtn('nest', 'Переразложить', 'batch(1)') +
@@ -2209,7 +2228,7 @@ function bars() {
  ${
    activePick
      ? ` <b>${id(p)}</b> <span>${size(p)} × ${finish(p).t}</span>
- ${textBtn('tool', name(p), ro ? 'work();catalog()' : 'catalog()')}${btn(
+ ${textBtn('tool', name(p), ro ? 'work();catalog()' : 'catalog()', false, 'millingName')}${btn(
          'chat',
          'Комментарий',
          'commentDlg()',
@@ -2223,7 +2242,7 @@ function bars() {
      ? '<span class="muted">' + ic('lock') + ' Оригинал</span>'
      : pg.kind === 'alt'
      ? textBtn('ok', 'Применить копию', 'useAlt()')
-     : esc(book.title)
+     : workbench ? `<span class="variantTitle" title="${esc(book.title)}">${esc(book.title)}</span>` : esc(book.title)
  }`;
   if (gridOn && bounds && $('gridStride')) {
     let n = 1;
@@ -2424,7 +2443,7 @@ function tree() {
     (i) =>
       millMatch(millFilters.cad, name(a[i])) &&
       [id(a[i]), size(a[i]), name(a[i]), partMaterial(a[i])].join(' ').toLowerCase().includes(q) &&
-      { all: true, free: !byKey.has(localKey(i)), here: !!onPage(i), rest: remaining.has(i), picked: marked.has(i) }[
+      { all: true, free: !byKey.has(localKey(i)), here: !!onPage(i), rest: remaining.has(i), picked: checkedForCut(i) }[
         scope.value
       ]
   );
@@ -2433,7 +2452,7 @@ function tree() {
   let available = list;
   $('tree').innerHTML =
     `<div class="obj head"><input aria-label="Отметить видимые" type="checkbox" ${
-      available.length && available.every((i) => marked.has(i)) ? 'checked' : ''
+      available.length && available.every(checkedForCut) ? 'checked' : ''
     } onchange="markList([${available}],this.checked)"><span>Поз.</span><span>Ш × В</span><span>Материал</span><span>Фрезеровка</span><span>Лист</span></div>` +
     treeNodes(list, (i) => {
       let p = a[i],
@@ -2453,7 +2472,7 @@ function tree() {
       )}${clearanceTip(risk,i)}" onclick="rowPick(${i},event)" ondblclick="jump(${i})">
  <input type="checkbox" aria-label="Для раскроя ${id(
    p
- )}" onclick="event.stopPropagation()" onchange="markList([${i}],this.checked)" ${marked.has(i) ? 'checked' : ''}>
+ )}" onclick="event.stopPropagation()" onchange="markList([${i}],this.checked)" ${checkedForCut(i) ? 'checked' : ''}>
  <b>${id(p)}</b><span>${p.w}×${p.h}</span><span class="material">${partMaterial(p)}</span><span class="ell millName ${
         finish(p).t !== 16 || !/^МДФ/i.test(p.base) ? 'special' : ''
       } ${name(p) === 'Модерн' ? 'modern' : ''} ${issue(p) ? 'flag' : ''}">${name(p)}</span><span class="ln ell">${
@@ -2462,7 +2481,37 @@ function tree() {
     }) +
     (list.length ? '' : '<p class="pad">Нет совпадений</p>');
 }
+// Only an explicit CAD selection edits the Jobs checklist. Navigation and group focus are temporary.
+function checkedForCut(i) {
+  return workbench ? listSelection.has(localKey(i)) : marked.has(i);
+}
+function checkedIds() {
+  return all().filter(checkedForCut);
+}
+function selectChecks() {
+  marked = explicitMarks = new Set(checkedIds());
+}
+function editChecks(remove, add) {
+  if (!workbench || listMode || input.readOnly) return true;
+  const next = new Set(listSelection);
+  for (const i of remove) next.delete(localKey(i));
+  for (const i of add) next.add(localKey(i));
+  if (next.size > 1000) {
+    toast('Можно отметить до 1 000 деталей. Снимите часть отметок и повторите выбор.');
+    return false;
+  }
+  if (next.size !== listSelection.size || [...next].some((key) => !listSelection.has(key))) {
+    listSelection = next;
+    rememberPanel();
+  }
+  return true;
+}
 function markList(ids, b) {
+  if (workbench) {
+    const members = expandIds(ids);
+    if (!editChecks(b ? [] : members, b ? members : [])) return render();
+    selectChecks();
+  }
   setMarks(ids, b);
 }
 function reveal() {
@@ -2478,6 +2527,11 @@ function rowPick(i, e) {
   selectPart(i);
 }
 function extendClick(i, add) {
+  if (workbench) {
+    const anchor = clickedPick && activePick ? expandIds([pick]) : [];
+    const enable = add || !(checkedForCut(i) || anchor.includes(i));
+    return markList(enable ? [i, ...anchor] : [i], enable);
+  }
   if (clickedPick && activePick && !marked.size) marked = new Set(expandIds([pick]));
   markList([i], add || !marked.has(i));
 }
@@ -2525,7 +2579,7 @@ function statusLine() {
     marked.size ? ' · выбрано ' + marked.size : ''
   }</span>${selectedAreaText()}<span class="grow"></span><span id="coords">X —　Y —</span><span class="optional">мм</span>`;
 }
-function render() {
+function reportView() {
   if (input.externalOrderList)
     port.postMessage({
       type: 'display',
@@ -2533,8 +2587,16 @@ function render() {
       index: listMode ? db.o : 0,
       selection: listMode
         ? undefined
-        : { order: db.o, variant: doc.v, page: tab, pick, activePick, clickedPick, ids: [...marked] },
+        : {
+            order: db.o, variant: doc.v, page: tab, pick, activePick, clickedPick,
+            // ERP uses ids for adding positions, marked only for restoring local CAD operations.
+            ids: workbench ? checkedIds() : [...marked],
+            ...(workbench ? { marked: [...marked], explicit: marked === explicitMarks } : {}),
+          },
     });
+}
+function render() {
+  reportView();
   $('libraryDefs').innerHTML = defs();
   if (listMode) {
     viewObserver?.disconnect();
@@ -2654,6 +2716,7 @@ function gridSpacing(input) {
     input.value = gridMm;
     toast('Укажите шаг сетки от 1 до 10 000 мм');
   }
+  if (workbench) input.defaultValue = input.value;
   draw();
 }
 function gridSVG(x0, y0, left, top, right, bottom) {
@@ -2847,7 +2910,10 @@ function draw(override) {
   canvas.dataset.mode = mode;
   bounds = { originX, originY };
   drawRulers(W, H, originX, originY);
-  if ($('zoomVal')) $('zoomVal').value = Math.round(view * 100) + '%';
+  if ($('zoomVal')) {
+    $('zoomVal').value = Math.round(view * 100) + '%';
+    if (workbench) $('zoomVal').defaultValue = $('zoomVal').value;
+  }
 }
 function drawRulers(W, H, x, y) {
   let span = 65 / scale,
@@ -3323,8 +3389,9 @@ function startWorking() {
   activeUid = pg.uid;
   dock = 0;
 }
-function updateSelected(ids, lead = ids[0]) {
+function updateSelected(ids, lead = ids[0], explicit = false) {
   marked = new Set(ids);
+  if (workbench && explicit) explicitMarks = marked;
   activePick = lead != null;
   clickedPick = false;
   if (lead != null) pick = lead;
@@ -3395,7 +3462,7 @@ function setMarks(ids, b) {
 }
 function groupHeader(g) {
   let ids = memberIds(g),
-    checked = ids.every((i) => marked.has(i)),
+    checked = ids.every(checkedForCut),
     fold = groupFolded(g);
   return `<div class="groupRow ${checked ? 'chosen' : ''}" data-group="${g.id}" onclick="chooseGroup(${
     g.id
@@ -3929,6 +3996,8 @@ canvas.onpointerdown = (e) => {
     action,
     old: pan.slice(),
     base: new Set(marked),
+    checks: workbench && action === 'select' ? new Set(checkedIds()) : null,
+    explicit: marked === explicitMarks,
     add: e.shiftKey,
     flip: e.ctrlKey || e.metaKey,
     hit: cache.find((p) => p.i === i),
@@ -3957,7 +4026,7 @@ canvas.onpointermove = (e) => {
   }
   if (d.action === 'select') {
     d.marquee = { x: Math.min(x, d.x), y: Math.min(y, d.y), w: Math.abs(dx), h: Math.abs(dy) };
-    marked = new Set(withModifiers(d.base, boxHits(d.marquee), d.add, d.flip));
+    marked = new Set(withModifiers(d.checks || d.base, boxHits(d.marquee), d.add, d.flip));
     tree();
     statusLine();
     draw();
@@ -3976,7 +4045,14 @@ canvas.onpointerup = (e) => {
   }
   if (d.action === 'select') {
     if (!d.moved && !d.flip && !d.add) return clearPick();
-    return updateSelected([...marked]);
+    if (workbench && !d.moved) return;
+    if (workbench && !editChecks(all(), marked)) {
+      marked = d.base;
+      if (d.explicit) explicitMarks = marked;
+      return render();
+    }
+    updateSelected([...marked], undefined, true);
+    return;
   }
   if (d.action === 'move' && d.moved) {
     let dest = transferHover(e);
@@ -4009,7 +4085,10 @@ canvas.onpointerup = (e) => {
   selectPart(d.i, true);
 };
 function cancelMove() {
-  if (drag?.base) marked = drag.base;
+  if (drag?.base) {
+    marked = drag.base;
+    if (drag.explicit) explicitMarks = marked;
+  }
   drag = zoomRect = null;
   clearTransfer();
   render();
@@ -4037,6 +4116,12 @@ document.addEventListener('pointerdown', (e) => {
 });
 $('popup').addEventListener('click', hideMenu);
 document.addEventListener('keydown', (e) => {
+  if (workbench && (e.code === 'F6' || e.key === 'F6')) {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    if (!e.repeat) requestView('toggle');
+    return;
+  }
   if (dragCard?.rows) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -4064,7 +4149,10 @@ document.addEventListener('keydown', (e) => {
     }
     if (!listMode && e.code === 'KeyA') {
       e.preventDefault();
-      updateSelected(expandIds(cache.map((t) => t.i)));
+      const ids = expandIds(cache.map((t) => t.i));
+      if (!workbench || editChecks(all(), ids)) {
+        updateSelected(ids, undefined, true);
+      }
       return;
     }
     if (e.code === 'KeyZ') {
@@ -4165,7 +4253,7 @@ function batch(kind = 'new') {
     c = isNew ? forNew() : cfg(),
     pool = all();
   if (!valid(c)) return toast('Проверьте размер листа и отступы');
-  let sel = pool.filter((i) => marked.has(i));
+  let sel = isNew && workbench ? checkedIds() : pool.filter((i) => marked.has(i));
   if (!sel.length && !isNew && pg.items.length) sel = pg.items.map((o) => o.i);
   if (!sel.length) sel = free();
   let list = pool
@@ -4312,6 +4400,7 @@ function selectedAreaText() {
   } дет. · <b>${(area / 1e6).toLocaleString('ru-RU', { minimumFractionDigits: 3, maximumFractionDigits: 6 })} м²</b></span>`;
 }
 function clearPick() {
+  if (workbench && marked === explicitMarks && marked.size) editChecks(marked, []);
   clickedPick = false;
   activePick = false;
   marked.clear();
@@ -4573,6 +4662,7 @@ function sheetName(ref) {
 }
 function openSheet(j, n, i) {
   if (listMode) {
+    if (workbench) return toggleView(false, { j, n, i });
     listMode = false;
     clearTransfer();
     document.body.classList.remove('listing');
@@ -4592,6 +4682,7 @@ function rememberPanel() {
 let listRefs = [],
   focusSheet = null,
   previousCAD = null,
+  jobPick = null,
   deskOptions = null;
 function focusCard(p) {
   focusSheet = p;
@@ -5285,6 +5376,7 @@ function commitJob44(directSources) {
     focusSheet = added[0];
   }
   previousCAD = null;
+  jobPick = null;
   tab = book.pages.indexOf(focusSheet);
   sync();
   pick = pg?.items[0]?.i ?? 0;
@@ -5365,19 +5457,60 @@ function openRef(n, i) {
   if (r) openSheet(r.j, r.n, i);
 }
 function openFocused() {
+  if (workbench && jobPick) return toggleView(false);
   let r = listRefs.find((t) => t.p === focusSheet);
-  if (r) openSheet(r.j, r.n);
+  if (r) openSheet(r.j, r.n, chosenJobPart(r.j));
   else toggleView(false);
 }
-function toggleView(next) {
-  if (listMode === next) return;
+// Search the whole variant, including unplaced parts. Shared sheets use source keys.
+function chosenJobPart(j) {
+  if (!workbench || !jobPick) return undefined;
+  const i = activeBook(j).parts.findIndex((_, index) => instance(j, index) === jobPick);
+  return i < 0 ? undefined : i;
+}
+
+function requestView(view) {
+  if (!workbench || !viewEnabled || !['cad', 'jobs', 'toggle'].includes(view)) return;
+  toggleView(view === 'toggle' ? !listMode : view === 'jobs');
+}
+
+function canLeaveView() {
+  if (input.readOnly) return false;
+  if ($('dlg').open || large || drag || dragCard || document.body.classList.contains('carrying')) {
+    toast('Завершите текущую операцию перед сменой режима.');
+    return false;
+  }
+  if (pending) {
+    toast('Примените параметры листа кнопкой ✓ или клавишей Enter.');
+    return false;
+  }
+  if (!listMode && ['mx', 'my'].some((id) => $(id) && $(id).value !== $(id).defaultValue)) {
+    toast('Примените координаты X и Y или верните прежние значения.');
+    return false;
+  }
+  const field = document.activeElement;
+  if (document.hasFocus() && field?.matches('input[type=number], #zoomVal') &&
+      (field.validity?.badInput || field.value !== field.defaultValue)) {
+    toast('Завершите ввод значения клавишей Enter или Tab.');
+    return false;
+  }
+  return true;
+}
+
+function toggleView(next, target) {
+  if (listMode === next || (workbench && !canLeaveView())) return;
   clearTransfer();
   drag = dragCard = null;
+  const wasSolo = solo;
   solo = false;
   hideMenu();
   if (next) {
-    previousCAD = { j: db.o, tab, pick };
-    changeSelection([...marked], true);
+    jobPick = null;
+    previousCAD = workbench
+      ? { j: db.o, book, pg, tab, pick, activePick, clickedPick, dock, view, pan, marked: new Set(marked),
+          checked: new Set(listSelection), explicit: marked === explicitMarks, solo: wasSolo }
+      : { j: db.o, tab, pick };
+    if (!workbench) changeSelection([...marked], true);
     focusSheet = real(pg) ? pg : null;
     listMode = true;
     if (db.o >= orderCount) {
@@ -5391,12 +5524,53 @@ function toggleView(next) {
     deskOptions = null;
     deskOptions = params(cfg());
     document.body.classList.add('listing');
-    rememberPanel();
+    if (!workbench) rememberPanel();
     render();
   } else {
     listMode = false;
     document.body.classList.remove('listing');
+    if (target) {
+      if (target.j !== db.o) selectContext(target.j);
+      // A link opens one part. Jobs checks must never expand a subsequent Delete.
+      return go(target.n, target.i);
+    }
     let r = listRefs.find((t) => t.p === focusSheet);
+    const prev = previousCAD;
+    // A shared book contains only the instances included in that layout. Never
+    // leave Delete armed on an unrelated part if the user chose another one.
+    const destination = r?.j ?? prev?.j ?? db.o;
+    if (workbench && jobPick && destination >= orderCount && db.docs[destination] &&
+        chosenJobPart(destination) == null) {
+      const source = sourceOf(jobPick);
+      const chosen = chosenJobPart(source);
+      if (chosen != null) {
+        selectContext(source);
+        return go(-1, chosen);
+      }
+    }
+    // A round trip is not a page change. go() would reset search, inspector and active part.
+    if (workbench && prev?.book && db.docs[prev.j] && activeBook(prev.j) === prev.book &&
+        (prev.book.pages[prev.tab] || null) === prev.pg && (r?.p ?? null) === (real(prev.pg) ? prev.pg : null)) {
+      selectContext(prev.j);
+      ({ tab, pick, activePick, clickedPick, dock, view, pan, solo } = prev);
+      sync();
+      const same = prev.checked.size === listSelection.size && [...listSelection].every((k) => prev.checked.has(k));
+      const chosen = chosenJobPart(db.o);
+      // Restore only the original CAD manipulation selection on an unchanged round trip.
+      // A different Jobs focus or checklist keeps its own checks, not a bulk Delete target.
+      marked = same && chosen == null ? prev.marked : new Set();
+      if (prev.explicit && marked === prev.marked) explicitMarks = marked;
+      if (chosen != null) {
+        pick = chosen;
+        activePick = true;
+        clickedPick = false;
+        solo = false;
+      }
+      if (prev.updated && prev.j >= orderCount) persist();
+      render();
+      reveal();
+      return;
+    }
     if (r) {
       selectContext(r.j);
       tab = r.n;
@@ -5408,8 +5582,8 @@ function toggleView(next) {
       tab = -1;
       pick = 0;
     }
-    go(tab, pick);
-    marked = new Set(all().filter((i) => listSelection.has(localKey(i))));
+    go(tab, chosenJobPart(db.o) ?? pick);
+    if (!workbench) marked = new Set(all().filter((i) => listSelection.has(localKey(i))));
     render();
     reveal();
   }
@@ -5418,14 +5592,16 @@ function goCad(n = tab, i = pick) {
   openSheet(db.o, n, i);
 }
 function jobOrder(n) {
+  jobPick = null;
   focusSheet = null;
   previousCAD = null;
   setOrder(n);
   persist();
 }
-function jobSelect(i) {
+function jobSelect(i, enable = !listSelection.has(localKey(i))) {
+  if (workbench) jobPick = localKey(i);
   pick = i;
-  checkJob([i], !listSelection.has(localKey(i)));
+  checkJob([i], enable);
 }
 function changeSelection(ids, enable) {
   const next = new Set(listSelection);
@@ -5449,6 +5625,7 @@ function applyOrderSelection({ mode, ids, variant, adding }) {
     return toast('Вернитесь к деталям заказа и завершите текущую операцию. Повторите выбор из заказа.');
   if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || new Set(ids).size !== ids.length ||
       ids.some(i => !Number.isInteger(i) || i < 0 || i >= book.parts.length)) return;
+  if (input.workbench && !canLeaveView()) return;
   const first = ids[0];
   if (mode === 'focus' && ids.length === 1) {
     millFilters.cad = '';
@@ -5457,10 +5634,12 @@ function applyOrderSelection({ mode, ids, variant, adding }) {
       toggleView(false);
     }
     const savedMarked = new Set(marked);
+    const wasExplicit = input.workbench && marked === explicitMarks;
     go(-1, first);
     selectPart(first);
     // Focusing a grouped part must not add its group to the next F6 selection.
     marked = savedMarked;
+    if (wasExplicit) explicitMarks = marked;
     orderFocus = first;
     render();
     reveal();
@@ -5468,7 +5647,7 @@ function applyOrderSelection({ mode, ids, variant, adding }) {
   }
   if (mode !== 'jobs') return;
   const current = new Set(listSelection);
-  if (!listMode) for (const i of marked) current.add(localKey(i));
+  if (!input.workbench && !listMode) for (const i of marked) current.add(localKey(i));
   const next = new Set([...current, ...ids.map(localKey)]);
   if (current.size && next.size > current.size && !adding)
     return toast('Отметки изменились. Повторите выбор из заказа.');
@@ -5490,6 +5669,7 @@ function resetChoice() {
 }
 function chooseOnMini(r, i) {
   const k = instance(r.j, i);
+  if (workbench) jobPick = k;
   const [j, version, local] = k.split(':').map(Number);
   focusSheet = r.p;
   const switched = db.docs[j].v !== version;
@@ -5642,7 +5822,7 @@ function listData() {
         }"  data-job="${i}" class="${checked ? 'checked' : ''}" onclick="jobSelect(${i})">
  <td><input type="checkbox" aria-label="Выбрать ${id(
    p
- )}" onclick="event.stopPropagation()" onchange="checkJob([${i}],this.checked)" ${checked ? 'checked' : ''}></td><td>${id(
+ )}" onclick="event.stopPropagation()" onchange="${workbench ? 'jobSelect(' + i + ',this.checked)' : 'checkJob([' + i + '],this.checked)'}" ${checked ? 'checked' : ''}></td><td>${id(
           p
         )}</td>
  <td>${diagram(p)}</td><td><button class="jobLink" title="${partInfo(
@@ -5717,15 +5897,17 @@ function listData() {
 function listRender() {
   let top = $('jobscroll')?.scrollTop || 0,
     st = $('sheetsGrid')?.scrollTop || 0;
-  $('bar').innerHTML = `<b class="brand">${ic('layers')} Zhihaz <em>CAD</em></b>${sep}${switcher()}${sep}${btn(
+  const heading = workbench
+    ? `<span class="orderTitle" title="Заказ № ${s.num}">Заказ № ${s.num}</span><span class="variantTitle" title="${esc(book.title)}">· ${esc(book.title)}</span>`
+    : `Заказ № ${s.num}<span>· ${esc(book.title)}</span>`;
+  const brand = workbench ? '' : `<b class="brand">${ic('layers')} Zhihaz <em>CAD</em></b>${sep}${switcher()}${sep}`;
+  $('bar').innerHTML = `${brand}${btn(
     'undo',
     'Отменить',
     'undo()',
     false,
     !undoStack.length
-  )}${btn('redo', 'Повторить', 'undo(true)', false, !future.length)}${sep}<b>Задания на раскрой</b>${sep}Заказ № ${
-    s.num
-  }<span>· ${esc(book.title)}</span><span class="grow"></span>${textBtn('cursor', 'Показать в CAD', 'openFocused()')}`;
+  )}${btn('redo', 'Повторить', 'undo(true)', false, !future.length)}${sep}<b>Задания на раскрой</b>${sep}${heading}<span class="grow"></span>${textBtn('cursor', 'Показать в CAD', 'openFocused()')}`;
   $('more').hidden = true;
   $('tools').innerHTML = optionsBar(cfg()) + sep + '<span class="muted">Настройки сохраняются в проекте</span>';
   $(
@@ -5828,6 +6010,7 @@ function moveInList(src, dst, i, duplicate, desired) {
   }
   to.p.items.push(...fitted);
   if (!duplicate) from.p.items = from.p.items.filter((o) => !moving.includes(o));
+  if (workbench) jobPick = instance(from.j, i);
   focusSheet = to.p;
   previousCAD = null;
   tab = book.pages.indexOf(to.p);
@@ -6087,6 +6270,23 @@ function wood(u, v) {
 if (input.externalOrderList) {
   document.body.classList.add('externalOrders');
   port.onmessage = ({ data }) => {
+    if (data?.type === 'sheetViewAccess') {
+      if (typeof data.workbench !== 'boolean' || typeof data.enabled !== 'boolean') return;
+      viewEnabled = data.enabled;
+      if (workbench !== data.workbench) {
+        workbench = input.workbench = data.workbench;
+        document.body.classList.toggle('workbench', workbench);
+        if (listMode) listRender();
+        else {
+          // A resize must not change draft checks, expand the Delete target or reset inspector inputs.
+          bars();
+          tree();
+          reportView();
+        }
+      }
+      return;
+    }
+    if (data?.type === 'sheetView') return requestView(data.view);
     if (data?.type==='motionAccess') {
       if (input.motionAvailable !== data.allowed) {
         input.motionAvailable = data.allowed;
@@ -6147,8 +6347,13 @@ if (
 ) {
   const { page, ids } = restoredSelection;
   if (Number.isInteger(page) && page >= 0 && book.pages[page] && !book.pages[page].hidden) go(page);
-  const valid = ids.filter((i) => Number.isInteger(i) && i >= 0 && i < a.length);
-  if (valid.length) setMarks(valid, true);
+  const local = Array.isArray(restoredSelection.marked) ? restoredSelection.marked : ids;
+  const valid = local.filter((i) => Number.isInteger(i) && i >= 0 && i < a.length);
+  if (workbench) {
+    // The checklist is already in draft.checked. Do not promote it to a move/Delete selection.
+    marked = new Set(valid);
+    if (restoredSelection.explicit === true) explicitMarks = marked;
+  } else if (valid.length) setMarks(valid, true);
   if (Number.isInteger(restoredSelection.pick) && a[restoredSelection.pick]) {
     pick = restoredSelection.pick;
     activePick = !!restoredSelection.activePick;

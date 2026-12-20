@@ -4,8 +4,8 @@ import { afterEach, it, vi, expect } from 'vitest';
 import CadSheets from './CadSheets';
 import { createTransfer } from '../orderEntry';
 
-const entry = vi.hoisted(() => ({ key: '', revision: 1, tier: 'desktop', refetch: vi.fn(), warning: vi.fn() }));
-vi.mock('../../../ui-variant/UiVariantProvider', () => ({ useOptionalUiVariant: () => ({ variant: 'evolution' }) }));
+const entry = vi.hoisted(() => ({ key: '', revision: 1, tier: 'desktop', variant: 'workbench', refetch: vi.fn(), warning: vi.fn() }));
+vi.mock('../../../ui-variant/UiVariantProvider', () => ({ useOptionalUiVariant: () => ({ variant: entry.variant }) }));
 vi.mock('../../../hooks/useDeviceTier', () => ({ useDeviceTier: () => entry.tier }));
 vi.mock('../../../workspace/workspaceStateNamespace', () => ({ getWorkspaceStateNamespace: () => 'test' }));
 vi.mock('../../../components/workspace/KeepAliveContext', () => ({
@@ -109,11 +109,29 @@ it('opens an order directly, skips plain fronts and preserves the session across
     act(() => {
       port.onmessage?.({ data: { type: 'display', jobs, index } });
     });
+  const viewButtons = () => root.root.findByProps({ className: 'cad-view-switch' }).findAllByType('button');
+  expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ workbench: true, viewEnabled: true }));
+  expect(viewButtons()[0].props.disabled).toBe(true);
   show(true, 1);
+  expect(viewButtons()[0].props.disabled).toBe(true);
   expect(root.root.findAllByProps({ className: 'cad-directory' })).toHaveLength(0);
   show(true, 0);
+  expect(viewButtons()[1].props['aria-pressed']).toBe(true);
+  expect(viewButtons()[0].props.disabled).toBe(false);
   expect(root.root.findAllByProps({ className: 'cad-directory' })).toHaveLength(1);
   show(false, 0);
+  expect(viewButtons()[0].props['aria-pressed']).toBe(true);
+  entry.tier = 'phone';
+  act(() => root.update(render(true)));
+  expect(root.root.findAllByProps({ className: 'cad-view-switch' })).toHaveLength(0);
+  expect(port.postMessage).toHaveBeenCalledWith({ type: 'sheetViewAccess', workbench: false, enabled: true });
+  entry.tier = 'desktop';
+  entry.variant = 'evolution';
+  act(() => root.update(render(true)));
+  expect(root.root.findAllByProps({ className: 'cad-view-switch' })).toHaveLength(0);
+  entry.variant = 'workbench';
+  act(() => root.update(render(true)));
+  expect(viewButtons()[0].props['aria-pressed']).toBe(true);
   expect(root.root.findByType('iframe')).toBe(frame);
   expect(api.setDirty).not.toHaveBeenCalled();
   act(() => {
@@ -196,7 +214,11 @@ it('opens an order directly, skips plain fronts and preserves the session across
     saveButton().props.onClick();
   });
   expect(api.sheetSave.mock.calls[1]).toEqual(api.sheetSave.mock.calls[0]);
+  const delayed = port.onmessage;
   act(() => root.unmount());
+  expect(port.close).toHaveBeenCalledOnce();
+  expect(port.onmessage).toBeNull();
+  delayed?.({ data: { type: 'display', jobs: true, index: 0 } });
 });
 
 it('loads assigned drawings first and continues past an unavailable batch of examples', async () => {

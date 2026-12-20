@@ -16,6 +16,8 @@ import { sheetDrawing } from '@shared/cad-sheet-drawings';
 import { useTabStore } from '../../../stores/tabStore';
 import MotionDialog from './MotionDialog';
 import { useDrawingDownload } from './useDrawingDownload';
+import { useOptionalUiVariant } from '../../../ui-variant/UiVariantProvider';
+import { SheetViewSwitch } from './SheetViewSwitch';
 import { SheetSession } from './sheetSession';
 import html from './studio.html?raw';
 import css from './studio.css?raw';
@@ -32,6 +34,8 @@ type CadSelection = {
   variant: number;
   page: number;
   ids: number[];
+  marked?: number[];
+  explicit?: boolean;
 };
 type OpenProject = {
   cadSelection?: CadSelection;
@@ -430,12 +434,16 @@ function Planner({
   const [session] = useState(() => new SheetSession(data.plan));
   const port = useRef<MessagePort>();
   const marks = useRef<CadSelection>();
+  const [displayPort, setDisplayPort] = useState<MessagePort>();
+  const directory = useRef<{ user: ReturnType<typeof cadUser>; search: string; page: number }>();
   const frame = useRef<HTMLIFrameElement>(null);
   const [member, setMember] = useState<number>();
   const [selection, select] = useState<{ user: ReturnType<typeof cadUser>; id: number }>();
   const selected = selection?.user === cadUser() ? selection.id : undefined;
   const browsing = member !== undefined && !!selected;
   const desktop = useCadDesktop();
+  const variant = useOptionalUiVariant()?.variant;
+  const workbench = desktop && variant === 'workbench';
   const directEntry = desktop && !!onProjects;
   const { activationRevision } = useKeepAlive();
   const capabilities = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: active, retry: false });
@@ -468,7 +476,20 @@ function Planner({
   );
   const [saved, remember] = useState({ name, state: '' });
   const dirty = !data.stale && (draft ? name !== saved.name || JSON.stringify(draft) !== saved.state : !!copyName);
-  useEffect(() => () => port.current?.close(), []);
+  const viewEnabled = active && !blocked && !browsing && !readOnly && !refreshing && !busy && !drawing.motion;
+  const access = useRef({ workbench, enabled: viewEnabled });
+  React.useLayoutEffect(() => {
+    access.current = { workbench, enabled: viewEnabled };
+    if (drawing.ready.current) port.current?.postMessage({ type: 'sheetViewAccess', ...access.current });
+  }, [workbench, viewEnabled, drawing.ready]);
+  React.useLayoutEffect(() => () => {
+    const channel = port.current;
+    port.current = undefined;
+    if (channel) {
+      channel.onmessage = null;
+      channel.close();
+    }
+  }, []);
   const unsaved = dirty || !!session.pending;
   // Keep the current edits (including an uncertain save) until the operator
   // explicitly chooses to load the new source.
@@ -528,6 +549,7 @@ function Planner({
     let ready = false,
       first = true;
     port1.onmessage = ({ data: m }) => {
+      if (port.current !== port1) return;
       if (!ready && m?.type === 'ready') {
         ready = true;
         drawing.ready.current = true;
@@ -550,6 +572,8 @@ function Planner({
         );
         port1.postMessage({
           externalOrderList: true,
+          workbench: access.current.workbench,
+          viewEnabled: access.current.enabled,
           orderEntry: !!onProjects,
           canExport: drawing.state.current.allowed,
           motionAvailable: drawing.capability.current,
@@ -574,6 +598,7 @@ function Planner({
         m.index < data.source.orders.length
       ) {
         marks.current = !m.jobs && !data.stale ? m.selection : undefined;
+        setDisplayPort(port1);
         setMember(m.jobs ? m.index : undefined);
       } else if (ready && m?.type === 'draft' && m.state?.format === 1 && Array.isArray(m.state.docs)) {
         // PostgreSQL JSONB changes object key order. Compare subsequent edits
@@ -649,7 +674,8 @@ function Planner({
         />
       )}
       {drawing.motion && <MotionDialog value={drawing.motion} onClose={drawing.closeMotion}/>}
-      <header>
+      <header className={workbench ? 'cad-sheet-desktop' : undefined}>
+        {workbench && <SheetViewSwitch frame={frame} channel={displayPort} enabled={viewEnabled} jobs={member !== undefined} />}
         {desktop && <ReturnToOrder orders={data.source.orders} />}
         <Button
           size="small"
@@ -752,6 +778,7 @@ function Planner({
       <div className="cad-sheet-body">
         {active && member !== undefined && (
           <CadDirectory
+            memory={workbench ? directory : undefined}
             onBound={() => setNotice('Новые назначения доступны через «Обновить привязки».')}
             readOnly={sourceLocked || busy || refreshing || !!session.pending}
             selected={selected}

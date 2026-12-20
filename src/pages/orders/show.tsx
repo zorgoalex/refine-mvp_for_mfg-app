@@ -115,7 +115,7 @@ import { OrderCatalogLinesTable } from './components/OrderCatalogLinesTable';
 import { useDeviceTier } from '../../hooks/useDeviceTier';
 import { useQuery } from '@tanstack/react-query';
 import { cadApi } from '../../api/cadApi';
-import { canPlan, createTransfer, snapshotRows } from '../cad/orderEntry';
+import { canPlan, createTransfer, snapshotRows, supportsCadEntry } from '../cad/orderEntry';
 import { getWorkspaceStateNamespace } from '../../workspace/workspaceStateNamespace';
 import { DetailCardList } from './mobile/DetailCardList';
 import { WorkbenchQuickPaymentSheet } from './mobile/WorkbenchQuickPaymentSheet';
@@ -806,7 +806,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const isWorkbench = variant === 'workbench';
   const tier = useDeviceTier();
   const isMobile = tier === 'phone';
-  const desktopEvolution = variant === 'evolution' && tier === 'desktop';
+  const cadDesktop = supportsCadEntry(variant) && tier === 'desktop';
   const [quickPaymentOpen, setQuickPaymentOpen] = useState(false);
   const { isActive: isWorkspaceTabActive } = useKeepAlive();
   const ordinaryReadActive = useOrderLifecycleReadActive();
@@ -1856,7 +1856,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const bazisCutLinkEnabled = bazisCutVisible && can('cut.view');
   const bazisProjectLinkEnabled = featureFlags.useBackendBazis && can('bazis.view');
   const cadOrderId = Number(record?.order_id);
-  const cadVisible = desktopEvolution && !deletedOrder && cadOrderId > 0 && cadOrderId === Number(currentOrderId)
+  const cadVisible = cadDesktop && !deletedOrder && cadOrderId > 0 && cadOrderId === Number(currentOrderId)
     && can('orders.view') && can('cad.view');
   // A background read from the order card must never evict a cached CAD editor.
   const capabilities = useQuery(['cad-order-capabilities', getWorkspaceStateNamespace()], cadApi.capabilities, {
@@ -1908,8 +1908,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       dom: captureOrderShowDomCheckpoint(),
     }),
   });
-  const waitForOrder = desktopEvolution && (showLoading || !record);
-  const inactiveOrder = desktopEvolution && !isWorkspaceTabActive;
+  const waitForOrder = cadDesktop && (showLoading || !record);
+  const inactiveOrder = cadDesktop && !isWorkspaceTabActive;
   useLayoutEffect(() => {
     if (inactiveOrder) {
       returnDom.current = captureOrderShowDomCheckpoint();
@@ -2903,7 +2903,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       title: '№',
       dataIndex: 'detail_number',
       key: 'detail_number',
-      render: variant === 'evolution' ? (value, detail) => <CadPosition id={detail.detail_id} number={value} /> : undefined,
+      render: supportsCadEntry(variant) ? (value, detail) => <CadPosition id={detail.detail_id} number={value} /> : undefined,
       width: 43,
       fixed: 'left',
       align: 'center',

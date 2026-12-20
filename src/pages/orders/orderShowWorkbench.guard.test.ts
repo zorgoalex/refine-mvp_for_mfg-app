@@ -5,6 +5,16 @@ const show = readFileSync('src/pages/orders/show.tsx', 'utf8');
 const layout = readFileSync('src/ui-evolution/shell/EvolutionWorkspaceLayout.tsx', 'utf8');
 
 describe('order card under the NewLine variant', () => {
+  it('keeps the CAD entry in Details and the embedded Cut tab for the same visible order', () => {
+    expect(show).toContain("const cadDesktop = supportsCadEntry(variant) && tier === 'desktop'");
+    expect(show).toMatch(/const cadVisible = cadDesktop && !deletedOrder && cadOrderId > 0 && cadOrderId === Number\(currentOrderId\)\s+&& can\('orders.view'\) && can\('cad.view'\)/);
+    expect(show).toContain('const cadActions = cadVisible &&');
+    expect(show).toContain('onClick={() => openCad()}>Фрезеровки CAD</Button>');
+    expect(show).toContain("{activeInfoPanel !== 'cut' && cadActions}");
+    expect(show).toContain("{activeInfoPanel === 'cut' && cadActions && <div style={{ marginBottom: 8 }}>{cadActions}</div>}");
+    expect(show).toContain('render: supportsCadEntry(variant) ? (value, detail) => <CadPosition');
+  });
+
   it('keeps the original five sections for every variant', () => {
     for (const key of ['groups', 'deadlines', 'finance', 'cut', 'additional']) {
       expect(show).toContain(`{ key: '${key}',`);

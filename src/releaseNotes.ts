@@ -29,6 +29,12 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-20", title: "CAD и задания в NewLine",
+    services: ["ERP"], repositories: ["repo_erp"],
+    changed: ["В настольной NewLine на вкладках заказа «Детали» и «Раскрой» появилась кнопка «Фрезеровки CAD». В проекте переключатель CAD и заданий закреплён в шапке. На небольшом экране часть настроек листа открывается через «Ещё»."],
+    fixed: ["F6 работает при входе и из поиска. При возврате на тот же лист сохраняются активная деталь и фильтры."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-19", title: "Из заказа в CAD и обратно",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: ["При временной недоступности планирования можно повторно проверить доступ без закрытия черновика."],

@@ -1,6 +1,10 @@
 import type { SheetOrder } from '@shared/cad-sheets';
 import type { cadApi } from '../../api/cadApi';
 
+export function supportsCadEntry(variant: string | undefined) {
+  return variant === 'evolution' || variant === 'workbench';
+}
+
 type Capabilities = Awaited<ReturnType<typeof cadApi.capabilities>>;
 export function canPlan(caps: Capabilities | undefined, can: (right: string) => boolean) {
   return !!(

@@ -290,3 +290,50 @@
 .cad-bind small {
   color: #526378;
 }
+
+.cad-sheet-host > .cad-sheet-desktop {
+  gap: 4px;
+  min-height: 34px;
+  padding: 3px 5px;
+}
+.cad-sheet-desktop > .ant-btn.ant-btn-sm {
+  font-size: 12px;
+  padding-inline: 6px;
+  min-height: 26px;
+  height: 26px;
+}
+.cad-sheet-desktop > [role='alert']:empty {
+  display: none;
+}
+.cad-sheet-desktop > .ant-btn-primary {
+  margin-left: auto;
+}
+.cad-view-switch {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border: 1px solid #acbac6;
+  border-radius: 4px;
+  background: white;
+  padding: 1px;
+  margin-right: 3px;
+  font: 12px/1.3 'Segoe UI', sans-serif;
+}
+.cad-view-switch button {
+  padding: 3px 7px;
+  font: inherit;
+  color: #23394d;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.cad-view-switch button:hover:enabled { background: #e8f3ff; }
+.cad-view-switch button[aria-pressed='true'] {
+  background: #d7ebff;
+  color: #03467e;
+  border-color: #80b4e7;
+}
+.cad-view-switch button:disabled { opacity: .6; cursor: default; }
+.cad-view-switch button:focus-visible { outline: 2px solid #165989; }
+.cad-view-switch kbd { font: 11px/1.3 monospace; color: #526476; margin: 0 5px; }

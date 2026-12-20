@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SheetOrder } from '@shared/cad-sheets';
-import { createTransfer, takeTransfer, resolveTransfer, canPlan, snapshotRows } from './orderEntry';
+import { createTransfer, takeTransfer, resolveTransfer, canPlan, snapshotRows, supportsCadEntry } from './orderEntry';
 
 const rows = [1, 2, 3, 4, 5].map((i) => ({
   detail_id: i + 10,
@@ -69,4 +69,12 @@ describe('Evolution order → CAD', () => {
     for (const key of Object.keys(caps)) expect(canPlan({ ...caps, [key]: false }, () => true)).toBe(false);
     expect(canPlan(undefined, () => true)).toBe(false);
   });
+});
+
+it('offers the order entry only in NewLine and the existing Evolution card', () => {
+  expect(supportsCadEntry('workbench')).toBe(true);
+  expect(supportsCadEntry('evolution')).toBe(true);
+  for (const variant of ['legacy', 'line', 'air', 'neutral', undefined]) {
+    expect(supportsCadEntry(variant)).toBe(false);
+  }
 });

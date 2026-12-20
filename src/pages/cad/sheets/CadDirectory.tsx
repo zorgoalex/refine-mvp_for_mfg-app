@@ -20,6 +20,7 @@ type ProjectMenu = {
   focus: (index: number) => void;
 };
 type Props = {
+  memory?: React.MutableRefObject<{ user: ReturnType<typeof cadUser>; search: string; page: number } | undefined>;
   initial?: number;
   project?: ProjectMenu;
   select?: (id?: number) => void;
@@ -35,13 +36,17 @@ export function cadUser() {
 export default function CadDirectory(props: Props) {
   return <Directory key={cadUser()} {...props} />;
 }
-function Directory({ initial, project, selected, select, mappingRevision, readOnly, onBound }: Props) {
+function Directory({ memory, initial, project, selected, select, mappingRevision, readOnly, onBound }: Props) {
   const [local, setLocal] = useState(initial);
   const current = project ? selected : local;
   const choose = select ?? setLocal;
-  const [search, change] = useState('');
-  const [page, go] = useState(1);
-  const [filter, setFilter] = useState('');
+  const previous = memory?.current?.user === cadUser() ? memory.current : undefined;
+  const [search, change] = useState(previous?.search ?? '');
+  const [page, go] = useState(previous?.page ?? 1);
+  const [filter, setFilter] = useState(search.trim());
+  React.useLayoutEffect(() => {
+    if (memory) memory.current = { user: cadUser(), search, page: filter === search.trim() ? page : 1 };
+  }, [memory, search, filter, page]);
   useEffect(() => {
     if (search.trim() === filter) return;
     const timer = setTimeout(() => {
@@ -51,9 +56,9 @@ function Directory({ initial, project, selected, select, mappingRevision, readOn
     return () => clearTimeout(timer);
   }, [search, filter]);
   const list = useQuery(
-    ['cad-all-orders', cadUser(), filter, page],
+    ['cad-all-orders', cadUser(), filter, page, ...(memory ? ['workbench'] : [])],
     () => ordersApi.list({ search: filter, page, pageSize: 50, sortBy: 'orderDate', sortOrder: 'desc' }),
-    { retry: false, cacheTime: 0, refetchOnWindowFocus: false }
+    { retry: false, cacheTime: memory ? 15_000 : 0, staleTime: memory ? 15_000 : 0, refetchOnWindowFocus: false }
   );
   const pages = list.data?.pagination.totalPages ?? 0;
   return (

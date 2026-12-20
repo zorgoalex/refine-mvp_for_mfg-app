@@ -2312,3 +2312,65 @@ body.carrying * {
   justify-content: flex-start;
   font-size: 11px;
 }
+
+/* Width here is the editor viewport, after the ERP sidebar and order directory. */
+.workbench #app {
+  grid-template-rows: minmax(30px, auto) auto minmax(30px, auto) minmax(0, 1fr) 21px;
+}
+.workbench #bar,
+.workbench #tools,
+.workbench #more {
+  flex-wrap: wrap;
+  overflow: visible;
+  gap: 2px;
+}
+.workbench #bar #order {
+  width: clamp(125px, 13vw, 182px);
+}
+.workbench #bar .sep,
+.workbench #tools .sep,
+.workbench #more .sep {
+  margin: 0 1px;
+}
+.workbench #bar > .icon {
+  width: 24px;
+  padding: 3px;
+}
+.workbench #more select {
+  max-width: 180px;
+}
+.workbench #app .variantTitle,
+.workbench #app .orderTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 22vw;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.workbench #tools .millingName {
+  display: block;
+  max-width: 14vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workbench #tools .millingName .ico {
+  margin-right: 4px;
+}
+.workbench .sheetOptions {
+  display: contents;
+}
+@media (max-width: 1399px) {
+  .workbench #more[hidden] + #tools .sheetOptions:not(:has(#pending:not([hidden]))) {
+    display: none;
+  }
+  .workbench #bar { gap: 1px; }
+  .workbench #tools #profile { width: 105px; }
+}
+@media (max-width: 1650px) {
+  .workbench #more[hidden] + #tools.sheetActive .sheetOptions:not(:has(#pending:not([hidden]))) {
+    display: none;
+  }
+}
+@media (max-width: 1000px) {
+  .workbench.listing #tools .muted { display: none; }
+}
