@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { drawingOptions, type DrawingFile, type SheetProject } from '@shared/cad-sheets';
-import type { SheetMotion } from '@shared/cad-motion';
+import { labelMotion, motionLabels, type EditorSnapshot, type MotionPreview } from './motionLabels';
 import { authSession } from '../../../api/authSession';
 import { cadApi } from '../../../api/cadApi';
 import { canAll } from '../../../utils/permissions';
@@ -45,7 +45,8 @@ export function useDrawingDownload(
   data: SheetProject,
   enabled: boolean,
   port: MutableRefObject<MessagePort | undefined>,
-  motionAvailable = false
+  motionAvailable = false,
+  newLine = false
 ) {
   const user = useSyncExternalStore(authSession.subscribe, authSession.getUser, authSession.getUser);
   const owner = useRef(user?.id);
@@ -54,7 +55,7 @@ export function useDrawingDownload(
     !data.stale &&
     user?.id === owner.current &&
     canAll(['cad.view', 'cad.edit', 'cut.view', 'orders.view', 'cad.export'], user);
-  const [motion, setMotion] = useState<SheetMotion | 'pending'>();
+  const [motion, setMotion] = useState<MotionPreview | 'pending'>();
   const ready = useRef(false);
   const capability = useRef(motionAvailable);
   const calculation = useRef<AbortController>();
@@ -67,18 +68,18 @@ export function useDrawingDownload(
     if (ready.current) port.current?.postMessage({ type: 'motionAccess', allowed: motionAvailable });
   }, [port, motionAvailable]);
   const controller = useRef<AbortController>();
-  const state = useRef({ allowed, busy: false, data });
+  const state = useRef({ allowed, busy: false, data, newLine });
   useLayoutEffect(() => {
     setMotion(undefined);
-    const current = (state.current = { allowed, busy: false, data });
+    const current = (state.current = { allowed, busy: false, data, newLine });
     if (ready.current) port.current?.postMessage({ type: 'drawingAccess', allowed });
     return () => {
       current.allowed = false;
       controller.current?.abort();
     };
-  }, [allowed, data, port]);
+  }, [allowed, data, port, newLine]);
 
-  async function download(options: unknown) {
+  async function download(options: unknown, snapshot?: EditorSnapshot) {
     const current = state.current;
     const channel = port.current;
     if (!current.allowed || current.busy || !channel) return;
@@ -104,6 +105,10 @@ export function useDrawingDownload(
         orderIds: current.data.source.orders.map((o) => o.id),
         sourceHash: current.data.sourceHash,
       };
+      const labels =
+        simulation && current.newLine && snapshot
+          ? motionLabels(current.data.source, body.target, snapshot)
+          : undefined;
       const file = simulation ? await cadApi.sheetDrawing(body, abort.signal) : await cadApi.sheetDrawing(body);
       if (
         (!simulation || capability.current) &&
@@ -115,7 +120,8 @@ export function useDrawingDownload(
       ) {
         if (simulation) {
           if (file.name !== 'sheet-motion.json') throw Error('Unsupported motion API');
-          setMotion(JSON.parse(file.text) as SheetMotion);
+          const result = JSON.parse(file.text);
+          setMotion(labels ? labelMotion(result, labels) : result);
           return;
         }
         saveDrawing(file, parsed.data.format === 'svg');

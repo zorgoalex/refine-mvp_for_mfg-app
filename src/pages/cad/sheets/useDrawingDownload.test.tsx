@@ -117,3 +117,64 @@ it('keeps the first channel message for the snapshot even if motion is enabled b
   expect(hook.motion).toBeUndefined();
   act(() => renderer.unmount());
 });
+
+it('keeps the NewLine projection local and discards a late response after a shell change', async () => {
+  const port = { current: { postMessage: vi.fn() } as unknown as MessagePort };
+  const data = {
+    sourceHash: 'b'.repeat(64),
+    source: { orders: [{ id: 12, details: [{ id: 8, w: 70, h: 90, t: 16, n: 1 }] }] },
+  } as unknown as SheetProject;
+  const options = { format: 'motion', target: { w: 100, h: 200, items: [{ key: 8, x: 10, y: 30, r: false }] } };
+  const result = {
+    w: 100,
+    h: 200,
+    t: 16,
+    passes: [],
+    issues: [],
+    parts: [{ x: 10, y: 80, w: 70, h: 90, label: 'на листе №1' }],
+  };
+  const file = { name: 'sheet-motion.json', text: JSON.stringify(result) };
+  getUser.mockReturnValue({ id: 2, permissions: ['cad.view', 'cad.edit', 'orders.view', 'cut.view', 'cad.export'] });
+  let hook!: ReturnType<typeof useDrawingDownload>;
+  function Probe({ newLine }: { newLine: boolean }) {
+    hook = useDrawingDownload(data, true, port, true, newLine);
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(<Probe newLine />);
+  });
+  const snapshot = { context: { uid: -1 } };
+  sheetDrawing.mockResolvedValueOnce(file);
+  await act(async () => {
+    await hook.download(options, snapshot);
+  });
+  expect(sheetDrawing).toHaveBeenLastCalledWith(
+    { ...options, orderIds: [12], sourceHash: data.sourceHash },
+    expect.any(AbortSignal)
+  );
+  expect(hook.motion).toMatchObject({ sheetLabel: '—', parts: [{ label: '—' }] });
+  act(() => hook.closeMotion());
+  let finish!: (file: unknown) => void;
+  sheetDrawing.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  let request!: Promise<void>;
+  act(() => {
+    request = hook.download(options, snapshot);
+  });
+  act(() => renderer.update(<Probe newLine={false} />));
+  await act(async () => {
+    finish(file);
+    await request;
+  });
+  expect(hook.motion).toBeUndefined();
+  sheetDrawing.mockResolvedValueOnce(file);
+  await act(async () => {
+    await hook.download(options, snapshot);
+  });
+  expect(hook.motion).toEqual(result);
+  act(() => renderer.unmount());
+});

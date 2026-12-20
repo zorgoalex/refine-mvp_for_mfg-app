@@ -64,13 +64,31 @@ const recipes = [
 function recipe(k) {
   return { k, m: recipes[k][2] || 0 };
 }
-const posLabel = (p) => nn(p.pos) + (p.n > 1 ? '.' + p.i : ''),
-  id = (p) => (p.origin ? p.origin + '/' : '') + posLabel(p),
+function posLabel(p, parts, encode = esc) {
+  const number = nn(p.pos) + (p.n > 1 ? '.' + p.i : '');
+  if (!p.source || !workbench) return number;
+  const [j, v, i] = p.source.split(':');
+  const collision = (parts ?? book.parts).some(q =>
+    q.source && q.source !== p.source && q.source.startsWith(j + ':') && q.source.endsWith(':' + i));
+  if (!collision) return number;
+  const variants = db.docs[j].vs;
+  const title = variants[v]?.title;
+  if (!title) return number + ' · —';
+  const repeated = variants.some((b, n) => n && n !== +v && b.title === title);
+  return number + ' · ' + (repeated ? 'Вариант ' + v + ' · ' : '') + encode(title);
+}
+const id = (p, parts) => (p.origin ? p.origin + '/' : '') + posLabel(p, Array.isArray(parts) ? parts : undefined),
   name = (p) => (p.k === 7 ? p.milling : recipes[p.k][0]),
   size = (p) => p.w + ' × ' + p.h,
   same = (x, y) => x.k === y.k && x.m === y.m && equalFinish(x, y),
   diff = (i) => !same(a[i], original[i]),
   siblings = (p) => a.filter((x) => x.detailId === p.detailId);
+// Text nodes and dialogs which escape their own title need the original characters.
+function textId(p, parts) {
+  if (!p.source || !workbench) return id(p, parts);
+  const order = input.orders[sourceOf(p.source)];
+  return order.name + '/' + posLabel(p, parts, String);
+}
 function drawing(p) {
   return p.k === 7 ? input.drawings?.[p.row] : undefined;
 }
@@ -232,7 +250,7 @@ function catalog() {
   if (ro) return;
   let p = a[pick];
   show(
-    'Фрезеровка · деталь ' + id(p),
+    'Фрезеровка · деталь ' + textId(p),
     `<p class="hint">Эскиз для сравнения. Эти примеры не меняют фрезеровку в заказе и не передаются в производство.</p><div class="catalog">${recipes
       .slice(0, 6)
       .map(([title, type], k) => {
@@ -302,21 +320,21 @@ function clearanceText(e,parts,preview=false) {
     if (c.quality==='area') return 'граница выборки';
     return (c.slot?'T'+nn(c.slot):'фреза')+' · сечение Ø'+cutMm(c.radius*2)+' · глубина '+cutMm(c.depth);
   }
-  const who='№ '+id(parts[e.i])+' · '+tool(e.cut);
+  const who='№ '+id(parts[e.i],parts)+' · '+tool(e.cut);
   if (e.kind==='edge') {
     const over=e.side+' на '+cutMm(e.amount);
     if (preview) return who+'. Выход за деталь '+over+'. Оставьте место для прохода при раскладке.';
     return who+'. Выход за лист '+over+'. Возможен контакт с оснасткой. Проверьте крепления и допустимость вылета. Если выход не предусмотрен, увеличьте отступ от края или измените раскладку.';
   }
-  const target='№ '+id(parts[e.j]);
+  const target='№ '+id(parts[e.j],parts);
   const detail=e.kind==='stock' ? 'Затронута заготовка '+target : 'Пересечение проходов с '+target+' ('+tool(e.other)+')';
   const advice=e.grouped?'Проверьте положение группы. Для изменения внутреннего зазора разгруппируйте детали.':e.target==null?'Измените раскладку или разнесите детали по листам.':
-    'Попробуйте сдвинуть № '+id(parts[e.target])+' '+e.dir+' на '+cutMm(e.move+0.01)+' или разнести детали по листам.';
+    'Попробуйте сдвинуть № '+id(parts[e.target],parts)+' '+e.dir+' на '+cutMm(e.move+0.01)+' или разнести детали по листам.';
   return who+'. '+detail+'. '+advice+' Проверьте остальные зазоры.';
 }
 
 function sheetClearance(page,parts,items=page.items) {
-  const key=JSON.stringify([page.w,page.h,page.g,page.b,page.right,page.top,page.bottom,items.map(o=>{
+  const key=JSON.stringify([input.workbench,page.w,page.h,page.g,page.b,page.right,page.top,page.bottom,items.map(o=>{
     const p=parts[o.i];
     return [o.i,o.x,o.y,o.w,o.h,o.r,o.gid,p.k,p.row,p.h,p.thickness,finish(p).t];
   })]);
@@ -402,7 +420,7 @@ function issueList() {
 }
 function commentDlg() {
   show(
-    'Комментарий · ' + id(a[pick]),
+    'Комментарий · ' + textId(a[pick]),
     `<label class="stack">Текст для листа согласования<textarea id="comment" maxlength="400" placeholder="Например, уточнить рисунок по эскизу клиента">${esc(
       a[pick].note || ''
     )}</textarea></label>`,
@@ -2045,7 +2063,7 @@ function countBatch() {
     ? 'Слишком большие поля для листа. Выберите другой профиль.'
     : r?.oversize.length
     ? (r.invalidGap ? 'Проверьте зазор внутри группы · ' : 'Не помещаются на пустой лист с этими полями и направлением · ') +
-      r.oversize.map((i) => id(a[i]) + ' (' + size(a[i]) + ')').join(', ')
+      r.oversize.map((i) => textId(a[i]) + ' (' + size(a[i]) + ')').join(', ')
     : '';
   $('submitBatch').disabled = !r?.items.length;
   $('submitBatch').textContent = r?.items.length
@@ -2785,16 +2803,17 @@ function draw(override) {
     let label = labels ? id(p) : '',
       sz = dims ? p.w + ' × ' + p.h : '';
     if (where === 'sheet' && u > 16 && h > 10) {
-      let font = clamp(Math.min(u / 6, h / 3.6), 6, 11),
+      const font = clamp(Math.min(u / 6, h / 3.6), 6, 11),
+        labelFont = workbench && label.includes(' · ') ? Math.min(font, u / ((label.length + 2) * 0.62)) : font,
         cy = y + h / 2;
       html += `<g class="printlabel">${
-        labels ? svgTxt(x + u / 2, cy + (dims ? -1 : 3), label + (angle ? ' ↻' : ''), '#005b51', font) : ''
+        labels && labelFont >= 5 ? svgTxt(x + u / 2, cy + (dims ? -1 : 3), label + (angle ? ' ↻' : ''), '#005b51', labelFont) : ''
       }${
         dims && u > 33 && h > 21
-          ? svgTxt(x + u / 2, cy + (labels ? font : 3), sz, '#005b51', Math.min(u / 5.5, font - 1))
+          ? svgTxt(x + u / 2, cy + (labels && labelFont >= 5 ? font : 3), sz, '#005b51', Math.min(u / 5.5, font - 1))
           : ''
       }</g>`;
-    } else if (label || sz) {
+    } else if ((label || sz) && !(workbench && label.includes(' · ') && (u + 4) * 1.7 < 5 * label.length)) {
       let text = [label, sz].filter(Boolean).join('   '),
         fs = Math.min(small ? 9 : 10.5, ((u + 7) * 1.78) / text.length);
       if (fs >= 7)
@@ -3052,13 +3071,23 @@ function getDrawing(kind, index, format) {
   if (format==='motion' && selected.some(p=>finish(p).t!==p.thickness))
     return show('Толщина изменена','Для проверки технологии верните толщину материала из заказа.');
   const local = selected.find(p => p.k !== 7);
-  if (local) return show('Чертёж не выгружен', 'У детали ' + id(local) +
+  if (local) return show('Чертёж не выгружен', 'У детали ' + id(local, parts) +
     ' показан сравнительный эскиз. Верните рисунок из заказа или назначьте шаблон.');
   const target = part ? { key: parts[index].row } : {
     w: page.w, h: page.h,
     items: page.items.map(o => ({ key: parts[o.i].row, x:o.x, y:o.y, r:!!o.r })),
   };
-  port.postMessage({type:'drawing', options:{format,target}});
+  const options = { format, target };
+  if (format !== 'motion' || !input.workbench) return port.postMessage({ type: 'drawing', options });
+  const j = ref ? ref.j : db.o;
+  const context = {
+    doc: j, variant: db.docs[j].v, page: ref ? ref.n : index, uid: page.uid,
+    slots: page.items.map(o => ({ i: o.i, source: parts[o.i].source ?? null })),
+  };
+  // persist() queues the latest draft. Keep both messages in the same order on the port.
+  const send = () => port.postMessage({ type: 'drawing', options, context });
+  if (scheduled) queueMicrotask(send);
+  else send();
 }
 
 function pageMenu(n, e) {
@@ -4304,10 +4333,10 @@ function jobResult(c, ids) {
       (r.invalidGap
         ? 'Проверьте зазор внутри группы · '
         : 'Не помещаются на пустой лист с выбранными полями и направлением · ') +
-      r.oversize.map((i) => id(a[i]) + ' (' + size(a[i]) + ')').join(', ');
+      r.oversize.map((i) => textId(a[i]) + ' (' + size(a[i]) + ')').join(', ');
     if (!r.items.length) {
       if ($('dlg').open && $('batchErr')) $('batchErr').textContent = err;
-      else show('Раскрой невозможен', err);
+      else show('Раскрой невозможен', workbench ? esc(err) : err);
       return;
     }
     let prompt = $('batchErr');
@@ -4328,9 +4357,14 @@ function runFull() {
     r = jobResult(c, all());
   if (!r || !room(r.sheetTotal, r.items.length)) return;
   closeDlg();
-  let n = doc.vs.length;
+  const n = doc.vs.length;
+  let serial = n;
+  if (workbench) {
+    const used = new Set(doc.vs.map(b => b.title.toLowerCase()));
+    while (used.has('полный раскрой ' + serial)) serial++;
+  }
   doc.vs.push({
-    title: 'Полный раскрой ' + n,
+    title: 'Полный раскрой ' + serial,
     parts,
     groups: copy(groupsOf()),
     groupSerial: book.groupSerial,
@@ -4371,7 +4405,7 @@ function saveJob(r, c, isNew) {
       (r.units !== undefined ? amount(r.items) : r.items.length + ' из ' + r.ids.length) +
       ' · листов ' +
       r.sheetTotal +
-      (r.oversize.length ? ' · не поместилось ' + r.oversize.map((i) => id(a[i])).join(', ') : '')
+      (r.oversize.length ? ' · не поместилось ' + r.oversize.map((i) => textId(a[i])).join(', ') : '')
   );
 }
 let activePick = true,
@@ -4535,7 +4569,7 @@ function swapSelected() {
   }
   persist();
   updateSelected(ids, ids[0]);
-  toast('Позиции ' + id(a[ids[0]]) + ' и ' + id(a[ids[1]]) + ' обменены');
+  toast('Позиции ' + textId(a[ids[0]]) + ' и ' + textId(a[ids[1]]) + ' обменены');
 }
 paths.swap = 'M3 7h17m-5-5 5 5-5 5M21 17H4m5 5-5-5 5-5';
 
@@ -4750,7 +4784,7 @@ function geometryNotes(p, parts, items = p.items) {
       if (!notes.has(o.i)) notes.set(o.i, []);
       notes.get(o.i).push(msg);
     };
-  let ref = (o) => '№ ' + id(parts[o.i]);
+  let ref = (o) => '№ ' + textId(parts[o.i], parts);
   function conflict(o, b, extra = '') {
     let dx = Math.max(o.x - b.x - b.w, b.x - o.x - o.w),
       dy = Math.max(o.y - b.y - b.h, b.y - o.y - o.h);
@@ -5011,14 +5045,14 @@ function planPreview(p, items, labels) {
           items.includes(o) ? '#c8e4ff' : '#e5e9ec'
         }" stroke="${notes.has(o.i) ? '#cf1717' : '#283a49'}" vector-effect="non-scaling-stroke" stroke-width="${
           notes.has(o.i) ? 1.7 : 0.6
-        }"><title>${id(labels[o.i])}${reason44(notes, o.i)}${clearanceTip(risk,o.i)}</title></rect>`
+        }"><title>${id(labels[o.i], labels)}${reason44(notes, o.i)}${clearanceTip(risk,o.i)}</title></rect>`
     )
     .join('')}${clearanceMarkers(risk,Math.max(p.w,p.h)/65)}</svg>
  <div><p>${risk.summary}${risk.areas.size?' · Для выборок проверена только граница':''}</p><b>Поместится ${items.length} дет. · ${m244(sum44(items))}</b><p>Заполнение ${pct44(p, occupied(p))} → <b>${pct44(
     p,
     area
   )}</b><br>Свободно ${m244(p.w * p.h - area)}</p><span class="legend44"></span> Добавляемые детали<p class="pick44">${
-    items.map((o) => id(labels[o.i])).join(', ') || '—'
+    items.map((o) => id(labels[o.i], labels)).join(', ') || '—'
   }</p></div></div>`;
 }
 let commit44 = null;
@@ -5060,7 +5094,7 @@ function propose44(p, input, apply, ask = false) {
     items.length ? 'Частичное заполнение листа' : 'Размещение с нарушениями',
     planPreview(p, items, parts) +
       `<div class="left44"><b>Останется ${left.length} из ${input.length}</b> · ${left
-        .map((o) => id(parts[o.i]))
+        .map((o) => id(parts[o.i],parts))
         .join(', ')}</div>
  <div class="hint">${
    new Set([...input, ...p.items].map(stockOf)).size > 1 ? 'Для разных материалов или толщин нужны отдельные листы. ' : ''
@@ -5074,6 +5108,7 @@ function propose44(p, input, apply, ask = false) {
 
 let wizard44 = null;
 function sources44(keys, to, move) {
+  const selected = keys.concat(to?.keys ?? []).map(source => ({ source }));
   let used = keys.map((k) => [k, listRefs.filter((r) => r !== to && r.keys.includes(k))]).filter((t) => t[1].length);
   if (!used.length) return '';
   return `<div class="sources44"><label><input id="move44" type="checkbox" ${
@@ -5084,7 +5119,7 @@ function sources44(keys, to, move) {
     .filter((t) => t[1].length > 1)
     .map(
       ([k, rs]) =>
-        `<label>${id(sourcePart(k))} · снять с <select data-origin="${k}">${rs
+        `<label>${id(sourcePart(k), selected)} · снять с <select data-origin="${k}">${rs
           .map((r) => opt(listRefs.indexOf(r), sheetName(r), false))
           .join('')}</select></label>`
     )
@@ -5212,6 +5247,17 @@ function jobInput44(to, keys) {
   }
   return { labels, index, os };
 }
+// Mirror append44's source mapping for the preview only. An ordinary target
+// has no source fields yet and only the accepted slots will form the shared sheet.
+function previewParts(to, plan) {
+  if (!workbench || !needsShared(to, plan)) return plan.labels;
+  const labels = [];
+  to.p.items.concat(plan.items).forEach(({ i }, z) => {
+    const source = z < to.p.items.length ? to.keys[z] : plan.index.get(i);
+    labels[i] = { ...plan.labels[i], source, origin: orderLabel(source) };
+  });
+  return labels;
+}
 function previewJob44() {
   let w = wizard44,
     { keys, to, mode, c } = w,
@@ -5243,13 +5289,14 @@ function previewJob44() {
       return;
     }
     let { items, accepted, left } = data;
+    const candidates = keys.concat(to.keys).map(source => ({ source }));
     w.plan = data;
     $('acceptedSources').innerHTML = sources44(accepted, to, w.move);
     el.innerHTML =
-      planPreview(to.p, items, data.labels) +
+      planPreview(to.p, items, previewParts(to, data)) +
       (left.length
         ? `<div class="left44"><b>Останется ${left.length} из ${keys.length}</b> · ${left
-            .map((k) => id(sourcePart(k)) + ' (' + sourcePart(k).surface.t + ' мм)')
+            .map((k) => id(sourcePart(k), candidates) + ' (' + sourcePart(k).surface.t + ' мм)')
             .join(', ')}</div>`
         : '');
     btn.textContent = 'Разместить ' + items.length + ' из ' + keys.length;
@@ -5267,7 +5314,7 @@ function previewJob44() {
   if (r.oversize.length) {
     err.textContent =
       'Не помещаются или нарушен зазор в группе · ' +
-      r.oversize.map((i) => id(target.parts[i])).join(', ') +
+      r.oversize.map((i) => textId(target.parts[i], target.parts)).join(', ') +
       '. Проверьте профиль и размер листа.';
     return;
   }
@@ -5284,7 +5331,7 @@ function previewJob44() {
           `<rect x="${o.x}" y="${o.y}" width="${o.w}" height="${
             o.h
           }" fill="#d9e8f7" stroke="#253749" stroke-width=".75" vector-effect="non-scaling-stroke"><title>${id(
-            target.parts[o.i]
+            target.parts[o.i], target.parts
           )}${clearanceTip(risk,o.i)}</title></rect>`
       )
       .join('')}${clearanceMarkers(risk,Math.max(config.w,config.h)/50)}</svg><span>${risk.summary}${risk.areas.size?' · Выборки только по границе':''}</span><b>${s + 1} · ${target.parts[os[0].i].base}</b><span>${os.length} шт. · ${pct44(
@@ -5740,10 +5787,12 @@ function tinySheet(ref, n) {
      let part = b.parts[o.i],
        sel = listSelection.has(keys[z]),
        r = Math.min(o.w / 4, o.h / 3, 120),
-       origin = part.origin;
+       origin = part.origin,
+       number = posLabel(part, b.parts);
+     if (number.includes(' · ')) r = Math.min(r, o.w / (number.length * 0.62));
      return `<g data-error="${notes.has(o.i)}" data-piece="${o.i}" transform="translate(${o.x} ${
        o.y
-     })"><title>№ ${orderLabel(keys[z])} · ${posLabel(part)} · ${size(part)} · ${name(part)} · ${partMaterial(
+     })"><title>№ ${orderLabel(keys[z])} · ${number} · ${size(part)} · ${name(part)} · ${partMaterial(
        part,
        o.t
      )}${reason44(notes, o.i)}${clearanceTip(risk,o.i)}</title>
@@ -5759,7 +5808,7 @@ function tinySheet(ref, n) {
  }
  <text x="${o.w / 2}" y="${o.h / 2 + r * (origin ? 0.99 : 0.32)}" text-anchor="middle" fill="${
        sel ? '#03487f' : '#30414e'
-     }" font-size="${r}" font-weight="${sel ? 700 : 400}">${posLabel(part)}</text></g>`;
+     }" font-size="${r}" font-weight="${sel ? 700 : 400}">${number}</text></g>`;
    })
    .join('')}${clearanceMarkers(risk,Math.max(p.w,p.h)/60)}</svg></div>
  ${p.items.length?`<button class="cutReview" onclick="openRef(${n});showDock(1)">${risk.summary}</button>`:''}
@@ -6042,7 +6091,7 @@ function ghost(e, i, dupe) {
       o.h
     }"><rect width="100%" height="100%" fill="#e1efff" stroke="#034c86" vector-effect="non-scaling-stroke" stroke-width="2"/><g fill="none" stroke="#000" transform="${
       o.r ? 'translate(' + p.h + ' 0) rotate(90)' : ''
-    }">${scheme(p, p.w, p.h, true)}</g></svg><span>${dupe ? 'Копия · ' : ''}${orderLabel(k)} / ${posLabel(p)} · ${o.w} × ${
+    }">${scheme(p, p.w, p.h, true)}</g></svg><span>${dupe ? 'Копия · ' : ''}${orderLabel(k)} / ${posLabel(p, ref ? ref.b.parts : a)} · ${o.w} × ${
       o.h
     }</span>`;
     g.hidden = false;

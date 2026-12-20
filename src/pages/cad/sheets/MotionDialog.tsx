@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Spin } from 'antd';
 import type { SheetMotion } from '@shared/cad-motion';
+import type { MotionPreview } from './motionLabels';
 import './motion.css';
 
 type Pass = SheetMotion['passes'][number];
@@ -69,7 +70,48 @@ function trace(ctx: CanvasRenderingContext2D, points: Point[], color: string, wi
   points.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
   ctx.stroke();
 }
-function Player({ m }: { m: SheetMotion }) {
+type Issue = SheetMotion['issues'][number];
+
+function sheetIssue(m: MotionPreview, q: Issue) {
+  // post with part=0 also represents a global postprocessor failure.
+  return m.sheetLabel != null && ((q.code === 'post' && q.part === 0) || m.sheetLabel === '—');
+}
+
+function issueLabel(m: MotionPreview, q: Issue) {
+  if (sheetIssue(m, q)) return 'Лист · ' + m.sheetLabel;
+  return (
+    m.parts[q.part].label +
+    (q.other != null ? ' ↔ ' + m.parts[q.other].label : '') +
+    (q.index != null ? ' · T' + m.passes[q.index].slot : '')
+  );
+}
+
+function markPart(c: CanvasRenderingContext2D, part: SheetMotion['parts'][number], scale: number, color?: string) {
+  const { x, y, w, h, label } = part;
+  if (color) {
+    c.strokeStyle = color;
+    c.lineWidth = 2.5 / scale;
+    c.strokeRect(x, y, w, h);
+  }
+  if (Math.min(w, h) * scale < 16) return;
+  c.save();
+  c.translate(x + w / 2, y + h / 2);
+  c.scale(1 / scale, -1 / scale);
+  c.font = 'bold 12px Arial';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  const width = c.measureText(label).width;
+  const vertical = width + 10 > w * scale && h > w;
+  if (vertical) c.rotate(-Math.PI / 2);
+  const fit = Math.min(width, (vertical ? h : w) * scale - 8);
+  c.fillStyle = color || '#ffffffed';
+  c.fillRect(-fit / 2 - 3, -8, fit + 6, 16);
+  c.fillStyle = color ? '#fff' : '#173959';
+  c.fillText(label, 0, 0, fit);
+  c.restore();
+}
+
+function Player({ m }: { m: MotionPreview }) {
   const frames = useMemo(() => stages(m), [m]);
   const [[index, time], seek] = useState([0, 0]);
   const [speed, rate] = useState(10),
@@ -79,12 +121,16 @@ function Player({ m }: { m: SheetMotion }) {
   const [accept, confirm] = useState(false);
   const base = useRef<HTMLCanvasElement>(null),
     overlay = useRef<HTMLCanvasElement>(null);
+  const [hover, inspect] = useState('');
   const [size, resize] = useState([650, 500]);
   const lines = useMemo(() => m.text?.split('\r\n') ?? [], [m.text]);
   const p = m.passes[index],
     stage = frames[index],
     total = frames.length;
   const selected = focus == null ? undefined : m.issues[focus];
+  const numbered = m.sheetLabel != null;
+  const wholeSheet = selected && sheetIssue(m, selected);
+  const detached = numbered && selected && (wholeSheet || selected.index == null);
   const blocked = m.issues.filter((q) => !q.warning).length;
   function go(i: number) {
     play(false);
@@ -92,7 +138,10 @@ function Player({ m }: { m: SheetMotion }) {
     seek([i, 0]);
   }
   useEffect(() => {
-    const observer = new ResizeObserver(([e]) => resize([e.contentRect.width, e.contentRect.height]));
+    const observer = new ResizeObserver(([e]) => {
+      inspect('');
+      resize([e.contentRect.width, e.contentRect.height]);
+    });
     observer.observe(base.current!.parentElement!);
     return () => observer.disconnect();
   }, []);
@@ -117,6 +166,13 @@ function Player({ m }: { m: SheetMotion }) {
     if (index === total - 1 && time >= stage.duration) play(false);
   }, [time, index, stage, total]);
   const scale = Math.max(0.001, Math.min((size[0] - 54) / m.w, (size[1] - 50) / m.h));
+  function locate(event: React.PointerEvent<HTMLDivElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = m.w / 2 + (event.clientX - rect.left - size[0] / 2) / scale;
+    const y = m.h / 2 - (event.clientY - rect.top - size[1] / 2) / scale;
+    const hits = m.parts.filter((p) => x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h);
+    inspect(hits.map((p) => p.label).join(' ↔ '));
+  }
   function setup(el: HTMLCanvasElement) {
     const c = el.getContext('2d')!,
       d = Math.min(window.devicePixelRatio || 1, 2);
@@ -137,15 +193,24 @@ function Player({ m }: { m: SheetMotion }) {
   useEffect(() => {
     const c = setup(base.current!);
     c.lineWidth = 1 / scale;
-    c.strokeStyle = '#76849a';
+    const conflict = selected?.warning ? '#a25b00' : '#b32217';
+    c.strokeStyle = wholeSheet ? conflict : '#76849a';
+    if (wholeSheet) c.lineWidth = 3 / scale;
     c.strokeRect(0, 0, m.w, m.h);
     m.parts.forEach(({ x, y, w, h }, i) => {
-      c.fillStyle = i === selected?.part || i === selected?.other ? '#fee0dc' : i === p?.part ? '#e1effc' : '#f9fafb';
+      const marked = !wholeSheet && (i === selected?.part || i === selected?.other);
+      c.fillStyle = marked
+        ? numbered && selected.warning
+          ? '#ffebc5'
+          : '#fee0dc'
+        : !detached && i === p?.part
+        ? '#e1effc'
+        : '#f9fafb';
       c.fillRect(x, y, w, h);
       c.strokeStyle = '#101820';
       c.lineWidth = 0.75 / scale;
       c.strokeRect(x, y, w, h);
-      if (Math.min(w, h) * scale > 22) {
+      if (!numbered && Math.min(w, h) * scale > 22) {
         c.save();
         c.translate(x + w / 2, y + h / 2);
         c.scale(1, -1);
@@ -157,18 +222,25 @@ function Player({ m }: { m: SheetMotion }) {
       }
     });
     m.passes.forEach((q, i) => {
-      if (i < index) trace(c, q.points, '#0c846833', q.radius * 2);
-      trace(c, q.points, i < index ? '#0c786b' : '#95a1b7', 0.65 / scale);
+      if (!detached && i < index) trace(c, q.points, '#0c846833', q.radius * 2);
+      trace(c, q.points, !detached && i < index ? '#0c786b' : '#95a1b7', 0.65 / scale);
     });
-    if (p) {
-      const color = selected && !selected.warning ? '#bd1c18' : '#0069bf';
+    if (numbered)
+      m.parts.forEach((part, i) => {
+        const marked = !wholeSheet && (i === selected?.part || i === selected?.other);
+        markPart(c, part, scale, marked ? conflict : undefined);
+      });
+    if (p && !detached) {
+      const color = !numbered && selected && !selected.warning ? '#bd1c18' : '#0069bf';
       trace(c, p.points, color + '35', 2 * p.radius);
       trace(c, p.points, color, 1.4 / scale);
       c.setLineDash([4 / scale, 3 / scale]);
       trace(c, stage.travel, '#a25d12', 0.9 / scale);
     }
-  }, [m, p, index, stage, scale, size, selected]);
-  const [phase, z, trail]: [string, number, Point[]] = !stage
+  }, [m, p, index, stage, scale, size, selected, numbered, detached, wholeSheet]);
+  const [phase, z, trail]: [string, number, Point[]] = detached
+    ? [wholeSheet ? 'Замечание по листу' : 'Замечание без прохода', 0, []]
+    : !stage
     ? ['Нет проходов', 0, []]
     : time < stage.rapid
     ? ['Переход', m.safeZ, progress(stage.travel, time / stage.rapid)]
@@ -213,6 +285,7 @@ function Player({ m }: { m: SheetMotion }) {
   return (
     <div className="motion">
       <div className="mo-top">
+        {numbered && <b className="mo-sheet">{m.sheetLabel}</b>}
         <b>
           {m.material} · {fmt(m.w)} × {fmt(m.h)} × {fmt(m.t)} мм
         </b>
@@ -224,12 +297,18 @@ function Player({ m }: { m: SheetMotion }) {
         </strong>
       </div>
       <div className="mo-body">
-        <div className="mo-board">
+        <div
+          className="mo-board"
+          onPointerMove={numbered ? locate : undefined}
+          onPointerLeave={numbered ? () => inspect('') : undefined}
+        >
+          {numbered && hover && <span className="mo-hover">{hover}</span>}
           <canvas ref={base} />
           <canvas ref={overlay} />
         </div>
         <aside>
-          {p && (
+          {detached && <b>{issueLabel(m, selected)}</b>}
+          {p && !detached && (
             <>
               <b>
                 Проход {index + 1} / {total} · {names[p.kind]}
@@ -249,36 +328,45 @@ function Player({ m }: { m: SheetMotion }) {
                   Шаг выборки до 16 мм. T1 в модели 18 000 об/мин, в примечании предел 15 000. Уточните паспорт.
                 </div>
               )}
-              <div className="mo-tools">
-                {m.tools.map((t) => (
-                  <button
-                    key={t.slot}
-                    className={p.slot === t.slot ? 'chosen' : ''}
-                    onClick={() => {
-                      const k = m.passes.findIndex(
-                        (q, j) => j > index && q.slot === t.slot && m.passes[j - 1].slot !== q.slot
-                      );
-                      go(k >= 0 ? k : m.passes.findIndex((q) => q.slot === t.slot));
-                    }}
-                  >
-                    T{t.slot}
-                  </button>
-                ))}
-              </div>
             </>
+          )}
+          {p && (
+            <div className="mo-tools">
+              {m.tools.map((t) => (
+                <button
+                  key={t.slot}
+                  className={!detached && p.slot === t.slot ? 'chosen' : ''}
+                  onClick={() => {
+                    const k = m.passes.findIndex(
+                      (q, j) => j > index && q.slot === t.slot && m.passes[j - 1].slot !== q.slot
+                    );
+                    go(k >= 0 ? k : m.passes.findIndex((q) => q.slot === t.slot));
+                  }}
+                >
+                  T{t.slot}
+                </button>
+              ))}
+            </div>
           )}
           <div className="mo-tools">
             <button className={!code ? 'chosen' : ''} onClick={() => showCode(false)}>
               Проверки · {m.issues.length}
             </button>
-            <button disabled={!m.text} className={code ? 'chosen' : ''} onClick={() => showCode(true)}>
+            <button
+              disabled={!m.text}
+              className={code ? 'chosen' : ''}
+              onClick={() => {
+                if (detached) highlight(undefined);
+                showCode(true);
+              }}
+            >
               G-код · LNC
             </button>
           </div>
           {code ? (
             <pre>
               {lines.slice(start, end).map((s, i) => (
-                <div key={i} className={start + i + 1 === p.line ? 'mo-current' : ''}>
+                <div key={i} className={start + i + 1 === p?.line ? 'mo-current' : ''}>
                   {start + i + 1} {s}
                 </div>
               ))}
@@ -289,7 +377,14 @@ function Player({ m }: { m: SheetMotion }) {
                 <button
                   key={i}
                   className={q.warning ? 'warn' : 'block'}
+                  aria-pressed={numbered ? focus === i : undefined}
                   onClick={() => {
+                    if (numbered) {
+                      play(false);
+                      if (q.index != null && !sheetIssue(m, q)) seek([q.index, 0]);
+                      highlight(focus === i ? undefined : i);
+                      return;
+                    }
                     go(
                       q.index ??
                         Math.max(
@@ -300,19 +395,17 @@ function Player({ m }: { m: SheetMotion }) {
                     highlight(i);
                   }}
                 >
-                  <b>
-                    {m.parts[q.part].label}
-                    {q.other != null ? ' ↔ ' + m.parts[q.other].label : ''}
-                    {q.index != null ? ' · T' + m.passes[q.index].slot : ''}
-                  </b>
+                  <b>{issueLabel(m, q)}</b>
                   <br />
                   {descriptions[q.code]}
                 </button>
               ))}
               {!m.issues.length && <p>Конфликтов в расчётной модели не найдено.</p>}
               <p>
-                Пунктир — переход на Z +{m.safeZ}. Зелёный — пройдено, синий — текущая ось. Цифры на листе соответствуют
-                порядку размещений.
+                Пунктир — переход на Z +{m.safeZ}. Зелёный — пройдено, синий — текущая ось.{' '}
+                {numbered
+                  ? 'Рамка отмечает выбранное замечание. Наведите на деталь, чтобы увидеть её номер из CAD над листом.'
+                  : 'Цифры на листе соответствуют порядку размещений.'}
               </p>
               <p>
                 Модель от поверхности листа. Вертикальный вход, без перемычек и креплений. Скорость переходов условная.
@@ -372,7 +465,7 @@ function Player({ m }: { m: SheetMotion }) {
   );
 }
 
-export default function MotionDialog({ value, onClose }: { value: SheetMotion | 'pending'; onClose: () => void }) {
+export default function MotionDialog({ value, onClose }: { value: MotionPreview | 'pending'; onClose: () => void }) {
   return (
     <Modal
       title="Проверка технологии · снимок листа"

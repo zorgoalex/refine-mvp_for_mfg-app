@@ -140,3 +140,31 @@
 .mo-foot input {
   vertical-align: middle;
 }
+.mo-sheet {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.mo-list button[aria-pressed] {
+  overflow-wrap: anywhere;
+}
+.mo-list .block[aria-pressed='true'] {
+  background: #ffede9;
+  border-color: #b32217;
+}
+.mo-list .warn[aria-pressed='true'] {
+  background: #fff1d7;
+  border-color: #a25b00;
+}
+.mo-hover {
+  position: absolute;
+  z-index: 1;
+  background: #ffffffed;
+  inset: 3px 4px auto;
+  text-align: center;
+  font-weight: bold;
+  color: #173959;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

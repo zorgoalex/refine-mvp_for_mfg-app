@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-20", title: "Номера деталей в проверке технологии",
+    services: ["ERP"], repositories: ["repo_erp"],
+    fixed: ["В настольной NewLine номера экземпляров совпадают в CAD, на листе симулятора и в замечаниях. Выберите конфликт, чтобы увидеть обе детали и связанный проход."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-20", title: "CAD и задания в NewLine",
     services: ["ERP"], repositories: ["repo_erp"],
     changed: ["В настольной NewLine на вкладках заказа «Детали» и «Раскрой» появилась кнопка «Фрезеровки CAD». В проекте переключатель CAD и заданий закреплён в шапке. На небольшом экране часть настроек листа открывается через «Ещё»."],

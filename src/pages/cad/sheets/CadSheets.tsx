@@ -460,7 +460,10 @@ function Planner({
   const checking = protectSource && verifiedAt !== activationRevision;
   const sourceLocked = checking || (protectSource && sourceChanged);
   const readOnly = !!data.stale || sourceLocked;
-  const drawing = useDrawingDownload(data, active && !blocked && !refreshing && !browsing && !sourceLocked, port, capabilities.data?.motion === true);
+  const drawing = useDrawingDownload(
+    data, active && !blocked && !refreshing && !browsing && !sourceLocked, port,
+    capabilities.data?.motion === true, variant === 'workbench'
+  );
   React.useLayoutEffect(() => {
     const inert = !active || browsing || readOnly || refreshing || !!drawing.motion;
     frame.current?.toggleAttribute('inert', inert);
@@ -545,6 +548,7 @@ function Planner({
   function connect(frame: HTMLIFrameElement) {
     if (port.current) return;
     const { port1, port2 } = new MessageChannel();
+    let latestDraft: SheetState | undefined;
     port.current = port1;
     let ready = false,
       first = true;
@@ -588,7 +592,7 @@ function Planner({
           preferred: Math.max(preferred, 0),
         });
       } else if (ready && m?.type === 'drawing') {
-        void drawing.download(m.options);
+        void drawing.download(m.options, access.current.workbench ? { context: m.context, draft: latestDraft } : undefined);
       } else if (
         ready &&
         m?.type === 'display' &&
@@ -605,6 +609,7 @@ function Planner({
         // against the rehydrated draft emitted by this exact editor instance.
         if (first && !copyName) remember((saved) => ({ ...saved, state: JSON.stringify(m.state) }));
         first = false;
+        latestDraft = m.state;
         setDraft(m.state);
       }
     };
