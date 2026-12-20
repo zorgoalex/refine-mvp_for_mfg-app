@@ -42,6 +42,19 @@ free_kb="$(df -Pk "$PROJECT_DIR/data" | awk 'NR==2 {print $4}')"
 need_kb=$(( 8 * 1024 * 1024 + db_bytes / 1024 + 2 * 1024 * 1024 ))
 (( free_kb >= need_kb )) || fail "free disk $((free_kb / 1024)) MB is below 8 GB + 2 × database size ($((need_kb / 1024)) MB)"
 log "free disk $((free_kb / 1024 / 1024)) GB, cluster $((db_bytes / 1024 / 1024)) MB"
+# The disk watchdog (watchdog.sh) may hold a recorded trip whose slot drop is not settled yet: it is reconciled against
+# the ORIGINAL slot before this run touches it, and the watchdog lock is held for the whole run (no trip while the
+# slot is replaced).
+WD_STATE="$PROJECT_DIR/logs/db-reader-watchdog"
+mkdir -p "$WD_STATE"
+exec 7>"$WD_STATE/lock"
+flock -w 120 7 || fail "the disk watchdog holds its lock for more than 120 s — retry later"
+DB_READER_WATCHDOG_DRY_RUN=0 DB_READER_WATCHDOG_LOCK_HELD=1 DB_READER_WATCHDOG_RECONCILE_ONLY=1 PROJECT_DIR="$PROJECT_DIR" "$DB_READER_LIB_DIR/watchdog.sh" \
+  || log "WARNING: the watchdog reconciliation reported outstanding steps (see above)"
+if compgen -G "$WD_STATE/trip.*.sql" >/dev/null; then
+  fail "the disk watchdog has a trip that is not settled ($WD_STATE/trip.*.sql): the primary does not answer the check — retry once it does"
+fi
+
 # a slot with our name must be ours: physical, and replaced only on an explicit --reseed
 own_slot="$(printf "SELECT coalesce(string_agg(slot_type, ','), '') FROM pg_replication_slots WHERE slot_name = '%s';\n" "$DB_READER_SLOT" | primary_psql)"
 case "$own_slot" in

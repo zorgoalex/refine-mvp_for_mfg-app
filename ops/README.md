@@ -817,6 +817,14 @@ blocks them for the operator to resolve.
 
 ### DB reader agents after a restore
 
+`restore-prod-backup.sh` writes `RESTORE_INCOMPLETE` in the project directory before it drops the database and renames
+it once the database is complete, before the services start again: if the file exists, the restore did not finish
+(even if the script was killed) — the database is not usable, do not start writers. `ops/deploy-stack.sh` (and so
+`setup-vps.sh`) and `ops/up-all.sh up|rebuild|provision` refuse to start the stack while the file exists. Repeat the restore directly — only `postgresdb`
+needs to run (`docker compose up -d postgresdb`), then `ops/restore-prod-backup.sh` with the same arguments. The
+repeated run does not dump the partly restored database: it keeps the last known-good pre-restore backup named in the
+file (`pre_restore=`) as the recovery source.
+
 Right after the data section `restore-prod-backup.sh` revokes every key of the DB reader agents in the restored
 database (reason `restore`, one audit row each) and pauses the connector (`db_reader.state.operator_paused`); the
 failure trap does the same on a partly restored database (only once the original database was dropped). With
@@ -844,6 +852,40 @@ UPDATE db_reader.state SET operator_paused = false, operator_paused_reason = NUL
 when it finds column privileges wider than the policy allows (a restored dump with an extra `GRANT`): read
 `operator_paused_reason`, correct and verify the grants, run `refresh_grants()` again, and never clear such a pause
 by hand. Then issue new keys on «Конфигурация → Доступ → Агенты чтения БД» (permission `db_reader.manage`).
+
+## DB reader replica watchdog
+
+`ops/db-reader/watchdog.sh` protects the primary's disk from the replica of the DB reader connector. Install it in the
+host crontab of the user that runs docker (every minute). The log directory must exist first (cron opens the log
+before the script starts):
+
+```
+mkdir -p /path/to/project/logs
+PROJECT_DIR=/path/to/project DB_READER_WATCHDOG_DRY_RUN=1 /path/to/project/repo_erp/ops/db-reader/watchdog.sh; echo "exit $?"
+( crontab -l 2>/dev/null; echo '* * * * * PROJECT_DIR=/path/to/project /path/to/project/repo_erp/ops/db-reader/watchdog.sh >> /path/to/project/logs/db-reader-watchdog.log 2>&1' ) | crontab -
+```
+
+The dry run must end with `exit 0`; two minutes after installing, `logs/db-reader-watchdog/` must have a fresh `lock`
+file (the cron entry runs).
+
+It trips when free space on the data disk drops below 8 GB, the slot `erp_reader_slot` retains more than 1.5 GB of
+WAL (or is `lost`/`unreserved`), the replica's received−replayed WAL stays above 512 MB for 10 minutes, or the replica
+does not answer for 10 minutes (thresholds: `DB_READER_WATCHDOG_MIN_FREE_GB`, `…_MAX_RETAINED_MB`, `…_MAX_LAG_MB`,
+`…_GRACE_MIN`). A trip pauses the connector (`operator_paused`, reason `watchdog: …`), stops the replica, drops the
+slot once inactive and writes `db_reader.watchdog.tripped` to `audit_log`. Without the slot the watchdog does nothing.
+`DB_READER_WATCHDOG_DRY_RUN=1` reports the decision without acting.
+
+A failed pause or audit write ends the run with exit code 1 and is retried by the next run (`pause.pending`,
+`trip.<id>.sql` / `audit.<id>.sql` in `logs/db-reader-watchdog/`; each audit row has its own id, a retry never
+duplicates it; a recorded trip becomes an audit row only once the slot is confirmed gone).
+
+After a trip: free the disk or fix the cause, `PROJECT_DIR=… ops/db-reader/replica-init.sh --reseed`, then lift the
+pause (only a watchdog pause, `UPDATE 1` expected):
+
+```sql
+UPDATE db_reader.state SET operator_paused = false, operator_paused_reason = NULL
+ WHERE operator_paused AND operator_paused_reason LIKE 'watchdog:%' AND NOT migration_paused;
+```
 
 ## Common Failures
 

@@ -108,6 +108,14 @@ cmd="${1:-}"
 [ -n "$cmd" ] || { usage; exit 2; }
 shift || true
 
+# An interrupted ops/restore-prod-backup.sh leaves RESTORE_INCOMPLETE: no writer may start against the partly restored
+# database (repeat the restore; only postgresdb needs to run — see ops/README.md).
+case "$cmd" in
+  up|rebuild|provision)
+    [ ! -e "$ROOT/RESTORE_INCOMPLETE" ] \
+      || die "$ROOT/RESTORE_INCOMPLETE exists: a database restore did not finish — repeat it with ops/restore-prod-backup.sh (see ops/README.md)" ;;
+esac
+
 case "$cmd" in
   up)
     preflight

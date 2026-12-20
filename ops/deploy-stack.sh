@@ -286,6 +286,12 @@ assert_backend_image_revision
 up_args=(up -d)
 [[ "$FORCE_RECREATE" == "1" ]] && up_args+=(--force-recreate)
 
+# An interrupted ops/restore-prod-backup.sh leaves RESTORE_INCOMPLETE: the database is partly restored and writers
+# must not start against it. Repeat the restore (it needs only postgresdb running), see ops/README.md.
+if [[ -e "$PROJECT_DIR/RESTORE_INCOMPLETE" ]]; then
+  fail "$PROJECT_DIR/RESTORE_INCOMPLETE exists: a database restore did not finish — the stack is not started; repeat the restore with ops/restore-prod-backup.sh (see ops/README.md)"
+fi
+
 log "Starting stack"
 docker_compose "${up_args[@]}"
 
