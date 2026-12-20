@@ -81,6 +81,7 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 const ENTITY_LABELS: Record<string, string> = {
+  corel_connection: 'Подключение CorelDRAW',
   db_reader_agent: 'Агент чтения БД',
   order: 'Заказ',
   order_detail: 'Деталь',
@@ -181,6 +182,9 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
 
   if (changes.length === 0 && record.event === 'orders.update') {
     notes.push('Изменены строки заказа');
+  } else if (record.entityType === 'corel_connection') {
+    if (typeof metadata.rows === 'number') notes.push('Строк в ответе — ' + metadata.rows);
+    if (record.event.endsWith('.denied')) notes.push('Доступ не предоставлен');
   } else if (changes.length === 0 && record.entityType === 'db_reader_agent') {
     // the event title and the agent's name say it all; a revoke says why
     const reason = stringValue(objectOrEmpty(record.after).reason);
@@ -531,6 +535,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
   if (record.username) {
     return record.role ? `${record.username} (${record.role})` : record.username;
   }
+  if (record.entityType === 'corel_connection') return '—';
   if (record.userId != null) return `Пользователь #${record.userId}`;
 
   const meta = metadata ?? objectOrEmpty(record.metadata);
@@ -545,6 +550,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 }
 
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
+  if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
   if (record.entityType === 'db_reader_agent') {
     // the agent by its name from the audit snapshot, never its internal id
     const name = stringValue(objectOrEmpty(record.after).name) ?? stringValue(objectOrEmpty(record.before).name);
@@ -790,6 +796,9 @@ function statusLabel(
 }
 
 function auditRelated(record: AuditLogEventDto): string[] {
+  if (record.entityType === 'corel_connection') {
+    return record.relatedOrderId == null && !record.relatedOrderName ? [] : ['Заказ ' + (record.relatedOrderName?.trim() || '—')];
+  }
   const related: string[] = [];
   pushOrderRelated(related, record.relatedOrderId, record.relatedOrderName);
   pushClientRelated(related, record.relatedClientId, record.relatedClientName);

@@ -139,6 +139,16 @@ describe('Bitrix journal interactions', () => {
     expect(query).not.toHaveProperty('events');
     expect(query).not.toHaveProperty('bitrixOutcome');
   });
+  it('keeps the selected order visible by name when a new lookup fails', async () => {
+    vi.mocked(auditApi.orderOptions).mockResolvedValueOnce({ data: [{ orderId: 12345, orderName: '023', displayName: 'П-023 · 01.02.2026' }], requestId: 'test' });
+    await act(async () => { view = create(<AuditOrderLookup namesOnly value={12345} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    vi.mocked(auditApi.orderOptions).mockRejectedValueOnce(Error('unavailable'));
+    await act(async () => host('Select').props.onSearch('новый'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(host('Select').props.value).toBe(12345);
+    expect(host('Select').props.options).toEqual([{ value: 12345, label: 'Заказ №П-023 · 01.02.2026' }]);
+  });
   it('searches the server by order number and offers exact ID when no option exists', async () => {
     await act(async () => {
       view = create(<AuditOrderLookup />);

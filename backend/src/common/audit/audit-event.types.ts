@@ -12,7 +12,7 @@ export interface AuditEvent {
   actorRole?: string | null;
   requestId: string;
   source: string;
-  relatedOrderId?: number | null;
+  relatedOrderId?: string | number | null;
   relatedClientId?: number | null;
   relatedPaymentId?: number | null;
   relatedProductionEventId?: number | null;

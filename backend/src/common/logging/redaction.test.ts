@@ -100,3 +100,9 @@ describe('log redaction', () => {
     });
   });
 });
+
+it.each(['Corel', 'CorelPair'])('hides %s credentials', scheme => {
+  const credential = 'a'.repeat(64);
+  expect(redactLogValue(`Authorization: ${scheme} ${credential}`)).not.toContain(credential);
+  expect(redactLogValue(`${scheme} ${credential}`)).not.toContain(credential);
+});

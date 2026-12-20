@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendEnv } from '../config/env.validation';
 import type { PerformanceQueryTelemetryService } from '../performance/performance-query-telemetry.service';
 import { RequestContextService } from '../common/request-context/request-context.service';
+import { CorelAccess } from '../modules/corel/corel.access';
 import { DatabaseService } from './database.service';
 
 const state = vi.hoisted(() => ({ calls: [] as Array<{ sql: string; params?: unknown[] }> }));
@@ -26,6 +27,20 @@ const config = { get: (key: keyof BackendEnv) => values[key] } as ConfigService<
 
 describe('DatabaseService request id for database-side audit', () => {
   beforeEach(() => { state.calls = []; });
+
+  it('starts fresh Corel snapshots before request context and session checks', async () => {
+    const contexts = new RequestContextService();
+    const db = new DatabaseService(config, telemetry, contexts);
+    const access = new CorelAccess(db, {} as never, config);
+    for (let i = 0; i < 2; i++) {
+      await expect(contexts.run({ requestId: 'req_corel', method: 'GET', route: '/api/v1/corel/orders' },
+        () => access.check({ id: '1', sessionId: 'revoked', username: 'test', role: 'designer' })))
+        .rejects.toMatchObject({ statusCode: 401 });
+    }
+    const sequence = ['BEGIN', 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
+      "SELECT set_config('erp.request_id', $1, true)", expect.stringContaining('FROM auth_sessions'), 'ROLLBACK'];
+    expect(state.calls.map(call => call.sql)).toEqual([...sequence, ...sequence]);
+  });
 
   it('sets a transaction-local erp.request_id from the HTTP request context', async () => {
     const contexts = new RequestContextService();

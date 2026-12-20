@@ -471,6 +471,25 @@ describe('PgOrderReadRepository', () => {
     expect(headerQuery).toContain('deleted_by_user.full_name AS deleted_by_name');
   });
 
+  it('hides connection identifiers on the separate order audit route', async () => {
+    const service = {
+      async query(sql: string) {
+        return sql.includes('COUNT(*)') ? { rows: [{ total: 1 }] } : { rows: [{
+          audit_id: 'a', entity_type: 'corel_connection', entity_id: 'trace', event: 'corel.read.authorized',
+          user_id: '15', username: 'constructor', request_id: 'private', ip_address: '127.0.0.1',
+          user_agent: 'test', created_at: '2026-05-01T12:00:00.000Z',
+        }] };
+      },
+    } as unknown as DatabaseService;
+    const result = await new PgOrderReadRepository(service).getOrderAudit({
+      currentUser: currentUser('15'), orderId: 100, page: 1, pageSize: 25, requestId: 'read',
+    });
+    expect(result.data[0]).toMatchObject({
+      entityId: null, userId: null, requestId: '', ip: null, userAgent: null,
+      username: 'constructor', action: 'corel.read.authorized',
+    });
+  });
+
   it('loads order audit events filtered by order entity and related order id', async () => {
     const database = createDatabase();
     const repository = new PgOrderReadRepository(database.service);

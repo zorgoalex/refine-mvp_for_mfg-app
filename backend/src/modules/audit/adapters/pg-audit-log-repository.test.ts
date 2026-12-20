@@ -654,7 +654,10 @@ describe('PgAuditLogRepository.filterOptions', () => {
     expect(calls[0].text).toMatch(/WITH recent AS/i);
     expect(calls[0].text).toMatch(/audit_log_related_entity/i);
     // internal ids of DB reader agents (UUIDs) are never offered as «ID сущности» options
-    expect(calls[0].text).toContain("AND entity_type IS DISTINCT FROM 'db_reader_agent' GROUP BY entity_id");
+    expect(calls[0].text).toContain("AND entity_type IS DISTINCT FROM 'db_reader_agent' AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY entity_id");
+    for (const key of ['user_id', 'request_id', 'related_order_id']) {
+      expect(calls[0].text).toContain(`FROM recent WHERE ${key} IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection'`);
+    }
     expect(calls[0].params).toEqual([5000, 200]);
     expect(res.requestId).toBe('rq-options');
     expect(res.data).toMatchObject({
@@ -698,7 +701,7 @@ describe('PgAuditLogRepository.filterOptions', () => {
 describe('PgAuditLogRepository lookup options', () => {
   it('loads order options with id hydration, escaped search and minimal fields', async () => {
     const { client, calls } = db([
-      { rows: [{ order_id: '2678', order_name: '2678' }] },
+      { rows: [{ order_id: '2678', order_name: '2678', display_name: 'П-2678 · 22.12.2025' }] },
     ]);
     const repo = new PgAuditLogRepository(client);
 
@@ -717,8 +720,11 @@ describe('PgAuditLogRepository lookup options', () => {
     expect(calls[0].text).toMatch(/NOT \(o\.order_id = ANY\(\$1::bigint\[\]\)\)/);
     expect(calls[0].text).toMatch(/o\.order_name ILIKE \$2 ESCAPE '\\'/);
     expect(calls[0].text).toMatch(/LIMIT \$3/);
+    expect(calls[0].text).toContain("p.code || '-' || o.order_name");
+    expect(calls[0].text).toContain('IN (SELECT full_name FROM options)');
+    expect(calls[0].text).toContain('PARTITION BY full_name, order_date::date');
     expect(calls[0].params).toEqual([[2678], '%\\%\\_2678%', 20]);
-    expect(res).toEqual({ data: [{ orderId: 2678, orderName: '2678' }], requestId: 'rq-orders' });
+    expect(res).toEqual({ data: [{ orderId: 2678, orderName: '2678', displayName: 'П-2678 · 22.12.2025' }], requestId: 'rq-orders' });
   });
 
   it('loads participant options with role and minimal fields', async () => {
@@ -744,4 +750,21 @@ describe('PgAuditLogRepository lookup options', () => {
     expect(calls[0].params).toEqual([[7], '%manager%', 10]);
     expect(res).toEqual({ data: [{ userId: 7, username: 'manager', role: 'manager' }], requestId: 'rq-users' });
   });
+});
+
+it.each(['101', '9007199254740993'])('hides stored Corel identifiers in the journal even for legacy clients (%s)', async orderKey => {
+  const { client, calls } = db([
+    { rows: [{ total: 1 }] },
+    { rows: [{ audit_id: 'a', event: 'corel.read.authorized', entity_type: 'corel_connection',
+      entity_id: 'trace', metadata_json: { orderKey, rows: 1 }, request_id: 'req_private', user_id: 18,
+      username: 'pilot', ip_address: '127.0.0.1', user_agent: 'test', related_entities: [{ entityType: 'order', entityId: orderKey }],
+      related_order_id: orderKey, related_order_name: 'П-023', created_at: '2026-12-15T10:00:00Z' }] },
+  ]);
+  const result = await new PgAuditLogRepository(client).list({ currentUser: undefined, filters: {}, page: 1, pageSize: 50, requestId: 'test' });
+  expect(result.data[0]).toMatchObject({
+    entityId: null, userId: null, username: 'pilot', ip: null, userAgent: null, requestId: '', relatedEntities: [],
+    relatedOrderId: null, relatedOrderName: 'П-023',
+  });
+  expect(calls[1].text).toContain("related_project.code || '-' || related_order.order_name");
+  expect(result.data[0].metadata).toEqual({ rows: 1 });
 });

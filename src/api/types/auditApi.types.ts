@@ -93,6 +93,7 @@ export interface AuditFilterOptionsResponse {
 export interface AuditOrderFilterOption {
   orderId: number;
   orderName: string;
+  displayName?: string;
 }
 
 export interface AuditParticipantFilterOption {

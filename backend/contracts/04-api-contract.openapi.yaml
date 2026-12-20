@@ -77,6 +77,116 @@ tags:
     description: WhatsApp administration and authenticated WAHA webhook
 
 paths:
+  /api/v1/corel/pair:
+    post:
+      operationId: "corelPair"
+      tags: ["CorelDRAW"]
+      security: []
+      summary: "Получить код на 120 секунд"
+      responses:
+        '200': {"description": "Получить код на 120 секунд", "content": {"application/json": {"schema": {"type": "object", "properties": {"code": {"type": "string", "pattern": "^[A-F0-9]{10}$"}, "secret": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "required": ["code", "secret"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '409': {"description": "Ожидание подтверждения или новый код", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '413': {"description": "Тело запроса слишком большое", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '415': {"description": "Недопустимый формат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+        '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+  /api/v1/corel/approve:
+    post:
+      operationId: "corelApprove"
+      tags: ["CorelDRAW"]
+      security: [{"bearerAuth": []}]
+      x-permissions: ["orders.view", "orders.export"]
+      summary: "Разрешить доступ из браузера"
+      requestBody: {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"code": {"type": "string", "pattern": "^[A-F0-9]{10}$"}, "expect": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}}, "required": ["code", "expect"], "additionalProperties": false}}}}
+      responses:
+        '200': {"description": "Разрешить доступ из браузера", "content": {"application/json": {"schema": {"type": "object", "properties": {"approved": {"type": "boolean"}}, "required": ["approved"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '400': {"description": "Некорректный JSON", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '409': {"description": "Ожидание подтверждения или новый код", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '413': {"description": "Тело запроса слишком большое", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '415': {"description": "Недопустимый формат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+        '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+  /api/v1/corel/exchange:
+    post:
+      operationId: "corelExchange"
+      tags: ["CorelDRAW"]
+      security: [{"corelPair": []}]
+      x-permissions: ["orders.view", "orders.export"]
+      summary: "Обменять секрет на токен на 30 минут"
+      responses:
+        '200': {"description": "Обменять секрет на токен на 30 минут", "content": {"application/json": {"schema": {"type": "object", "properties": {"token": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "required": ["token"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '409': {"description": "Ожидание подтверждения или новый код", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '413': {"description": "Тело запроса слишком большое", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '415': {"description": "Недопустимый формат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+        '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+  /api/v1/corel/logout:
+    post:
+      operationId: "corelLogout"
+      tags: ["CorelDRAW"]
+      security: [{"corelToken": []}]
+      summary: "Отозвать токен"
+      responses:
+        '200': {"description": "Отозвать токен", "content": {"application/json": {"schema": {"type": "object", "properties": {"revoked": {"type": "boolean"}}, "required": ["revoked"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '409': {"description": "Ожидание подтверждения или новый код", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '413': {"description": "Тело запроса слишком большое", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '415': {"description": "Недопустимый формат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+        '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+  /api/v1/corel/orders:
+    get:
+      operationId: "corelOrders"
+      tags: ["CorelDRAW"]
+      security: [{"corelToken": []}]
+      x-permissions: ["orders.view", "orders.export"]
+      summary: "Найти доступные заказы с МДФ"
+      parameters: [{"in": "query", "name": "search", "schema": {"type": "string", "maxLength": 80}}, {"in": "query", "name": "before", "schema": {"type": "string", "pattern": "^([1-9][0-9]{0,18})?$"}}]
+      responses:
+        '200': {"description": "Найти доступные заказы с МДФ", "content": {"application/json": {"schema": {"type": "object", "properties": {"items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/CorelOrder"}}, "before": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "nullable": true}}, "required": ["items", "before"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '409': {"description": "Ожидание подтверждения или новый код", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '413': {"description": "Тело запроса слишком большое", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '415': {"description": "Недопустимый формат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+        '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+  /api/v1/corel/orders/{key}/details:
+    get:
+      operationId: "corelDetails"
+      tags: ["CorelDRAW"]
+      security: [{"corelToken": []}]
+      x-permissions: ["orders.view", "orders.export"]
+      summary: "Прочитать все позиции без фильтра материалов"
+      parameters: [{"in": "path", "name": "key", "required": true, "schema": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}}]
+      responses:
+        '200': {"description": "Прочитать все позиции без фильтра материалов", "content": {"application/json": {"schema": {"type": "object", "properties": {"order_id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "revision": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "count": {"type": "integer"}, "items": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/components/schemas/CorelPosition"}}}, "required": ["order_id", "revision", "count", "items"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '409': {"description": "Ожидание подтверждения или новый код", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '413': {"description": "Тело запроса слишком большое", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '415': {"description": "Недопустимый формат", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
+        '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
+        '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
   /api/v1/inbound-signals:
     get:
       operationId: listInboundSignals
@@ -4051,7 +4161,24 @@ paths:
       security: [{ bearerAuth: [] }]
       x-permission: audit.view
       responses:
-        '200': { description: OK }
+        '200':
+          description: Order filter options including selected orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, requestId]
+                properties:
+                  requestId: { type: string }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [orderId, orderName]
+                      properties:
+                        orderId: { type: integer, format: int64 }
+                        orderName: { type: string }
+                        displayName: { type: string, description: Project-qualified label with date and duplicate ordinal when applicable }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -23350,6 +23477,8 @@ paths:
         '404': {description: ORDER_NOT_FOUND}
 components:
   securitySchemes:
+    corelPair: {"type": "apiKey", "name": "Authorization", "in": "header", "description": "CorelPair <secret>"}
+    corelToken: {"type": "apiKey", "name": "Authorization", "in": "header", "description": "Corel <token>"}
     dbReaderAgentKey:
       type: http
       scheme: bearer
@@ -23875,6 +24004,47 @@ components:
                   requestId: req_01HZX8K5T3M2F5F7K9A2S1QW3E
 
   schemas:
+    CorelOrder:
+      type: object
+      additionalProperties: false
+      required: ["order_id", "order_name", "short_name", "order_date", "status_name", "positions", "quantity", "area"]
+      properties:
+        order_id: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}
+        order_name: {"type": "string"}
+        short_name: {"type": "string"}
+        order_date: {"type": "string", "nullable": true}
+        status_name: {"type": "string", "nullable": true}
+        positions: {"type": "integer"}
+        quantity: {"type": "number", "nullable": true}
+        area: {"type": "number", "nullable": true}
+    CorelPosition:
+      type: object
+      additionalProperties: false
+      required: ["order_id", "order_name", "short_name", "order_date", "status_name", "order_version", "order_round", "detail_id", "detail_version", "production_round", "detail_number", "detail_name", "height", "width", "quantity", "area", "material_name", "thickness_mm", "milling_type_name", "edge_type_name", "film_name", "doweling", "note"]
+      properties:
+        order_id: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}
+        order_name: {"type": "string"}
+        short_name: {"type": "string"}
+        order_date: {"type": "string", "nullable": true}
+        status_name: {"type": "string", "nullable": true}
+        order_version: {"type": "string"}
+        order_round: {"type": "number", "nullable": true}
+        detail_id: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}
+        detail_version: {"type": "string"}
+        production_round: {"type": "number", "nullable": true}
+        detail_number: {"type": "number", "nullable": true}
+        detail_name: {"type": "string", "nullable": true}
+        height: {"type": "number", "nullable": true}
+        width: {"type": "number", "nullable": true}
+        quantity: {"type": "number", "nullable": true}
+        area: {"type": "number", "nullable": true}
+        material_name: {"type": "string", "nullable": true}
+        thickness_mm: {"type": "number", "nullable": true}
+        milling_type_name: {"type": "string", "nullable": true}
+        edge_type_name: {"type": "string", "nullable": true}
+        film_name: {"type": "string", "nullable": true}
+        doweling: {"type": "boolean", "nullable": true}
+        note: {"type": "string", "nullable": true}
     MaterialSupplierRef:
       type: object
       required: [id, name, isActive]

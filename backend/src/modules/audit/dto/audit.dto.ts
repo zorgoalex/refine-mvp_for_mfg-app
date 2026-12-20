@@ -100,6 +100,7 @@ export interface AuditFilterOptionsResponseDto {
 export interface AuditOrderFilterOptionDto {
   orderId: number;
   orderName: string;
+  displayName?: string;
 }
 
 export interface AuditParticipantFilterOptionDto {

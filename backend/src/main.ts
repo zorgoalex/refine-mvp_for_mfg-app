@@ -1,3 +1,4 @@
+import { corelIngress } from './modules/corel/corel.ingress';
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -105,6 +106,9 @@ async function bootstrap(): Promise<void> {
       void app.get(DbReaderQueryLog, { strict: false }).denied('ingress', reason, clientIp, requestId);
     },
   });
+  app.use(`${normalizeApiPrefix(apiPrefix)}/corel`,
+    corelIngress(config.get('BACKEND_ENABLE_COREL', { infer: true })));
+
   app.use(json({ limit: '50mb' }));
   app.use(urlencoded({ limit: '50mb', extended: true }));
   app.use(createRequestIdMiddleware(config.get('REQUEST_ID_HEADER', { infer: true })));
