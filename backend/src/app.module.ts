@@ -1,3 +1,4 @@
+import { CorelModule } from './modules/corel/corel.module';
 import { Module } from '@nestjs/common';
 import { CadModule } from './modules/cad/cad.module';
 import { ConfigModule } from '@nestjs/config';
@@ -97,6 +98,7 @@ import { MdfLedgerModule } from './modules/mdf-ledger/mdf-ledger.module';
     HealthModule,
     OrderRealtimeModule,
     OrdersModule,
+    CorelModule,
     ClientsReadModule,
     PaymentsModule,
     PaymentsOnecModule,

@@ -61,7 +61,7 @@ const options = (calls: string[]): DbReaderRunOptions => ({
 
 describe('DB reader executor contract', () => {
   it('has a contract version the consumers check', () => {
-    expect(DB_READER_EXECUTOR_CONTRACT_VERSION).toBe('1.2.0');
+    expect(DB_READER_EXECUTOR_CONTRACT_VERSION).toBe('1.3.0');
   });
 
   it('registers dotted lowercase operation ids once, with non-empty SQL, only before the bootstrap', () => {
@@ -80,6 +80,7 @@ describe('DB reader executor contract', () => {
     const executor = new DisabledDbReaderExecutor();
     executor.register('corel.orders.details', 'SELECT 1');
     executor.onApplicationBootstrap();
+    expect(executor.startupReady).toBe(false);
     const calls: string[] = [];
     const error = await executor.run('corel.orders.details', [1], options(calls)).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(DbReaderDisabledError);

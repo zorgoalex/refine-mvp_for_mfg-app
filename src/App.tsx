@@ -65,6 +65,7 @@ const ProjectShow = lazy(async () => ({ default: (await import("./pages/projects
 const DowelOrderEdit = lazy(async () => ({ default: (await import("./pages/doweling_orders/edit")).DowelOrderEdit }));
 const DowelOrderShow = lazy(async () => ({ default: (await import("./pages/doweling_orders/show")).DowelOrderShow }));
 const ConfigurationPage = lazy(async () => ({ default: (await import("./pages/configuration")).ConfigurationPage }));
+const CorelConnection = lazy(async () => ({ default: (await import("./pages/corel")).CorelConnection }));
 const ProfilePage = lazy(async () => ({ default: (await import("./pages/profile")).ProfilePage }));
 const Bitrix24IncomingRequestsPage = lazy(async () => ({
   default: (await import("./pages/bitrix24/IncomingRequestsPage")).Bitrix24IncomingRequestsPage,
@@ -1157,6 +1158,7 @@ const ThemedApp = () => {
                   </Route>
                   <Route path="/configuration" element={<ConfigurationPage />} />
                   <Route path="/profile" element={<ProfilePage />} />
+                  <Route path="/corel-connect" element={<CorelConnection />} />
                   <Route path="/inbound-signals" element={<InboundSignalsList />} />
                   <Route path="/audit">
                     <Route index element={<AuditList />} />

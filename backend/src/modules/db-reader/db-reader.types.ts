@@ -11,7 +11,7 @@
 // not know these errors and would answer 500.
 
 /** Version of this contract; the CorelDRAW module checks it before integration. */
-export const DB_READER_EXECUTOR_CONTRACT_VERSION = '1.2.0';
+export const DB_READER_EXECUTOR_CONTRACT_VERSION = '1.3.0';
 
 /** Id of an operation registered at startup, e.g. `corel.orders.search`. */
 export type OperationId = string;

@@ -114,6 +114,7 @@ interface AuditFilterOptionsRow extends QueryResultRow {
 interface AuditOrderOptionRow extends QueryResultRow {
   order_id: string | number;
   order_name: string;
+  display_name: string;
 }
 
 interface AuditParticipantOptionRow extends QueryResultRow {
@@ -133,7 +134,10 @@ const SELECT_COLUMNS = `
     ELSE NULL
   END AS entity_detail_number,
   audit_log.user_id, audit_log.username, audit_log.role, audit_log.source,
-  audit_log.related_order_id, related_order.order_name AS related_order_name,
+  audit_log.related_order_id,
+  CASE WHEN audit_log.entity_type = 'corel_connection'
+       THEN COALESCE(related_project.code || '-' || related_order.order_name, related_order.order_name)
+       ELSE related_order.order_name END AS related_order_name,
   audit_log.related_client_id, related_client.client_name::text AS related_client_name,
   audit_log.related_payment_id, audit_log.related_deadline_id, audit_log.related_production_event_id,
   audit_log.related_user_id,
@@ -173,6 +177,8 @@ const SELECT_COLUMNS = `
 
 const AUDIT_LABEL_JOINS = `
   LEFT JOIN orders related_order ON related_order.order_id = audit_log.related_order_id
+  LEFT JOIN projects related_project
+    ON audit_log.entity_type = 'corel_connection' AND related_project.project_id = related_order.project_id
   LEFT JOIN clients related_client ON related_client.client_id = audit_log.related_client_id
   LEFT JOIN orders entity_order
     ON entity_order.order_id = CASE
@@ -239,11 +245,11 @@ SELECT
   COALESCE((SELECT jsonb_agg(entity_type ORDER BY latest DESC, entity_type)
     FROM (SELECT entity_type, max(created_at) AS latest FROM recent WHERE entity_type IS NOT NULL GROUP BY entity_type ORDER BY latest DESC, entity_type LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_types,
   COALESCE((SELECT jsonb_agg(entity_id ORDER BY latest DESC, entity_id)
-    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL AND entity_type IS DISTINCT FROM 'db_reader_agent' GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
+    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL AND entity_type IS DISTINCT FROM 'db_reader_agent' AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', user_id, 'username', username, 'role', role) ORDER BY created_at DESC, user_id)
     FROM (
       SELECT user_id, username, role, created_at
-      FROM (SELECT DISTINCT ON (user_id) user_id, username, role, created_at FROM recent WHERE user_id IS NOT NULL ORDER BY user_id, created_at DESC) distinct_users
+      FROM (SELECT DISTINCT ON (user_id) user_id, username, role, created_at FROM recent WHERE user_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' ORDER BY user_id, created_at DESC) distinct_users
       ORDER BY created_at DESC, user_id
       LIMIT $${optionLimitParam}
     ) s), '[]'::jsonb) AS users,
@@ -252,7 +258,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(source ORDER BY latest DESC, source)
     FROM (SELECT source, max(created_at) AS latest FROM recent WHERE source IS NOT NULL GROUP BY source ORDER BY latest DESC, source LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS sources,
   COALESCE((SELECT jsonb_agg(related_order_id ORDER BY latest DESC, related_order_id)
-    FROM (SELECT related_order_id, max(created_at) AS latest FROM recent WHERE related_order_id IS NOT NULL GROUP BY related_order_id ORDER BY latest DESC, related_order_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_order_ids,
+    FROM (SELECT related_order_id, max(created_at) AS latest FROM recent WHERE related_order_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY related_order_id ORDER BY latest DESC, related_order_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_order_ids,
   COALESCE((SELECT jsonb_agg(related_client_id ORDER BY latest DESC, related_client_id)
     FROM (SELECT related_client_id, max(created_at) AS latest FROM recent WHERE related_client_id IS NOT NULL GROUP BY related_client_id ORDER BY latest DESC, related_client_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_client_ids,
   COALESCE((SELECT jsonb_agg(related_payment_id ORDER BY latest DESC, related_payment_id)
@@ -278,7 +284,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(jsonb_build_object('entityType', entity_type, 'entityId', entity_id, 'entityName', entity_name, 'detailNumber', detail_number) ORDER BY latest DESC, entity_type, entity_id)
     FROM (SELECT entity_type, entity_id, entity_name, detail_number, latest FROM related_enriched ORDER BY latest DESC, entity_type, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_entities,
   COALESCE((SELECT jsonb_agg(request_id ORDER BY latest DESC, request_id)
-    FROM (SELECT request_id, max(created_at) AS latest FROM recent WHERE request_id IS NOT NULL GROUP BY request_id ORDER BY latest DESC, request_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS request_ids
+    FROM (SELECT request_id, max(created_at) AS latest FROM recent WHERE request_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY request_id ORDER BY latest DESC, request_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS request_ids
 `;
 }
 
@@ -409,21 +415,25 @@ function str(value: unknown): string | null {
 
 function mapRow(row: AuditRow, statusCommand?: Record<string, unknown>): AuditLogEventDto {
   const rawMetadata = jsonObject(row.metadata_json);
-  const metadata = statusCommand === undefined
+  // The journal can be open in a previous frontend. Keep exact keys in storage and filters only.
+  const corel = row.entity_type === 'corel_connection';
+  const metadata = corel
+    ? Object.fromEntries(Object.entries(rawMetadata ?? {}).filter(([field]) => field !== 'orderKey'))
+    : statusCommand === undefined
     ? row.metadata_json
     : { ...(rawMetadata ?? {}), statusCommand };
   return {
     auditId: row.audit_id,
     event: row.event,
     entityType: row.entity_type,
-    entityId: row.entity_id,
+    entityId: corel ? null : row.entity_id,
     entityName: str(row.entity_name),
     entityDetailNumber: num(row.entity_detail_number),
-    userId: num(row.user_id),
+    userId: corel ? null : num(row.user_id),
     username: row.username,
     role: row.role,
     source: row.source,
-    relatedOrderId: num(row.related_order_id),
+    relatedOrderId: corel ? null : num(row.related_order_id),
     relatedOrderName: str(row.related_order_name),
     relatedClientId: num(row.related_client_id),
     relatedClientName: str(row.related_client_name),
@@ -436,14 +446,14 @@ function mapRow(row: AuditRow, statusCommand?: Record<string, unknown>): AuditLo
     statusName: row.status_name,
     statusCode: row.status_code,
     stageCode: row.stage_code,
-    requestId: row.request_id,
-    ip: row.ip_address,
-    userAgent: row.user_agent,
+    requestId: corel ? '' : row.request_id,
+    ip: corel ? null : row.ip_address,
+    userAgent: corel ? null : row.user_agent,
     before: row.before_json == null ? null : redactLogValue(row.before_json),
     after: row.after_json == null ? null : redactLogValue(row.after_json),
     diff: row.diff_json == null ? null : redactLogValue(row.diff_json),
     metadata: metadata == null ? null : redactLogValue(metadata),
-    relatedEntities: Array.isArray(row.related_entities)
+    relatedEntities: !corel && Array.isArray(row.related_entities)
       ? (
           row.related_entities as Array<{
             entityType: string;
@@ -682,6 +692,7 @@ function mapOrderOption(row: AuditOrderOptionRow): AuditOrderFilterOptionDto {
   return {
     orderId: num(row.order_id) ?? 0,
     orderName: row.order_name,
+    displayName: row.display_name,
   };
 }
 
@@ -804,25 +815,46 @@ export class PgAuditLogRepository implements AuditLogRepositoryPort {
     const result = await this.database.query<AuditOrderOptionRow>(
       `
       WITH selected AS (
-        SELECT o.order_id, o.order_name, o.order_date, 0 AS selected_rank
+        SELECT o.order_id, o.order_name, o.order_date, 0 AS selected_rank,
+               COALESCE(p.code || '-' || o.order_name, o.order_name) AS full_name
         FROM orders o
+        LEFT JOIN projects p ON p.project_id = o.project_id
         WHERE o.order_id = ANY($1::bigint[])
       ),
       searched AS (
-        SELECT o.order_id, o.order_name, o.order_date, 1 AS selected_rank
+        SELECT o.order_id, o.order_name, o.order_date, 1 AS selected_rank,
+               COALESCE(p.code || '-' || o.order_name, o.order_name) AS full_name
         FROM orders o
+        LEFT JOIN projects p ON p.project_id = o.project_id
         WHERE NOT (o.order_id = ANY($1::bigint[]))
-          AND ($2::text IS NULL OR o.order_id::text ILIKE $2 ESCAPE '\\' OR o.order_name ILIKE $2 ESCAPE '\\')
+          AND ($2::text IS NULL OR o.order_id::text ILIKE $2 ESCAPE '\\' OR o.order_name ILIKE $2 ESCAPE '\\'
+               OR (p.code || '-' || o.order_name) ILIKE $2 ESCAPE '\\')
         ORDER BY o.order_date DESC NULLS LAST, o.order_id DESC
         LIMIT $3
-      )
-      SELECT order_id, order_name
-      FROM (
+      ),
+      options AS (
         SELECT * FROM selected
         UNION ALL
         SELECT * FROM searched
-      ) options
-      ORDER BY selected_rank ASC, order_date DESC NULLS LAST, order_id DESC
+      ),
+      -- Rank all siblings of the returned numbers, even outside the search and page limit.
+      siblings AS (
+        SELECT o.order_id, o.order_date, COALESCE(p.code || '-' || o.order_name, o.order_name) AS full_name
+        FROM orders o
+        LEFT JOIN projects p ON p.project_id = o.project_id
+        WHERE COALESCE(p.code || '-' || o.order_name, o.order_name) IN (SELECT full_name FROM options)
+      ),
+      labels AS (
+        SELECT order_id, concat_ws(' · ', full_name, to_char(order_date, 'DD.MM.YYYY'),
+                 CASE WHEN count(*) OVER same_day > 1 THEN
+                   'вариант ' || row_number() OVER (same_day ORDER BY order_id)
+                 END) AS display_name
+        FROM siblings
+        WINDOW same_day AS (PARTITION BY full_name, order_date::date)
+      )
+      SELECT options.order_id, options.order_name, labels.display_name
+      FROM options LEFT JOIN labels USING (order_id)
+      ORDER BY selected_rank ASC, order_date DESC NULLS LAST, options.order_id DESC
       `,
       [lookup.ids, lookup.search, lookup.limit],
     );

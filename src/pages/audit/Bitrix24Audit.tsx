@@ -115,7 +115,9 @@ export function bitrixAuditQuery(
 export function AuditOrderLookup({
   value,
   onChange,
+  namesOnly = false,
 }: {
+  namesOnly?: boolean;
   value?: number;
   onChange?: (value?: number) => void;
 }) {
@@ -135,13 +137,13 @@ export function AuditOrderLookup({
             setRows(
               response.data.map((r) => ({
                 value: r.orderId,
-                label: `Заказ №${r.orderName} · ID ${r.orderId}`,
+                label: namesOnly ? 'Заказ №' + (r.displayName?.trim() || r.orderName?.trim() || '—') : `Заказ №${r.orderName} · ID ${r.orderId}`,
               }))
             );
         })
         .catch(() => {
           if (live) {
-            setRows([]);
+            setRows(previous => namesOnly ? previous.filter(row => row.value === value) : []);
             setError(true);
           }
         })
@@ -153,19 +155,22 @@ export function AuditOrderLookup({
       live = false;
       clearTimeout(timer);
     };
-  }, [search, value]);
+  }, [search, value, namesOnly]);
   const choices = [...rows];
+  if (namesOnly && value != null && !choices.some(row => row.value === value)) {
+    choices.push({ value, label: 'Заказ —' });
+  }
   for (const id of [
     value,
     /^[1-9][0-9]*$/.test(search) ? Number(search) : undefined,
   ]) {
-    if (id && Number.isSafeInteger(id) && !choices.some((r) => r.value === id))
+    if (!namesOnly && id && Number.isSafeInteger(id) && !choices.some((r) => r.value === id))
       choices.push({ value: id, label: `Точный ID заказа: ${id}` });
   }
   return (
     <div>
       <Select
-        aria-label="Заказ: номер или ID"
+        aria-label={namesOnly ? 'Заказ' : 'Заказ: номер или ID'}
         allowClear
         showSearch
         filterOption={false}
@@ -174,12 +179,12 @@ export function AuditOrderLookup({
         onChange={onChange}
         onSearch={setSearch}
         options={choices}
-        placeholder="Номер / название / ID"
+        placeholder={namesOnly ? 'Номер или название' : 'Номер / название / ID'}
         style={{ minWidth: 250, width: '100%' }}
       />
       {error && (
         <Typography.Text type="danger">
-          Ошибка поиска. Точный ID можно ввести вручную.
+          {namesOnly ? 'Ошибка поиска.' : 'Ошибка поиска. Точный ID можно ввести вручную.'}
         </Typography.Text>
       )}
     </div>

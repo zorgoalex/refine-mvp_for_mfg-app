@@ -1631,20 +1631,21 @@ function mapAuditEvent(row: AuditLogRow): OrderAuditEventDto {
   // Payment notes are free text: a pasted Bitrix24 webhook URL or token is masked, also in old records.
   const safe = (value: Record<string, unknown> | null) =>
     row.event?.startsWith('payments.') ? sanitizeBitrixAudit(value) as Record<string, unknown> | null : value;
+  const corel = row.entity_type === 'corel_connection';
   return {
     auditId: row.audit_id,
     entityType: row.entity_type,
-    entityId: row.entity_id,
+    entityId: corel ? null : row.entity_id,
     action: row.event,
-    userId: toNullableNumber(row.user_id),
+    userId: corel ? null : toNullableNumber(row.user_id),
     username: row.username,
     role: row.role,
     before: safe(row.before_json),
     after: safe(row.after_json),
     diff: safe(row.diff_json),
-    requestId: row.request_id,
-    ip: row.ip_address,
-    userAgent: row.user_agent,
+    requestId: corel ? '' : row.request_id,
+    ip: corel ? null : row.ip_address,
+    userAgent: corel ? null : row.user_agent,
     createdAt: toIsoString(row.created_at),
   };
 }

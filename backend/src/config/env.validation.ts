@@ -205,6 +205,9 @@ export const envSchema = z
       }, 'WORKOS_API_BASE must be an https://*.workos.com URL (or http://localhost for local mocks)')
       .default('https://api.workos.com'),
     BACKEND_ENABLE_ORDERS: booleanFromEnv.default(false),
+    BACKEND_ENABLE_COREL: booleanFromEnv.default(false),
+    // Corel validates the complete list without trimming or logging its contents.
+    COREL_PILOT_USER_IDS: z.string().optional(),
     BACKEND_ENABLE_ORDER_LIVE_SNAPSHOT: booleanFromEnv.default(false),
     BACKEND_ENABLE_ORDER_REALTIME_WRITES: booleanFromEnv.default(false),
     BACKEND_ENABLE_ORDER_REALTIME_STREAM: booleanFromEnv.default(false),
@@ -752,6 +755,10 @@ export const envSchema = z
       .default(180000),
   })
   .superRefine((env, ctx) => {
+    if (env.BACKEND_ENABLE_COREL && (!env.BACKEND_ENABLE_AUTH || !env.BACKEND_ENABLE_ORDERS ||
+        !env.BACKEND_ENABLE_DB_READER_INTERNAL || !env.DB_READER_INTERACTIVE_LANE)) {
+      ctx.addIssue({ code: 'custom', path: ['BACKEND_ENABLE_COREL'], message: 'Corel requires auth, orders and interactive DB reader' });
+    }
     if (env.BACKEND_INTEGRATION_DUPLICATES && !env.BACKEND_INTEGRATION_DUPLICATES_KEY) {
       ctx.addIssue({
         code: 'custom',

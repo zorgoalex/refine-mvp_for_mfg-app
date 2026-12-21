@@ -70,6 +70,40 @@ describe('VPS compose backend runtime flags', () => {
     }
   });
 
+  it.each([
+    [undefined, 'false'],
+    ['', 'false'],
+    ['true', 'true'],
+  ])('passes BACKEND_ENABLE_COREL=%s to the backend with a safe default', (value, expected) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, CNC_TELEGRAM_WORKER_IMAGE_REVISION: 'd0e683b40744' };
+    if (value === undefined) {
+      delete env.BACKEND_ENABLE_COREL;
+      delete env.COREL_PILOT_USER_IDS;
+    } else {
+      env.BACKEND_ENABLE_COREL = value;
+      env.COREL_PILOT_USER_IDS = value ? '12,34' : '';
+    }
+    const rendered = JSON.parse(
+      execFileSync(
+        'docker',
+        [
+          'compose', '--env-file', resolve(repoRoot, 'ops/templates/env.vps.example'),
+          '-f', resolve(repoRoot, 'ops/templates/docker-compose.vps.yml'),
+          'config', '--format', 'json',
+        ],
+        { encoding: 'utf8', env },
+      ),
+    );
+    expect(rendered.services.backend.environment.BACKEND_ENABLE_COREL).toBe(expected);
+    expect(rendered.services.backend.environment.COREL_PILOT_USER_IDS).toBe(value ? '12,34' : '');
+    for (const key of ['BACKEND_ENABLE_COREL', 'COREL_PILOT_USER_IDS']) {
+      const recipients = Object.keys(rendered.services).filter(
+        (service) => Object.hasOwn(rendered.services[service].environment ?? {}, key),
+      );
+      expect(recipients).toEqual(['backend']);
+    }
+  }, 60_000);
+
   it('keeps browser auth sessions active for 48 hours by default', () => {
     const compose = readTemplate('ops/templates/docker-compose.vps.yml');
     const envExample = readTemplate('ops/templates/env.vps.example');
