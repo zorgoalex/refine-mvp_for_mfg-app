@@ -29,7 +29,7 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-20", title: "Заказы ERP в CorelDRAW",
+    version: APP_VERSION, date: "2026-12-21", title: "Заказы ERP в CorelDRAW",
     services: ["ERP"], repositories: ["repo_erp"],
     added: ["Участники пилота могут подтвердить вход из CorelDRAW, найти доступный заказ с МДФ и выбрать позиции для отрисовки. При открытии отмечены все позиции заказа независимо от материала."],
   },
