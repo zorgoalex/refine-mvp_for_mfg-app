@@ -207,6 +207,37 @@ describe('buildOrderExcelBuffer dynamic detail rows', () => {
   });
 });
 
+describe('buildOrderExcelBuffer position numbers', () => {
+  it('writes the position number of the order, whatever grouping or sorting reorders the rows', async () => {
+    const [first, second, third, fourth] = makeDetails(4).map((detail, index) => ({
+      ...detail,
+      detail_number: [1, 2, 3, 7][index],
+    }));
+    // Grouped by a property: positions 3 and 1 form one block, 7 and 2 the other.
+    const worksheet = await buildWorkbookFromRows([third, first, { kind: 'blank' }, fourth, second]);
+
+    expect(worksheet.getCell('A12').value).toBe(3);
+    expect(worksheet.getCell('B12').value).toBe(third.length);
+    expect(worksheet.getCell('A13').value).toBe(1);
+    expect(worksheet.getCell('A14').value).toBeNull();
+    expect(worksheet.getCell('A15').value).toBe(7);
+    expect(worksheet.getCell('B15').value).toBe(fourth.length);
+    expect(worksheet.getCell('A16').value).toBe(2);
+  });
+
+  it('counts the rows when a detail carries no position number', async () => {
+    const [first, second] = makeDetails(2);
+    const worksheet = await buildWorkbookFromRows([
+      { ...first, detail_number: null },
+      { kind: 'blank' },
+      { ...second, detail_number: 0 },
+    ]);
+
+    expect(worksheet.getCell('A12').value).toBe(1);
+    expect(worksheet.getCell('A14').value).toBe(2);
+  });
+});
+
 describe('buildOrderExcelBuffer financial data and template source', () => {
   const payments = [
     { payment_id: 1, payment_date: '2026-06-20', amount: 777123, payment_type: { payment_type_name: 'ТестОплатаКаспи' } },
