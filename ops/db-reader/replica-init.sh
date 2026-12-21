@@ -16,6 +16,21 @@ OVERLAY="$REPO_DIR/ops/templates/docker-compose.db-reader.yml"
 
 RESEED=0
 SHARED_WAL_LIMIT=0
+# pg_basebackup reads the whole cluster: without a limit its disk I/O alone stalls a shared host (a heavy guard aborts
+# it on persistent D-state). pg_basebackup --max-rate accepts 32k..1024M; a unit is required here (a bare number would
+# mean kB/s). Checked before anything is touched.
+BASEBACKUP_MAX_RATE="${DB_READER_BASEBACKUP_MAX_RATE:-24M}"
+rate_ok=0
+if [[ "$BASEBACKUP_MAX_RATE" =~ ^([1-9][0-9]{0,6})([kM])$ ]]; then
+  rate_kb="${BASH_REMATCH[1]}"; [[ "${BASH_REMATCH[2]}" == "M" ]] && rate_kb=$(( rate_kb * 1024 ))
+  (( rate_kb >= 32 && rate_kb <= 1048576 )) && rate_ok=1
+fi
+(( rate_ok == 1 )) || { printf '[db-reader] DB_READER_BASEBACKUP_MAX_RATE: 32k..1024M with a unit, like 24M or 4000k\n' >&2; exit 1; }
+# the copy is stopped when free disk falls below this reserve (streamed WAL is not rate-limited and lands on the same disk)
+BASEBACKUP_MIN_FREE_GB="${DB_READER_WATCHDOG_MIN_FREE_GB:-8}"
+[[ "$BASEBACKUP_MIN_FREE_GB" =~ ^(0|[1-9][0-9]{0,6})$ ]] || { printf '[db-reader] DB_READER_WATCHDOG_MIN_FREE_GB: a whole number\n' >&2; exit 1; }
+# a named container: a failed or aborted run stops it (an aborted docker client leaves a --rm container running)
+BASEBACKUP_CONTAINER="db-reader-basebackup-$$"
 for arg in "$@"; do
   case "$arg" in
     --reseed) RESEED=1 ;;
@@ -25,6 +40,8 @@ for arg in "$@"; do
 done
 
 db_reader_init
+# a replica container named explicitly (environment or .env — lib.sh records it before discovery) is kept under the lock
+READER_CONTAINER_GIVEN="${READER_CONTAINER_EXPLICIT:-}"
 require_secret DB_READER_REPLICATION_PASSWORD
 [[ -f "$OVERLAY" ]] || fail "overlay not found: $OVERLAY"
 
@@ -37,11 +54,25 @@ wal_level="$(show wal_level)"
 senders="$(show max_wal_senders)"
 (( senders >= 2 )) || fail "max_wal_senders on the primary is $senders — needs at least 2"
 db_bytes="$(printf "SELECT sum(pg_database_size(datname))::bigint FROM pg_database WHERE datallowconn;\n" | primary_psql)"
-free_kb="$(df -Pk "$PROJECT_DIR/data" | awk 'NR==2 {print $4}')"
-# the replica copies the whole cluster; plus retained WAL (2 GB) and the 8 GB reserve the watchdog keeps
-need_kb=$(( 8 * 1024 * 1024 + db_bytes / 1024 + 2 * 1024 * 1024 ))
-(( free_kb >= need_kb )) || fail "free disk $((free_kb / 1024)) MB is below 8 GB + 2 × database size ($((need_kb / 1024)) MB)"
-log "free disk $((free_kb / 1024 / 1024)) GB, cluster $((db_bytes / 1024 / 1024)) MB"
+# the filesystem the copy is written to (data/postgres holds the replica)
+DISK_PATH="$PROJECT_DIR/data/postgres"; [[ -d "$DISK_PATH" ]] || DISK_PATH="$PROJECT_DIR/data"
+# free KiB of the replica's filesystem; an unreadable or malformed answer is an error (fail closed)
+free_kib_now() {
+  local v
+  # bounded: a stalled filesystem must not hold the script (and a signal to it) indefinitely
+  v="$(timeout -k 2 10 df -Pk "$DISK_PATH" | awk 'NR == 2 { print $4 }')"
+  [[ "$v" =~ ^-?[0-9]+$ ]] || fail "cannot read free space of $DISK_PATH"
+  printf '%s\n' "$v"
+}
+# the replica copies the whole cluster; plus retained WAL (2 GB) and the configured reserve the watchdog keeps
+need_kb=$(( BASEBACKUP_MIN_FREE_GB * 1024 * 1024 + db_bytes / 1024 + 2 * 1024 * 1024 ))
+check_capacity() {
+  local free_kb
+  free_kb="$(free_kib_now)" || exit 1
+  (( free_kb >= need_kb )) || fail "free disk $((free_kb / 1024)) MB is below the reserve ${BASEBACKUP_MIN_FREE_GB} GB + database size + 2 GB of WAL ($((need_kb / 1024)) MB)"
+  log "free disk $((free_kb / 1024 / 1024)) GB, cluster $((db_bytes / 1024 / 1024)) MB"
+}
+check_capacity
 # The disk watchdog (watchdog.sh) may hold a recorded trip whose slot drop is not settled yet: it is reconciled against
 # the ORIGINAL slot before this run touches it, and the watchdog lock is held for the whole run (no trip while the
 # slot is replaced).
@@ -49,6 +80,19 @@ WD_STATE="$PROJECT_DIR/logs/db-reader-watchdog"
 mkdir -p "$WD_STATE"
 exec 7>"$WD_STATE/lock"
 flock -w 120 7 || fail "the disk watchdog holds its lock for more than 120 s — retry later"
+# again under the lock: another reseed may have used the space, or started a replica, while this run waited
+db_bytes="$(printf "SELECT sum(pg_database_size(datname))::bigint FROM pg_database WHERE datallowconn;\n" | primary_psql)"
+need_kb=$(( BASEBACKUP_MIN_FREE_GB * 1024 * 1024 + db_bytes / 1024 + 2 * 1024 * 1024 ))
+check_capacity
+if [[ -n "$READER_CONTAINER_GIVEN" ]]; then
+  # an explicit name must still exist: otherwise nothing is moved
+  docker inspect --type container -f '{{.Name}}' "$READER_CONTAINER_GIVEN" >/dev/null 2>&1 \
+    || fail "READER_CONTAINER=$READER_CONTAINER_GIVEN is not a container — nothing changed"
+  READER_CONTAINER="$READER_CONTAINER_GIVEN"
+else
+  READER_CONTAINER="$(docker ps -a --filter label=com.docker.compose.service=postgres-reader \
+    --filter "label=com.docker.compose.project.working_dir=$PROJECT_DIR" --format '{{.Names}}' | awk 'NR == 1')"
+fi
 DB_READER_WATCHDOG_DRY_RUN=0 DB_READER_WATCHDOG_LOCK_HELD=1 DB_READER_WATCHDOG_RECONCILE_ONLY=1 PROJECT_DIR="$PROJECT_DIR" "$DB_READER_LIB_DIR/watchdog.sh" \
   || log "WARNING: the watchdog reconciliation reported outstanding steps (see above)"
 if compgen -G "$WD_STATE/trip.*.sql" >/dev/null; then
@@ -107,21 +151,68 @@ fi
 # full removal; it may be older than an operator's later change)
 RUN_PREV_WAL_KEEP="$(show max_slot_wal_keep_size)"
 SLOT_CREATED=0
+BASEBACKUP_STARTED=0
+basebackup_pid=""
+# SQL on the primary during the rollback: bounded on both sides (the watchdog lock is held meanwhile)
+rollback_psql() {
+  timeout -k 2 10 docker exec -i -e PGOPTIONS='-c lock_timeout=5s -c statement_timeout=8s' "$PRIMARY_CONTAINER" \
+    psql -X -v ON_ERROR_STOP=1 -q -At -U "$PG_USER" -d "$PG_DB"
+}
 cleanup_on_failure() {
   local rc=$?
   (( rc == 0 )) && return
+  # the rollback runs to its end: errors do not stop it, and later signals are ignored by it and its commands
+  # (bounded commands use timeout -k: a KILL still ends them)
+  set +e
+  trap '' INT TERM
   log "failed (exit $rc): undoing what this run created on the primary"
+  # The base backup first: while it streams, the slot is active and cannot be dropped. The stop is attempted whenever
+  # the copy was started — also before docker registered the container (the client is ended too, so it cannot start
+  # one later) — and its absence is confirmed afterwards.
+  if (( BASEBACKUP_STARTED == 1 )); then
+    log "stopping the base backup container $BASEBACKUP_CONTAINER"
+    local i still="?"
+    for i in 1 2 3; do
+      timeout -k 2 8 docker stop -t 3 "$BASEBACKUP_CONTAINER" >/dev/null 2>&1
+      # a container that was only created (never started) is not ended by stop: removed (it is this run's copy)
+      [[ -n "$(timeout -k 2 5 docker ps -a -q --filter "name=^${BASEBACKUP_CONTAINER}\$" --filter status=created 2>/dev/null)" ]] \
+        && timeout -k 2 5 docker rm "$BASEBACKUP_CONTAINER" >/dev/null 2>&1
+      if [[ -n "$basebackup_pid" ]] && kill -0 "$basebackup_pid" 2>/dev/null; then
+        # the client may still be attached (or still creating the container): end it, bounded
+        kill -TERM "$basebackup_pid" 2>/dev/null; sleep 1
+        kill -0 "$basebackup_pid" 2>/dev/null && kill -KILL "$basebackup_pid" 2>/dev/null
+        wait "$basebackup_pid" 2>/dev/null
+      fi
+      still="$(timeout -k 2 5 docker ps -a -q --filter "name=^${BASEBACKUP_CONTAINER}\$" --filter status=created --filter status=running --filter status=restarting)" || still="?"
+      [[ -z "$still" ]] && break
+      sleep 1
+    done
+    [[ -z "$still" ]] \
+      || log "WARNING: $BASEBACKUP_CONTAINER not confirmed stopped — stop it by hand (docker stop $BASEBACKUP_CONTAINER)"
+  fi
   if (( SLOT_CREATED == 1 )); then
-    printf "SELECT pg_drop_replication_slot('%s') FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active;\n" \
-      "$DB_READER_SLOT" "$DB_READER_SLOT" | primary_psql >/dev/null 2>&1 || true
+    # the walsender of the stopped copy releases the slot asynchronously: up to 30 s for it to become inactive
+    # (an interrupted rollback leaves an inactive slot: the disk watchdog drops it after its grace period)
+    local deadline now left_active="?" tries=0
+    deadline=$(( $(date +%s 2>/dev/null || echo 0) + 30 ))
+    while (( tries < 30 )); do
+      tries=$(( tries + 1 ))
+      left_active="$(printf "SELECT count(*) FROM pg_replication_slots WHERE slot_name = '%s' AND active;\n" "$DB_READER_SLOT" \
+        | rollback_psql 2>/dev/null)" || left_active="?"
+      [[ "$left_active" == "0" ]] && break
+      now="$(date +%s)"; [[ "$now" =~ ^[0-9]+$ ]] && (( now >= deadline )) && break
+      sleep 1
+    done
+    printf "SELECT pg_drop_replication_slot('%s') FROM pg_replication_slots WHERE slot_name = '%s' AND slot_type = 'physical' AND NOT active;\n" \
+      "$DB_READER_SLOT" "$DB_READER_SLOT" | rollback_psql >/dev/null 2>&1
   fi
   # the global WAL limit goes back only once no slot of ours is left: a kept inactive slot under an unlimited
   # max_slot_wal_keep_size would retain WAL without bound
-  left="$(printf "SELECT count(*) FROM pg_replication_slots WHERE slot_name = '%s';\n" "$DB_READER_SLOT" | primary_psql 2>/dev/null || echo "?")"
+  left="$(printf "SELECT count(*) FROM pg_replication_slots WHERE slot_name = '%s';\n" "$DB_READER_SLOT" | rollback_psql 2>/dev/null)" || left="?"
   if [[ "$left" == "0" ]]; then
-    printf "ALTER SYSTEM SET max_slot_wal_keep_size = '%s';\nSELECT pg_reload_conf();\n" "$RUN_PREV_WAL_KEEP" | primary_psql >/dev/null 2>&1 || true
+    printf "ALTER SYSTEM SET max_slot_wal_keep_size = '%s';\nSELECT pg_reload_conf();\n" "$RUN_PREV_WAL_KEEP" | rollback_psql >/dev/null 2>&1
     sleep 1
-    now_keep="$(printf 'SHOW max_slot_wal_keep_size;\n' | primary_psql 2>/dev/null || echo "?")"
+    now_keep="$(printf 'SHOW max_slot_wal_keep_size;\n' | rollback_psql 2>/dev/null)" || now_keep="?"
     [[ "$now_keep" == "$RUN_PREV_WAL_KEEP" ]] \
       || log "WARNING: max_slot_wal_keep_size is '$now_keep', expected '$RUN_PREV_WAL_KEEP' after the rollback — check by hand"
   else
@@ -129,17 +220,45 @@ cleanup_on_failure() {
   fi
 }
 trap cleanup_on_failure EXIT
+# a signal (a guard, Ctrl-C) ends the script through the EXIT trap above
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# hold a signal across a step that must not be split (it is acted on right after)
+PENDING_SIGNAL=""
+defer_signals() { PENDING_SIGNAL=""; trap 'PENDING_SIGNAL=130' INT; trap 'PENDING_SIGNAL=143' TERM; }
+release_signals() {
+  trap 'exit 130' INT; trap 'exit 143' TERM
+  [[ -z "$PENDING_SIGNAL" ]] || exit "$PENDING_SIGNAL"
+}
 log "primary: slot $DB_READER_SLOT (re)created by this run, max_slot_wal_keep_size = 2GB"
 primary_psql <<SQL >/dev/null
 ALTER SYSTEM SET max_slot_wal_keep_size = '2GB';
 SELECT pg_reload_conf();
+SQL
+# the old slot goes only when --reseed asked to replace the physical slot seen above (a slot that appeared since is
+# not touched: the create below then fails safely)
+if [[ "$RESEED" == "1" && "$own_slot" == "physical" ]]; then
+  primary_psql >/dev/null <<SQL
 SELECT pg_drop_replication_slot('$DB_READER_SLOT')
   FROM pg_replication_slots WHERE slot_name = '$DB_READER_SLOT' AND slot_type = 'physical' AND NOT active;
 SQL
-primary_psql <<SQL >/dev/null
-SELECT pg_create_physical_replication_slot('$DB_READER_SLOT', true);
-SQL
-SLOT_CREATED=1   # only once this run's creation succeeded
+fi
+# The create and its ownership record are one step for signals: a signal arriving meanwhile is held and acted on right
+# after. Ownership only once this run's create succeeded (a failed create — the name taken by someone else — is not
+# ours to drop).
+pre_count="$(printf "SELECT count(*) FROM pg_replication_slots WHERE slot_name = '%s';\n" "$DB_READER_SLOT" | primary_psql)"
+[[ "$pre_count" == "0" ]] || fail "slot $DB_READER_SLOT could not be replaced (still present) — nothing created"
+defer_signals
+# the create itself ignores signals (a signal to the whole process group would otherwise kill it mid-way and leave
+# its outcome unknown); bounded: timeout ends it with KILL
+if ( trap '' INT TERM
+     printf "SELECT pg_create_physical_replication_slot('%s', true);\n" "$DB_READER_SLOT" \
+       | timeout -k 2 30 docker exec -i -e PGOPTIONS='-c lock_timeout=10s -c statement_timeout=20s' "$PRIMARY_CONTAINER" \
+           psql -X -v ON_ERROR_STOP=1 -q -At -U "$PG_USER" -d "$PG_DB" >/dev/null ); then
+  SLOT_CREATED=1
+fi
+release_signals
+(( SLOT_CREATED == 1 )) || fail "slot $DB_READER_SLOT was not created"
 effective="$(printf 'SHOW max_slot_wal_keep_size;\n' | primary_psql)"
 [[ "$effective" == "2GB" ]] || fail "max_slot_wal_keep_size is '$effective' after reload, expected 2GB"
 
@@ -171,13 +290,34 @@ log "replica config: $CONF_DIR"
 chmod 644 "$CONF_DIR/reader.conf" "$CONF_DIR/reader_hba.conf"
 
 
-log "base backup into $DATA_DIR (network $NETWORK)"
+log "base backup into $DATA_DIR (network $NETWORK, at most $BASEBACKUP_MAX_RATE/s)"
 docker run --rm -v "$DATA_PARENT:/d" "$PRIMARY_IMAGE" sh -c 'mkdir -p /d/reader && chown 70:70 /d/reader && chmod 700 /d/reader'
 # --env NAME without a value: docker takes it from this environment — the password never appears in argv
-PGPASSWORD="$DB_READER_REPLICATION_PASSWORD" docker run --rm --user 70:70 --network "$NETWORK" \
+# In the background + wait: a signal to this script alone interrupts the wait at once (a foreground command would defer
+# the trap until the whole copy ends). Free disk is watched meanwhile.
+# the start and the PID record are one step for signals: the rollback always knows the client it must end
+defer_signals
+BASEBACKUP_STARTED=1
+PGPASSWORD="$DB_READER_REPLICATION_PASSWORD" docker run --rm --init --name "$BASEBACKUP_CONTAINER" --user 70:70 --network "$NETWORK" \
   --env PGPASSWORD -v "$DATA_DIR:/var/lib/postgresql/data" "$PRIMARY_IMAGE" \
   pg_basebackup -h postgresdb -U "$DB_READER_REPLICATOR" -D /var/lib/postgresql/data \
-    -X stream -S "$DB_READER_SLOT" -R --no-password
+    -X stream -S "$DB_READER_SLOT" -R --no-password --max-rate="$BASEBACKUP_MAX_RATE" &
+basebackup_pid=$!
+release_signals
+disk_reserve_check() {
+  local free_now_kb
+  free_now_kb="$(free_kib_now)" || exit 1
+  (( free_now_kb >= BASEBACKUP_MIN_FREE_GB * 1024 * 1024 )) \
+    || fail "free disk fell below ${BASEBACKUP_MIN_FREE_GB} GB during the base backup — stopped"
+}
+while kill -0 "$basebackup_pid" 2>/dev/null; do
+  disk_reserve_check
+  sleep 5 & wait $! || true
+done
+wait "$basebackup_pid" || fail "pg_basebackup failed"
+# the last interval too: the replica does not start on a disk already below the reserve
+disk_reserve_check
+BASEBACKUP_STARTED=0
 
 # postgresql.auto.conf of the primary came along and would override reader.conf (memory, parallel, logging):
 # keep only what pg_basebackup -R wrote for the standby

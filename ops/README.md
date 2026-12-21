@@ -879,6 +879,12 @@ A failed pause or audit write ends the run with exit code 1 and is retried by th
 `trip.<id>.sql` / `audit.<id>.sql` in `logs/db-reader-watchdog/`; each audit row has its own id, a retry never
 duplicates it; a recorded trip becomes an audit row only once the slot is confirmed gone).
 
+`replica-init.sh` copies the cluster at most `DB_READER_BASEBACKUP_MAX_RATE` per second (default `24M`; `32k`..`1024M`,
+the unit is required): an unlimited copy stalls a shared host. The streamed WAL is not rate-limited: the copy is
+stopped if free disk falls below `DB_READER_WATCHDOG_MIN_FREE_GB` (default 8) while it runs (the watchdog itself is
+held off by its lock during a reseed). A failed or interrupted run — also a signal to the script alone — stops its
+base backup container (`db-reader-basebackup-<pid>`), waits until the slot it created is inactive and drops it.
+
 After a trip: free the disk or fix the cause, `PROJECT_DIR=… ops/db-reader/replica-init.sh --reseed`, then lift the
 pause (only a watchdog pause, `UPDATE 1` expected):
 
