@@ -11,6 +11,7 @@ import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../hooks/usePageSiz
 import { can } from '../../utils/permissions';
 import { BazisCutPickerModal } from './BazisCutPickerModal';
 import { formatBazisCutAreaM2 } from './bazisCutDetailPresentation';
+import { ListSetSawnCell, canReadCutSetSawn } from './BazisCutSetSawn';
 
 const { Title, Text } = Typography;
 
@@ -26,6 +27,7 @@ export const BazisCutListPage: React.FC = () => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [deletingSetId, setDeletingSetId] = useState<number | null>(null);
   const canManage = can('cut.manage');
+  const showSawn = canReadCutSetSawn();
 
   useEffect(() => { const id = window.setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 300); return () => clearTimeout(id); }, [search]);
   const load = useCallback(async () => {
@@ -63,6 +65,9 @@ export const BazisCutListPage: React.FC = () => {
       render: (_, row) => <Sources row={row} /> },
     { title: 'Количество деталей', dataIndex: 'quantity', key: 'quantity', align: 'right', width: 180,
       render: (value: number, row) => <Space direction="vertical" size={0} align="end"><Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>{value}</Text><Text type="secondary">Позиций: {row.positionCount}</Text></Space> },
+    ...(showSawn ? [{ title: 'Распилено', key: 'sawn', align: 'right' as const, width: 130,
+      render: (_: unknown, row: BazisCutSetListItemDto) => row.positionCount > 0
+        ? <ListSetSawnCell setId={row.bazisCutSetId} version={row.version} /> : <Text type="secondary">—</Text> }] : []),
     { title: 'Площадь, м²', dataIndex: 'totalAreaM2', key: 'totalAreaM2', align: 'right', width: 130,
       render: (value: number) => <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatBazisCutAreaM2(value)}</Text> },
     { title: 'Материал', key: 'materialNames', width: 220,
@@ -81,7 +86,7 @@ export const BazisCutListPage: React.FC = () => {
           {button}
         </Popconfirm></span>;
       } }] : []),
-  ], [canManage, deletingSetId, removeSet]);
+  ], [canManage, deletingSetId, removeSet, showSawn]);
 
   const pagination: TablePaginationConfig = { current: page, pageSize, total, showSizeChanger: true,
     pageSizeOptions: PAGE_SIZE_OPTIONS,

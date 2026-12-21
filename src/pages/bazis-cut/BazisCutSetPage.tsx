@@ -19,7 +19,8 @@ import {
 } from './bazisCutDetailPresentation';
 import { saveBazisCutFile, type BazisCutSaveHandle } from './bazisCutSaveFile';
 import { useCutSetSawn } from '../labelPrint/useCutSetSawn';
-import { SAWN_STATUS_TEXT, cutSetDetailsSawn, isSawn, type PiecesSawn } from '../labelPrint/sawOrderPrintsModel';
+import { SAWN_STATUS_TEXT, cutSetDetailsSawn, cutSetSawnSummary, isSawn, type PiecesSawn } from '../labelPrint/sawOrderPrintsModel';
+import { SetSawnValue, cutSetSawnKeys, type SetSawnState } from './BazisCutSetSawn';
 import './BazisCutSetPage.css';
 
 const { Title, Text } = Typography;
@@ -166,9 +167,16 @@ export const BazisCutSetPage: React.FC = () => {
     if (!sawnRead.available) return null;
     if (sawnRead.error) return { state: 'error', hint: `Статус распила не загружен: ${sawnRead.error}`, byDetail: new Map() };
     if (!sawnRead.orders || !sawnRead.labels) return { state: 'loading', hint: 'Статус распила загружается', byDetail: new Map() };
-    const keys = details.map((detail) => ({ id: detail.bazisCutSetDetailId, key: buildBazisCutQrCode(detail), thickness: Number.isFinite(detail.thicknessMm) ? detail.thicknessMm : null, quantity: detail.quantity }));
+    const keys = cutSetSawnKeys(details);
     return { state: 'ready', hint: '', byDetail: cutSetDetailsSawn(keys, sawnRead.orders, sawnRead.labels) };
   }, [sawnRead, details]);
+  // «Распилено» of the whole set in its header: the same reading as the column, summed over the positions.
+  const setSawn = useMemo<SetSawnState | null>(() => {
+    if (!sawn) return null;
+    if (sawn.state === 'loading') return { state: 'loading' };
+    if (sawn.state === 'error') return { state: 'error', hint: sawnRead.error ?? '' };
+    return { state: 'ready', summary: cutSetSawnSummary(cutSetSawnKeys(details), sawn.byDetail) };
+  }, [sawn, sawnRead.error, details]);
   const detailFilterOptionsByKey = useMemo(() => buildDetailFilterOptions(details), [details]);
   const filteredDetails = useMemo(() => details.filter((detail) => matchesDetailFilters(detail, detailFilters)), [detailFilters, details]);
   const filteredDetailIds = useMemo(() => filteredDetails.map((detail) => detail.bazisCutSetDetailId), [filteredDetails]);
@@ -293,6 +301,7 @@ export const BazisCutSetPage: React.FC = () => {
       <Descriptions.Item label="Сформирован">{new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(set.createdAt))}</Descriptions.Item>
       <Descriptions.Item label="Деталей"><span style={{ fontVariantNumeric: 'tabular-nums' }}>{set.quantity}</span></Descriptions.Item>
       <Descriptions.Item label="Позиций"><span style={{ fontVariantNumeric: 'tabular-nums' }}>{set.positionCount}</span></Descriptions.Item>
+      {setSawn && <Descriptions.Item label="Распилено"><SetSawnValue value={setSawn} /></Descriptions.Item>}
       <Descriptions.Item label="Общая площадь"><span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatBazisCutAreaM2(setTotals.totalAreaM2)} м²</span></Descriptions.Item>
       <Descriptions.Item label="ERP-заказы"><SourceRefs refs={set.orders} href={(refId) => `/orders/show/${refId}`} /></Descriptions.Item>
       <Descriptions.Item label="ERP-проекты"><SourceRefs refs={set.projects} /></Descriptions.Item>

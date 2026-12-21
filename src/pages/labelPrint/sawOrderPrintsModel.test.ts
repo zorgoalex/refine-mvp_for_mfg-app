@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SawOrderPrint } from '../../api/labelPrintApi';
 import {
-  cardSawn, cardSawnText, cutSetDetailsSawn, isSawn, partSawn, dayPiecesText, isOffcut, partLabelsOf, partPieceLabels, pieceKey, printSheet, printSize, printsByDay, sawnOfLabels, sawnPieces,
+  cardSawn, cardSawnText, cutSetDetailsSawn, cutSetSawnSummary, isSawn, partSawn, dayPiecesText, isOffcut, partLabelsOf, partPieceLabels, pieceKey, printSheet, printSize, printsByDay, sawnOfLabels, sawnPieces,
   sawnReadiness, sawnState, sawnText,
 } from './sawOrderPrintsModel';
 
@@ -245,5 +245,25 @@ describe('status «Распилено» of a position', () => {
     // One label (folder, map, number) whose prints name two positions counts for neither.
     const twice = [one, { ...one, position: '3291.4' }];
     expect(cutSetDetailsSawn([{ id: 1, key: '3291.3', thickness: 3, quantity: 1 }, { id: 2, key: '3291.4', thickness: 3, quantity: 1 }], [], twice).size).toBe(0);
+  });
+});
+
+describe('cutSetSawnSummary', () => {
+  it('sums quantities of the set and the sawn pieces, capping a position at its quantity', () => {
+    const byDetail = new Map([
+      [1, { pieces: 4, sawn: 4, lastAt: '2026-12-20T10:00:00.000Z' }],
+      [2, { pieces: 6, sawn: 2, lastAt: '2026-12-21T09:00:00.000Z' }],
+      [3, { pieces: 2, sawn: 5, lastAt: null }],
+    ]);
+    const summary = cutSetSawnSummary([
+      { id: 1, quantity: 4 }, { id: 2, quantity: 6 }, { id: 3, quantity: 2 }, { id: 4, quantity: 3 }, { id: 5, quantity: null },
+    ], byDetail);
+    expect(summary).toEqual({ pieces: 15, sawn: 4 + 2 + 2, lastAt: '2026-12-21T09:00:00.000Z' });
+  });
+
+  it('a set with every position sawn is fully sawn; an empty set has nothing', () => {
+    expect(cutSetSawnSummary([{ id: 1, quantity: 2 }], new Map([[1, { pieces: 2, sawn: 2, lastAt: null }]])))
+      .toEqual({ pieces: 2, sawn: 2, lastAt: null });
+    expect(cutSetSawnSummary([], new Map())).toEqual({ pieces: 0, sawn: 0, lastAt: null });
   });
 });
