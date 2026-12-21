@@ -1093,9 +1093,19 @@ function contentDisposition(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
-/** Multer decodes legacy multipart filename bytes as Latin-1. Leave real Unicode untouched. */
+/**
+ * Multer decodes legacy multipart filename bytes as Latin-1. Leave real Unicode untouched. Control characters never
+ * reach a stored name (C0, DEL, C1 — as the explicit-name validator): multer 2.5 turns a literal `%0A`/`%0D` in the filename into a line break.
+ */
 export function decodeUploadedFileName(name: string): string {
+  return withoutControlCharacters(decodeLatin1FileName(name));
+}
+function decodeLatin1FileName(name: string): string {
   if (/[^\u0000-\u00ff]/.test(name)) return name;
   try { return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(name, 'latin1')); }
   catch { return name; }
+}
+function withoutControlCharacters(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return name.replace(/[\u0000-\u001f\u007f-\u009f]/g, '_');
 }

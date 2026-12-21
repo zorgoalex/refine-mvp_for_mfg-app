@@ -16,11 +16,11 @@
     "telegram-label-maps:backfill": "tsx scripts/backfill-cnc-telegram-label-maps.ts"
   },
   "dependencies": {
-    "@nestjs/common": "^11.1.19",
+    "@nestjs/common": "^11.2.14",
     "@nestjs/config": "^4.0.4",
-    "@nestjs/core": "^11.1.19",
-    "@nestjs/platform-express": "^11.1.19",
-    "@nestjs/swagger": "^11.4.2",
+    "@nestjs/core": "^11.2.14",
+    "@nestjs/platform-express": "^11.2.14",
+    "@nestjs/swagger": "^11.4.8",
     "@resvg/resvg-js": "^2.6.2",
     "bcryptjs": "^3.0.3",
     "exceljs": "^4.4.0",
@@ -36,11 +36,11 @@
     "redis": "^4.7.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
-    "sharp": "^0.34.4",
+    "sharp": "^0.35.6",
     "svg-to-pdfkit": "^0.1.8",
     "swagger-ui-express": "^5.0.1",
     "xlsx": "^0.18.5",
-    "zod": "^4.1.12"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
