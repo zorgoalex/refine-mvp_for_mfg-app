@@ -58,42 +58,7 @@ export function useCutSetSawn(setId: number | null, setName: string | null, relo
     setLoading(true);
     void (async () => {
       try {
-        // Every page of the search: an order of the set on a later page would leave its positions to the labels.
-        const found: Awaited<ReturnType<typeof bazisSawOrdersApi.list>>['items'] = [];
-        for (let pageNo = 1; ; pageNo += 1) {
-          const page = await bazisSawOrdersApi.list({ page: pageNo, pageSize: 100, q: name });
-          found.push(...page.items);
-          if (page.items.length < 100 || found.length >= page.total) break;
-          if (pageNo >= SET_SEARCH_PAGES_MAX) throw new Error('Слишком много заказов распила с именем набора');
-        }
-        const ofSet = found.filter((item) => item.cutSet && 'cutSetId' in item.cutSet && item.cutSet.cutSetId === setId);
-        if (ofSet.length > SET_FOLDERS_MAX) throw new Error('Слишком много папок распила с именем набора');
-        const read = await Promise.all(ofSet.map(async (item): Promise<SawOrderPieces> => {
-          const [whole, prints] = await Promise.all([bazisSawOrdersApi.document(item.orderId), labelPrintApi.sawOrderPrints(item.orderId)]);
-          // The document and the prints of different versions of the order are not laid over each other, and a part of
-          // the prints is not a count: the status is then not known (the next read tries again).
-          if ((typeof whole.orderVersion === 'number' && whole.orderVersion !== prints.orderVersion) || prints.orderVersion !== item.version) {
-            throw new Error('Заказ распила изменился во время чтения');
-          }
-          if (prints.truncated) throw new Error('Бирок заказа распила больше, чем читается за раз');
-          const all = toPartRows(whole.document);
-          const inactive = new Set(whole.inactiveMaterialKeys ?? []);
-          const parts = all.filter((part) => !part.materialKey || !inactive.has(part.materialKey));
-          return { parts, pieces: sawnPieces(prints.prints, partLabelsOf(all)), known: all };
-        }));
-        // The labels of a set with no saw order at all (the server checks it too); a reader without the right to the
-        // sets, or an older backend, gets none.
-        const readLabels = (): Promise<SetPrintedLabel[]> => labelPrintApi.cutSetLabels(setId).then(
-          (answer): SetPrintedLabel[] => {
-            // A part of the labels would show a sawn position as not sawn: the status is then not known.
-            if (answer.truncated) throw new Error('Бирок набора больше, чем читается за раз');
-            return answer.labels.map((label) => ({ ...label, thickness: numberOrNull(label.thickness) }));
-          },
-          (caught: unknown): SetPrintedLabel[] => {
-            if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) return [];
-            throw caught;
-          });
-        const printed = ofSet.length ? [] : await readLabels();
+        const { orders: read, labels: printed } = await readCutSetSawn(setId, name);
         if (!gate.isLatest(token)) return;
         setOff(false);
         setError(null);
@@ -113,3 +78,47 @@ export function useCutSetSawn(setId: number | null, setName: string | null, relo
 
   return useMemo(() => ({ available: allowed && !off, loading, error, orders, labels }), [allowed, off, loading, error, orders, labels]);
 }
+
+/** Saw-order pieces and labels of a set, read the way the «Распилено» column of the set reads them; throws on a partial read. */
+export async function readCutSetSawn(setId: number, name: string): Promise<{ orders: SawOrderPieces[]; labels: SetPrintedLabel[] }> {
+  // Every page of the search: an order of the set on a later page would leave its positions to the labels.
+  const found: Awaited<ReturnType<typeof bazisSawOrdersApi.list>>['items'] = [];
+  for (let pageNo = 1; ; pageNo += 1) {
+    const page = await bazisSawOrdersApi.list({ page: pageNo, pageSize: 100, q: name });
+    found.push(...page.items);
+    if (page.items.length < 100 || found.length >= page.total) break;
+    if (pageNo >= SET_SEARCH_PAGES_MAX) throw new Error('Слишком много заказов распила с именем набора');
+  }
+  const ofSet = found.filter((item) => item.cutSet && 'cutSetId' in item.cutSet && item.cutSet.cutSetId === setId);
+  if (ofSet.length > SET_FOLDERS_MAX) throw new Error('Слишком много папок распила с именем набора');
+  const read = await Promise.all(ofSet.map(async (item): Promise<SawOrderPieces> => {
+    const [whole, prints] = await Promise.all([bazisSawOrdersApi.document(item.orderId), labelPrintApi.sawOrderPrints(item.orderId)]);
+    // The document and the prints of different versions of the order are not laid over each other, and a part of
+    // the prints is not a count: the status is then not known (the next read tries again).
+    if ((typeof whole.orderVersion === 'number' && whole.orderVersion !== prints.orderVersion) || prints.orderVersion !== item.version) {
+      throw new Error('Заказ распила изменился во время чтения');
+    }
+    if (prints.truncated) throw new Error('Бирок заказа распила больше, чем читается за раз');
+    const all = toPartRows(whole.document);
+    const inactive = new Set(whole.inactiveMaterialKeys ?? []);
+    const parts = all.filter((part) => !part.materialKey || !inactive.has(part.materialKey));
+    return { parts, pieces: sawnPieces(prints.prints, partLabelsOf(all)), known: all };
+  }));
+  // The labels of a set with no saw order at all (the server checks it too); a reader without the right to the
+  // sets, or an older backend, gets none.
+  const readLabels = (): Promise<SetPrintedLabel[]> => labelPrintApi.cutSetLabels(setId).then(
+    (answer): SetPrintedLabel[] => {
+      // A part of the labels would show a sawn position as not sawn: the status is then not known.
+      if (answer.truncated) throw new Error('Бирок набора больше, чем читается за раз');
+      return answer.labels.map((label) => ({ ...label, thickness: numberOrNull(label.thickness) }));
+    },
+    (caught: unknown): SetPrintedLabel[] => {
+      if (caught instanceof ApiError && (caught.status === 403 || caught.status === 404)) return [];
+      throw caught;
+    });
+  const labels = ofSet.length ? [] : await readLabels();
+  return { orders: read, labels };
+}
+
+/** True when an error of {@link readCutSetSawn} means «no right / module off», not a failure. */
+export const isCutSetSawnUnavailable = (caught: unknown): boolean => isUnavailable(caught);

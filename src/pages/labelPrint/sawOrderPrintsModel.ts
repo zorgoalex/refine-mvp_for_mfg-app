@@ -356,3 +356,29 @@ export interface SetPrintedLabel {
   thickness: number | null;
   occurredAt: string;
 }
+
+/** «Распилено» of a whole set: pieces of its positions and how many of them are sawn. */
+export interface SetSawnSummary { pieces: number; sawn: number; lastAt: string | null }
+
+/**
+ * Sums the positions of a set: every position counts its quantity in the set; a sawn one counts all of it, a part
+ * sawn counts the sawn pieces (no more than its quantity), a position with no sawn label counts none.
+ */
+export function cutSetSawnSummary(
+  details: { id: number; quantity?: number | null }[],
+  byDetail: Map<number, PiecesSawn>,
+): SetSawnSummary {
+  let pieces = 0;
+  let sawn = 0;
+  let lastAt: string | null = null;
+  for (const detail of details) {
+    const quantity = typeof detail.quantity === 'number' && Number.isInteger(detail.quantity) && detail.quantity > 0 ? detail.quantity : 0;
+    if (!quantity) continue;
+    pieces += quantity;
+    const value = byDetail.get(detail.id);
+    if (!value) continue;
+    sawn += isSawn(value) ? quantity : Math.min(Math.max(value.sawn, 0), quantity);
+    if (value.lastAt && (lastAt === null || value.lastAt > lastAt)) lastAt = value.lastAt;
+  }
+  return { pieces, sawn, lastAt };
+}
