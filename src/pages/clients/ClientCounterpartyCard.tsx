@@ -6,6 +6,8 @@ import {
   CLIENT_COUNTERPARTY_CONFLICT, clientLinkErrorMessage, counterpartyDetails, counterpartyOptions, isCounterpartyApiMissing,
   matchReasons, takenBy,
 } from './clientCounterpartyModel';
+import { ClientOnecWritePanel } from './ClientOnecWritePanel';
+import { counterpartyName } from './clientOnecWriteModel';
 
 interface Props {
   clientId: number | null | undefined;
@@ -21,6 +23,8 @@ interface Props {
   contactsDirty?: boolean;
   /** A link change is in flight: the contacts block takes no edits meanwhile. */
   onBusyChange?: (busy: boolean) => void;
+  /** clients.update and onec.write.request: may create the counterparty of the client in 1C. */
+  canWriteToOnec?: boolean;
 }
 
 /** The contacts of the new counterparty come with a sync in the background after the link: the page reads them again then. */
@@ -31,7 +35,7 @@ const SYNC_SETTLE_MS = 3000;
  * changed only by the backend command (checked against the loaded 1C data, audited); the form of the client
  * no longer carries the key.
  */
-export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, canChoose = editable, onContactsChanged, onContactsSettle, contactsDirty = false, onBusyChange }) => {
+export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, canChoose = editable, onContactsChanged, onContactsSettle, contactsDirty = false, onBusyChange, canWriteToOnec = false }) => {
   const choosing = editable && canChoose;
   const [link, setLink] = useState<ClientLink | null>(null);
   const [suggestions, setSuggestions] = useState<ClientCounterparty[]>([]);
@@ -129,7 +133,7 @@ export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, ca
       ? (
         <Space direction="vertical" size={0}>
           <Space size={8} wrap>
-            <Typography.Text strong>{linked.name}</Typography.Text>
+            <Typography.Text strong>{counterpartyName(linked.name, linked.refKey1c)}</Typography.Text>
             <Tag color="green">Сопоставлен</Tag>
             {linked.isBuyer === false ? <Tag>не покупатель в 1С</Tag> : null}
           </Space>
@@ -142,10 +146,10 @@ export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, ca
             type="warning"
             showIcon
             message="Сохранённый ключ 1С не найден среди загруженных контрагентов"
-            description={`Ключ ${link.refKey1c}: контрагент удалён или помечен на удаление в 1С. Выберите контрагента заново или снимите сопоставление.`}
+            description="Контрагент ещё не пришёл из 1С (новый появится после очередной выгрузки 1С) или удалён либо помечен на удаление в 1С. Если выгрузка уже прошла, а предупреждение осталось, выберите контрагента заново или снимите сопоставление."
           />
         )
-        : <Typography.Text>{link.refKey1c}</Typography.Text>;
+        : <Typography.Text type="secondary">Сопоставлен — данные контрагентов 1С ещё не загружены</Typography.Text>;
 
   return (
     <Card title={title} size="small" loading={!link}>
@@ -181,7 +185,7 @@ export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, ca
                   )]}
                 >
                   <List.Item.Meta
-                    title={<Space size={8} wrap><span>{item.name}</span>{matchReasons(item.matchedBy) ? <Tag color="blue">{matchReasons(item.matchedBy)}</Tag> : null}</Space>}
+                    title={<Space size={8} wrap><span>{counterpartyName(item.name, item.refKey1c)}</span>{matchReasons(item.matchedBy) ? <Tag color="blue">{matchReasons(item.matchedBy)}</Tag> : null}</Space>}
                     description={counterpartyDetails(item) || undefined}
                   />
                 </List.Item>
@@ -215,6 +219,10 @@ export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, ca
               <Button type="primary" disabled={!choice || saving || contactsDirty} loading={saving}>{link.refKey1c ? 'Заменить' : 'Сопоставить'}</Button>
             </Popconfirm>
           </Space>
+        ) : null}
+        {editable && canWriteToOnec && link ? (
+          <ClientOnecWritePanel key={clientId} clientId={clientId} linkedRefKey1c={link.refKey1c} busy={saving || contactsDirty} canSearch={canChoose}
+            onLinked={() => { void load(); if (!contactsDirty) onContactsChanged?.(); }} onLink={(refKey1c) => { void change(refKey1c); }} />
         ) : null}
         {editable && contactsDirty ? (
           <Typography.Text type="warning">Сначала сохраните или отмените правку контактов: смена контрагента меняет контакты из 1С.</Typography.Text>

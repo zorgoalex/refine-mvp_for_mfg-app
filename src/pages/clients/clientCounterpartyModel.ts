@@ -1,4 +1,5 @@
 import { ApiError } from '../../api/apiError';
+import { counterpartyName } from './clientOnecWriteModel';
 import type {
   ClientConfirmResult, ClientConfirmStatus, ClientCounterparty, ClientCounterpartyMatch, ClientCounterpartyReason, ClientMatchStrength, CounterpartyCard,
 } from '../../api/partyContactsApi';
@@ -39,7 +40,7 @@ export function counterpartyOptions(items: readonly ClientCounterparty[], client
     const details = counterpartyDetails(item);
     return {
       value: item.refKey1c,
-      label: `${item.name}${details ? ` · ${details}` : ''}${other ? ` — уже сопоставлен с клиентом «${other}»` : ''}`,
+      label: `${counterpartyName(item.name, item.refKey1c)}${details ? ` · ${details}` : ''}${other ? ` — уже сопоставлен с клиентом «${other}»` : ''}`,
       disabled: other !== null,
     };
   });
@@ -54,6 +55,7 @@ const LINK_ERRORS: Record<string, string> = {
   CLIENT_COUNTERPARTY_UNKNOWN: 'Такого контрагента нет в загруженных данных 1С.',
   CLIENT_NOT_FOUND: 'Клиент не найден — обновите страницу.',
   PERMISSION_DENIED: 'Недостаточно прав для изменения сопоставления.',
+  ONEC_WRITE_IN_PROGRESS: 'Идёт создание этого клиента в 1С — связь можно изменить после ответа 1С или через «Разрешить».',
 };
 
 export const CLIENT_COUNTERPARTY_CONFLICT = 'CLIENT_COUNTERPARTY_CONFLICT';

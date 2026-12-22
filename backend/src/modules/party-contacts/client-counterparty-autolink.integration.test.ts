@@ -70,6 +70,8 @@ describe.skipIf(!databaseUrl)('automatic client ↔ 1C counterparty links (Postg
         status_name text,status_code text, stage_code text,before_json jsonb,after_json jsonb,diff_json jsonb,metadata_json jsonb,
         created_at timestamptz DEFAULT clock_timestamp());
       CREATE TABLE audit_log_related_entity(audit_id uuid NOT NULL,entity_type text NOT NULL,entity_id bigint NOT NULL,PRIMARY KEY(audit_id,entity_type,entity_id));
+      -- ERP → 1C writes hold a client (plan 1c-agent R8 §6): only the columns the reservation reads.
+      CREATE TABLE onec_write_intents(intent_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), entity_type text NOT NULL, entity_id bigint NOT NULL, state text NOT NULL);
       CREATE TABLE clients(client_id bigint PRIMARY KEY, client_name citext NOT NULL UNIQUE, ref_key_1c uuid, edited_by bigint, is_active boolean NOT NULL DEFAULT true);
       CREATE UNIQUE INDEX idx_clients__ref_key_1c ON clients(ref_key_1c) WHERE ref_key_1c IS NOT NULL;
       CREATE TABLE client_phones(phone_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, client_id bigint NOT NULL, phone_number text NOT NULL);
@@ -153,6 +155,23 @@ describe.skipIf(!databaseUrl)('automatic client ↔ 1C counterparty links (Postg
     expect(outbox).toEqual([{ event_type: 'client.counterparty_auto_linked' }]);
     // A repeat finds nothing: the client is linked.
     expect(await run()).toEqual([]);
+  });
+
+  it('a write of the client into 1C holds it: the pass leaves the pair (stale), nothing is linked or audited', async () => {
+    await erpClient(1, 'Тест Айдын Адилов', '+7 (701) 555-01-01');
+    await counterparty(REF(1), 'Тест Айдын Адилов');
+    await cpPhone(REF(1), '8 701 555 01 01');
+    const pair = find(await run(), 1)!;
+    for (const state of ['in_flight', 'outcome_unknown', 'needs_reconciliation']) {
+      await q(`DELETE FROM onec_write_intents; INSERT INTO onec_write_intents (entity_type, entity_id, state) VALUES ('client', 1, '${state}')`);
+      expect(await repo.autoLink(pair, SERIES, ROBOT, 'pass-held')).toBe('stale');
+    }
+    await q(`DELETE FROM onec_write_intents; INSERT INTO onec_write_intents (entity_type, entity_id, state) VALUES ('client', 1, 'failed_final')`);
+    expect((await q<{ ref: string | null }>('SELECT ref_key_1c AS ref FROM clients WHERE client_id = 1')).rows[0].ref).toBeNull();
+    expect((await q('SELECT 1 FROM audit_log')).rows).toHaveLength(0);
+    // a finished write does not hold
+    expect(await repo.autoLink(pair, SERIES, ROBOT, 'pass-free')).toBe('linked');
+    await q('DELETE FROM onec_write_intents');
   });
 
   it('the order signal needs the series rule, the exact amount and the exact m² area; it counts as a second signal', async () => {

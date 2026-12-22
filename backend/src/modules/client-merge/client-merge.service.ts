@@ -27,6 +27,7 @@ import {
   type UndoSkip, type UndoState,
 } from './merge-undo';
 import { alignDeadlines, purgeJournals } from './merge-maintenance';
+import { assertNotHeldByOnecWrite } from '../onec-agent/onec-write-reservation';
 
 /** A set of rows changed between the locks: the transaction is rolled back and the locks are taken again. */
 class LockedSetChanged extends Error {}
@@ -129,6 +130,8 @@ export class ClientMergeService implements OnModuleInit, OnModuleDestroy {
         const orders = await readOrders(tx, { clientId: m }, true);
         const cards = await readClientCards(tx, m, true);
         const clients = await readClients(tx, [s, m], true);
+        // A write of either client into 1C holds both until its result (plan 1c-agent R8 §13.6).
+        await assertNotHeldByOnecWrite(tx, 'client', [s, m]);
         const phones = await readPhones(tx, [s, m], true);
         const contacts = await readContacts(tx, [s, m], true);
         await tx.query(`SELECT 1 FROM party_contact_versions WHERE party_kind = 'client' AND party_id = ANY($1::bigint[]) ORDER BY party_id FOR UPDATE`, [[s, m]]);

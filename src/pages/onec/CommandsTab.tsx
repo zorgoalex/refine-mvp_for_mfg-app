@@ -28,6 +28,8 @@ import type {
 } from './onecApi.types';
 import { ONEC_COMMAND_STATUSES, ONEC_OPERATOR_COMMAND_TYPES } from './onecApi.types';
 import {
+  erpWriteRows,
+  isRedacted,
   onecCommandCancellable,
   onecCommandPayloadFromForm,
   onecCommandSourceLabel,
@@ -311,18 +313,24 @@ function CommandDetailsDrawer({
     }
   };
 
+  const erpWrite = detail?.sourceModule === 'onec-write';
   return (
     <Drawer title="Команда 1С" open onClose={onClose} width={560}>
       {loading && <Spin />}
       {error && <Alert type="error" showIcon message={error} />}
       {detail && (
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          {erpWrite && isRedacted(detail.payload) ? (
+            <Alert type="info" showIcon message="Данные команды скрыты: нужны права на клиента (просмотр и правка), «Клиенты: данные контрагента 1С» и «1С: создавать документы и справочники»" />
+          ) : null}
           <Descriptions column={1} size="small" bordered>
-            <Descriptions.Item label="ID">
-              <Text code copyable>
-                {detail.commandId}
-              </Text>
-            </Descriptions.Item>
+            {erpWrite ? null : (
+              <Descriptions.Item label="ID">
+                <Text code copyable>
+                  {detail.commandId}
+                </Text>
+              </Descriptions.Item>
+            )}
             <Descriptions.Item label="Агент">{agentDisplayName(agents, detail.agentId)}</Descriptions.Item>
             <Descriptions.Item label="Тип">{onecCommandTypeLabel(detail.commandType)}</Descriptions.Item>
             <Descriptions.Item label="Вид">{detail.commandKind === 'admin' ? 'Административная' : 'Бизнес'}</Descriptions.Item>
@@ -331,11 +339,18 @@ function CommandDetailsDrawer({
             </Descriptions.Item>
             <Descriptions.Item label="Приоритет">{detail.priority}</Descriptions.Item>
             <Descriptions.Item label="Источник">{onecCommandSourceLabel(detail)}</Descriptions.Item>
-            <Descriptions.Item label="Ключ упорядочивания">{detail.orderingKey ?? '—'}</Descriptions.Item>
-            <Descriptions.Item label="Модуль-источник">{detail.sourceModule}</Descriptions.Item>
-            <Descriptions.Item label="Сущность-источник">
-              {detail.sourceEntityType ? `${detail.sourceEntityType} #${detail.sourceEntityId ?? '—'}` : '—'}
-            </Descriptions.Item>
+            {erpWrite ? (
+              // A write of an ERP entity into 1C: its name, never ids (plan 1c-agent R8 §9).
+              <Descriptions.Item label="Клиент">{detail.entityLabel ?? '—'}</Descriptions.Item>
+            ) : (
+              <>
+                <Descriptions.Item label="Ключ упорядочивания">{detail.orderingKey ?? '—'}</Descriptions.Item>
+                <Descriptions.Item label="Модуль-источник">{detail.sourceModule}</Descriptions.Item>
+                <Descriptions.Item label="Сущность-источник">
+                  {detail.sourceEntityType ? `${detail.sourceEntityType} #${detail.sourceEntityId ?? '—'}` : '—'}
+                </Descriptions.Item>
+              </>
+            )}
             <Descriptions.Item label="Хэш payload">
               <Text code>{detail.payloadHash}</Text> ({detail.payloadBytes} байт)
             </Descriptions.Item>
@@ -362,13 +377,21 @@ function CommandDetailsDrawer({
             </Descriptions.Item>
           </Descriptions>
 
-          {'payload' in detail && (
+          {erpWrite && !isRedacted(detail.payload) && 'payload' in detail ? (
+            // An ERP write: a projection with names and numbers only — no ERP key, no 1C UUID, no command id (R8 §13.11).
+            <Descriptions column={1} size="small" bordered title="Что отправлено в 1С">
+              {erpWriteRows(detail.payload, detail.result).map(([label, value]) => (
+                <Descriptions.Item key={label} label={label}>{value}</Descriptions.Item>
+              ))}
+            </Descriptions>
+          ) : null}
+          {!erpWrite && 'payload' in detail && (
             <div>
               <Text strong>Payload</Text>
               <pre style={{ background: '#f5f5f5', padding: 12, maxHeight: 300, overflow: 'auto' }}>{prettyJson(detail.payload)}</pre>
             </div>
           )}
-          {'result' in detail && (
+          {!erpWrite && 'result' in detail && (
             <div>
               <Text strong>Результат</Text>
               <pre style={{ background: '#f5f5f5', padding: 12, maxHeight: 300, overflow: 'auto' }}>{prettyJson(detail.result)}</pre>
@@ -594,3 +617,4 @@ function SendCommandModal({
     </Modal>
   );
 }
+

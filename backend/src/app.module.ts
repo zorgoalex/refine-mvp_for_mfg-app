@@ -15,6 +15,7 @@ import { ClientPhonesModule } from './modules/client-phones/client-phones.module
 import { ClientScreenModule } from './modules/client-screen/client-screen.module';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { PartyContactsModule } from './modules/party-contacts/party-contacts.module';
+import { OnecWriteModule } from './modules/onec-write/onec-write.module';
 import { MaterialSuppliersModule } from './modules/material-suppliers/material-suppliers.module';
 import { BazisSawOrdersModule } from './modules/bazis-saw-orders/bazis-saw-orders.module';
 import { LabelPrintModule } from './modules/label-print/label-print.module';
@@ -74,6 +75,7 @@ import { MdfLedgerModule } from './modules/mdf-ledger/mdf-ledger.module';
     ClientScreenModule,
     EmployeesModule,
     PartyContactsModule,
+    OnecWriteModule,
     MaterialSuppliersModule,
     BazisSawOrdersModule,
     LabelPrintModule,

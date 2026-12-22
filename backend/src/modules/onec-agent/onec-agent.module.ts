@@ -38,6 +38,7 @@ import { OnecCatalogReader } from './onec-catalog-reader';
 import { PgOnecStockSnapshotStore } from './adapters/pg-onec-stock-snapshot-store';
 import { OnecStockSnapshotsService } from './application/onec-stock-snapshots.service';
 import { ONEC_STOCK_SNAPSHOTS } from './onec-stock-snapshots.port';
+import { OnecCommandCompletionHooks } from './application/onec-command-completion-hooks';
 
 /**
  * 1C agent integration (transport). Business mapping (orders, payments,
@@ -66,6 +67,7 @@ import { ONEC_STOCK_SNAPSHOTS } from './onec-stock-snapshots.port';
     PgOnecCommandRepository,
     OnecCommandWakeups,
     OnecCommandsService,
+    OnecCommandCompletionHooks,
     PgOnecEtlRepository,
     OnecEtlParserService,
     OnecEtlIngestService,
@@ -86,6 +88,6 @@ import { ONEC_STOCK_SNAPSHOTS } from './onec-stock-snapshots.port';
   // Port for business modules (E4): OnecCommandsService.enqueue(tx, …).
   // Port of stock snapshots at a date for the inventory module: the token ONEC_STOCK_SNAPSHOTS, or the class behind
   // it for a consumer that binds the token in its own module (`inject: [OnecStockSnapshotsService]`).
-  exports: [OnecCommandsService, OnecCatalogReader, OnecEtlEvents, OnecAlertsPort, OnecRuntimeConfigService, ONEC_STOCK_SNAPSHOTS, OnecStockSnapshotsService],
+  exports: [OnecCommandsService, OnecCommandCompletionHooks, PgOnecRepository, OnecCatalogReader, OnecEtlEvents, OnecAlertsPort, OnecRuntimeConfigService, ONEC_STOCK_SNAPSHOTS, OnecStockSnapshotsService],
 })
 export class OnecAgentModule {}

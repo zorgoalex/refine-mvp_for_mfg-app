@@ -71,6 +71,8 @@ describe.skipIf(!databaseUrl)('K4b: contacts of the linked 1C counterparty in th
         aggregate_id text NOT NULL, payload_json jsonb NOT NULL, idempotency_key text UNIQUE, created_at timestamptz NOT NULL DEFAULT clock_timestamp());
       CREATE TABLE suppliers(supplier_id smallint PRIMARY KEY, supplier_name varchar(250), phone varchar(50), ref_key_1c uuid);
       CREATE TABLE vendors(vendor_id smallint PRIMARY KEY);
+      -- ERP → 1C writes hold a client (plan 1c-agent R8 §6): only the columns the reservation reads.
+      CREATE TABLE onec_write_intents(intent_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), entity_type text NOT NULL, entity_id bigint NOT NULL, state text NOT NULL);
       CREATE TABLE clients(client_id bigint PRIMARY KEY, client_name citext NOT NULL UNIQUE, ref_key_1c uuid, edited_by bigint, notes text,
         is_active boolean NOT NULL DEFAULT true, person_type text);
       CREATE UNIQUE INDEX idx_clients__ref_key_1c ON clients(ref_key_1c) WHERE ref_key_1c IS NOT NULL;

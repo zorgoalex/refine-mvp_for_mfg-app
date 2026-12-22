@@ -215,6 +215,7 @@ export const ClientEdit: React.FC<IResourceComponentsProps> = () => {
       {/* Сопоставление с контрагентом 1С — отдельной командой, вне формы клиента. */}
       <div style={{ marginTop: 12 }}>
         <ClientCounterpartyCard clientId={Number(id) || null} editable={can("clients.update")} canChoose={canChooseCounterparty(can)}
+          canWriteToOnec={can("clients.view") && can("clients.update") && can("onec.write.request")}
           onContactsChanged={contactsChanged} onContactsSettle={contactsSettle} contactsDirty={contactsDirty} onBusyChange={setCounterpartyBusy} />
       </div>
     </Edit>

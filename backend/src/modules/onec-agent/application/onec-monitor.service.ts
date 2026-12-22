@@ -16,6 +16,7 @@ import { OnecAuditWriter } from './onec-audit';
 import { OnecEtlRevocationService } from './onec-etl-revocation.service';
 import { etlAutoResetDue, etlStall } from '../domain/onec-etl-stall';
 import { OnecCommandsService } from './onec-commands.service';
+import { OnecCommandCompletionHooks } from './onec-command-completion-hooks';
 
 /** Monitor events are system-initiated; one request/correlation id per tick. */
 function systemEventBase(now: Date) {
@@ -57,6 +58,7 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
     @Inject(OnecEtlRevocationService) private readonly revocation: OnecEtlRevocationService,
     @Optional() @Inject(OnecAlertNotifier) private readonly notifier?: OnecAlertNotifier,
     @Optional() @Inject(OnecCommandsService) private readonly commandsService?: OnecCommandsService,
+    @Optional() @Inject(OnecCommandCompletionHooks) private readonly completionHooks?: OnecCommandCompletionHooks,
   ) {}
 
   onModuleInit(): void {
@@ -407,6 +409,8 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
       try {
         await this.repository.transaction(async (tx) => {
           await this.projector.project(tx, event);
+          // The owner of a business command learns its outcome in the same transaction (plan 1c-agent R4 §5).
+          await this.completionHooks?.run(tx, event.eventType, event.payload.data as Record<string, unknown> | undefined);
           if (!(await this.repository.markOutboxProcessed(tx, event.eventId, WORKER_ID))) {
             throw new Error('outbox lock lost');
           }

@@ -362,6 +362,8 @@ export interface OnecCommandView {
   resultErrorCode: string | null;
   cancelledAt: string | null;
   createdAt: string;
+  /** A write of an ERP entity into 1C: the name of the entity (only with the rights to see it), shown instead of ids. */
+  entityLabel?: string | null;
 }
 
 /**

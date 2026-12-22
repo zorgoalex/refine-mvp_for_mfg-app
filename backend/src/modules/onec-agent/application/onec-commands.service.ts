@@ -562,7 +562,7 @@ export class OnecCommandsService {
     return true;
   }
 
-  async list(query: { agentId?: string; status?: string; commandType?: string; limit?: string }) {
+  async list(query: { agentId?: string; status?: string; commandType?: string; limit?: string }, permissions: readonly string[] = []) {
     this.runtime.requireEnabled();
     const limit = Math.min(Math.max(Number(query.limit ?? 100) || 100, 1), 500);
     const rows = await this.commands.list({
@@ -571,18 +571,59 @@ export class OnecCommandsService {
       commandType: query.commandType || undefined,
       limit,
     });
-    return rows.map((row) => commandView(row, false));
+    const labels = await this.entityLabels(rows, permissions);
+    return rows.map((row) => ({ ...commandView(row, false), entityLabel: labels.get(row.commandId) ?? null }));
   }
 
-  async get(commandId: string, includeBodies: boolean) {
+  /**
+   * `permissions` — of the reader. Admin commands and the probe: bodies with `onec.manage` or `onec.commands.send`.
+   * ERP writes (plan 1c-agent R8 §9, §13.7): bodies only with the rights on the written entity — otherwise
+   * `{ redacted: true }`; the stored result is never changed, only the projection.
+   */
+  async get(commandId: string, permissions: readonly string[]) {
     this.runtime.requireEnabled();
     const row = await this.commands.getById(commandId);
     if (!row) throw new ApiError(404, 'ONEC_COMMAND_NOT_FOUND', 'Команда не найдена');
-    return commandView(row, includeBodies);
+    const view = commandView(row, false);
+    const label = (await this.entityLabels([row], permissions)).get(row.commandId) ?? null;
+    if (isErpWrite(row)) {
+      if (!erpWriteBodiesAllowed(row, permissions)) return { ...view, entityLabel: label, payload: { redacted: true }, result: row.resultBody === null ? null : { redacted: true } };
+      return { ...commandView(row, true), entityLabel: label };
+    }
+    const operator = permissions.includes('onec.manage') || permissions.includes('onec.commands.send');
+    return { ...commandView(row, operator), entityLabel: label };
+  }
+
+  /** The name of the written entity instead of its id (rules of the UI), only for a reader with the right to see it. */
+  private async entityLabels(rows: readonly CommandRow[], permissions: readonly string[]): Promise<Map<string, string>> {
+    const labels = new Map<string, string>();
+    const clientRows = rows.filter((row) => isErpWrite(row) && row.sourceEntityType === 'client' && row.sourceEntityId);
+    if (clientRows.length === 0 || !permissions.includes('clients.view')) return labels;
+    const names = await this.commands.clientNames(clientRows.map((row) => Number(row.sourceEntityId)));
+    for (const row of clientRows) {
+      const name = names.get(Number(row.sourceEntityId));
+      if (name) labels.set(row.commandId, name);
+    }
+    return labels;
   }
 }
 
 /** Admin projection. Payload and result bodies only for roles that may send commands. */
+/** A write of an ERP entity into 1C (plan 1c-agent 2026-11-04): its bodies carry personal and financial data of the entity. */
+export function isErpWrite(row: Pick<CommandRow, 'commandKind' | 'sourceModule'>): boolean {
+  return row.commandKind === 'business' && row.sourceModule === 'onec-write';
+}
+
+/** Rights on the written entity that open the bodies of its write (the rights of the write routes). */
+export function erpWriteBodiesAllowed(row: Pick<CommandRow, 'sourceEntityType'>, permissions: readonly string[]): boolean {
+  if (!permissions.includes('onec.write.request')) return false;
+  switch (row.sourceEntityType) {
+    // The result names 1C counterparties (refs of similar ones): 1C data of the client — «данные контрагента 1С».
+    case 'client': return permissions.includes('clients.view') && permissions.includes('clients.update') && permissions.includes('clients.onec_data.view');
+    default: return false;
+  }
+}
+
 export function commandView(row: CommandRow, includeBodies: boolean) {
   const parse = (text: string | null) => {
     if (text === null) return null;

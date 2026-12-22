@@ -208,18 +208,17 @@ export class OnecAdminController {
   @Get('commands')
   @ApiBearerAuth('bearerAuth')
   @RequirePermissions('onec.view')
-  listCommands(@Query() query: { agentId?: string; status?: string; commandType?: string; limit?: string }) {
-    return this.commands.list(query);
+  listCommands(@Query() query: { agentId?: string; status?: string; commandType?: string; limit?: string }, @Req() request: RequestWithCurrentUser) {
+    return this.commands.list(query, request.user?.permissions ?? []);
   }
 
-  @ApiOperation({ summary: 'Get a 1C agent command; payload/result bodies only with onec.manage or onec.commands.send' })
+  @ApiOperation({ summary: 'Get a 1C agent command; bodies with onec.manage or onec.commands.send, of an ERP write — only with the rights on its entity' })
   @Get('commands/:commandId')
   @ApiBearerAuth('bearerAuth')
   @RequirePermissions('onec.view')
   getCommand(@Param('commandId') commandId: string, @Req() request: RequestWithCurrentUser) {
-    const permissions = request.user?.permissions ?? [];
-    const includeBodies = permissions.includes('onec.manage') || permissions.includes('onec.commands.send');
-    return this.commands.get(commandUuid(commandId), includeBodies);
+    // Bodies: operators for admin commands; for ERP writes — only the rights on the written entity (plan 1c-agent R8 §9).
+    return this.commands.get(commandUuid(commandId), request.user?.permissions ?? []);
   }
 
   @ApiOperation({ summary: 'Queue an admin command or the integration probe for a 1C agent (Idempotency-Key required)' })

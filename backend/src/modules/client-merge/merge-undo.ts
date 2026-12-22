@@ -5,6 +5,7 @@ import type { MergeContext, MergeItemKind } from './client-merge';
 import { auditMovedCards, auditMovedOrders, bumpContactVersions } from './merge-apply';
 import { fingerprint, readContacts, readOrders, readPhones, readProjects, type ContactState, type OrderState, type PhoneState, type ProjectState } from './merge-state';
 import { normalizedPhone } from '../onec-agent/domain/onec-matching-sql';
+import { assertNotHeldByOnecWrite } from '../onec-agent/onec-write-reservation';
 
 export interface MergeRow {
   mergeId: number; caseId: number; survivorId: number; mergedId: number; status: 'done' | 'undone';
@@ -135,6 +136,8 @@ export async function readUndoState(db: DatabaseClient, merge: MergeRow, items: 
   // Clients after the cards (a card command locks its card, then its client by the FK — R2 #4).
   if (lock) {
     await db.query('SELECT client_id FROM clients WHERE client_id = ANY($1::bigint[]) ORDER BY client_id FOR UPDATE', [[s, merge.mergedId]]);
+    // A write of either client into 1C holds both until its result (plan 1c-agent R8 §13.6).
+    await assertNotHeldByOnecWrite(db, 'client', [s, merge.mergedId]);
   }
   const phones = await readPhones(db, [s, merge.mergedId], lock);
   const contacts = await readContacts(db, [s, merge.mergedId], lock);

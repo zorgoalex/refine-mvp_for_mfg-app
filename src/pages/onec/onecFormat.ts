@@ -139,6 +139,8 @@ export function onecAlertKindLabel(kind: string): string {
 }
 
 export const ONEC_INCIDENT_KIND_LABELS: Record<string, string> = {
+  onec_write_late_success: 'Поздний ответ 1С об успешном создании',
+  onec_write_two_successes: 'Две попытки создали в 1С разные объекты',
   ingress_auth_failed: 'Ошибка аутентификации на входе',
   unknown_certificate: 'Неизвестный сертификат',
   agent_cert_mismatch: 'Несоответствие сертификата агента',
@@ -260,10 +262,13 @@ export function onecCommandCancellable(status: string): boolean {
 export function onecCommandSourceLabel(input: {
   sourceModule: string;
   requestedBy: OnecCommandRequestedBy | null;
+  entityLabel?: string | null;
 }): string {
   if (input.sourceModule === 'onec_admin') {
     return input.requestedBy ? `Администратор: ${input.requestedBy.displayName}` : 'Администратор';
   }
+  // A write of an ERP client into 1C: the client by name (only with the rights to see it), never its id.
+  if (input.sourceModule === 'onec-write') return `Запись в 1С: ${input.entityLabel ?? '—'}`;
   return input.sourceModule;
 }
 
@@ -1049,3 +1054,27 @@ export function onecManagedEntityText(entity: { entityCode: string; enabled: boo
   return `${entity.entityCode}: ${entity.enabled ? 'включён' : 'выключен'}${moment}`;
 }
 
+/** The backend replaced the body of an ERP write for a reader without the rights on its entity. */
+export function isRedacted(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as { redacted?: unknown }).redacted === true;
+}
+
+/** Rows of the projection of an ERP write: the counterparty as sent and what 1C answered, by names and numbers. */
+export function erpWriteRows(payload: unknown, result: unknown): Array<[string, string]> {
+  const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const rows: Array<[string, string]> = [];
+  if (typeof p.name === 'string') rows.push(['Название', p.name]);
+  if (p.kind === 'individual' || p.kind === 'legal') rows.push(['Вид', p.kind === 'legal' ? 'юрлицо' : 'физлицо']);
+  if (Array.isArray(p.phones) && p.phones.length > 0) rows.push(['Телефоны', p.phones.filter((x) => typeof x === 'string').join(', ')]);
+  const r = (result && typeof result === 'object' ? result : null) as Record<string, unknown> | null;
+  if (r && !isRedacted(r)) {
+    const document = (r.document && typeof r.document === 'object' ? r.document : {}) as Record<string, unknown>;
+    const error = (r.error && typeof r.error === 'object' ? r.error : {}) as Record<string, unknown>;
+    if (typeof document.code === 'string') rows.push(['Код контрагента в 1С', document.code]);
+    // The message comes from 1C: keys and UUIDs inside it are never shown.
+    const said = typeof error.message === 'string' ? error.message.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '—')
+      .replace(/\b(client|film|order|payment):\d+/g, '—') : '';
+    if (typeof error.code === 'string') rows.push(['Ответ 1С', said ? `${error.code}: ${said}` : error.code]);
+  }
+  return rows;
+}

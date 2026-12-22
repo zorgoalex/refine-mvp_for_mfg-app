@@ -258,6 +258,14 @@ export class PgOnecCommandRepository {
     return rows[0] ? toCommand(rows[0]) : null;
   }
 
+  /** Names of clients written into 1C (the journal shows them instead of ids). */
+  async clientNames(clientIds: readonly number[]): Promise<Map<number, string>> {
+    if (clientIds.length === 0) return new Map();
+    const { rows } = await this.database.query<{ client_id: string; client_name: string }>(
+      'SELECT client_id, client_name::text AS client_name FROM clients WHERE client_id = ANY($1::bigint[])', [[...new Set(clientIds)]]);
+    return new Map(rows.map((row) => [Number(row.client_id), row.client_name]));
+  }
+
   async list(filter: { agentId?: string; status?: string; commandType?: string; limit: number }): Promise<CommandRow[]> {
     const { rows } = await this.database.query(
       `SELECT * FROM onec_agent_commands

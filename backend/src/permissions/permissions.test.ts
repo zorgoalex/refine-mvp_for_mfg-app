@@ -50,6 +50,7 @@ describe('permissions foundation', () => {
 
   it('no role gets db_reader.manage by default: explicit grant only (plan db-reader §18.1)', () => {
     expect(EXPLICIT_GRANT_ONLY_PERMISSIONS).toContain('db_reader.manage');
+    expect(EXPLICIT_GRANT_ONLY_PERMISSIONS).toContain('onec.write.request');
     for (const role of USER_ROLES) expect(ROLE_PERMISSIONS[role]).not.toContain('db_reader.manage');
   });
 

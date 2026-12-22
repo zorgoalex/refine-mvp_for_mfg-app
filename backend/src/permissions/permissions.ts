@@ -273,6 +273,12 @@ export const PERMISSIONS = [
   // by default, superadmin included; whoever holds it opens the data to an outside program. Appended.
   /** Issue a key of a DB reader agent (shown once), revoke it, see the agents and their last use. */
   'db_reader.manage',
+
+  // ERP → 1C business commands, phase 1 (migration 321; plan 1c-agent 2026-11-04 §6): send the creation of a 1C
+  // counterparty, film nomenclature, customer order or cash receipt — together with the rights on the object itself.
+  // Explicit grant only: it writes into the accounting base. Appended.
+  /** Create objects in 1C from ERP (each route also checks the rights and scope of its ERP object). */
+  'onec.write.request',
 ] as const;
 
 export type PermissionName = (typeof PERMISSIONS)[number];
@@ -281,7 +287,7 @@ export type PermissionName = (typeof PERMISSIONS)[number];
  * Permissions no role gets by default — superadmin and admin included (plan db-reader §18.1). They are given to a
  * role or a group explicitly in the roles matrix or the access groups; «reset the role to defaults» takes them off.
  */
-export const EXPLICIT_GRANT_ONLY_PERMISSIONS = ['db_reader.manage'] as const satisfies readonly PermissionName[];
+export const EXPLICIT_GRANT_ONLY_PERMISSIONS = ['db_reader.manage', 'onec.write.request'] as const satisfies readonly PermissionName[];
 const explicitGrantOnly = new Set<PermissionName>(EXPLICIT_GRANT_ONLY_PERMISSIONS);
 
 const ALL_PERMISSIONS = PERMISSIONS.filter((permission) => !explicitGrantOnly.has(permission));

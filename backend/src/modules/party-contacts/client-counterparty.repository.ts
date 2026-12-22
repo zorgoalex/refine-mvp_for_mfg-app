@@ -5,6 +5,7 @@ import { DatabaseService } from '../../database/database.service';
 import type { DatabaseClient, TransactionClient } from '../../database/database.types';
 import type { CurrentUser } from '../../permissions/current-user';
 import { livePersonalSnapshotJoin, normalizedName, normalizedPhone } from '../onec-agent/domain/onec-matching-sql';
+import { assertNotHeldByOnecWrite } from '../onec-agent/onec-write-reservation';
 import { dropClientOnecCopy } from './supplier-onec-contacts.repository';
 
 const SOURCE = 'erp_party_contacts';
@@ -102,6 +103,8 @@ const CONFIRM_ERRORS: Record<string, ConfirmStatus> = {
   CLIENT_COUNTERPARTY_TAKEN: 'taken',
   CLIENT_COUNTERPARTY_UNKNOWN: 'unknown',
   CLIENT_NOT_FOUND: 'not_found',
+  // A write of the client into 1C holds its link (plan 1c-agent R8 §6): a deterministic skip, not an unknown outcome.
+  ONEC_WRITE_IN_PROGRESS: 'conflict',
 };
 
 interface CounterpartyRow {
@@ -109,15 +112,18 @@ interface CounterpartyRow {
   matched_by?: string[] | null; client_id?: string | null; client_name?: string | null;
 }
 
-/** Counterparties of the 1C copy that can be linked: not a folder, not marked for deletion, still in the source. */
-const COUNTERPARTIES = `
+/**
+ * Counterparties of the 1C copy that can be linked: not a folder, not marked for deletion, still in the source.
+ * `source` — an extra SQL condition on `m.source_id` (the write into 1C compares only with the copy of its own base).
+ */
+const counterpartiesCte = (source = '') => `
   cp AS (
     SELECT DISTINCT ON (lower(m.source_key)) lower(m.source_key) AS ref,
            COALESCE(NULLIF(btrim(m.data->>'Description'), ''), m.source_key) AS name,
            NULLIF(btrim(m.data->>'Code'), '') AS code, NULLIF(btrim(m.data->>'ИдентификационныйНомер'), '') AS bin,
            (m.data->>'Покупатель') = 'true' AS is_buyer
       FROM onec_etl_mirror_rows m
-     WHERE m.entity_code = 'counterparties' AND NOT m.deleted AND m.missing_in_source_at IS NULL
+     WHERE m.entity_code = 'counterparties' AND NOT m.deleted AND m.missing_in_source_at IS NULL ${source}
        AND COALESCE(m.data->>'IsFolder', 'false') <> 'true' AND COALESCE(m.data->>'DeletionMark', 'false') <> 'true'
        AND lower(m.source_key) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
      ORDER BY lower(m.source_key), m.source_id),
@@ -127,8 +133,9 @@ const COUNTERPARTIES = `
       FROM onec_etl_mirror_rows m
       -- Phones are personal data: never read from a revoked or expired snapshot (rows may lie there until the purge).
       ${livePersonalSnapshotJoin('m')}
-     WHERE m.entity_code = 'counterparty_phones' AND NOT m.deleted AND m.missing_in_source_at IS NULL
+     WHERE m.entity_code = 'counterparty_phones' AND NOT m.deleted AND m.missing_in_source_at IS NULL ${source}
        AND btrim(COALESCE(m.data->>'Представление', '')) <> '')`;
+const COUNTERPARTIES = counterpartiesCte();
 
 const CARD_COLUMNS = `cp.ref, cp.name, cp.code, cp.bin, cp.is_buyer,
   (SELECT array_agg(x.raw ORDER BY x.raw) FROM (SELECT DISTINCT cpp.raw FROM cpp WHERE cpp.ref = cp.ref) x) AS phones`;
@@ -166,7 +173,7 @@ export class ClientCounterpartyRepository {
    * Counterparties to choose from. With a search text — by name, code, BIN or phone digits. Without it — what
    * looks like the client: the same name, the same phone, a similar name (when pg_trgm is installed).
    */
-  async candidates(clientId: number, search: string | null, client: DatabaseClient = this.database): Promise<ClientCounterparty[]> {
+  async candidates(clientId: number, search: string | null, client: DatabaseClient = this.database, sourceId: number | null = null): Promise<ClientCounterparty[]> {
     if (!(await this.exists(client, clientId))) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'Клиент не найден');
     if (!(await this.available(client))) return [];
     if (search) {
@@ -191,7 +198,7 @@ export class ClientCounterpartyRepository {
           WHERE me.n <> '' AND ${normalizedName('cp.name')} <> me.n AND similarity(${normalizedName('cp.name')}, me.n) >= ${SIMILARITY_FROM}`
       : '';
     const rows = (await client.query<CounterpartyRow>(
-      `WITH ${COUNTERPARTIES},
+      `WITH ${counterpartiesCte('AND ($3::bigint IS NULL OR m.source_id = $3)')},
          me AS (SELECT ${normalizedName('client_name::text')} AS n FROM clients WHERE client_id = $1),
          myp AS (SELECT DISTINCT ${normalizedPhone('phone_number')} AS p FROM client_phones WHERE client_id = $1),
          hit AS (
@@ -205,7 +212,7 @@ export class ClientCounterpartyRepository {
              FROM hit GROUP BY ref)
        SELECT ${CARD_COLUMNS}, agg.matched_by, c.client_id, c.client_name::text AS client_name
          FROM agg JOIN cp ON cp.ref = agg.ref LEFT JOIN clients c ON lower(c.ref_key_1c::text) = cp.ref
-        ORDER BY agg.exact DESC, agg.score DESC NULLS LAST, cp.name, cp.ref LIMIT $2`, [clientId, SUGGESTIONS_LIMIT])).rows;
+        ORDER BY agg.exact DESC, agg.score DESC NULLS LAST, cp.name, cp.ref LIMIT $2`, [clientId, SUGGESTIONS_LIMIT, sourceId])).rows;
     return rows.map(toCandidate);
   }
 
@@ -310,6 +317,8 @@ export class ClientCounterpartyRepository {
         'SELECT lower(ref_key_1c::text) AS ref FROM clients WHERE client_id = $1 FOR NO KEY UPDATE', [clientId])).rows[0];
       if (!row) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'Клиент не найден');
       if (row.ref === refKey1c) return this.link(clientId, tx, withData);
+      // A write of this client into 1C holds its link until its result or «Разрешить» (plan 1c-agent R8 §6).
+      await assertNotHeldByOnecWrite(tx, 'client', [clientId]);
       if (row.ref !== expected) {
         throw new ApiError(409, 'CLIENT_COUNTERPARTY_CONFLICT', 'Сопоставление с контрагентом 1С уже изменено; обновите страницу', { refKey1c: row.ref });
       }
@@ -338,6 +347,63 @@ export class ClientCounterpartyRepository {
       });
       return this.link(clientId, tx, withData);
     }).catch((error: unknown) => { throw taken(error); });
+  }
+
+  /**
+   * The link of a counterparty that ERP itself created in 1C (`counterparty.ensure`, plan 1c-agent R8 §1.8), inside the
+   * caller's transaction — the handler of the command result, which holds the lock of its write intent. The counterparty
+   * need not be in the loaded 1C data yet: its ref came from 1C in a result checked against the schema and the hash of
+   * the attempt. Locks: the advisory key of the counterparty, then the client row (the order of `setLink`).
+   * Outcomes: `linked` (audited, `via = 'erp_created'`, the integration as actor, the requester as related user);
+   * `already` — the client already holds this ref (a repeat, nothing written); `conflict` — the client holds another ref
+   * or another client holds this one: nothing is written and the write needs a person.
+   */
+  async linkCreatedInTx(
+    tx: TransactionClient,
+    input: {
+      clientId: number; refKey1c: string; counterpartyCode: string | null; requestedBy: number; intentId: string; commandId: string | null; requestId: string;
+      /** A person's «Разрешить» (plan R8 §13.8): the person is the actor; without it — the integration (the command result). */
+      actor?: { id: string; username: string; role: string };
+      /** Only «Разрешить» of a person: the client's current counterparty is replaced (its 1C contact copy goes, as a relink). */
+      allowReplace?: boolean;
+    },
+  ): Promise<'linked' | 'already' | { conflict: 'client_has_other' | 'ref_taken' | 'client_missing' | 'client_merged'; holderClientId?: number }> {
+    const ref = input.refKey1c.toLowerCase();
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`client-counterparty:${ref}`]);
+    const row = (await tx.query<{ ref: string | null }>(
+      'SELECT lower(ref_key_1c::text) AS ref FROM clients WHERE client_id = $1 FOR NO KEY UPDATE', [input.clientId])).rows[0];
+    if (!row) return { conflict: 'client_missing' };
+    if (row.ref === ref) return 'already';
+    if (row.ref !== null && !(input.allowReplace && input.actor)) return { conflict: 'client_has_other' };
+    const holder = (await tx.query<{ client_id: string }>(
+      'SELECT client_id FROM clients WHERE ref_key_1c = $1::uuid AND client_id <> $2', [ref, input.clientId])).rows[0];
+    if (holder) return { conflict: 'ref_taken', holderClientId: Number(holder.client_id) };
+    // A merged client refuses a 1C key (migration 268): a conflict for a person, never a failure of the caller.
+    await tx.query('SAVEPOINT link_created');
+    try {
+      await tx.query('UPDATE clients SET ref_key_1c = $2::uuid, edited_by = $3 WHERE client_id = $1', [input.clientId, ref, input.requestedBy]);
+    } catch (error) {
+      const failure = error as { code?: string; constraint?: string };
+      if (failure.code === '23514' && failure.constraint === 'chk_client_not_merged') {
+        await tx.query('ROLLBACK TO SAVEPOINT link_created');
+        return { conflict: 'client_merged' };
+      }
+      throw error;
+    }
+    const removedOnecContacts = row.ref !== null && input.actor
+      ? await dropClientOnecCopy(tx, input.clientId, { actor: input.actor, requestId: input.requestId, reason: 'relinked', via: 'erp_resolved' })
+      : 0;
+    await auditService.record(tx, {
+      event: 'client.counterparty_linked', entityType: 'client', entityId: input.clientId,
+      actorUserId: input.actor ? Number(input.actor.id) : null, actorUsername: input.actor?.username ?? 'system:onec-write',
+      actorRole: input.actor?.role ?? 'system', requestId: input.requestId, source: SOURCE,
+      relatedClientId: input.clientId, relatedUserId: input.requestedBy,
+      relatedEntities: [{ entityType: 'client', entityId: input.clientId }],
+      before: { refKey1c: row.ref, counterpartyName: null },
+      after: { refKey1c: ref, counterpartyName: null },
+      metadata: { counterpartyCode: input.counterpartyCode, via: input.actor ? 'erp_resolved' : 'erp_created', intentId: input.intentId, commandId: input.commandId, removedOnecContacts },
+    });
+    return 'linked';
   }
 
   /**

@@ -7,6 +7,7 @@ import { PermissionsService } from '../../permissions/permissions.service';
 import type { UserAuthorizationSnapshot } from '../../permissions/user-authorization-snapshot';
 import { autolinkCandidatesSql, eligible, type AutolinkCandidateRow } from './client-counterparty-autolink.sql';
 import { dropClientOnecCopy, type ContactsActor } from './supplier-onec-contacts.repository';
+import { heldByOnecWrite } from '../onec-agent/onec-write-reservation';
 
 const SOURCE = 'erp_party_contacts';
 export const AUTOLINK_PERMISSIONS = ['clients.update', 'clients.onec_data.view'] as const;
@@ -117,6 +118,8 @@ export class ClientCounterpartyAutolinkRepository {
     const client = (await tx.query<{ ref: string | null; active: boolean }>(
       'SELECT lower(ref_key_1c::text) AS ref, is_active AS active FROM clients WHERE client_id = $1 FOR NO KEY UPDATE NOWAIT', [clientId])).rows[0];
     if (!client || client.ref !== null || !client.active) return 'stale';
+    // A write of this client into 1C holds its link (plan 1c-agent R8 §6): the pass leaves the pair, nothing is reported.
+    if ((await heldByOnecWrite(tx, 'client', [clientId])).length > 0) return 'stale';
     // The states of the 1C sets the decision depends on (a revocation waits for us, or we stop).
     await tx.query(`SELECT 1 FROM onec_etl_entity_state WHERE entity_code IN ('counterparties', 'counterparty_phones', 'counterparty_contacts')
                      ORDER BY source_id, entity_code FOR SHARE NOWAIT`);

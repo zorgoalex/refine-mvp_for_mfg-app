@@ -68,6 +68,8 @@ export const DANGEROUS_PERMISSIONS = new Set<PermissionName>([
   'bazis_saw_orders.agents.manage',
   // Issues keys of external agents that read the whole database: whoever holds it opens the data to an outside program.
   'db_reader.manage',
+  // Creates documents and catalog items in the 1C accounting base.
+  'onec.write.request',
   'cad.technology',
   'cad.approve',
   'system.superadmin',
@@ -612,6 +614,7 @@ export class PermissionsService {
         'bazis_saw_orders.view': 'Заказы Базис-распила: просмотр', 'bazis_saw_orders.view_financials': 'Заказы Базис-распила: суммы и оплата',
         'bazis_saw_orders.manage': 'Заказы Базис-распила: связь с 1С вручную', 'bazis_saw_orders.agents.manage': 'Заказы Базис-распила: агенты на компьютерах',
       'db_reader.manage': 'Агенты чтения БД: ключи',
+        'onec.write.request': '1С: создавать документы и справочники',
         'ldsp_board.view': 'ЛДСП-работы: просмотр', 'ldsp_board.manage': 'ЛДСП-работы: перенос карточек',
         'label_print.view': 'Печать бирок: просмотр', 'label_print.agents.manage': 'Печать бирок: станки и агенты',
         'orders.rework': 'Заказы: переделка' } as Partial<Record<PermissionName, string>>)[permission] ?? permission,

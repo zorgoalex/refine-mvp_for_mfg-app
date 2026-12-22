@@ -26,6 +26,8 @@ tags:
     description: Сотрудники и их рабочие контакты
   - name: Party contacts
     description: Контакты поставщиков, производителей и клиентов; связь поставщика с контрагентом 1С
+  - name: 1C writes
+    description: Создание объектов в 1С из ERP (контрагенты клиентов) — намерения, попытки, повтор и «Разрешить»
   - name: Integration duplicates
     description: Журнал дублей интеграций (ERP, Bitrix24, 1С)
   - name: Client merges
@@ -2411,7 +2413,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'DUPLICATE_CASE_NOT_FOUND | CLIENT_NOT_FOUND | CLIENT_MERGE_DISABLED'}
-        '409': {description: 'CLIENT_MERGE_BLOCKED | CLIENT_MERGE_PREVIEW_STALE | DUPLICATE_CASE_CHANGED | CLIENT_MERGE_BUSY | IDEMPOTENCY_IN_PROGRESS'}
+        '409': {description: 'CLIENT_MERGE_BLOCKED | CLIENT_MERGE_PREVIEW_STALE | DUPLICATE_CASE_CHANGED | CLIENT_MERGE_BUSY | IDEMPOTENCY_IN_PROGRESS | ONEC_WRITE_IN_PROGRESS (a write of either client into 1C holds it)'}
         '422': {description: 'VALIDATION_FAILED | IDEMPOTENCY_KEY_REUSED | CLIENT_MERGE_NOT_CLIENTS'}
   /api/v1/client-merges:
     get:
@@ -2461,7 +2463,7 @@ paths:
       tags: [Client merges]
       operationId: undoClientMerge
       summary: 'Undo a merge within its term'
-      description: 'Returns what did not change since the merge (a group only with the same orders), reports the rest. The preview token must still match (409 CLIENT_MERGE_UNDO_STALE). Audited (client.merge_undone, order.client_changed); domain event client.merge_undone.'
+      description: 'Returns what did not change since the merge (a group only with the same orders), reports the rest. The preview token must still match (409 CLIENT_MERGE_UNDO_STALE). 409 ONEC_WRITE_IN_PROGRESS while a write of either client into 1C holds it. Audited (client.merge_undone, order.client_changed); domain event client.merge_undone.'
       security: [{bearerAuth: []}]
       x-permissions: [clients.view, clients.merge]
       parameters:
@@ -2636,8 +2638,108 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'CLIENT_NOT_FOUND'}
-        '409': {description: 'CLIENT_COUNTERPARTY_CONFLICT (details.refKey1c = the current key) or CLIENT_COUNTERPARTY_TAKEN (details.clientId, details.clientName = the holder)'}
+        '409': {description: 'CLIENT_COUNTERPARTY_CONFLICT (details.refKey1c = the current key), CLIENT_COUNTERPARTY_TAKEN (details.clientId, details.clientName = the holder), or ONEC_WRITE_IN_PROGRESS (a write of the client into 1C holds its link until its result or «Разрешить»)'}
         '422': {description: 'CLIENT_COUNTERPARTY_UNKNOWN or VALIDATION_ERROR'}
+  /api/v1/clients/{id}/onec-write/counterparty:
+    get:
+      tags: [1C writes]
+      operationId: getClientOnecWriteCounterparty
+      summary: 'The write of a client into 1C as a counterparty: the current one and a preview of a new one'
+      description: 'intent — the latest write of the client (state in_flight, succeeded, failed_final, outcome_unknown, needs_reconciliation, cancelled). preview — what a new write would send (name, kind, phones), its payloadHash, issues, whether the 1C copy is fresh enough to look for duplicates (stale) and the counterparties of 1C that look like the client (an equal phone or name) — listed only with clients.onec_data.view, otherwise duplicateFound=true only; null while a write holds the client or after its counterparty was created. intent.candidates (similar counterparties named by 1C) — only with clients.onec_data.view. Nothing is changed.'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.update, onec.write.request]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: State and preview, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'CLIENT_NOT_FOUND'}
+    post:
+      tags: [1C writes]
+      operationId: createClientOnecWriteCounterparty
+      summary: 'Create the counterparty of a client in 1C (counterparty.ensure)'
+      description: 'Idempotency-Key required (a repeat with the same key returns the same write). Under the lock of the client the backend checks again the rights, that the client has no link and no live write, that the 1C copy is fresh (409 ONEC_MIRROR_STALE), that 1C has no similar counterparty (409 ONEC_WRITE_CANDIDATES_FOUND with candidates — link instead) and that the payload equals the one the user saw (409 ONEC_WRITE_PAYLOAD_CHANGED). 422 ONEC_WRITE_NOT_ENABLED while the command is not enabled for the 1C agent.'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.update, onec.write.request]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedPayloadHash]
+              properties:
+                expectedPayloadHash: {type: string, minLength: 1, maxLength: 128}
+      responses:
+        '201': {description: The write, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'CLIENT_NOT_FOUND'}
+        '409': {description: 'ONEC_WRITE_IN_PROGRESS, ONEC_WRITE_ALREADY_LINKED, ONEC_WRITE_ALREADY_CREATED, ONEC_MIRROR_STALE, ONEC_WRITE_PAYLOAD_CHANGED, ONEC_WRITE_CANDIDATES_FOUND, ONEC_WRITE_IDEMPOTENCY_CONFLICT'}
+        '422': {description: 'VALIDATION_ERROR, IDEMPOTENCY_KEY_REQUIRED, ONEC_WRITE_NOT_READY, ONEC_WRITE_NOT_ENABLED, ONEC_WRITE_AGENT_AMBIGUOUS, ONEC_INTEGRATION_DISABLED'}
+  /api/v1/onec-write/intents/{intentId}/retry:
+    post:
+      tags: [1C writes]
+      operationId: retryOnecWriteIntent
+      summary: 'Send the same approved write again'
+      description: 'Only while the write is in flight or its outcome is unknown and its last attempt ended without an answer of 1C. expectedAttemptNo — the last attempt the user saw; the same click again returns the attempt it created.'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.update, onec.write.request]
+      parameters:
+        - {name: intentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedAttemptNo]
+              properties:
+                expectedAttemptNo: {type: integer, minimum: 1, maximum: 999}
+      responses:
+        '200': {description: The write, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'ONEC_WRITE_NOT_FOUND'}
+        '409': {description: 'ONEC_WRITE_CHANGED, ONEC_WRITE_NOT_RETRYABLE, ONEC_WRITE_ATTEMPT_OPEN, ONEC_WRITE_AGENT_BLOCKED'}
+        '422': {description: 'VALIDATION_ERROR, ONEC_INTEGRATION_DISABLED, ONEC_COMMAND_TYPE_NOT_ENABLED'}
+  /api/v1/onec-write/intents/{intentId}/resolve:
+    post:
+      tags: [1C writes]
+      operationId: resolveOnecWriteIntent
+      summary: '«Разрешить»: link the counterparty found in 1C, state that 1C has none, or cancel a write that never reached 1C'
+      description: 'No attempt may be open; expectedState, expectedAttemptNo and expectedEvidenceSeq name what the person saw (any newer evidence → 409 ONEC_WRITE_CHANGED). For outcome_unknown / needs_reconciliation — link: a counterparty of the source of the write in the loaded 1C data (not marked for deletion) or the one the client already holds; it replaces the client''s current link; the write becomes succeeded. absent: only for an unlinked client; the write becomes failed_final (a new write may be created). For in_flight — cancel: only when every attempt ended with proof of no effect (none was received by the agent without an answer); the write becomes cancelled. Audited.'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.update, onec.write.request]
+      parameters:
+        - {name: intentId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedState, expectedAttemptNo, expectedEvidenceSeq, action]
+              properties:
+                expectedState: {type: string, enum: [needs_reconciliation, outcome_unknown, in_flight]}
+                expectedAttemptNo: {type: integer, minimum: 1, maximum: 1000}
+                expectedEvidenceSeq: {type: integer, minimum: 0, maximum: 1000000}
+                action: {type: string, enum: [link, absent, cancel]}
+                refKey1c: {type: string, format: uuid, description: 'Only with action link'}
+      responses:
+        '200': {description: The write, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'ONEC_WRITE_NOT_FOUND'}
+        '409': {description: 'ONEC_WRITE_CHANGED, ONEC_WRITE_NOT_RESOLVABLE, ONEC_WRITE_ATTEMPT_OPEN, ONEC_WRITE_OUTCOME_UNKNOWN, ONEC_WRITE_CLIENT_LINKED, CLIENT_COUNTERPARTY_CONFLICT, CLIENT_MERGED'}
+        '422': {description: 'VALIDATION_ERROR, CLIENT_COUNTERPARTY_UNKNOWN'}
   /api/v1/clients/{id}/counterparty-candidates:
     get:
       tags: [Party contacts]
@@ -23311,14 +23413,15 @@ paths:
       tags:
         - 1C integration
       operationId: getOnecCommand
-      summary: "Get a 1C agent command; payload/result bodies only with onec.manage or onec.commands.send"
+      summary: "Get a 1C agent command; bodies with onec.manage or onec.commands.send, of an ERP write — only with the rights on its entity"
+      description: "Admin commands and the probe: payload and result with onec.manage or onec.commands.send. An ERP write (sourceModule onec-write): payload and result only with onec.write.request + clients.view + clients.update + clients.onec_data.view (the result names 1C counterparties), otherwise {redacted: true} (result null while there is none). entityLabel — the name of the written client with clients.view, else null (the UI shows it instead of ids)."
       security:
         - {bearerAuth: []}
       x-permission: onec.view
       parameters:
         - {name: commandId, in: path, required: true, schema: {type: string, format: uuid}}
       responses:
-        '200': {description: "Get a 1C agent command; payload/result bodies only with onec.manage or onec.commands.send"}
+        '200': {description: "The command; payload/result as described above; entityLabel for ERP writes"}
         '401': {description: Authentication required}
         '403': {description: Permission denied}
         '503': {description: 1C integration is disabled}
@@ -27535,6 +27638,7 @@ components:
         - settings.view
         - settings.manage
         - db_reader.manage
+        - onec.write.request
 
     AuthUser:
       type: object

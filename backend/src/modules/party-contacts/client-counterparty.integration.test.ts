@@ -48,6 +48,8 @@ describe.skipIf(!databaseUrl)('the client ↔ 1C counterparty link (PostgreSQL, 
         related_production_event_id bigint,related_deadline_id bigint,related_user_id bigint,status_field text,status_id bigint,status_name text,status_code text,
         stage_code text,before_json jsonb,after_json jsonb,diff_json jsonb,metadata_json jsonb,created_at timestamptz DEFAULT clock_timestamp());
       CREATE TABLE audit_log_related_entity(audit_id uuid NOT NULL,entity_type text NOT NULL,entity_id bigint NOT NULL,PRIMARY KEY(audit_id,entity_type,entity_id));
+      -- ERP → 1C writes hold a client (plan 1c-agent R8 §6): only the columns the reservation reads.
+      CREATE TABLE onec_write_intents(intent_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), entity_type text NOT NULL, entity_id bigint NOT NULL, state text NOT NULL);
       CREATE TABLE clients(client_id bigint PRIMARY KEY, client_name citext NOT NULL UNIQUE, ref_key_1c uuid, edited_by bigint, notes text,
         is_active boolean NOT NULL DEFAULT true);
       CREATE UNIQUE INDEX idx_clients__ref_key_1c ON clients(ref_key_1c) WHERE ref_key_1c IS NOT NULL;

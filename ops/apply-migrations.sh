@@ -3296,6 +3296,12 @@ probe_file() {
       "$(q_tbl ldsp_board_rule_runs)" \
       "$(q_idx idx_ldsp_board_rule_runs_rule)" ;;
     # 319: «Агенты чтения БД: ключи» — the explicit-grant-only permission, dangerous, granted to no role by the migration.
+    # 321: ERP → 1C write intents and attempts, permission onec.write.request.
+    321_onec_write_intents*) probe_all \
+      "$(q_tbl onec_write_intents)" "$(q_tbl onec_write_attempts)" \
+      "$(q_idx ux_onec_write_intents_live_key)" "$(q_idx ux_onec_write_attempts_open)" \
+      "$(q_trg trg_onec_write_attempts_guard)" "$(q_trg trg_onec_write_intents_guard)" \
+      "SELECT EXISTS (SELECT 1 FROM permissions_catalog WHERE permission_name = 'onec.write.request' AND is_dangerous AND is_active);" ;;
     319_db_reader_manage_permission*) probe_all \
       "SELECT EXISTS (SELECT 1 FROM permissions_catalog WHERE permission_name = 'db_reader.manage' AND is_dangerous AND is_active);" ;;
     # 320: the cutting files of an original that is not the main source (an older version of the order) are not in force.
@@ -3745,6 +3751,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     311_ldsp_board_automation*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    321_onec_write_intents*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     319_db_reader_manage_permission*)

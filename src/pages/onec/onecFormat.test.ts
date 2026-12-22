@@ -5,6 +5,7 @@ import {
   onecCommandCancellable,
   onecCommandPayloadFromForm,
   onecCommandSourceLabel,
+  erpWriteRows,
   onecCommandStatusColor,
   onecCommandStatusLabel,
   onecCommandTypeDescription,
@@ -434,6 +435,22 @@ describe('onecCommandSourceLabel', () => {
     );
     expect(onecCommandSourceLabel({ sourceModule: 'onec_admin', requestedBy: null })).toBe('Администратор');
     expect(onecCommandSourceLabel({ sourceModule: 'orders', requestedBy: null })).toBe('orders');
+  });
+
+  it('the projection of an ERP write has names and numbers only — no ERP key, no 1C UUID, no command id', () => {
+    const rows = erpWriteRows(
+      { erpKey: 'client:42', name: 'ТОО Тест', kind: 'legal', phone: '+77015554433', phones: ['8 701 555 44 33'] },
+      { commandId: '0a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b', status: 'succeeded',
+        document: { type: 'counterparty', erpKey: 'client:42', ref: '1b2c3d4e-5f60-4172-9b8c-0d1e2f3a4b5c', code: '00-77', contractRef: '2c3d4e5f-6071-4283-8c9d-1e2f3a4b5c6d' } },
+    );
+    expect(rows).toEqual([['Название', 'ТОО Тест'], ['Вид', 'юрлицо'], ['Телефоны', '8 701 555 44 33'], ['Код контрагента в 1С', '00-77']]);
+    expect(JSON.stringify(rows)).not.toMatch(/client:42|[0-9a-f]{8}-[0-9a-f]{4}/);
+    expect(erpWriteRows({ redacted: true }, { redacted: true })).toEqual([]);
+  });
+
+  it('a write of an ERP client into 1C shows the client by name, never its id', () => {
+    expect(onecCommandSourceLabel({ sourceModule: 'onec-write', requestedBy: null, entityLabel: 'ТОО Тест' })).toBe('Запись в 1С: ТОО Тест');
+    expect(onecCommandSourceLabel({ sourceModule: 'onec-write', requestedBy: null, entityLabel: null })).toBe('Запись в 1С: —');
   });
 });
 
