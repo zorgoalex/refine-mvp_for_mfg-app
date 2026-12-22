@@ -23,6 +23,8 @@ const FOOTER_MERGES = [
 // Типы для заказа, деталей и платежей
 export interface OrderExcelDetail {
   detail_id: number;
+  /** Position number in the order. Shown as is, whatever the row order; without it rows are counted. */
+  detail_number?: number | null;
   length: number | null;
   width: number | null;
   quantity: number;
@@ -86,6 +88,19 @@ const cloneValue = (value: any) => (
 const isBlankDetailRow = (detail: OrderExcelDetailRow): detail is OrderExcelBlankRow => (
   'kind' in detail && detail.kind === 'blank'
 );
+
+/**
+ * The «№» of an exported row: the position number the order shows. Grouping and sorting change the
+ * row order, never this number. `ordinal` is the fallback for a caller that has no position numbers.
+ */
+export function resolveOrderExportDetailNumber(
+  detailNumber: number | null | undefined,
+  ordinal: number,
+): number {
+  return typeof detailNumber === 'number' && Number.isFinite(detailNumber) && detailNumber > 0
+    ? detailNumber
+    : ordinal;
+}
 
 export function formatOrderExportDetailNote(
   notes: string | null | undefined,
@@ -353,7 +368,8 @@ export const buildOrderExcelBuffer = async ({
 
       detailOrdinal += 1;
       // Заполняем только данные; формулы ставит prepareDetailRows().
-      row.getCell(1).value = detailOrdinal; // A: № без учета пустых строк группировки
+      // A: № позиции из заказа; не зависит от группировки и сортировки строк
+      row.getCell(1).value = resolveOrderExportDetailNumber(detail.detail_number, detailOrdinal);
       row.getCell(2).value = detail.length || null; // B: Высота (мм)
       row.getCell(3).value = detail.width || null; // C: Ширина (мм)
       row.getCell(4).value = detail.quantity; // D: Кол-во

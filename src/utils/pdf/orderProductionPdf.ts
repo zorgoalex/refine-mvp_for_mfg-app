@@ -1,5 +1,6 @@
 import {
   formatOrderExportDetailNote,
+  resolveOrderExportDetailNumber,
   type OrderExcelDetail,
   type OrderExcelDetailRow,
 } from '../excel/orderExcelBuilder';
@@ -112,7 +113,7 @@ export function buildOrderProductionPdfDocument({
 
     detailOrdinal += 1;
     return `<tr>
-      <td class="number">${detailOrdinal}</td>
+      <td class="number">${resolveOrderExportDetailNumber(detail.detail_number, detailOrdinal)}</td>
       <td class="number">${formatExcelCell(detail.length)}</td>
       <td class="number">${formatExcelCell(detail.width)}</td>
       <td class="number">${formatExcelCell(detail.quantity)}</td>

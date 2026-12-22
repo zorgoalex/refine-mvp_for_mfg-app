@@ -2514,6 +2514,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const buildOrderExportDetailRows = (): OrderExcelDetailRow[] => {
     const mapDetailToExcelRow = (detail: any) => ({
       detail_id: detail.detail_id,
+      // The file shows the order's own position number, whatever grouping reorders the rows.
+      detail_number: detail.detail_number == null ? null : Number(detail.detail_number),
       length: detail.height, // ⚠️ В БД height = длина детали
       width: detail.width,
       quantity: detail.quantity,

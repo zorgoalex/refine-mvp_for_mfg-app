@@ -232,6 +232,17 @@ describe('production order PDF document', () => {
     expect(html.indexOf('class="detail-separator"')).toBeLessThan(html.indexOf('Чёрная группа'));
   });
 
+  it('keeps the position numbers of the order when it regroups the details by film', () => {
+    const numbered = params.details.map((row) => (
+      'kind' in row ? row : { ...row, detail_number: row.detail_id - 100 }
+    ));
+    const html = buildOrderProductionPdfDocument({ ...params, details: numbered });
+    const numbers = Array.from(html.matchAll(/<tr>\s*<td class="number">(\d+)<\/td>/g), (match) => Number(match[1]));
+
+    // Film order: white (positions 1 and 3), then black (position 2).
+    expect(numbers).toEqual([1, 3, 2]);
+  });
+
   it('uses a repeating spreadsheet header on white A4 portrait pages', () => {
     const html = buildOrderProductionPdfDocument(params);
 

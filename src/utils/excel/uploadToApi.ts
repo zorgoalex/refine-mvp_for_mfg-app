@@ -73,7 +73,7 @@ export async function uploadOrderExcelToApi(
     const materialSummary = getCommonValue(details, d => d.material?.material_name);
 
     // Формирование массива items из деталей
-    const items = details.map(detail => ({
+    const items = details.flatMap(detail => ('kind' in detail ? [] : [detail])).map(detail => ({
       detailNumber: detail.detail_number || 0, // Номер позиции (с пропусками)
       height: detail.length || 0, // В БД "length" = высота
       width: detail.width || 0,
