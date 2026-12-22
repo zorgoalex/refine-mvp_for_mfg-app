@@ -1,4 +1,6 @@
 import { CadCutters } from '../CadCutters';
+import { useCadDesktop } from '../OrderNavigation';
+import { useOptionalUiVariant } from '../../../ui-variant/UiVariantProvider';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Input } from 'antd';
 import { useQuery } from '@tanstack/react-query';
@@ -37,6 +39,8 @@ export default function CadDirectory(props: Props) {
   return <Directory key={cadUser()} {...props} />;
 }
 function Directory({ memory, initial, project, selected, select, mappingRevision, readOnly, onBound }: Props) {
+  const variant = useOptionalUiVariant()?.variant;
+  const workbench = useCadDesktop() && variant === 'workbench';
   const [local, setLocal] = useState(initial);
   const current = project ? selected : local;
   const choose = select ?? setLocal;
@@ -66,7 +70,7 @@ function Directory({ memory, initial, project, selected, select, mappingRevision
       <aside className="cad-directory" aria-label="Заказы ERP">
         {project && (
           <>
-            <b>Листы проекта · {project.orders.length}</b>
+            <b>{workbench ? 'Заказы проекта' : 'Листы проекта'} · {project.orders.length}</b>
             <div className="cad-members">
               {project.orders.map((o, i) => {
                 const count = project.checked.filter((key) => key.startsWith(i + ':')).length;
@@ -135,6 +139,7 @@ function Directory({ memory, initial, project, selected, select, mappingRevision
       </aside>
       {current ? (
         <OrderDetails
+          workbench={workbench}
           key={current + ':' + mappingRevision}
           id={current}
           alreadyOpen={current === initial}
@@ -149,11 +154,13 @@ function Directory({ memory, initial, project, selected, select, mappingRevision
 }
 
 function OrderDetails({
+  workbench,
   id,
   alreadyOpen,
   readOnly,
   onBound,
 }: {
+  workbench: boolean;
   id: number;
   alreadyOpen: boolean;
   readOnly?: boolean;
@@ -253,6 +260,7 @@ function OrderDetails({
       )}
       {data && (
         <DetailsTable
+          workbench={workbench}
           canEdit={!readOnly && !!data.project?.bindingHash && !!data.project.bindingAccess?.individual}
           done={(count) => {
             notify(count);
@@ -270,12 +278,14 @@ function OrderDetails({
   );
 }
 function DetailsTable({
+  workbench,
   data,
   catalog,
   variant,
   canEdit,
   done,
 }: {
+  workbench: boolean;
   canEdit: boolean;
   done: (count: number) => void;
   data: OrderSource;
@@ -337,7 +347,9 @@ function DetailsTable({
           ))}
         </select>
         <span>
-          {visible.length} / {rows.length}
+          {workbench
+            ? `Поз. ${new Set(visible.map(r => r.detail.id)).size} из ${new Set(rows.map(r => r.detail.id)).size} · ${visible.reduce((sum, r) => sum + r.quantity, 0)} шт.`
+            : `${visible.length} / ${rows.length}`}
         </span>
       </div>
       {changed && <span>Заказ или назначение изменилось. Обновите данные для просмотра эскизов.</span>}

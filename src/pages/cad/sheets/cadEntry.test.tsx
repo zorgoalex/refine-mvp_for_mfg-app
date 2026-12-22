@@ -22,7 +22,7 @@ vi.mock('../../../api/cadApi', () => ({ cadApi: api }));
 vi.mock('../../../api/ordersApi', () => ({ ordersApi: {} }));
 vi.mock('../../../api/authSession', () => {
   const user = { id: 1, permissions: ['cad.edit', 'cut.view', 'cad.view', 'orders.view'] };
-  return { authSession: { getUser: () => user, subscribe: () => () => {} } };
+  return { authSession: { getUser: () => user, getSessionGeneration: () => 1, subscribe: () => () => {} } };
 });
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ refetch: entry.refetch }) }));
 vi.mock('antd', () => ({

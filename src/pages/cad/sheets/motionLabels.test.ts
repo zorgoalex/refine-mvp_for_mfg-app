@@ -7,6 +7,17 @@ import type { SheetSource, SheetState } from '@shared/cad-sheets';
 import { labelMotion, motionLabels } from './motionLabels';
 
 const studio = readFileSync(join(__dirname, 'studio.js'), 'utf8');
+
+it('omits padding only for part numbers in desktop NewLine', () => {
+  const source = studio.slice(studio.indexOf('function posLabel('), studio.indexOf('function drawing(p)'));
+  const labels = (workbench: boolean) => runInNewContext(
+    source + ';[id({pos:2,n:3,i:3}),id({pos:7,n:1,i:1}),id({origin:"0012",pos:12,n:10,i:10})]',
+    { workbench, esc: String, nn: (n: number) => String(n).padStart(2, '0') }
+  );
+  expect(labels(true)).toEqual(['2.3', '7', '0012/12.10']);
+  expect(labels(false)).toEqual(['02.3', '07', '0012/12.10']);
+});
+
 const options = {
   kerf_mm: 0,
   spacing_mm: 8,
@@ -83,7 +94,7 @@ it('sends the card or inactive tab identity after the queued draft, leaving the 
 it('preserves order ordinals, rotation and hidden sheet identity with a shared key', () => {
   const sheet = motionLabels(source, target, { draft, context });
   expect(sheet.sheetLabel).toBe('Раскрой 3 · Второй');
-  expect(sheet.parts.map((p) => p.label)).toEqual(['02.2', '02.1']);
+  expect(sheet.parts.map((p) => p.label)).toEqual(['2.2', '2.1']);
   const m = {
     w: 600,
     h: 800,
@@ -95,7 +106,7 @@ it('preserves order ordinals, rotation and hidden sheet identity with a shared k
       { x: 250, y: 600, w: 80, h: 150 },
     ],
   } as unknown as SheetMotion;
-  expect(labelMotion(m, sheet).parts[0].label).toBe('02.2');
+  expect(labelMotion(m, sheet).parts[0].label).toBe('2.2');
   expect(() => labelMotion({ ...m, parts: m.parts.slice(1) }, sheet)).toThrow();
   expect(() => labelMotion({ ...m, parts: m.parts.slice().reverse() }, sheet)).toThrow();
   expect(() => labelMotion({ ...m, t: 18 }, sheet)).toThrow();
@@ -122,7 +133,7 @@ it('uses the second instance even in isolation with an individual drawing assign
       },
       snapshot
     ).parts[0].label;
-  expect(lookup(-2)).toBe('02.2');
+  expect(lookup(-2)).toBe('2.2');
   expect(lookup(-1)).toBe('—');
 });
 
@@ -132,7 +143,7 @@ it('disambiguates the same instance from two working variants identically in CAD
   const slots = items.map(({ i }) => ({ i, source: sources[i] }));
   const sheet = motionLabels(source, target, { draft: state, context: { ...context, doc: 1, slots } });
   const labels = sheet.parts.map((p) => p.label);
-  expect(labels).toEqual(['3339/02.1 · Второй', '3339/02.1 · Первый']);
+  expect(labels).toEqual(['3339/2.1 · Второй', '3339/2.1 · Первый']);
   const parts = slots.map((s) => ({ ...s, pos: 2, n: 2, i: 1, origin: '3339' }));
   const cad = (vs = doc.vs) =>
     runInNewContext(
@@ -145,8 +156,8 @@ it('disambiguates the same instance from two working variants identically in CAD
   existing.docs[0].vs = sameTitle as SheetState['docs'][number]['vs'];
   const old = motionLabels(source, target, { draft: existing, context: { ...context, doc: 1, slots } });
   expect(old.parts.map((p) => p.label)).toEqual([
-    '3339/02.1 · Вариант 2 · Полный раскрой 2',
-    '3339/02.1 · Вариант 1 · Полный раскрой 2',
+    '3339/2.1 · Вариант 2 · Полный раскрой 2',
+    '3339/2.1 · Вариант 1 · Полный раскрой 2',
   ]);
   expect(cad(sameTitle)).toEqual(old.parts.map((p) => p.label));
   const title = 'Левый & правый';
@@ -164,7 +175,7 @@ it('disambiguates the same instance from two working variants identically in CAD
       sourceOf: () => 0,
     }
   );
-  expect(display).toEqual(['3339/02.1 · Левый &amp; правый', '3339/02.1 · Левый & правый']);
+  expect(display).toEqual(['3339/2.1 · Левый &amp; правый', '3339/2.1 · Левый & правый']);
   state.docs[1].sources[0] = '0:3:0';
   expect(motionLabels(source, target, { draft: state, context: { ...context, doc: 1, slots } }).sheetLabel).toBe('—');
 });
@@ -216,7 +227,7 @@ it('labels both variants before converting an ordinary sheet to a shared sheet w
       esc: String,
       orderLabel: () => '3339',
     })
-  ).toEqual(['3339/02.1 · Первый', '3339/02.1 · Второй']);
+  ).toEqual(['3339/2.1 · Первый', '3339/2.1 · Второй']);
   expect(part).not.toHaveProperty('source');
   expect(labels[2]).not.toHaveProperty('origin');
 });

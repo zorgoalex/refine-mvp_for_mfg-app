@@ -65,7 +65,7 @@ function recipe(k) {
   return { k, m: recipes[k][2] || 0 };
 }
 function posLabel(p, parts, encode = esc) {
-  const number = nn(p.pos) + (p.n > 1 ? '.' + p.i : '');
+  const number = positionNumber(p) + (p.n > 1 ? '.' + p.i : '');
   if (!p.source || !workbench) return number;
   const [j, v, i] = p.source.split(':');
   const collision = (parts ?? book.parts).some(q =>
@@ -76,6 +76,9 @@ function posLabel(p, parts, encode = esc) {
   if (!title) return number + ' · —';
   const repeated = variants.some((b, n) => n && n !== +v && b.title === title);
   return number + ' · ' + (repeated ? 'Вариант ' + v + ' · ' : '') + encode(title);
+}
+function positionNumber(p) {
+  return workbench ? String(p.pos) : nn(p.pos);
 }
 const id = (p, parts) => (p.origin ? p.origin + '/' : '') + posLabel(p, Array.isArray(parts) ? parts : undefined),
   name = (p) => (p.k === 7 ? p.milling : recipes[p.k][0]),
@@ -278,7 +281,7 @@ function allDlg() {
   let p = a[pick],
     rest = siblings(p).filter((x) => !same(x, p));
   show(
-    'Применить ко всей позиции ' + nn(p.pos) + '?',
+    'Применить ко всей позиции ' + positionNumber(p) + '?',
     `<div class="recipe row">${thumb(p)}<div><b>${name(p)}</b><small>${size(p)} мм${
       p.m ? ' · поле ' + p.m + ' мм' : ''
     }</small></div></div><p>Изменятся экземпляры ${rest
@@ -293,7 +296,7 @@ function applyAll() {
   let p = a[pick];
   closeDlg();
   change(() => siblings(p).forEach((x) => Object.assign(x, { k: p.k, m: p.m, surface: copy(finish(p)) }))) &&
-    toast('Обновлена позиция ' + nn(p.pos));
+    toast('Обновлена позиция ' + positionNumber(p));
 }
 function setMargin(val) {
   let p = a[pick],
@@ -444,7 +447,7 @@ function table(ps, comments = false) {
   return `<table class="sheet"><thead><tr><th>Поз.</th><th>Ш × В, мм</th><th>Шт.</th><th>Фрезеровка и отделка</th></tr></thead><tbody>${groups
     .map((g) => {
       let p = g[0];
-      return `<tr><td>${!p.origin && g.length === p.n ? nn(p.pos) : g.map(id).join(', ')}</td><td>${size(p)}</td><td>${
+      return `<tr><td>${!p.origin && g.length === p.n ? positionNumber(p) : g.map(id).join(', ')}</td><td>${size(p)}</td><td>${
         g.length
       }</td><td>${thumb(p)}${details(p)}${drawing(p)?.kind === 'assigned' ? '<br>' + drawingLabel(p) : ''}${
         issue(p) ? ' ⚠' : ''
@@ -1676,12 +1679,12 @@ const all = () => a.map((_, i) => i),
   real = (p) => p && p.kind === 'sheet',
   sheetPage = (p) => real(p) || p?.kind === 'alt',
   own = (i) => book.pages.find((p) => real(p) && p.items.some((o) => o.i === i));
-const free = () => {
-    const index = placementIndex();
+const free = (index = placementIndex()) => {
     return all().filter((i) => !index.has(localKey(i)));
   },
   onPage = (i) => pg?.items.find((o) => o.i === i),
   leftAt = (j) => {
+    if (workbench) return free();
     let used = new Set(
       book.pages
         .slice(0, j + 1)
@@ -1755,9 +1758,11 @@ function go(n, i, stay = false) {
   pending = null;
   marked.clear();
   hideMenu();
-  if (!stay) dock = sheetPage(pg) ? 3 : 0;
-  $('query').value = '';
-  $('scope').innerHTML = '';
+  if (!stay) {
+    dock = sheetPage(pg) ? 3 : 0;
+    $('query').value = '';
+    $('scope').innerHTML = '';
+  }
   $('props').scrollTop = 0;
   persist();
   render();
@@ -2245,7 +2250,7 @@ function bars() {
  }
  ${
    activePick
-     ? ` <b>${id(p)}</b> <span>${size(p)} × ${finish(p).t}</span>
+     ? ` <b>${id(p)}</b> <span>${workbench ? '· ' : ''}${size(p)} × ${finish(p).t}</span>
  ${textBtn('tool', name(p), ro ? 'work();catalog()' : 'catalog()', false, 'millingName')}${btn(
          'chat',
          'Комментарий',
@@ -2318,7 +2323,7 @@ function toolInfo() {
       : ''
   }<span>Основа</span><span>${partMaterial(p)} · ${p.edge || '—'}</span><span>Плёнка</span><span>${filmLabel(
     p
-  )}</span><span>Раскрой</span><span>${own(pick) ? title(own(pick)) : 'Свободна'}</span></div>
+  )}</span><span>Раскрой</span><span>${workbench ? assignmentLabel(pick) : own(pick) ? title(own(pick)) : 'Свободна'}</span></div>
  ${issue(p) ? '<div class="flag">' + issue(p) + '</div>' : ''}${p.note ? '<div class="note">' + esc(p.note) + '</div>' : ''}
  ${ro ? textBtn('dup', 'Открыть рабочую копию', 'work()') : textBtn('tool', 'Выбрать фрезеровку', 'catalog()')}</div>
  ${clearanceInfo(true)}<div class="block"><b>Слои чертежа</b>${[
@@ -2341,7 +2346,7 @@ function nestInfo() {
     l = pg;
   if (o && validSide(selectionFor(pick))) o = limits(pagePositions(selectionFor(pick)));
   if (!sheetPage(l))
-    return `<div class="block"><b>Раскрой заказа</b><div>Листов ${realList.length} · свободно ${free().length} из ${
+    return `<div class="block"><b>${workbench && db.o >= orderCount ? 'Общий раскрой' : 'Раскрой заказа'}</b><div>Листов ${workbench ? sheetsForBook() : realList.length} · свободно ${free().length} из ${
       a.length
     }</div>${textBtn('nest', 'Разложить остаток', 'batch()', !free().length)}${textBtn(
       'plus',
@@ -2352,7 +2357,7 @@ function nestInfo() {
   return `<div class="block"><div class="row spread"><b>${title(pg)}</b><b>${pct.toFixed(1)} %</b></div>
  <div>${esc(db.presets[l.profile].name)} · зазор ${l.g} мм</div><div>Лист ${l.w} × ${l.h}${
     l.items.length ? ' × ' + l.items[0].t : ''
-  } мм</div>${motionButton('page',tab,l.items.length)}<div>На листе ${amount(l.items)} · осталось ${leftAt(tab).length}</div>
+  } мм</div>${motionButton('page',tab,l.items.length)}<div>На листе ${amount(l.items)}${workbench ? '' : ' · осталось ' + leftAt(tab).length}</div>
  ${l.kind === 'alt' ? '<div class="flag">Сравнение · без списания деталей</div>' : ''}${violationInfo(l)}
  <div class="row">${textBtn('nest', 'Разложить', 'batch(1)')}${textBtn('plus', 'Следующий', 'insert(tab+1)')}</div></div>
  ${clearanceInfo()}
@@ -2442,10 +2447,89 @@ function millMatch(filter, value) {
   if (filter === 'mill') return !modern && !/^(без фрезеровки|не указана|—|)$/iu.test(value.trim());
   return filter === '=' + value;
 }
+// ERP membership belongs to a source position. Keep it outside books, history and exports.
+let bazisMarks = {};
+const bazisLabels = {
+  used: ['БР', ' · Позиция в наборах Базис-раскроя. Конкретные экземпляры не указаны.'],
+  pending: ['БР …', ' · Проверяем наборы Базис-раскроя…'],
+  unknown: ['БР ?', ' · Не удалось проверить наборы Базис-раскроя.'],
+};
+function bazisLayout({ w, h, sheet }) {
+  if (w >= 26 && h >= (sheet ? 48 : 25)) return { horizontal: true, height: 12 };
+  if (w >= 13 && h >= (sheet ? 68 : 50)) return { vertical: true, height: 25 };
+  return { height: Math.min(h, w < 10 ? 16 : 3) };
+}
+function bazisBadge(p, box) {
+  if (!workbench || p.milling !== 'Модерн') return '';
+  const state = bazisMarks[p.detailId] || 'none';
+  const attrs = `data-br="${p.detailId}" data-mark="${state}" class="brMark"`;
+  const label = bazisLabels[state]?.[0] || '';
+  if (!box) return `<span ${attrs}>${label}</span>`;
+  const { x, y, w, h } = box;
+  const { horizontal, vertical, height } = bazisLayout(box);
+  const transform = vertical ? `translate(${x + w - 1} ${y + h - 25}) rotate(90)` :
+    `translate(${x + Math.max(0, w - 25)} ${y + Math.max(0, h - 12)})`;
+  const shape = horizontal || vertical
+    ? `<rect width="24" height="11" rx="2"/>${svgTxt(12, 8.5, label, 'white', 9)}`
+    : `<rect x="${x + w - Math.min(w, 22)}" y="${y + h - height}"
+         width="${Math.min(w, 22)}" height="${height}"/>`;
+  return `<g ${attrs} pointer-events="none" transform="${horizontal || vertical ? transform : ''}">${shape}</g>`;
+}
+// Sheet neighbours may be less than a pixel apart. Keep text in its own part
+// and reserve badge space even while the asynchronous Bazis reply is pending.
+function sheetPartText(box, label, size, angle, repeatHeight, modern) {
+  const { x, y, w, h } = box;
+  const inset = Math.max(repeatHeight, modern ? bazisLayout(box).height : 0) + 1;
+  const room = h - 2 * inset;
+  if (room < 8 || w <= 16) return '';
+  const number = label && angle ? label + ' ↻' : label;
+  const fitFont = (text, max) => text ? Math.min(max, (w - 4) / (text.length * (text.includes(' · ') ? 1.1 : 0.75))) : 0;
+  const font = Math.min(clamp(Math.min(w / 6, h / 3.6), 6, 11), room / 1.6);
+  const numberFont = fitFont(number, font);
+  const sizeFont = fitFont(size, font - 1);
+  const showNumber = numberFont >= 5;
+  const showSize = sizeFont >= 5 && (!showNumber || room >= (numberFont + sizeFont) * 1.6);
+  if (!showNumber && !showSize) return '';
+  const line = (text, fs, center) => svgTxt(w / 2, center + fs * 0.33, text, '#005b51', fs);
+  return `<svg class="printlabel" x="${x}" y="${y + inset}" width="${w}" height="${room}" overflow="hidden" pointer-events="none">${
+    showNumber ? line(number, numberFont, room / 2 - (showSize ? sizeFont * 0.8 : 0)) : ''
+  }${
+    showSize ? line(size, sizeFont, room / 2 + (showNumber ? numberFont * 0.8 : 0)) : ''
+  }</svg>`;
+}
+function bazisTip(p) {
+  return workbench ? bazisLabels[bazisMarks[p.detailId]]?.[1] || '' : '';
+}
+function updateBazis(marks) {
+  bazisMarks = workbench ? marks : {};
+  // A reply may arrive while editing zoom, dragging or looking at a different book.
+  // Match rendered slots by source detail, never by the active book's local index.
+  for (const badge of document.querySelectorAll('.brMark')) {
+    const state = bazisMarks[badge.dataset.br] || 'none';
+    const old = badge.dataset.mark;
+    if (state === old) continue;
+    const [label, tip] = bazisLabels[state] || ['', ''];
+    const previous = bazisLabels[old]?.[1] || '';
+    const describe = value => (previous && value.endsWith(previous) ? value.slice(0, -previous.length) : value) + tip;
+    badge.dataset.mark = state;
+    if (badge.tagName === 'SPAN') {
+      badge.textContent = label;
+      const row = badge.closest('[data-row],[data-job]');
+      if (row) row.title = describe(row.title);
+    } else {
+      const group = badge.parentNode;
+      const text = badge.querySelector('text');
+      if (text) text.textContent = label;
+      const title = group.querySelector('title');
+      title.textContent = describe(title.textContent);
+      group.setAttribute('aria-label', describe(group.getAttribute('aria-label')));
+    }
+  }
+}
 function tree() {
   $('cadMill').innerHTML = millOptions('cad');
   const byKey = placementIndex(),
-    remaining = new Set(leftAt(tab));
+    remaining = new Set(workbench ? free(byKey) : leftAt(tab));
   const risk=sheetPage(pg)?sheetClearance(pg,a):null;
   let faults = sheetPage(pg) ? geometryNotes(pg, a) : new Map();
   $('tree').classList.toggle('mixed', db.o >= orderCount);
@@ -2455,13 +2539,14 @@ function tree() {
     scope.innerHTML =
       opt('all', 'Все детали') +
       opt('free', 'Свободные') +
-      (sheetPage(pg) ? opt('here', 'На листе') + opt('rest', 'Остаток') : '') +
+      (sheetPage(pg) ? opt('here', 'На листе') + (workbench ? '' : opt('rest', 'Остаток')) : '') +
+      (workbench ? opt('repeat', 'Повторные') : '') +
       opt('picked', 'Выбрано');
   let list = all().filter(
     (i) =>
       millMatch(millFilters.cad, name(a[i])) &&
       [id(a[i]), size(a[i]), name(a[i]), partMaterial(a[i])].join(' ').toLowerCase().includes(q) &&
-      { all: true, free: !byKey.has(localKey(i)), here: !!onPage(i), rest: remaining.has(i), picked: checkedForCut(i) }[
+      { all: true, free: !byKey.has(localKey(i)), repeat: byKey.get(localKey(i))?.length > 1, here: !!onPage(i), rest: remaining.has(i), picked: checkedForCut(i) }[
         scope.value
       ]
   );
@@ -2472,9 +2557,8 @@ function tree() {
     `<div class="obj head"><input aria-label="Отметить видимые" type="checkbox" ${
       available.length && available.every(checkedForCut) ? 'checked' : ''
     } onchange="markList([${available}],this.checked)"><span>Поз.</span><span>Ш × В</span><span>Материал</span><span>Фрезеровка</span><span>Лист</span></div>` +
-    treeNodes(list, (i) => {
+    treeNodes(list, byKey, (i) => {
       let p = a[i],
-        o = own(i),
         links = byKey.get(localKey(i)) || [];
       let localSheets = links.filter((t) => t.j === db.o).map((t) => book.pages.filter(real).indexOf(t.p) + 1);
       let n = localSheets.length
@@ -2484,18 +2568,18 @@ function tree() {
         : '';
       return `<div class="obj ${activePick && i === pick ? 'selected' : ''}" data-row="${i}" data-error="${faults.has(
         i
-      )}" title="${partInfo(p)} · ${links.length ? links.map(sheetName).join(', ') : 'Свободна'}${reason44(
+      )}" title="${partInfo(p)} · ${links.length ? links.map(workbench ? placementName : sheetName).join(', ') : 'Свободна'}${reason44(
         faults,
         i
-      )}${clearanceTip(risk,i)}" onclick="rowPick(${i},event)" ondblclick="jump(${i})">
+      )}${clearanceTip(risk,i)}${bazisTip(p)}" onclick="rowPick(${i},event)" ondblclick="jump(${i})">
  <input type="checkbox" aria-label="Для раскроя ${id(
    p
  )}" onclick="event.stopPropagation()" onchange="markList([${i}],this.checked)" ${checkedForCut(i) ? 'checked' : ''}>
  <b>${id(p)}</b><span>${p.w}×${p.h}</span><span class="material">${partMaterial(p)}</span><span class="ell millName ${
         finish(p).t !== 16 || !/^МДФ/i.test(p.base) ? 'special' : ''
-      } ${name(p) === 'Модерн' ? 'modern' : ''} ${issue(p) ? 'flag' : ''}">${name(p)}</span><span class="ln ell">${
-        n || '–'
-      }</span></div>`;
+      } ${name(p) === 'Модерн' ? 'modern' : ''} ${issue(p) ? 'flag' : ''}">${bazisBadge(p)}${name(p)}</span>${
+        workbench && links.length > 1 ? repeatButton(i, links.length) : '<span class="ln ell">' + (n || '–') + '</span>'
+      }</div>`;
     }) +
     (list.length ? '' : '<p class="pad">Нет совпадений</p>');
 }
@@ -2536,7 +2620,22 @@ function reveal() {
   $('tree').querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
   $('pages').querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
+// A sheet jump can rebuild the tree under the pointer, even into a different book.
+let firstRowKey;
+function guardRowClick(e) {
+  if (!workbench) return;
+  const row = e.target.closest('[data-row]');
+  const key = row && localKey(Number(row.dataset.row));
+  if (e.detail <= 1) firstRowKey = key;
+  else if (firstRowKey && firstRowKey !== key) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+$('tree').addEventListener('click', guardRowClick, true);
+$('tree').addEventListener('dblclick', guardRowClick, true);
 function rowPick(i, e) {
+  if (workbench && !canLeaveView()) return;
   if (e.shiftKey || e.ctrlKey || e.metaKey) {
     extendClick(i, e.shiftKey);
     return;
@@ -2554,12 +2653,15 @@ function extendClick(i, add) {
   markList([i], add || !marked.has(i));
 }
 function selectPart(i, enter = false) {
+  if (workbench && !solo && sheetPage(pg) && !onPage(i) && usedAnywhere(i))
+    return jumpToAssigned(i);
   activePick = true;
   clickedPick = true;
   pick = i;
   if (dock === 1) dock = 0;
   if (groupAt(i)) marked = new Set(expandIds([i]));
-  if (!solo && sheetPage(pg) && !onPage(i) && !leftAt(tab).includes(i) && own(i)) return go(book.pages.indexOf(own(i)), i);
+  if (!workbench && !solo && sheetPage(pg) && !onPage(i) && !leftAt(tab).includes(i) && own(i))
+    return go(book.pages.indexOf(own(i)), i);
   render();
   let b = cache.find((q) => q.i === i);
   if (b && (b.x < 0 || b.y < 0 || b.x + b.w > canvas.clientWidth || b.y + b.h > canvas.clientHeight)) {
@@ -2573,6 +2675,8 @@ function selectPart(i, enter = false) {
   if (enter) reveal();
 }
 function jump(i) {
+  // The browser still dispatches dblclick when both row clicks were refused.
+  if (workbench && !canLeaveView()) return;
   if (usedAnywhere(i) && !onPage(i)) jumpToAssigned(i);
   else {
     activePick = true;
@@ -2581,6 +2685,10 @@ function jump(i) {
   }
 }
 function statusLine() {
+  if (workbench) {
+    $('status').innerHTML = placementStatus();
+    return;
+  }
   if (listMode) {
     $('status').innerHTML = `<span>Черновик ERP</span><span>Заказ № ${s.num}</span><span>${
       listRefs.length
@@ -2614,6 +2722,7 @@ function reportView() {
     });
 }
 function render() {
+  if (workbench && $('popup').querySelector('.placementList')) hideMenu();
   reportView();
   $('libraryDefs').innerHTML = defs();
   if (listMode) {
@@ -2768,6 +2877,7 @@ function draw(override) {
   center = [W / 2, H / 2];
   cache = [];
   boxPos = null;
+  const placements = workbench ? placementIndex() : null;
   let visible = cut ? pg.items : [];
   if (cut && ['sheet', 'board'].includes(drag?.stage))
     visible = visible.filter((o) => !drag.ids.includes(o.i)).concat(drag.stage === 'sheet' ? drag.trial : []);
@@ -2792,9 +2902,10 @@ function draw(override) {
       ink = '#000000';
     invalid = where === 'sheet' && faults.has(i);
     cache.push({ x, y, w: u, h, i, mx: X / f, my: Y / f, angle, where });
+    const warning = small && workbench ? groupRepeatWarning(groupAt(i), placements) : '';
     let html = `<g data-error="${invalid}" data-i="${i}" tabindex="0" role="button" aria-label="Деталь ${partInfo(
       p
-    )}"><title>${partInfo(p)}${used ? ' · ' + title(used) : ''}${reason44(faults, i)}${clearanceTip(risk,i)}</title>
+    )}${warning}${bazisTip(p)}"><title>${partInfo(p)}${used ? ' · ' + title(used) : ''}${reason44(faults, i)}${clearanceTip(risk,i)}${warning}${bazisTip(p)}</title>
  <g transform="translate(${x} ${y}) scale(${f * view}) ${angle ? 'translate(' + p.h + ' 0) rotate(90)' : ''}">
  ${paint ? front(p) : ''}<rect class="hair" width="${p.w}" height="${p.h}" fill="${
       paint ? 'transparent' : '#fff'
@@ -2802,7 +2913,19 @@ function draw(override) {
  <g class="milling" stroke="${ink}" fill="none">${scheme(p, p.w, p.h)}</g></g>`;
     let label = labels ? id(p) : '',
       sz = dims ? p.w + ' × ' + p.h : '';
-    if (where === 'sheet' && u > 16 && h > 10) {
+    const copies = placements?.get(localKey(i))?.length;
+    const repeated = copies > 1 && where !== 'rest' && pg?.kind !== 'alt' && u > 14 && h > 10;
+    const repeatWidth = repeated ? Math.min(u, 10 + 6 * String(copies).length) : 0;
+    const repeatHeight = repeated ? (h < 48 || u < repeatWidth + 3 ? 3 : 11) : 0;
+    const partBox = { x, y, w: u, h, sheet: where === 'sheet' };
+    let fallback = '';
+    if (workbench && partBox.sheet) {
+      const modern = p.milling === 'Модерн';
+      const text = sheetPartText(partBox, label, sz, angle, repeatHeight, modern);
+      html += text;
+      // When no mark is shown, reclaim its space without repainting a pending edit.
+      if (modern && !text) fallback = sheetPartText(partBox, label, sz, angle, repeatHeight, false);
+    } else if (where === 'sheet' && u > 16 && h > 10) {
       const font = clamp(Math.min(u / 6, h / 3.6), 6, 11),
         labelFont = workbench && label.includes(' · ') ? Math.min(font, u / ((label.length + 2) * 0.62)) : font,
         cy = y + h / 2;
@@ -2824,6 +2947,17 @@ function draw(override) {
           svgTxt(x + u / 2, y + h + 19, sz, '#345661', Math.min(8, ((u + 4) * 1.7) / sz.length));
       else if (u > 13)
         html += svgTxt(x + u / 2, y + h + 10, label || sz, '#345661', Math.min(9, ((u + 4) * 1.7) / (label || sz).length));
+    }
+    html += bazisBadge(p, partBox);
+    if (fallback) html += `<g class="brFallback">${fallback}</g>`;
+    if (warning) html += `<g pointer-events="none" class="groupWarning"><rect x="${x}" y="${y}" width="${u}" height="${h}" fill="none" stroke="#b36100" stroke-dasharray="4 2" stroke-width="2"/></g>`;
+    if (repeated) {
+      const width = repeatWidth;
+      html += repeatHeight === 3
+        ? `<g pointer-events="none" class="repeatMark"><rect x="${x}" y="${y}" width="${Math.min(u, 14)}" height="3" fill="#c77700"/></g>`
+        : `<g pointer-events="none" class="repeatMark">
+        <rect x="${x}" y="${y}" width="${width}" height="11" fill="#ffe2a0"/>
+        ${svgTxt(x + width / 2, y + 9, '×' + copies, '#673900', 9)}</g>`;
     }
     if (active || marked.has(i) || invalid) {
       let edge = invalid ? '#d22f19' : active ? '#0068d6' : '#086bc7',
@@ -2856,7 +2990,7 @@ function draw(override) {
     out += gridSVG(originX, originY, 0, 0, W, H);
     for (let b of r.slots) out += boardPart(part, b, solo ? (W - b.w) / 2 : bx + b.x, by + b.y, r.f, 'set', tx, ty);
   } else {
-    let rem = leftAt(tab).filter((i) => !onPage(i)),
+    let rem = (workbench ? free(placements) : leftAt(tab)).filter((i) => !onPage(i)),
       showRest = true,
       split = W > 570 ? 0.42 : 0.35;
     let gutter = split * W,
@@ -2877,10 +3011,11 @@ function draw(override) {
     if (showRest) {
       let r = rows(all(), Math.max(1, gutter - 30), Math.max(1, H - 99));
       boardScale = r.f;
-      out += svgTxt(tx(16), ty(27), 'Остаток · ' + rem.length, '#465667', 11, 'start');
+      const caption = !workbench ? 'Остаток' : real(pg) ? 'Свободно' : 'Свободно вне копии';
+      out += svgTxt(tx(16), ty(27), caption + ' · ' + rem.length, '#465667', 11, 'start');
       for (let z of r.slots)
         if (rem.includes(z.i) || (drag?.stage === 'board' && drag.ids.includes(z.i)))
-          out += boardPart(part, z, 16 + z.x, 50 + z.y, r.f, 'rest', tx, ty, r.slots);
+          out += boardPart(part, z, 16 + z.x, 50 + z.y, r.f, 'rest', tx, ty, r.slots, placements);
       out += `<path d="M${tx(gutter)} ${ty(14)} V${ty(H - 15)}" stroke="#bcc6cf" stroke-width=".5" stroke-dasharray="3 4"/>`;
     }
     out += `<rect x="${x}" y="${y}" width="${u}" height="${h}" fill="#fff" stroke="#4b5762" stroke-width=".7"/>${gridSVG(
@@ -3128,7 +3263,7 @@ function allPages() {
         !p ? 'lock' : p.kind === 'alt' ? 'dup' : p.kind === 'work' ? 'grid' : 'nest'
       )}<span class="ell">${title(p)}</span>${p?.hidden ? ' · показать' : ''}</button>
  <small>${
-   real(p) ? p.items.length + ' шт. · остаток ' + leftAt(n - 1).length : p?.kind === 'alt' ? 'Копия' : a.length + ' шт.'
+   real(p) ? p.items.length + ' шт.' + (workbench ? '' : ' · остаток ' + leftAt(n - 1).length) : p?.kind === 'alt' ? 'Копия' : a.length + ' шт.'
  }</small>
  ${btn('eye', p?.hidden ? 'Восстановить' : 'Скрыть', 'toggleHidden(' + (n - 1) + ')', false, !p)}${btn(
         'trash',
@@ -3186,7 +3321,7 @@ function pageStrip() {
           !p || p.kind === 'work'
             ? a.length + ' шт.'
             : real(p)
-            ? amount(p.items) + ' · ост. ' + leftAt(i).length
+            ? amount(p.items) + (workbench ? '' : ' · ост. ' + leftAt(i).length)
             : 'без учёта'
         }</small></button>`;
       })
@@ -3489,10 +3624,19 @@ function setMarks(ids, b) {
   else if (marked.size && !marked.has(pick)) pick = [...marked][0];
   render();
 }
-function groupHeader(g) {
+function groupRepeatWarning(g, index) {
+  if (!workbench || !g || !sheetPage(pg) || g.parts.some(o => onPage(o.i))) return '';
+  const placed = memberIds(g).filter(i => index.has(localKey(i)));
+  if (!placed.length || placed.length === g.parts.length) return '';
+  const numbers = placed.slice(0, 5).map(i => '№ ' + id(a[i])).join(', ');
+  const more = placed.length > 5 ? ' и ещё ' + (placed.length - 5) : '';
+  return ' · Группа ' + g.id + ' переносится целиком. При переносе повторятся уже размещённые детали ' + numbers + more + '.';
+}
+function groupHeader(g, index) {
   let ids = memberIds(g),
     checked = ids.every(checkedForCut),
-    fold = groupFolded(g);
+    fold = groupFolded(g),
+    warning = groupRepeatWarning(g, index);
   return `<div class="groupRow ${checked ? 'chosen' : ''}" data-group="${g.id}" onclick="chooseGroup(${
     g.id
   })"><input type="checkbox" aria-label="Группа ${g.id}" ${
@@ -3501,7 +3645,7 @@ function groupHeader(g) {
     fold ? 'Развернуть' : 'Свернуть'
   }" aria-expanded="${!fold}" onclick="event.stopPropagation();foldGroup(${g.id},${!!fold})">${ic(
     fold ? 'right' : 'down'
-  )}</button>${ic('group')}<b>Группа ${g.id}</b><span>${ids.length} дет.</span></div>`;
+  )}</button>${ic('group')}<b>Группа ${g.id}</b>${warning ? `<strong class="groupWarning" title="${warning.slice(3)}">При переносе будет повтор</strong>` : ''}<span>${ids.length} дет.</span></div>`;
 }
 function foldGroup(n, displayedFold) {
   let g = groupsOf().find((g) => g.id === n);
@@ -3514,7 +3658,7 @@ function chooseGroup(n) {
   updateSelected(memberIds(g));
   reveal();
 }
-function treeNodes(list, row) {
+function treeNodes(list, index, row) {
   let done = new Set();
   return list
     .map((i) => {
@@ -3523,7 +3667,7 @@ function treeNodes(list, row) {
       if (done.has(g.id)) return '';
       done.add(g.id);
       return (
-        groupHeader(g) +
+        groupHeader(g, index) +
         (groupFolded(g)
           ? ''
           : `<div class="children">${memberIds(g)
@@ -3854,7 +3998,7 @@ function sendTo(n, i = pick, dupe = false, os = null) {
   });
 }
 
-function boardPart(part, slot, X, Y, f, where, tx, ty, slots) {
+function boardPart(part, slot, X, Y, f, where, tx, ty, slots, placements) {
   // Keep a rigid shape on the staging area at any zoom. The source order stays untouched.
   if (where === 'rest' && !pg.layout?.[slot.i]) {
     let g = groupAt(slot.i);
@@ -3862,7 +4006,7 @@ function boardPart(part, slot, X, Y, f, where, tx, ty, slots) {
       let origin = g.parts[0],
         slot0 = slots.find((t) => t.i === origin.i),
         member = g.parts.find((t) => t.i === slot.i);
-      if (slot0 && g.parts.every((o) => leftAt(tab).includes(o.i))) {
+      if (slot0 && g.parts.every((o) => placements ? !placements.has(localKey(o.i)) : leftAt(tab).includes(o.i))) {
         X += slot0.x - slot.x + (member.x - origin.x) * f;
         Y += slot0.y - slot.y + (member.y - origin.y) * f;
       }
@@ -3883,13 +4027,24 @@ function groupBoxes() {
   return groupsOf().flatMap((g) => {
     let rects = cache.filter((r) => groupAt(r.i) === g);
     if (rects.length !== g.parts.length) return [];
-    return [{ ...limits(rects), i: g.parts[0].i }];
+    const bounds = limits(rects), { x, y, w } = bounds, i = g.parts[0].i;
+    const placed = onPage(i);
+    const header = { x: x - 2, y: !workbench && placed ? y + 1 : y - 15, w: Math.min(w + 4, 67), h: 13 };
+    const visible = !workbench || (w > 56 && header.y >= (placed && boxPos ? boxPos.y : 0) &&
+      !cache.some(r => intersects(r, header)));
+    return [{ ...bounds, i, g, rects, header: visible ? header : null }];
   });
 }
 function hitGroup(e) {
-  let [x, y] = pointer(e);
-  return groupBoxes().find(
-    (q) => x >= q.x - 2 && x <= q.x + q.w + 2 && y >= q.y - (onPage(q.i) ? 2 : 15) && y <= q.y + q.h + 2
+  const [x, y] = pointer(e), boxes = groupBoxes();
+  // Hit the visible caption first, in SVG paint order, even above a placed group.
+  if (workbench) {
+    const caption = boxes.findLast(({ header: h }) =>
+      h && x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+    if (caption) return caption.i;
+  }
+  return boxes.find(
+    (q) => x >= q.x - 2 && x <= q.x + q.w + 2 && y >= q.y - (workbench || onPage(q.i) ? 2 : 15) && y <= q.y + q.h + 2
   )?.i;
 }
 function boxHits(r) {
@@ -3907,18 +4062,18 @@ function withModifiers(base, ids, add, flip) {
 }
 function extras() {
   let html = '';
-  for (let g of groupsOf()) {
-    let rects = cache.filter((r) => groupAt(r.i) === g);
-    if (rects.length !== g.parts.length || ro || solo) continue;
-    let { x, y, w, h } = limits(rects),
-      sel = rects.some((r) => marked.has(r.i) || (activePick && r.i === pick));
+  for (const { x, y, w, h, g, rects, header } of groupBoxes()) {
+    const sel = rects.some((r) => marked.has(r.i) || (activePick && r.i === pick));
     html += `<g pointer-events="none" class="gFrame"><rect x="${x - 2}" y="${y - 2}" width="${w + 4}" height="${
       h + 4
     }" stroke="${sel ? '#0061b9' : '#526782'}" fill="none" stroke-dasharray="5 3" stroke-width="${
       sel ? 1.4 : 0.9
-    }"/><rect x="${x - 2}" y="${onPage(g.parts[0].i) ? y + 1 : y - 15}" width="${Math.min(w + 4, 67)}" height="13" fill="${
-      sel ? '#135b9a' : '#526782'
-    }"/>${w > 56 ? svgTxt(x + 2, onPage(g.parts[0].i) ? y + 11 : y - 5, 'Группа ' + g.id, 'white', 10, 'start') : ''}</g>`;
+    }"/>`;
+    if (header) {
+      html += `<rect x="${header.x}" y="${header.y}" width="${header.w}" height="${header.h}" fill="${sel ? '#135b9a' : '#526782'}"/>`;
+      if (w > 56) html += svgTxt(x + 2, header.y + 10, 'Группа ' + g.id, 'white', 10, 'start');
+    }
+    html += '</g>';
   }
   if (drag?.marquee) {
     let b = drag.marquee;
@@ -4159,7 +4314,14 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.key === 'Escape') hideMenu();
+  if (e.key === 'Escape') {
+    const dismissing = workbench && !$('popup').hidden && $('popup').querySelector('.placementList');
+    hideMenu();
+    if (dismissing) {
+      e.preventDefault();
+      return;
+    }
+  }
   if (e.code === 'F6' && !large && !$('dlg').open) {
     e.preventDefault();
     toggleView(!listMode);
@@ -4694,19 +4856,83 @@ function crossSheets() {
 function sheetName(ref) {
   return sets[ref.j].num + ' · ' + title(ref.p);
 }
-function openSheet(j, n, i) {
+function placementName(ref) {
+  const label = ref.j === db.o ? title(ref.p) : sheetName(ref);
+  return label + (ref.p.hidden ? ' · скрыт' : '');
+}
+function sheetsForBook() {
+  const keys = new Set(all().map(localKey));
+  return sheetIndex().filter(r => r.j === db.o || r.keys.some(k => keys.has(k))).length;
+}
+function assignmentLabel(i) {
+  const links = assignments(localKey(i));
+  return links.length ? links.map(placementName).join(', ') : 'Свободна';
+}
+// Scope the counters to the current order (or shared book), independent of
+// the visible page, filters and checks. The index includes all working books.
+function placementCounts(index) {
+  let used = 0, placements = 0;
+  for (const i of all()) {
+    const count = index.get(localKey(i))?.length ?? 0;
+    if (count) used++;
+    placements += count;
+  }
+  return { used, placements, available: a.length - used, extra: placements - used };
+}
+function repeatButton(i, count) {
+  return `<button class="repeatLink" title="Повтор · ${id(a[i])} · размещений ${count}. Показать листы"
+    onclick="event.stopPropagation();showPlacements(this,${i})" ondblclick="event.stopPropagation()">×${count}</button>`;
+}
+function showPlacements(el, only) {
+  const index = placementIndex();
+  const keys = only == null ? [...index.keys()] : [localKey(only)];
+  const items = keys.map(key => {
+    const links = index.get(key);
+    if (!links || links.length < 2) return '';
+    const [order, variant, slot] = key.split(':').map(Number);
+    const origin = db.docs[order].vs[variant];
+    const part = '№ ' + sets[order].num + ' · ' + id(origin.parts[slot]);
+    return `<b>${part} · ×${links.length} · ${esc(origin.title)}</b>` + links.map(ref => {
+      const local = ref.p.items[ref.keys.indexOf(key)].i;
+      return `<button onclick="openSheet(${ref.j},${ref.n},${local})">${placementName(ref)}</button>`;
+    }).join('');
+  }).join('');
+  const rect = el.getBoundingClientRect();
+  if (items) pop(rect.left, rect.bottom, '<div class="placementList">' + items + '</div>');
+}
+function placementStatus() {
+  const refs = sheetIndex();
+  const index = placementIndex(refs);
+  const { used, placements, available, extra } = placementCounts(index);
+  // Ctrl-copy can duplicate a piece of a different order than the one in focus.
+  const projectExtra = refs.reduce((sum, ref) => sum + ref.keys.length, 0) - index.size;
+  const scope = db.o < orderCount ? '№ ' + s.num + ' · ' + s.name : 'Общий раскрой ' + s.num;
+  const detail = listMode
+    ? 'В проекте листов ' + refs.length
+    : (ro ? 'Оригинал' : title(pg)) + (sheetPage(pg) ? ' · на листе ' + amount(pg.items) : '');
+  return `<span>Черновик · ${scope}</span><span>Размещено ${used} из ${a.length} шт. · Свободно ${available}</span>
+    <span>Размещений ${placements}${extra ? ' (+' + extra + ')' : ''}</span>${projectExtra ? `<button class="repeatLink" onclick="showPlacements(this)"
+    title="Дополнительные размещения во всех заказах проекта. Показать листы">Повторы +${projectExtra} в проекте</button>` : ''}
+    <span class="optional">${detail}</span><span class="grow"></span>${
+      listMode ? '<span>F6 · CAD / Задания</span>' :
+      (marked.size ? '<span>Выбрано ' + marked.size + '</span>' : '') + selectedAreaText() + '<span id="coords">X —　Y —</span>'
+    }<span>мм</span>`;
+}
+function openSheet(j, n, i, fromTree = false) {
+  if (workbench && !listMode && !canLeaveView()) return;
   if (listMode) {
     if (workbench) return toggleView(false, { j, n, i });
     listMode = false;
     clearTransfer();
     document.body.classList.remove('listing');
   }
+  if (fromTree && workbench && j === db.o && sheetPage(pg)) return go(n, i, true);
   if (j !== db.o) selectContext(j);
   go(n, i);
 }
 function jumpToAssigned(i) {
   let r = assignments(localKey(i))[0];
-  if (r) openSheet(r.j, r.n, r.p.items[r.keys.indexOf(localKey(i))].i);
+  if (r) openSheet(r.j, r.n, r.p.items[r.keys.indexOf(localKey(i))].i, true);
 }
 function rememberPanel() {
   db.checked = [...listSelection];
@@ -5583,10 +5809,21 @@ function toggleView(next, target) {
     }
     let r = listRefs.find((t) => t.p === focusSheet);
     const prev = previousCAD;
-    // A shared book contains only the instances included in that layout. Never
-    // leave Delete armed on an unrelated part if the user chose another one.
+    // The focused sheet can belong to a different order or a shared book.
+    // Never leave Delete armed on an unrelated part after an explicit choice.
     const destination = r?.j ?? prev?.j ?? db.o;
-    if (workbench && jobPick && destination >= orderCount && db.docs[destination] &&
+    const page = r?.p ?? prev?.pg;
+    // An assigned part is absent from the free area. Follow an explicit Jobs
+    // choice to its sheet, preferring the current sheet for a repeated part.
+    if (workbench && jobPick && sheetPage(page) &&
+        !page.items.some(item => instance(destination, item.i) === jobPick)) {
+      const placed = listRefs.find(ref => ref.keys.includes(jobPick));
+      if (placed) {
+        selectContext(placed.j);
+        return go(placed.n, placed.p.items[placed.keys.indexOf(jobPick)].i);
+      }
+    }
+    if (workbench && jobPick && db.docs[destination] &&
         chosenJobPart(destination) == null) {
       const source = sourceOf(jobPick);
       const chosen = chosenJobPart(source);
@@ -5868,13 +6105,13 @@ function listData() {
           checked = listSelection.has(k);
         return `<tr title="${partInfo(p)}${
           checked ? ' · Перетащите отмеченные детали на лист. Ctrl — копировать.' : ''
-        }"  data-job="${i}" class="${checked ? 'checked' : ''}" onclick="jobSelect(${i})">
+        }${bazisTip(p)}"  data-job="${i}" class="${checked ? 'checked' : ''}" onclick="jobSelect(${i})">
  <td><input type="checkbox" aria-label="Выбрать ${id(
    p
  )}" onclick="event.stopPropagation()" onchange="${workbench ? 'jobSelect(' + i + ',this.checked)' : 'checkJob([' + i + '],this.checked)'}" ${checked ? 'checked' : ''}></td><td>${id(
           p
         )}</td>
- <td>${diagram(p)}</td><td><button class="jobLink" title="${partInfo(
+ <td>${diagram(p)}</td><td>${bazisBadge(p)}<button class="jobLink" title="${partInfo(
           p
         )} · Показать в CAD" onclick="event.stopPropagation();${
           links.length
@@ -5883,12 +6120,14 @@ function listData() {
         }">${name(p)}</button></td>
  <td>${p.w} × ${p.h}</td><td>${finish(p).t}</td>
  <td class="assignments">${
+   workbench && links.length > 1 ? repeatButton(i, links.length) : ''
+ }${
    links.length
      ? links
          .map(
            (r) =>
              `<button onclick="event.stopPropagation();openRef(${listRefs.indexOf(r)},${r.p.items[r.keys.indexOf(k)].i})">${
-               r.j === db.o ? title(r.p) : sheetName(r)
+               workbench ? placementName(r) : r.j === db.o ? title(r.p) : sheetName(r)
              }</button>`
          )
          .join('')
@@ -5964,7 +6203,7 @@ function listRender() {
   ).innerHTML = `<div class="orderPane"><div class="cap">Заказы · ${orderCount}</div><div class="find"><input type="search" placeholder="Номер, название" aria-label="Найти заказ" value="${esc(
     orderQuery
   )}" oninput="orderQuery=this.value.toLowerCase();listOrders()"></div><div id="ordersBox"></div></div>
- <div class="partsPane"><div class="cap">Детали · ${a.length} <span class="grow"></span><span>Свободно ${
+ <div class="partsPane"><div class="cap">Детали · ${a.length}${workbench ? ' шт.' : ''} <span class="grow"></span><span>Свободно ${
     free().length
   } · в раскрое ${a.length - free().length}</span></div>
  <div class="find"><input type="search" placeholder="Номер, размер, фрезеровка" aria-label="Найти позицию" value="${esc(
@@ -6319,6 +6558,7 @@ function wood(u, v) {
 if (input.externalOrderList) {
   document.body.classList.add('externalOrders');
   port.onmessage = ({ data }) => {
+    if (data?.type === 'bazisMembership') return updateBazis(data.marks);
     if (data?.type === 'sheetViewAccess') {
       if (typeof data.workbench !== 'boolean' || typeof data.enabled !== 'boolean') return;
       viewEnabled = data.enabled;
@@ -6329,7 +6569,11 @@ if (input.externalOrderList) {
         else {
           // A resize must not change draft checks, expand the Delete target or reset inspector inputs.
           bars();
+          $('scope').innerHTML = '';
           tree();
+          pageStrip();
+          statusLine();
+          draw();
           reportView();
         }
       }

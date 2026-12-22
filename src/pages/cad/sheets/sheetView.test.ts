@@ -28,7 +28,8 @@ function field() {
     canvas: {}, checkJob: vi.fn(),
     explicitMarks: null as Set<number> | null, jobPick: null as string | null, clickTime: 0, lastI: -1,
     expandIds: (ids: number[]) => ids,
-    listRefs: [{ j: 0, p: page, n: 0 }], previousCAD: null, focusSheet: null, a: book.parts,
+    listRefs: [{ j: 0, p: page, n: 0, keys: ['0:1:0', '0:1:1'] }], previousCAD: null, focusSheet: null, a: book.parts,
+    sheetPage: (p?: typeof page) => p?.kind === 'sheet' || p?.kind === 'alt',
     deskOptions: null, document: { hasFocus: () => false, body: { classList: {
       add: vi.fn(), remove: vi.fn(), contains: () => false,
     } } },
@@ -127,6 +128,254 @@ it('keeps checked instances when dismissing a group inspection and replaces only
   expect([...state.listSelection].sort()).toEqual(['0:1:1', '1:2:0']);
 });
 
+it('keeps unapplied coordinates on their original piece through click, click, dblclick', () => {
+  const { fields, state } = field();
+  const pieces = [{ i: 0, x: 800, y: 100 }, { i: 1, x: 100, y: 100 }];
+  const focusPart = vi.fn();
+  Object.assign(state, {
+    usedAnywhere: () => true, onPage: (i: number) => pieces[i], focusPart,
+    validSide: () => true, pagePositions: (ids: number[]) => ids.map(i => pieces[i]),
+    limits: (os: typeof pieces) => os[0], roundMM: Math.round,
+    moveOnSheet: (os: typeof pieces, i: number) => { pieces[i] = os[0]; },
+  });
+  const input = (value: string) => ({ value, defaultValue: '100', validity: { valid: true } });
+  fields.mx = input('400');
+  fields.my = input('100');
+  const { rowPick, jump, moveXY } = runInNewContext(
+    studio.slice(studio.indexOf('function rowPick('), studio.indexOf('function statusLine(')) +
+    studio.slice(studio.indexOf('function shiftPieces('), studio.indexOf('function relative(')) +
+    studio.slice(studio.indexOf('function moveXY('), studio.indexOf('Object.assign(paths', studio.indexOf('function moveXY('))) +
+    ';({ rowPick, jump, moveXY })', state);
+  rowPick(0, {});
+  rowPick(0, {});
+  jump(0);
+  expect(state.pick).toBe(1);
+  expect(focusPart).not.toHaveBeenCalled();
+  moveXY();
+  expect(pieces.map(p => p.x)).toEqual([800, 400]);
+  fields.mx = input('100');
+  jump(0);
+  expect(focusPart).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['set', 16, 11], ['sheet', 16, 11], ['sheet', 17, 11], ['sheet', 18, 11], ['sheet', 18, 19], ['sheet', 18, 20],
+] as const)('keeps the number clear of both stripes on %s at %i × %i px', (where, u, h) => {
+  const marks = studio.slice(studio.indexOf('let bazisMarks ='), studio.indexOf('function bazisTip('));
+  const draw = studio.slice(studio.indexOf('let label = labels ? id(p)'), studio.indexOf('if (active || marked.has(i) || invalid)'));
+  const html = runInNewContext(marks + 'bazisMarks[9] = "used"; let html = "";\n' + draw + ';html', {
+    workbench: true, warning: '', p: { detailId: 9, milling: 'Модерн', w: 233, h: 184 }, x: 0, y: 0, u, h,
+    labels: true, dims: true, small: false, used: false, active: false, angle: false, id: () => '4',
+    clamp: (x: number, min: number, max: number) => Math.min(max, Math.max(min, x)),
+    svgTxt: (_x: number, y: number, text: string) => '<text y="' + y + '">' + text + '</text>',
+    placements: new Map([[0, [{}, {}]]]), localKey: (i: number) => i, i: 0, where, pg: null,
+  });
+  expect(html).toContain('data-mark="used"');
+  expect(html).toContain('class="repeatMark"');
+  expect(html.replace(/\s+/g, ' ')).toContain(`y="${h - 3}" width="${u}" height="3"`);
+  expect(html).toMatch(/y="0"\s+width="14" height="3"/);
+  if (where === 'set') expect(html).toContain('<text y="21">4</text>');
+  else if (h === 11) expect(html).not.toContain('<text');
+  else expect(html).toMatch(/<svg class="printlabel".*?>[\s\S]*?>4<\/text><\/svg>/);
+});
+
+it.each([true, false])('keeps labels inside adjacent rows in either paint order with dimensions %s', dims => {
+  const marks = studio.slice(studio.indexOf('let bazisMarks ='), studio.indexOf('function bazisTip('));
+  const draw = studio.slice(studio.indexOf('let label = labels ? id(p)'), studio.indexOf('if (active || marked.has(i) || invalid)'));
+  const render = runInNewContext(marks + `
+    bazisMarks[9] = "used";
+    (function(i, y, h) {
+      const p = { detailId: 9, milling: "Модерн", w: 180, h: h * 10, pos: i };
+      let html = "";
+      ${draw}
+      return html;
+    })`, {
+    workbench: true, warning: '', x: 10, u: 18, where: 'sheet', pg: { kind: 'sheet' }, labels: true, dims, angle: false,
+    placements: new Map([[4, [{}, {}]], [5, [{}, {}]]]), localKey: (i: number) => i,
+    clamp: (x: number, min: number, max: number) => Math.min(max, Math.max(min, x)),
+    svgTxt: (_x: number, y: number, text: string) => '<text y="' + y + '">' + text + '</text>',
+    id: (p: { pos: number }) => String(p.pos),
+  });
+  const upper = [4, 10, 12], lower = [5, 23, 18];
+  for (const order of [[upper, lower], [lower, upper]]) {
+    const sheet = order.map(args => render(...args)).join('');
+    expect(sheet).not.toContain('>4</text>');
+    expect(sheet).toContain('>5</text>');
+    expect(sheet).toContain('y="27" width="18" height="10" overflow="hidden"');
+  }
+  const narrow = render(4, 10, 50);
+  expect(narrow).toContain('>4</text>');
+  expect(narrow).toContain('y="14" width="18" height="42" overflow="hidden"');
+  expect(narrow).not.toContain('rotate(90)');
+  expect(narrow).toMatch(/y="57"\s+width="18" height="3"/);
+  expect(render(4, 10, 72)).toContain('rotate(90)');
+  const freeOfBadges = render(6, 10, 12);
+  expect(freeOfBadges).toContain('class="brFallback"');
+  expect(freeOfBadges).toContain('>6</text>');
+  expect(render(4, 10, 12)).not.toContain('class="brFallback"');
+});
+
+it('blocks the second click and dblclick if another source instance moved under the pointer', () => {
+  const { state } = field();
+  const guard = runInNewContext(studio.slice(studio.indexOf('let firstRowKey;'),
+    studio.indexOf("$('tree').addEventListener('click'")) + ';guardRowClick', state);
+  const click = (detail: number, row: number) => {
+    const stopPropagation = vi.fn();
+    guard({ detail, target: { closest: () => ({ dataset: { row } }) }, preventDefault: vi.fn(), stopPropagation });
+    return stopPropagation;
+  };
+  expect(click(1, 1)).not.toHaveBeenCalled();
+  expect(click(2, 0)).toHaveBeenCalled();
+  expect(click(2, 0)).toHaveBeenCalled();
+  state.db.o = 2;
+  expect(click(2, 1)).toHaveBeenCalled();
+  expect(click(1, 1)).not.toHaveBeenCalled();
+  expect(click(2, 1)).not.toHaveBeenCalled();
+});
+
+it('draws group labels only in clear space above NewLine parts, keeping the dashed outline', () => {
+  const group = { id: 2, parts: [{ i: 0 }, { i: 1 }] };
+  const draw = (width: number, adjacent = false) => runInNewContext(
+    studio.slice(studio.indexOf('function intersects('), studio.indexOf('function sheetCount(')) +
+    studio.slice(studio.indexOf('function limits('), studio.indexOf('function shiftPieces(')) +
+    studio.slice(studio.indexOf('function groupBoxes('), studio.indexOf('function floatSelection(')) +
+    ';({ svg: extras(), hit: hitGroup })', {
+      workbench: true, drag: null, groupsOf: () => [group], groupAt: (i: number) => i < 2 ? group : null,
+      pointer: (point: number[]) => point,
+      solo: false, ro: false, marked: new Set(), activePick: false, onPage: () => true, boxPos: { y: 0 },
+      svgTxt: (_x: number, _y: number, label: string) => label,
+      cache: [
+        { i: 0, x: 10, y: 30, w: 16, h: 11 },
+        { i: 1, x: 27, y: 30, w: width, h: 11 },
+        { i: 2, x: 10, y: adjacent ? 16 : 0, w: 16, h: 11 },
+      ],
+    });
+  const narrow = draw(16), open = draw(75), crowded = draw(75, true);
+  expect(narrow.svg).toContain('class="gFrame"');
+  expect(narrow.svg.match(/<rect /g)).toHaveLength(1);
+  expect(open.svg).toContain('y="15" width="67" height="13"');
+  expect(open.svg).toContain('Группа 2');
+  expect(crowded.svg.match(/<rect /g)).toHaveLength(1);
+  expect(narrow.hit([22, 21])).toBeUndefined();
+  expect(crowded.hit([22, 21])).toBeUndefined();
+  expect(open.hit([78, 21])).toBeUndefined();
+  expect(open.hit([22, 21])).toBe(0);
+
+  const { state, release } = field();
+  state.listSelection = new Set(['0:1:2']);
+  state.marked = state.explicitMarks = new Set([2]);
+  const selectPart = vi.fn();
+  Object.assign(state, {
+    hitGroup: () => open.hit([22, 21]), pointer: () => [22, 21], mode: 'pick', groupAt: () => group, selectPart,
+    expandIds: () => [0, 1], cache: [], pagePositions: () => [], canvas: { setPointerCapture: vi.fn() },
+    showAllSheets: false, groupsOf: () => [group],
+  });
+  Object.assign(state.db, { presets: [], docs: [{ v: 1, vs: [{}, { ...state.book, cfg: {} }] }] });
+  const { press, draft } = runInNewContext(
+    studio.slice(studio.indexOf('function draft('), studio.indexOf('function originalFromOrder(')) +
+    studio.slice(studio.indexOf('canvas.onpointerdown ='), studio.indexOf('canvas.onpointermove =')) +
+    ';({ press: canvas.onpointerdown, draft })', state);
+  const before = draft().checked;
+  const event = { isPrimary: true, button: 0, target: { closest: () => null }, preventDefault: vi.fn() };
+  press(event);
+  release(event);
+  expect(selectPart).toHaveBeenCalledWith(0, true);
+  expect([...state.listSelection]).toEqual(['0:1:2']);
+  expect(draft().checked).toEqual(before);
+  expect(state.rememberPanel).not.toHaveBeenCalled();
+});
+
+it.each([0, 2])('guards row clicks and maps an off-page placement to its local index in book %i', j => {
+  const { fields, state } = field();
+  const i = j === 0 ? 0 : 1;
+  const ref = { j, n: 1, p: { items: [{ i }] }, keys: ['0:1:0'] };
+  Object.assign(state, { onPage: () => false, usedAnywhere: () => true, assignments: () => [ref] });
+  const click = runInNewContext(studio.slice(studio.indexOf('function rowPick('), studio.indexOf('function statusLine(')) +
+    studio.slice(studio.indexOf('function openSheet('), studio.indexOf('function rememberPanel(')) + ';rowPick', state);
+  state.pending = { w: 2300 };
+  click(0, {});
+  expect(state.go).not.toHaveBeenCalled();
+  state.pending = null;
+  fields.my = { value: '170', defaultValue: '11' };
+  click(0, {});
+  expect(state.pick).toBe(1);
+  expect([...state.marked]).toEqual([1]);
+  expect(state.go).not.toHaveBeenCalled();
+  expect(state.selectContext).not.toHaveBeenCalled();
+  delete fields.my;
+  click(0, {});
+  if (j === 2) {
+    expect(state.selectContext).toHaveBeenCalledWith(2);
+    expect(state.go).toHaveBeenCalledWith(1, i);
+  } else {
+    expect(state.go).toHaveBeenCalledWith(1, i, true);
+  }
+});
+
+it('returns a free Jobs choice to its own order after repacking another order', () => {
+  const { state, request, jobSelect, selectionFor } = field();
+  request('jobs');
+  state.previousCAD = null;
+  state.listRefs[0].j = 1;
+  state.listRefs[0].keys = ['1:1:0', '1:1:1'];
+  state.focusSheet = state.listRefs[0].p;
+  state.go.mockImplementation(() => state.marked.clear());
+  jobSelect(0, true);
+  request('cad');
+  expect(state.selectContext).toHaveBeenLastCalledWith(0);
+  expect(state.go).toHaveBeenLastCalledWith(-1, 0);
+  expect(selectionFor(0)).toEqual([0]);
+});
+
+it('dismisses the repeat popup without deleting explicit checks or writing a draft', () => {
+  const { fields, state } = field();
+  fields.popup = { hidden: false, querySelector: () => ({}) };
+  state.marked = state.explicitMarks = new Set([0, 1]);
+  state.listSelection.add('0:1:1');
+  let handler!: (e: object) => void;
+  Object.assign(state.document, { addEventListener: (_: string, fn: typeof handler) => { handler = fn; } });
+  const start = studio.indexOf("document.addEventListener('keydown', (e) =>");
+  runInNewContext(studio.slice(start, studio.indexOf('const compact =', start)), state);
+  const preventDefault = vi.fn();
+  handler({ key: 'Escape', code: 'Escape', preventDefault, target: { matches: () => false } });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(state.hideMenu).toHaveBeenCalledOnce();
+  expect([...state.listSelection]).toEqual(['0:1:0', '0:1:1']);
+  expect(state.rememberPanel).not.toHaveBeenCalled();
+  expect(state.persist).not.toHaveBeenCalled();
+});
+
+it('keeps unsent sheet options and coordinates before following a repeat from CAD', () => {
+  const { fields, state } = field();
+  const open = runInNewContext(studio.slice(studio.indexOf('function openSheet('),
+    studio.indexOf('function jumpToAssigned(')) + ';openSheet', state);
+  state.pending = { w: 2300 };
+  open(2, 1, 0);
+  expect(state.go).not.toHaveBeenCalled();
+  state.pending = null;
+  fields.mx = { value: '173', defaultValue: '11' };
+  open(2, 1, 0);
+  expect(state.go).not.toHaveBeenCalled();
+  expect(state.selectContext).not.toHaveBeenCalled();
+  fields.mx = { value: '11', defaultValue: '11' };
+  open(2, 1, 0);
+  expect(state.selectContext).toHaveBeenCalledWith(2);
+  expect(state.go).toHaveBeenCalledWith(1, 0);
+});
+
+it.each([0, 2])('opens the actual sheet in book %i when F6 would hide the explicit Jobs choice', (j) => {
+  const { state, request, jobSelect } = field();
+  state.pg.items.pop();
+  state.listRefs[0].keys.pop();
+  const i = j === 0 ? 1 : 0;
+  state.listRefs.push({ j, n: 1, p: { kind: 'sheet', items: [{ i }] }, keys: ['0:1:1'] });
+  request('jobs');
+  jobSelect(1, true);
+  request('cad');
+  expect(state.selectContext).toHaveBeenLastCalledWith(j);
+  expect(state.go).toHaveBeenLastCalledWith(1, i);
+});
+
 it('prefers the instance chosen on the miniature to the original active part', () => {
   const { state, request } = field();
   request('jobs');
@@ -176,7 +425,10 @@ it('keeps focus on the chosen instance when returning to another order or to a b
   request('cad');
   expect(state.go).toHaveBeenLastCalledWith(-1, 1);
   request('jobs');
+  // The blank sheet belongs to the order just selected, not to the previous order.
+  state.listRefs[0].j = 1;
   state.listRefs[0].p.items.length = 0;
+  state.listRefs[0].keys.length = 0;
   state.previousCAD = null;
   jobSelect(1, true);
   request('cad');

@@ -81,7 +81,7 @@ export function motionLabels(source: SheetSource, target: DrawingRequest['target
     const { row, offset } = instance;
     if ((keys[row.id]?.[offset] ?? row.id) !== item.key) return result;
     const prefix = shared ? source.orders[order].name + '/' : '';
-    const number = String(row.pos).padStart(2, '0') + (row.n > 1 ? '.' + (offset + 1) : '');
+    const number = String(row.pos) + (row.n > 1 ? '.' + (offset + 1) : '');
     const collision = sources?.some((s) => s !== key && s.startsWith(order + ':') && s.endsWith(':' + position));
     labels.push(prefix + number + (collision ? ' · ' + variantLabel(docs[order].vs, version) : ''));
   }

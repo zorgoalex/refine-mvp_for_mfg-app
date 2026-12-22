@@ -4,6 +4,7 @@ import { Alert, Button, Checkbox, Input, Modal, Space, Spin, message } from 'ant
 import { useQuery } from '@tanstack/react-query';
 import type { SheetGeometry, SheetProject, SheetState } from '@shared/cad-sheets';
 import { authSession } from '../../../api/authSession';
+import { getAuthCacheNamespace } from '../../../query/authCacheNamespace';
 import { useKeepAlive } from '../../../components/workspace/KeepAliveContext';
 import { can } from '../../../utils/permissions';
 import { canPlan, resolveTransfer } from '../orderEntry';
@@ -16,6 +17,7 @@ import { sheetDrawing } from '@shared/cad-sheet-drawings';
 import { useTabStore } from '../../../stores/tabStore';
 import MotionDialog from './MotionDialog';
 import { useDrawingDownload } from './useDrawingDownload';
+import { useBazisMembership } from './useBazisMembership';
 import { useOptionalUiVariant } from '../../../ui-variant/UiVariantProvider';
 import { SheetViewSwitch } from './SheetViewSwitch';
 import { SheetSession } from './sheetSession';
@@ -43,6 +45,7 @@ type OpenProject = {
   geometry: SheetGeometry;
   generation: number;
   openedAt: number;
+  owner: string;
   copyName?: string;
 };
 type Recovery = { cadSelection?: CadSelection; state: SheetState; data: SheetProject; name: string };
@@ -150,6 +153,7 @@ export default function CadSheets({
   );
   async function load(id?: string, recovery?: Recovery) {
     if (blocked || inFlight.current) return;
+    const owner = getAuthCacheNamespace('cad');
     const attempt = ++sequence.current;
     inFlight.current = true;
     loading(true);
@@ -227,6 +231,7 @@ export default function CadSheets({
           geometry,
           generation: attempt,
           openedAt: activationRevision,
+          owner,
           copyName: recovery?.name,
           cadSelection: recovery?.cadSelection,
         });
@@ -407,6 +412,7 @@ export default function CadSheets({
 
 function Planner({
   openedAt,
+  owner,
   copyName,
   cadSelection,
   refreshing,
@@ -445,12 +451,13 @@ function Planner({
   const variant = useOptionalUiVariant()?.variant;
   const workbench = desktop && variant === 'workbench';
   const directEntry = desktop && !!onProjects;
-  const { activationRevision } = useKeepAlive();
+  const { activationRevision, documentVisible } = useKeepAlive();
   const capabilities = useQuery(['cad-capabilities'], cadApi.capabilities, { enabled: active, retry: false });
   // A return to a cached project must finish checking the current source before accepting new positions.
   const [verifiedAt, verify] = useState(openedAt);
   const [sourceChanged, markChanged] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
+  const [resuming, setResuming] = useState(false);
   // The document keeps its freshness guard even if a resize hides the desktop controls.
   const [wasDesktop, rememberDesktop] = useState(directEntry);
   React.useLayoutEffect(() => {
@@ -485,6 +492,11 @@ function Planner({
     access.current = { workbench, enabled: viewEnabled };
     if (drawing.ready.current) port.current?.postMessage({ type: 'sheetViewAccess', ...access.current });
   }, [workbench, viewEnabled, drawing.ready]);
+  const hasBazis = useBazisMembership({
+    data, owner, channel: displayPort, activationRevision, openedAt,
+    enabled: workbench && active && !blocked && !refreshing && documentVisible !== false,
+    source: checking || resuming ? 'checking' : readOnly || checkFailed ? 'invalid' : onProjects ? 'verified' : 'project',
+  });
   React.useLayoutEffect(() => () => {
     const channel = port.current;
     port.current = undefined;
@@ -502,6 +514,7 @@ function Planner({
     if (!onProjects) return;
     if (!active) {
       inactive.current = true;
+      setResuming(true);
       return;
     }
     if (!inactive.current && !checking) return;
@@ -515,12 +528,14 @@ function Planner({
         markChanged(changed);
         setCheckFailed(false);
         verify(activationRevision);
+        setResuming(false);
         setNotice(changed ? 'Заказ или настройки изменились. Показан прежний состав.' : '');
       },
       () => {
         if (cancelled) return;
         setCheckFailed(true);
         verify(activationRevision);
+        setResuming(false);
         setNotice('Не удалось проверить актуальность заказа.');
       }
     );
@@ -751,6 +766,9 @@ function Planner({
             ? 'Версия ' + session.plan.revision
             : 'Новый проект'}
         </span>
+        {hasBazis && (data.stale || sourceChanged || checkFailed) && (
+          <span>БР ? · Состав заказа не подтверждён</span>
+        )}
         {member === undefined && examples > 0 && (
           <span title="Показаны типовые версии по названию. Для производства требуется проверка технолога.">
             Типовые эскизы · {examples}

@@ -62,7 +62,8 @@ it('packs across sheets, honours stock and grain, and only persists positions', 
     'const landscape={...cfg,w:2800,h:2070,b:1050,right:1050};book.cfg=landscape;book.pages.push(fresh("work",book.cfg));',
     'const packed=arrange({...cfg,ids:a.map((_,i)=>i)});for(let s=0;s<packed.sheetTotal;s++)book.pages.push(fresh("sheet",cfg,packed.items.filter(o=>o.s===s)));draft()',
   ].join('\n');
-  const state = sheetStateSchema.parse(runInNewContext(setup, { window, structuredClone }));
+  const document = { body: { classList: { toggle: vi.fn() } }, addEventListener: vi.fn() };
+  const state = sheetStateSchema.parse(runInNewContext(setup, { window, document, structuredClone }));
   expect(validateSheets(state, source).placements).toBe(24);
   const [work, ...pages] = state.docs[0].vs[0].pages;
   expect(work).toMatchObject({ kind: 'work', w: 2800, h: 2070, b: 1050, right: 1050 });

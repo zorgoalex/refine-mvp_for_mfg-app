@@ -430,9 +430,9 @@ export const bazisCutApi = {
     );
   },
 
-  orderMemberships(orderId: number): Promise<BazisCutOrderMembershipsResponse> {
+  orderMemberships(orderId: number, signal?: AbortSignal): Promise<BazisCutOrderMembershipsResponse> {
     const params = new URLSearchParams({ orderId: String(validateId(orderId, 'orderId')) });
-    return httpClient.get<BazisCutOrderMembershipsResponse>(`${bazisCutSetRoutes.orderMemberships}?${params}`);
+    return httpClient.get<BazisCutOrderMembershipsResponse>(`${bazisCutSetRoutes.orderMemberships}?${params}`, { signal });
   },
 
   get(setId: number): Promise<BazisCutSetCardDto> {
