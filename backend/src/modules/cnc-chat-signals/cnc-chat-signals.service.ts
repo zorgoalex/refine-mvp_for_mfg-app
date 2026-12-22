@@ -9,7 +9,7 @@ import type { CncTelegramWorkerSessionService } from '../cnc-telegram/applicatio
 import type { CncTelegramWorkerSessionLeaseContext } from '../cnc-telegram/application/cnc-telegram-worker-session.types';
 import { confirmResultOf, type PgCncChatSignalsRepository } from './pg-cnc-chat-signals-repository';
 import type {
-  SawnSignalApplyConfirmDto, SawnSignalClaimResponse, SawnSignalConfirmResult, SawnSignalListQuery,
+  SawnSignalApplyConfirmDto, SawnSignalClaimRequestDto, SawnSignalClaimResponse, SawnSignalConfirmResult, SawnSignalListQuery,
   SawnSignalListResponse, SawnSignalPreviewItem, SawnSignalPreviewRequestDto, SawnSignalReportDto,
   SawnSignalSettingsDto, SawnSignalSettingsUpdateDto,
 } from './cnc-chat-signals.dto';
@@ -27,9 +27,10 @@ export class CncChatSignalsService {
     private readonly session: CncTelegramWorkerSessionService,
   ) {}
 
-  async claim(currentUser: CurrentUser, requestId: string, lease: CncTelegramWorkerSessionLeaseContext): Promise<SawnSignalClaimResponse> {
+  async claim(currentUser: CurrentUser, requestId: string, lease: CncTelegramWorkerSessionLeaseContext,
+    request: SawnSignalClaimRequestDto = { reactionSetAware: false }): Promise<SawnSignalClaimResponse> {
     const resolved = await this.assertWorker(currentUser, lease);
-    return this.repository.claim({ currentUser, lease: resolved, requestId });
+    return this.repository.claim({ currentUser, lease: resolved, requestId, reactionSetAware: request.reactionSetAware });
   }
 
   async report(input: { currentUser: CurrentUser; requestId: string; lease: CncTelegramWorkerSessionLeaseContext;
@@ -75,7 +76,8 @@ export class CncChatSignalsService {
 
   async setSettings(currentUser: CurrentUser, dto: SawnSignalSettingsUpdateDto, requestId: string): Promise<SawnSignalSettingsDto> {
     this.require(currentUser, 'cut.manage');
-    return this.repository.setApplyToPacket({ actor: currentUser, applyToPacket: dto.applyToPacket,
+    return this.repository.updateSettings({ actor: currentUser, applyToPacket: dto.applyToPacket,
+      reactions: dto.reactions, expectedReactionsRevision: dto.expectedReactionsRevision,
       idempotencyKey: dto.idempotencyKey, requestId });
   }
 

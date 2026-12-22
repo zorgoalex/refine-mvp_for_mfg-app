@@ -61,6 +61,8 @@ import {
 } from './statusAutomationView';
 
 import { STATUS_AUTOMATION_SECTIONS, statusAutomationSection } from './statusAutomationSections';
+import { SawnReactionsSetting } from './SawnReactionsSetting';
+import type { CncSawnSignalSettings } from '../../../api/types/cncSawnSignals.types';
 
 const { Text } = Typography;
 
@@ -261,18 +263,23 @@ export function StatusAutomationConfig() {
   const [sawnApplyToPacket, setSawnApplyToPacket] = useState<boolean | null>(null);
   const [sawnApplySaving, setSawnApplySaving] = useState(false);
   const [sawnSettingsError, setSawnSettingsError] = useState<string | null>(null);
+  // The snapshot returned by a successful switch command: the reaction editor adopts a newer reaction set from it.
+  const [sawnSwitchSnapshot, setSawnSwitchSnapshot] = useState<CncSawnSignalSettings | null>(null);
+  const canViewSawnSettings = canManageSawnSignals || can('audit.view');
   useEffect(() => {
+    // The settings endpoint needs cut.manage or audit.view; without them the switch stays hidden-state (no 403).
+    if (!canViewSawnSettings) return undefined;
     let cancelled = false;
     void cncSawnSignalsApi.settings()
       .then((settings) => { if (!cancelled) { setSawnApplyToPacket(settings.applyToPacket); setSawnSettingsError(null); } })
       .catch(() => {
         if (!cancelled) {
           setSawnApplyToPacket(null);
-          setSawnSettingsError('Не удалось прочитать настройку переноса по 👍 из чата.');
+          setSawnSettingsError('Не удалось прочитать настройку переноса по реакции из чата.');
         }
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [canViewSawnSettings]);
   const [autoCutStatusEnabled, setAutoCutStatusEnabled] = useState(false);
   const [confirmedAutoCutStatusEnabled, setConfirmedAutoCutStatusEnabled] =
     useState<boolean | null>(null);
@@ -879,12 +886,13 @@ export function StatusAutomationConfig() {
     try {
       const result = await cncSawnSignalsApi.setApplyToPacket(enabled);
       setSawnApplyToPacket(result.applyToPacket);
+      setSawnSwitchSnapshot(result);
       message.success(result.applyToPacket
-        ? 'Перенос файла в «Распилено» по 👍 включён'
-        : 'Перенос файла в «Распилено» по 👍 выключен');
+        ? 'Перенос файла в «Распилено» по реакции из чата включён'
+        : 'Перенос файла в «Распилено» по реакции из чата выключен');
     } catch (error) {
       setSawnApplyToPacket(previous);
-      message.error(errorText(error, 'Не удалось сохранить настройку переноса по 👍'));
+      message.error(errorText(error, 'Не удалось сохранить настройку переноса по реакции из чата'));
     } finally {
       setSawnApplySaving(false);
     }
@@ -997,7 +1005,7 @@ export function StatusAutomationConfig() {
             align="center"
           >
             <div style={{ flex: 1, minWidth: 260 }}>
-              <Text strong>Переносить файл в «Распилено» по 👍 из чата</Text>
+              <Text strong>Переносить файл в «Распилено» по реакции из чата</Text>
               <br />
               <Text type="secondary">
                 Сигнал из чата фиксируется в журнале всегда; переключатель управляет только автоматическим
@@ -1006,13 +1014,19 @@ export function StatusAutomationConfig() {
             </div>
             <Switch
               checked={sawnApplyToPacket === true}
-              loading={sawnApplySaving || (sawnApplyToPacket === null && sawnSettingsError === null)}
+              loading={sawnApplySaving || (canViewSawnSettings && sawnApplyToPacket === null && sawnSettingsError === null)}
               disabled={!canManageSawnSignals || sawnApplyToPacket === null}
-              aria-label="Переносить файл в «Распилено» по 👍 из чата"
+              aria-label="Переносить файл в «Распилено» по реакции из чата"
               onChange={(checked) => void handleSawnApplyToggle(checked)}
             />
           </Space>
           {sawnSettingsError && <Alert type="error" showIcon message={sawnSettingsError} />}
+          <SawnReactionsSetting
+            canManage={canManageSawnSignals}
+            canView={canViewSawnSettings}
+            snapshot={sawnSwitchSnapshot}
+            onSettings={(settings) => { setSawnApplyToPacket(settings.applyToPacket); setSawnSettingsError(null); }}
+          />
           {!cutProductionStatusAvailable && !productionStatusesLoading && (
             <Alert
               type="warning"

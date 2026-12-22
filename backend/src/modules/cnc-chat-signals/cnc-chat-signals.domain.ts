@@ -154,9 +154,81 @@ export function signalFreshness(input: {
   return 'late';
 }
 
-/** Baseline: the 👍 was already there at the first poll of a message sent before activation (never auto-applied). */
-export function signalOrigin(input: { sendFinishedAt: Date; activatedAt: Date; firstPoll: boolean }): 'live' | 'baseline' {
-  return input.firstPoll && input.sendFinishedAt.getTime() < input.activatedAt.getTime() ? 'baseline' : 'live';
+/**
+ * Baseline (never auto-applied): the reaction was already there at the first poll of a message sent before
+ * activation, or at the first poll under a new reaction set of a message sent before that set changed.
+ */
+export function signalOrigin(input: {
+  sendFinishedAt: Date; activatedAt: Date; firstPoll: boolean;
+  /** First successful observation of this message under the claim's reaction set revision (after a change). */
+  firstUnderRevision?: boolean; reactionsChangedAt?: Date | null;
+}): 'live' | 'baseline' {
+  if (input.firstPoll && input.sendFinishedAt.getTime() < input.activatedAt.getTime()) return 'baseline';
+  // «First under a new set» already means the message existed (or its send had started) before the change:
+  // registration stamps a later message with the current revision.
+  if (input.firstUnderRevision) return 'baseline';
+  return 'live';
+}
+
+// ───────────────────────── configurable «Распилено» reactions ─────────────────────────
+
+export const DEFAULT_SAWN_REACTIONS: readonly string[] = ['👍'];
+export const MAX_SAWN_REACTIONS = 8;
+const MAX_REACTION_CODE_POINTS = 16;
+const VARIATION_SELECTORS = /[\uFE0E\uFE0F]/gu;
+
+/** Canonical form shared with the worker: no variation selectors, NFC (Telegram sends «❤», pickers insert «❤️»). */
+export function canonicalReaction(value: string): string {
+  return value.replace(VARIATION_SELECTORS, '').normalize('NFC');
+}
+
+/** One ordinary emoji: a single grapheme with a pictograph or a flag letter, no letters/digits/spaces/controls. */
+export function isValidSawnReaction(value: string): boolean {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if ([...value].length > MAX_REACTION_CODE_POINTS) return false;
+  if (/[\p{L}\p{N}\p{White_Space}\p{Cc}]/u.test(value)) return false;
+  if (!/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(value)) return false;
+  const segments = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)];
+  return segments.length === 1;
+}
+
+/** Validates, canonicalises and de-duplicates (first occurrence wins, order kept). Throws a message on failure. */
+export function normalizeSawnReactions(values: readonly string[]): string[] {
+  const result: string[] = [];
+  for (const raw of values) {
+    if (!isValidSawnReaction(raw)) throw new Error(`invalid reaction: ${JSON.stringify(raw)}`);
+    const value = canonicalReaction(raw);
+    if (value.length === 0 || !isValidSawnReaction(value)) throw new Error(`invalid reaction: ${JSON.stringify(raw)}`);
+    if (!result.includes(value)) result.push(value);
+  }
+  if (result.length === 0) throw new Error('at least one reaction is required');
+  if (result.length > MAX_SAWN_REACTIONS) throw new Error(`at most ${MAX_SAWN_REACTIONS} reactions`);
+  return result;
+}
+
+/** The same set regardless of order. */
+export function sameReactionSet(left: readonly string[], right: readonly string[]): boolean {
+  const a = new Set(left.map(canonicalReaction));
+  const b = new Set(right.map(canonicalReaction));
+  return a.size === b.size && [...a].every((value) => b.has(value));
+}
+
+/** Stored setting value (absent row → default set, revision 0); tolerant to a malformed row. */
+export function parseSawnReactionsSetting(value: unknown): { reactions: string[]; revision: number; changedAt: Date | null } {
+  const record = value && typeof value === 'object' ? value as Record<string, unknown> : null;
+  const revision = Number(record?.revision);
+  const changedAt = typeof record?.changedAt === 'string' ? new Date(record.changedAt) : null;
+  let reactions: string[];
+  try {
+    reactions = Array.isArray(record?.value) ? normalizeSawnReactions(record!.value as string[]) : [...DEFAULT_SAWN_REACTIONS];
+  } catch {
+    reactions = [...DEFAULT_SAWN_REACTIONS];
+  }
+  return {
+    reactions,
+    revision: Number.isInteger(revision) && revision > 0 ? revision : 0,
+    changedAt: changedAt && !Number.isNaN(changedAt.getTime()) ? changedAt : null,
+  };
 }
 
 export function initialApplyState(input: { origin: 'live' | 'baseline'; applyToPacket: boolean }): ApplyState {

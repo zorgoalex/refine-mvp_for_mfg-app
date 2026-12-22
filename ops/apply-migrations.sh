@@ -3153,6 +3153,12 @@ probe_file() {
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;
+    # 317: configurable «Распилено» chat reactions (revision of claims/observations, reset suppression flag).
+    317_cnc_chat_sawn_reactions*) probe_all \
+      "$(q_col cnc_chat_signal_messages reactions_revision)" \
+      "$(q_col cnc_chat_signal_messages return_reset_suppressed)" \
+      "$(q_col cnc_chat_signal_messages reaction_baseline)" \
+      "$(q_col cnc_chat_signal_claims reactions_revision)" ;;
     # 315: MDF ledger foundation (new backend-only tables, write guard by ledger mode, invariant triggers).
     315_mdf_ledger_foundation*) probe_all \
       "$(q_tbl mdf_ledger_mode)" \
@@ -3447,6 +3453,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     316_mdf_ledger_shadow*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    317_cnc_chat_sawn_reactions*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     304_label_print_tracking*)

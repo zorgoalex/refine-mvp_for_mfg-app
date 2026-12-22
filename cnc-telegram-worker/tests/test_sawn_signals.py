@@ -433,5 +433,113 @@ class RunServeHookTest(unittest.IsolatedAsyncioTestCase):
         poll.assert_not_called()
 
 
+
+FIRE = "\U0001F525"
+HEART_PLAIN = "❤"
+HEART_EMOJI = "❤️"
+
+
+def msg_with(*pairs: tuple[str, int], can_see: bool | None = True) -> types.SimpleNamespace:
+    results = [types.SimpleNamespace(reaction=types.SimpleNamespace(emoticon=emoji), count=count) for emoji, count in pairs]
+    return types.SimpleNamespace(reactions=types.SimpleNamespace(results=results, can_see_list=can_see))
+
+
+def reaction_of(peer: object, emoji: str, date: datetime | None = None) -> types.SimpleNamespace:
+    item = reaction(peer, date)
+    item.reaction = types.SimpleNamespace(emoticon=emoji)
+    return item
+
+
+class ReactionSetTest(unittest.TestCase):
+    def test_reaction_set_from_claim_defaults_to_thumbs_up(self) -> None:
+        self.assertEqual(ss.reaction_set(None), frozenset({THUMB}))
+        self.assertEqual(ss.reaction_set({"claimId": "c"}), frozenset({THUMB}))
+        self.assertEqual(ss.reaction_set({"reactions": []}), frozenset({THUMB}))
+        self.assertEqual(ss.reaction_set({"reactions": [FIRE, HEART_EMOJI]}), frozenset({FIRE, HEART_PLAIN}))
+
+    def test_count_is_the_sum_over_the_set_and_ignores_variation_selectors(self) -> None:
+        message = msg_with((THUMB, 2), (FIRE, 1), (HEART_PLAIN, 4))
+        self.assertEqual(ss.thumbs_count(message), 2)
+        self.assertEqual(ss.thumbs_count(message, frozenset({FIRE})), 1)
+        self.assertEqual(ss.thumbs_count(message, frozenset({THUMB, FIRE})), 3)
+        self.assertEqual(ss.thumbs_count(message, ss.reaction_set({"reactions": [HEART_EMOJI]})), 4)
+        custom = types.SimpleNamespace(reactions=types.SimpleNamespace(
+            results=[types.SimpleNamespace(reaction=types.SimpleNamespace(document_id=7), count=3)], can_see_list=True))
+        self.assertEqual(ss.thumbs_count(custom, frozenset({FIRE})), 0)
+
+    def test_report_uses_the_set(self) -> None:
+        report = ss.build_message_report(1, msg_with((THUMB, 1), (FIRE, 2)), reactions=frozenset({FIRE}))
+        self.assertEqual(report["thumbsCount"], 2)
+        self.assertTrue(ss.authors_needed(msg_with((FIRE, 1)), 0, False, frozenset({FIRE})))
+        self.assertFalse(ss.authors_needed(msg_with((THUMB, 1)), 0, False, frozenset({FIRE})))
+
+
+class FetchAuthorsSetTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        patcher = patch.object(ss, "_telethon_api", fake_api)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_one_observed_reaction_is_requested_as_telegram_reported_it(self) -> None:
+        observed = ss.matching_results(msg_with((HEART_PLAIN, 1), (THUMB, 1)), frozenset({HEART_PLAIN}))
+        client = AsyncMock(return_value=page([reaction(PeerUser(1))], None))
+        result = await ss.fetch_authors(client, "ent", 5, reactions=frozenset({HEART_PLAIN}), observed=observed)
+        request = client.await_args.args[0]
+        self.assertEqual(request.kwargs["reaction"].emoticon, HEART_PLAIN)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual([r["peerId"] for r in result["reactors"]], ["1"])
+
+    async def test_several_reactions_list_all_filter_and_keep_the_earliest_per_person(self) -> None:
+        early = datetime(2026, 12, 16, 9, 0, tzinfo=timezone.utc)
+        late = datetime(2026, 12, 16, 10, 0, tzinfo=timezone.utc)
+        reactions = frozenset({THUMB, FIRE})
+        observed = ss.matching_results(msg_with((THUMB, 1), (FIRE, 2), (HEART_PLAIN, 1)), reactions)
+        client = AsyncMock(side_effect=[
+            page([reaction_of(PeerUser(1), FIRE, late), reaction_of(PeerUser(2), HEART_PLAIN, early)], "next"),
+            page([reaction_of(PeerUser(1), THUMB, early), reaction_of(PeerUser(3), FIRE, late)], None),
+        ])
+        result = await ss.fetch_authors(client, "ent", 5, reactions=reactions, observed=observed)
+        self.assertIsNone(client.await_args_list[0].args[0].kwargs["reaction"])
+        self.assertEqual(result["state"], "complete")
+        by_peer = {r["peerId"]: r for r in result["reactors"]}
+        self.assertEqual(sorted(by_peer), ["1", "3"])          # the ❤ author is not in the set
+        self.assertEqual(by_peer["1"]["reactedAt"], "2026-12-16T09:00:00Z")
+
+
+class CycleReactionSetTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        patcher = patch.object(ss, "_telethon_api", fake_api)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_claim_set_drives_count_and_authors_and_report_shape_is_unchanged(self) -> None:
+        claim = claim_of(item(1))
+        claim["reactions"] = [FIRE]
+        claim["reactionsRevision"] = 2
+        erp = FakeErp(claim)
+        fetch = AsyncMock(return_value={"state": "complete", "reactors": []})
+
+        class Client:
+            get_messages = AsyncMock(return_value=[msg_with((THUMB, 3), (FIRE, 1))])
+
+        with patch.object(ss, "fetch_authors", fetch):
+            await ss.run_sawn_signal_cycle(erp, Client(), "e", time_budget_seconds=10)
+        report = erp.reports[0]
+        self.assertEqual(report["messages"][0]["thumbsCount"], 1)
+        self.assertNotIn("reactionsRevision", report)
+        self.assertEqual(set(report), {"claimId", "claimToken", "observedAt", "messages"})
+        self.assertEqual(fetch.await_args.kwargs["reactions"], frozenset({FIRE}))
+
+
+class ClaimBodyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_announces_reaction_set_support(self) -> None:
+        from cnc_telegram_worker.erp_client import ErpClient
+
+        client = ErpClient.__new__(ErpClient)
+        client._authorized_post = AsyncMock(return_value={"capability": ss.CAPABILITY, "claim": None})
+        await client.claim_sawn_signals()
+        client._authorized_post.assert_awaited_once_with(
+            "/cnc-telegram/sawn-signals/worker/claim", payload={"reactionSetAware": True})
+
 if __name__ == "__main__":
     unittest.main()

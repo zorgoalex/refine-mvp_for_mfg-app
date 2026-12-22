@@ -74,6 +74,9 @@ describe.skipIf(!enabled)('«Распилено» on production tables and trigg
       await client.query(readFileSync(new URL('../../../db/migrations/292_cnc_chat_sawn_signals.sql', import.meta.url), 'utf8')
         .replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, ''));
     }
+    // Migration 317 (configurable reactions) the same way: rerun-safe, rolled back with the test transaction.
+    await client.query(readFileSync(new URL('../../../db/migrations/317_cnc_chat_sawn_reactions.sql', import.meta.url), 'utf8')
+      .replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, ''));
     await client.query(`CREATE TEMP TABLE mdf_engine_state (singleton boolean PRIMARY KEY, mode text NOT NULL)
       ON COMMIT DROP; INSERT INTO pg_temp.mdf_engine_state VALUES (true,'legacy'); SET LOCAL search_path=pg_temp,public`);
     const target = (await client.query(`
@@ -100,6 +103,8 @@ describe.skipIf(!enabled)('«Распилено» on production tables and trigg
           'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), true),
         ('cnc_chat_signals.apply_to_packet','{"value": false}', true)
       ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json`);
+    // Deterministic reaction set {👍} at revision 0 whatever stage is configured with (rolled back with the rest).
+    await client.query("DELETE FROM app_settings WHERE setting_key='cnc_chat_signals.sawn_reactions'");
   });
 
   afterAll(async () => {
@@ -114,7 +119,7 @@ describe.skipIf(!enabled)('«Распилено» on production tables and trigg
   it('journals the 👍, previews the real effect and confirms the same effect on production tables', async () => {
     // The first claim registers the window's real sends; it is answered with read errors (no evidence), then only
     // our packet's messages are made due so the second claim carries exactly them.
-    const first = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-real-claim-1' });
+    const first = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-real-claim-1', reactionSetAware: true });
     expect(first.claim).not.toBeNull();
     await repository.report({ currentUser: worker, lease, requestId: 'E2E-real-report-1', report: {
       claimId: first.claim!.claimId, claimToken: first.claim!.claimToken, observedAt: new Date().toISOString(),
@@ -123,7 +128,7 @@ describe.skipIf(!enabled)('«Распилено» on production tables and trigg
     } });
     await client.query(`UPDATE cnc_chat_signal_messages SET next_poll_at = CASE WHEN packet_id=$1::uuid
       THEN now() - interval '1 day' ELSE now() + interval '1 day' END, claim_expires_at=NULL`, [packetId]);
-    const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-real-claim-2' });
+    const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-real-claim-2', reactionSetAware: true });
     expect(claim.claim!.messages.map(({ messageId }) => messageId)).toContain(fileMessageId);
     const report = {
       claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
