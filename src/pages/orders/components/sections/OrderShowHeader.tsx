@@ -646,14 +646,6 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
             <Text strong className="order-show-header__compact-text">{record?.client_name || '—'}</Text>
             {primaryPhone ? <a href={`tel:${primaryPhone.replace(/[^+\d]/g, '')}`}>{primaryPhone}</a> : null}
           </span>
-          {showFinancials && (
-            <span className="order-show-header__compact-item order-show-header__compact-money">
-              <span className="order-show-header__compact-text">{compactFinanceItems.join(' / ')}</span>
-              <Tag color={record?.payment_status_name === 'Оплачен' ? '#059669' : '#D97706'}>
-                {record?.payment_status_name || 'Не назначен'}
-              </Tag>
-            </span>
-          )}
           <span className="order-show-header__compact-item order-show-header__compact-dates">
             {record?.order_date ? dayjs(record.order_date).format('DD.MM.YYYY') : '—'}
             {' → '}
@@ -676,6 +668,14 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
           <span className="order-show-header__compact-item order-show-header__compact-material" title={`Материал заказа: ${compactMaterialSummary}`}>
             <Text strong className="order-show-header__compact-text">{compactMaterials}</Text>
           </span>
+          {showFinancials && (
+            <span className="order-show-header__compact-item order-show-header__compact-money">
+              <span className="order-show-header__compact-text">{compactFinanceItems.join(' / ')}</span>
+              <Tag color={record?.payment_status_name === 'Оплачен' ? '#059669' : '#D97706'}>
+                {record?.payment_status_name || 'Не назначен'}
+              </Tag>
+            </span>
+          )}
           <span className="order-show-header__compact-item order-show-header__compact-metrics">
             поз. <Text strong>{formatNumber(totals.positions_count, 0)}</Text>
             {' · '}
