@@ -394,6 +394,8 @@ export interface OrderListQuery {
   plannedCompletionDateFrom?: DateOnlyString;
   plannedCompletionDateTo?: DateOnlyString;
   onlyMyOrders?: boolean;
+  /** Заказы, где есть хотя бы одна деталь с одной из этих фрезеровок. */
+  millingTypeIds?: number[];
   groupIds?: string[];
   groupMode?: 'any' | 'all' | 'primary' | 'none';
   /** true — только удалённые (корзина); требует orders.delete на backend. */

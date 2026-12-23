@@ -1106,6 +1106,7 @@ export class OrdersController {
   @ApiQuery({ name: 'plannedCompletionDateTo', required: false, type: String, description: 'Planned completion end date filter', schema: swaggerSchema(dateOnlySwaggerSchema) })
   @ApiQuery({ name: 'onlyMyOrders', required: false, type: Boolean, description: 'Only orders assigned to the current user' })
   @ApiQuery({ name: 'deleted', required: false, type: Boolean, description: 'True to list only deleted orders; requires orders.delete' })
+  @ApiQuery({ name: 'millingTypeIds', required: false, type: String, description: 'Comma-separated milling type IDs: orders with at least one detail of any of them' })
   @ApiQuery({ name: 'groupIds', required: false, type: String, description: 'Comma-separated current group UUID filters' })
   @ApiQuery({ name: 'groupMode', required: false, enum: ['any', 'all', 'primary', 'none'], description: 'Group filter mode' })
   @ApiResponse({ status: 200, description: 'Order list', schema: swaggerSchema(orderListResponseSwaggerSchema) })
@@ -1734,6 +1735,7 @@ export function parseOrderListQuery(
     ),
     onlyMyOrders: parseBoolean(query.onlyMyOrders, false),
     deleted: parseOptionalBoolean(query.deleted, 'deleted'),
+    millingTypeIds: parseMillingTypeIds(query.millingTypeIds),
     groupIds: parseGroupIds(query.groupIds),
     groupMode: parseGroupMode(query.groupMode),
   };
@@ -2016,6 +2018,26 @@ function parseOptionalBoolean(
   if (raw === 'false') return false;
 
   throw validationError(field, `${field} must be true or false`);
+}
+
+const MAX_MILLING_TYPE_IDS = 200;
+/** milling_types.milling_type_id is a smallint. */
+const MAX_SMALLINT = 32767;
+
+function parseMillingTypeIds(value: string | string[] | undefined): number[] | undefined {
+  const raw = singleValue(value)?.trim();
+  if (!raw) return undefined;
+
+  const items = raw.split(',').map((item) => item.trim());
+  if (items.some((item) => !/^[1-9]\d{0,4}$/.test(item) || Number(item) > MAX_SMALLINT)) {
+    throw validationError('millingTypeIds', 'millingTypeIds must be comma-separated positive integers');
+  }
+
+  const ids = [...new Set(items.map(Number))];
+  if (ids.length > MAX_MILLING_TYPE_IDS) {
+    throw validationError('millingTypeIds', `millingTypeIds supports at most ${MAX_MILLING_TYPE_IDS} IDs`);
+  }
+  return ids;
 }
 
 function parseGroupIds(value: string | string[] | undefined): string[] | undefined {

@@ -269,6 +269,23 @@ describe('PgOrderReadRepository', () => {
     expect(listQuery?.params).toEqual(['%МП-1024-77%', 'МП-1024-77%', 'МП-1024', '77%', 77, 10, 0]);
   });
 
+  it('filters by milling types: a live detail of any of them, in the list and in the count', async () => {
+    const database = createDatabase();
+    const repository = new PgOrderReadRepository(database.service);
+
+    await repository.listOrders({
+      currentUser: currentUser('42'),
+      query: { page: 1, pageSize: 10, orderStatusId: 4, millingTypeIds: [2, 7] },
+    });
+
+    const listQuery = database.queries.find((query) => query.text.includes('LIMIT'));
+    const countQuery = database.queries.find((query) => query.text.includes('COUNT(*)::int'));
+    for (const query of [listQuery, countQuery]) {
+      expect(query?.text).toMatch(/EXISTS \(\s*SELECT 1\s*FROM public\.order_details od_milling\s*WHERE od_milling\.order_id = o\.order_id\s*AND od_milling\.delete_flag = false\s*AND od_milling\.milling_type_id = ANY\(\$2::smallint\[\]\)/);
+    }
+    expect(listQuery?.params).toEqual([4, [2, 7], 10, 0]);
+  });
+
   it('keeps plain numeric search out of project-code branches', async () => {
     const database = createDatabase();
     const repository = new PgOrderReadRepository(database.service);

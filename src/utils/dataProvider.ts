@@ -21,6 +21,7 @@ import {
   getBackendOrderOneIfEnabled,
   getBackendOrdersListIfEnabled,
 } from '../query/orderPrimaryBootstrap';
+import { millingTypeIdsOf, ORDER_MILLING_FILTER_FIELD } from '../query/orderMillingFilter';
 import { canMutateHasuraResource, canQueryHasuraResource, type HasuraWriteOperation } from './resourcePermissions';
 import { getCurrentUserRoleKey } from './resourceVisibility';
 import { financialFieldPath, flattenFinancialRows, flattenFinancials, selectionWithFinancials } from './hasuraFinancials';
@@ -1279,6 +1280,28 @@ const normalizeContains = (op: string, value: any) => {
   return value;
 };
 
+/**
+ * «Фрезеровка» of the orders list when the other filters need Hasura (amounts, Базис-проект, another author):
+ * orders_view has no relation to the details, so the orders with such a detail are found first and narrow the list by id.
+ */
+const resolveOrderMillingFilter = async (filters: any[]): Promise<any[]> => {
+  const rest = filters.filter((filter) => filter?.field !== ORDER_MILLING_FILTER_FIELD);
+  const millingTypeIds = filters
+    .filter((filter) => filter?.field === ORDER_MILLING_FILTER_FIELD)
+    .flatMap((filter) => millingTypeIdsOf(filter.value));
+  if (millingTypeIds.length === 0) return rest;
+  const data = await gqlRequest(`
+    query {
+      order_details(
+        distinct_on: [order_id], order_by: [{ order_id: asc }],
+        where: { delete_flag: { _eq: false }, milling_type_id: { _in: [${millingTypeIds.join(', ')}] } }
+      ) { order_id }
+    }
+  `);
+  const orderIds = (data.order_details ?? []).map((row: { order_id: number }) => row.order_id);
+  return [...rest, { field: 'order_id', operator: 'in', value: orderIds }];
+};
+
 const buildWhere = (resource: string, filters?: any[]) => {
   const safeFilters = filterValidResourceFields(resource, filters);
   if (safeFilters.length === 0) return "";
@@ -1895,6 +1918,10 @@ export const dataProvider = (_apiUrl: string) => {
         if (!hasShadowFilter) {
           enhancedFilters = [...enhancedFilters, { field: "is_sheet_shadow", operator: "eq", value: false }];
         }
+      }
+
+      if (resource === 'orders_view') {
+        enhancedFilters = await resolveOrderMillingFilter(enhancedFilters);
       }
 
       const where = buildWhere(resource, enhancedFilters);

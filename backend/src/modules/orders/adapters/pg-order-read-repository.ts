@@ -1487,6 +1487,18 @@ export class PgOrderReadRepository
       );
     }
 
+    if (command.query.millingTypeIds?.length) {
+      clauses.push(`
+        EXISTS (
+          SELECT 1
+          FROM public.order_details od_milling
+          WHERE od_milling.order_id = o.order_id
+            AND od_milling.delete_flag = false
+            AND od_milling.milling_type_id = ANY($${params.push(command.query.millingTypeIds)}::smallint[])
+        )
+      `);
+    }
+
     if (command.query.onlyMyOrders) {
       clauses.push(`o.manager_id = $${params.push(Number(command.currentUser.id))}`);
     }

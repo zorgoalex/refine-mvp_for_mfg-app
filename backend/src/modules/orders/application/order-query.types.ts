@@ -44,6 +44,8 @@ export interface OrderListQuery {
   onlyMyOrders: boolean;
   deleted?: boolean;
   deletedScopeUserId?: string;
+  /** Orders with at least one live detail of any of these milling types. */
+  millingTypeIds?: number[];
   groupIds?: string[];
   groupMode?: OrderGroupFilterMode;
 }

@@ -765,6 +765,15 @@ describe('OrdersController read endpoints', () => {
     });
   });
 
+  it('parses millingTypeIds: deduplicated positive smallints, at most 200', () => {
+    expect(parseOrderListQuery({ millingTypeIds: '2, 7,2' }).millingTypeIds).toEqual([2, 7]);
+    expect(parseOrderListQuery({ millingTypeIds: ' ' }).millingTypeIds).toBeUndefined();
+    for (const bad of ['0', '-1', '2,', 'x', '1.5', '32768', '2 OR 1=1']) {
+      expect(() => parseOrderListQuery({ millingTypeIds: bad })).toThrow(ApiError);
+    }
+    expect(() => parseOrderListQuery({ millingTypeIds: Array.from({ length: 201 }, (_, i) => i + 1).join(',') })).toThrow(ApiError);
+  });
+
   it('rejects unsupported sort fields as validation errors', () => {
     expect(() => parseOrderListQuery({ sortBy: 'raw_sql_injection' })).toThrow(ApiError);
     expect(() => parseOrderListQuery({ pageSize: '201' })).toThrow(ApiError);

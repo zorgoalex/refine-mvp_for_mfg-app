@@ -44,6 +44,41 @@ describe('dataProvider backend orders read routing', () => {
     vi.resetModules();
   });
 
+  it('milling filter with a filter only Hasura knows: the orders are found by their details, then narrow the list', async () => {
+    const { authSession } = await import('../api/authSession');
+    authSession.setUser({ id: '7', username: 'manager', role: 'manager', permissions: ['orders.view'] });
+    vi.doMock('../config/runtimeConfig', async (original) => ({
+      ...(await original<typeof import('../config/runtimeConfig')>()), getRuntimeHasuraUrl: () => 'https://hasura.test/v1/graphql',
+    }));
+    const bodies: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const { query } = JSON.parse(init.body) as { query: string };
+      bodies.push(query);
+      const data = query.includes('distinct_on')
+        ? { order_details: [{ order_id: 5 }, { order_id: 9 }] }
+        : { orders_view: [{ order_id: 9 }], orders_view_aggregate: { aggregate: { count: 1 } } };
+      return { ok: true, status: 200, statusText: 'OK', json: async () => ({ data }) };
+    }));
+    const { dataProvider } = await import('./dataProvider');
+
+    const result = await dataProvider('').getList({
+      resource: 'orders_view', pagination: { current: 1, pageSize: 20 },
+      filters: [
+        { field: 'milling_type_ids', operator: 'in', value: ['2', '7'] },
+        { field: 'doweling_order_name', operator: 'eq', value: 'D-1' },
+      ],
+    });
+    vi.doUnmock('../config/runtimeConfig');
+
+    expect(listOrders).not.toHaveBeenCalled();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toMatch(/delete_flag: \{ _eq: false \}, milling_type_id: \{ _in: \[2, 7\] \}/);
+    expect(bodies[1]).toContain('order_id: { _in: [5,9] }');
+    expect(bodies[1]).toContain('doweling_order_name');
+    expect(bodies[1]).not.toContain('milling_type_ids');
+    expect(result.total).toBe(1);
+  });
+
   it('routes orders_view getList to /api/v1 orders query shape when filters are supported', async () => {
     const { authSession } = await import('../api/authSession');
     authSession.setUser({

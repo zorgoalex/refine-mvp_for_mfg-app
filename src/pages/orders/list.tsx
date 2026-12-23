@@ -79,6 +79,8 @@ import {
   type SnapshotUnmappedReferenceRow,
 } from "./orderSnapshotReferenceMapping";
 import { buildOrderListFilterFormSync } from "./orderListFilterFormSync";
+import { MillingTypeFilterSelect } from "./MillingTypeFilterSelect";
+import { ORDER_MILLING_FILTER_FIELD } from "../../query/orderMillingFilter";
 import { findOrderByName, countOrdersAfter } from "../../api/reports/ordersSearchReportApi";
 import { HasuraReportError } from "../../api/hasuraReportClient";
 import { canQueryUsersResource } from "../../utils/resourcePermissions";
@@ -639,6 +641,17 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
     queryOptions: { enabled: isActive && canViewDoweling },
   });
 
+  // Все фрезеровки справочника, в том числе снятые с использования: старые заказы на них ссылаются
+  const { selectProps: millingTypeSelectProps } = useSelect({
+    resource: "milling_types",
+    optionLabel: "milling_type_name",
+    optionValue: "milling_type_id",
+    filters: [{ field: "is_active", operator: "in", value: [true, false] }],
+    sorters: [{ field: "milling_type_name", order: "asc" }],
+    pagination: { mode: "off" },
+    queryOptions: { enabled: isActive && canViewReferences },
+  });
+
   // Применение фильтров
   const handleFilter = (values: any) => {
     const newFilters: any[] = [];
@@ -704,6 +717,10 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
 
     if (hasValue(values.doweling_order_name)) {
       newFilters.push({ field: "doweling_order_name", operator: "eq", value: values.doweling_order_name });
+    }
+
+    if (Array.isArray(values.milling_type_ids) && values.milling_type_ids.length > 0) {
+      newFilters.push({ field: ORDER_MILLING_FILTER_FIELD, operator: "in", value: values.milling_type_ids });
     }
 
     if (useBackendOrdersRead && values.group_mode === "none") {
@@ -1945,6 +1962,13 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
                     />
                   </Form.Item>
                 </Col>
+                {canViewReferences && (
+                  <Col xs={24} sm={12} md={8} lg={5}>
+                    <Form.Item name="milling_type_ids" label="Фрезеровка">
+                      <MillingTypeFilterSelect {...millingTypeSelectProps} />
+                    </Form.Item>
+                  </Col>
+                )}
                 {useBackendOrdersRead && featureFlags.useBackendGroups && (
                   <Col xs={24} sm={12} md={8} lg={5}>
                     <Form.Item name="group_ids" label="Группа">

@@ -34,6 +34,7 @@ import {
   prefetchOrderFormData,
 } from './orderFormDataCache';
 import { orderPrimaryQueryKey } from './orderQueryKeys';
+import { millingTypeIdsOf, ORDER_MILLING_FILTER_FIELD } from './orderMillingFilter';
 
 type AnyObject = Record<string, any>;
 
@@ -226,6 +227,11 @@ export function mapOrdersViewQueryToBackend(
         if (currentUser?.id && Number(value) === Number(currentUser.id)) query.onlyMyOrders = true;
         else return null;
         break;
+      case ORDER_MILLING_FILTER_FIELD: {
+        const millingTypeIds = millingTypeIdsOf(value);
+        if (millingTypeIds.length > 0) query.millingTypeIds = millingTypeIds;
+        break;
+      }
       case 'group_ids': {
         const groupIds = Array.isArray(value) ? value.map(String) : String(value).split(',');
         query.groupIds = groupIds.map((item) => item.trim()).filter(Boolean);

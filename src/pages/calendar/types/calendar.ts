@@ -166,8 +166,12 @@ export interface CalendarFilters {
   materialName?: string; // Фильтр по материалу
   millingTypeName?: string; // Фильтр по фрезеровке
   paymentStatusName?: string; // Фильтр по статусу оплаты
-  orderStatusName?: string; // Фильтр по статусу заказа
+  orderStatusNames?: string[]; // Фильтр по статусам заказа (любой из выбранных)
+  millingKinds?: CalendarMillingKind[]; // Фильтр по подписи фрезеровки на карточке (любая из выбранных)
 }
+
+/** Подпись фрезеровки на карточке календаря (см. getMillingDisplayValue). */
+export type CalendarMillingKind = 'Модерн' | 'Фрезеровка' | 'Выборка' | 'Неоклассика';
 
 export interface CalendarFilterOption {
   label: string;

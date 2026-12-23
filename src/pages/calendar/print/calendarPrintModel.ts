@@ -84,7 +84,8 @@ const FILTER_LABELS: Array<[keyof CalendarFilters, string]> = [
   ['materialName', 'Материал'],
   ['millingTypeName', 'Фрезеровка'],
   ['paymentStatusName', 'Оплата'],
-  ['orderStatusName', 'Статус'],
+  ['orderStatusNames', 'Статус'],
+  ['millingKinds', 'Вид фрезеровки'],
 ];
 
 /** What limits the sheet, for its header: «Только производство», «Клиент: Иванов», … */
@@ -92,7 +93,8 @@ export function calendarPrintFilterLine(filters: CalendarFilters, productionOnly
   const parts = productionOnly ? ['Только производство'] : ['Все заказы'];
   for (const [key, label] of FILTER_LABELS) {
     if (key === 'paymentStatusName' && !showFinancials) continue;
-    const value = String(filters[key] ?? '').trim();
+    const raw = filters[key];
+    const value = Array.isArray(raw) ? raw.join(', ') : String(raw ?? '').trim();
     if (value) parts.push(`${label}: ${value}`);
   }
   return parts.join(' · ');

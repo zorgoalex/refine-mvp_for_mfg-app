@@ -1,6 +1,8 @@
 import dayjs from "dayjs";
 import type { Dayjs } from "dayjs";
 
+import { millingTypeIdsOf, ORDER_MILLING_FILTER_FIELD } from "../../query/orderMillingFilter";
+
 export type OrderListGroupMode = "any" | "all" | "primary" | "none";
 
 export interface OrderListFilterRow {
@@ -21,6 +23,7 @@ export interface OrderListFilterFormValues {
   paid_amount_min: number | undefined;
   paid_amount_max: number | undefined;
   doweling_order_name: string | undefined;
+  milling_type_ids: number[];
   group_ids: string[];
   group_mode: OrderListGroupMode;
 }
@@ -58,6 +61,7 @@ export function buildOrderListFilterFormSync(
     paid_amount_min: toOptionalNumber(readFilterValue(rows, "paid_amount", "gte")),
     paid_amount_max: toOptionalNumber(readFilterValue(rows, "paid_amount", "lte")),
     doweling_order_name: toOptionalString(readFilterValue(rows, "doweling_order_name", "eq")),
+    milling_type_ids: millingTypeIdsOf(readFilterValue(rows, ORDER_MILLING_FILTER_FIELD, "in")),
     group_ids: toStringArray(readFilterValue(rows, "group_ids", "in")),
     group_mode: groupMode,
   };

@@ -75,7 +75,8 @@ import {
   isPackerUser,
 } from '../../../utils/packerStatusAccess';
 import { useOrderFinancialVisibility } from '../../../hooks/useOrderFinancialVisibility';
-import { cleanCalendarFilters } from '../utils/calendarFilters';
+import { CALENDAR_MILLING_KINDS, cleanCalendarFilters } from '../utils/calendarFilters';
+import { can } from '../../../utils/permissions';
 import { isTabletTier, useDeviceTier } from '../../../hooks/useDeviceTier';
 
 interface CalendarBoardProps {
@@ -93,6 +94,8 @@ interface MobileCalendarDisclosureProps {
   activeFilterCount: number;
   onToggle: () => void;
 }
+
+const MILLING_KIND_OPTIONS = CALENDAR_MILLING_KINDS.map((kind) => ({ label: kind, value: kind }));
 
 export type CalendarContextSubmenuDirection = 'right' | 'left';
 
@@ -333,6 +336,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
   // Hooks для статусов и их обновления
   const currentUser = authSession.getUser();
   const packerMode = isPackerUser(currentUser);
+  const canFilterByMillingKind = !packerMode && (!featureFlags.useBackendPermissions || can('references.view', currentUser));
   const { canViewFinancials } = useOrderFinancialVisibility(currentUser);
   const { support: calendarSendSupport, minIntervalMinutes: calendarSendInterval } = useCalendarSendSupport();
   const dayMenuAvailable = !packerMode && calendarSendSupport === 'supported';
@@ -353,7 +357,8 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
     materialName,
     millingTypeName,
     paymentStatusName,
-    orderStatusName,
+    orderStatusNames,
+    millingKinds,
   } = filters;
 
   useEffect(() => {
@@ -364,21 +369,28 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       materialName,
       millingTypeName,
       paymentStatusName,
-      orderStatusName,
+      orderStatusNames,
+      millingKinds,
     });
   }, [
     clientQuery,
     filterForm,
     filtersOpen,
     materialName,
+    millingKinds,
     millingTypeName,
     orderQuery,
-    orderStatusName,
+    orderStatusNames,
     paymentStatusName,
   ]);
 
-  const updateFilters = useCallback((patch: Partial<CalendarFilters>) => {
-    onFiltersChange(cleanCalendarFilters({ ...filters, ...patch }));
+  const updateFilters = useCallback((patch: Pick<CalendarFilters, 'quickSearch'>) => {
+    // The lists keep their references: a new array would reset the not yet applied fields of the open panel
+    onFiltersChange({
+      ...cleanCalendarFilters({ ...filters, ...patch }),
+      ...(filters.orderStatusNames && { orderStatusNames: filters.orderStatusNames }),
+      ...(filters.millingKinds && { millingKinds: filters.millingKinds }),
+    });
   }, [filters, onFiltersChange]);
 
   const handleQuickSearchChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
@@ -393,7 +405,8 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       materialName: values.materialName,
       millingTypeName: values.millingTypeName,
       paymentStatusName: values.paymentStatusName,
-      orderStatusName: values.orderStatusName,
+      orderStatusNames: values.orderStatusNames,
+      millingKinds: values.millingKinds,
     }));
   }, [filters.quickSearch, onFiltersChange]);
 
@@ -1277,11 +1290,27 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
                   />
                 </Form.Item>
               </Col>
+              {/* Without the order details (packer) or the milling reference every kind would give an empty board */}
+              {canFilterByMillingKind && (
+                <Col xs={24} sm={12} md={8} lg={4}>
+                  <Form.Item name="millingKinds" label="Вид фрезеровки">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      maxTagCount="responsive"
+                      placeholder="Как на карточке"
+                      options={MILLING_KIND_OPTIONS}
+                      filterOption={selectFilterOption}
+                    />
+                  </Form.Item>
+                </Col>
+              )}
               <Col xs={24} sm={12} md={8} lg={4}>
-                <Form.Item name="orderStatusName" label="Статус заказа">
+                <Form.Item name="orderStatusNames" label="Статус заказа">
                   <Select
+                    mode="multiple"
                     allowClear
-                    showSearch
+                    maxTagCount="responsive"
                     placeholder="Статус"
                     options={orderStatusOptions}
                     filterOption={selectFilterOption}
