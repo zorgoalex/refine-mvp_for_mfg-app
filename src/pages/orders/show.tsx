@@ -3559,7 +3559,6 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const classicMoreMenuShown = canExportOrders || canMoveOrderProject || canDeleteOrder || reworkMenuItems.length > 0;
   const classicBarActions = !isWorkbench && !isOperational && !isMobile && record && !deletedOrder ? (
     <>
-      {groupingBarActions}
       <span ref={setClientScreenBarSlot} className="order-bar__slot" />
       {canEditOrderContent ? (
         <Tooltip title="Изменить">

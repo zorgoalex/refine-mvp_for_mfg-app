@@ -396,6 +396,13 @@ test.describe('Workbench orders polish', () => {
             await expect(page.getByRole('menuitem').first()).toBeVisible();
             await page.keyboard.press('Escape');
 
+            // the classic view keeps its grouping toolbar right under the bar, so the bar does not repeat it
+            if (variant !== 'workbench') {
+                await expect(bar.getByRole('button', { name: /Группировка деталей/ })).toHaveCount(0);
+                expect(pageErrors).toEqual([]);
+                return;
+            }
+
             // the grouping of the details is switched right from the bar
             await bar.getByRole('button', { name: 'Группировка деталей', exact: true }).click();
             await page.getByRole('menuitem', { name: 'по материалам', exact: true }).click();
