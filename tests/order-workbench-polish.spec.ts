@@ -394,6 +394,24 @@ test.describe('Workbench orders polish', () => {
             }
             await bar.getByRole('button', { name: 'Ещё действия' }).click();
             await expect(page.getByRole('menuitem').first()).toBeVisible();
+            await page.keyboard.press('Escape');
+
+            // the grouping of the details is switched right from the bar
+            await bar.getByRole('button', { name: 'Группировка деталей', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'по материалам', exact: true }).click();
+            await expect(bar.getByRole('button', { name: 'Группировка деталей: по материалам' })).toBeVisible();
+            const separation = bar.getByRole('button', { name: 'Убрать разделение на группы' });
+            await expect(separation).toHaveAttribute('aria-pressed', 'true');
+            await expect(bar).toBeVisible();
+            await page.mouse.move(900, 600);
+            await page.waitForTimeout(400);
+            await shot(page, `order-bar-${variant}-grouped`);
+            await separation.click();
+            await expect(bar.getByRole('button', { name: 'Разделить на группы' })).toHaveAttribute('aria-pressed', 'false');
+            await page.setViewportSize({ width: 1100, height: 700 });
+            await expect(bar).toHaveAttribute('data-rows', '2');
+            await expect(materials).toHaveText('МДФ-16, МДФ-18');
+            await shot(page, `order-bar-${variant}-grouped-1100`);
             expect(pageErrors).toEqual([]);
         });
     }

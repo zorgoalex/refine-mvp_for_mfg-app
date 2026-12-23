@@ -3574,9 +3574,20 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       ) : null}
     </>
   ) : null;
+  // the grouping of the details, kept at hand while their toolbar is scrolled away
+  const groupingBarActions = (
+    <DetailGroupingControls
+      iconOnly
+      state={grouping.state}
+      onFieldChange={grouping.setField}
+      onToggleSeparation={grouping.setShowSeparation}
+      hiddenFields={canViewFinancials ? [] : ['price', 'detail_cost']}
+    />
+  );
   // the same actions as in the head, as icons with a hint
   const workbenchBarActions = isWorkbench && record ? (
     <>
+      {groupingBarActions}
       <span ref={setClientScreenBarSlot} className="order-bar__slot" />
       {openAddPayment ? (
         <Tooltip title="Добавить платёж">
@@ -3686,6 +3697,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const classicMoreMenuShown = canExportOrders || canMoveOrderProject || canDeleteOrder || reworkMenuItems.length > 0;
   const classicBarActions = !isWorkbench && !isOperational && !isMobile && record && !deletedOrder ? (
     <>
+      {groupingBarActions}
       <span ref={setClientScreenBarSlot} className="order-bar__slot" />
       {canEditOrderContent ? (
         <Tooltip title="Изменить">

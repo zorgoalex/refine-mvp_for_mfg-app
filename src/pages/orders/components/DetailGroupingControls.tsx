@@ -2,7 +2,7 @@ import { Tooltip } from '../../../ui/tooltipDelay';
 // src/pages/orders/components/DetailGroupingControls.tsx
 import React, { useMemo } from 'react';
 import { Dropdown, Button, Checkbox, Space } from 'antd';
-import { ApartmentOutlined, DownOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, DownOutlined, GroupOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import type { GroupField } from '../detailGrouping';
 import { GROUP_FIELDS } from '../detailGrouping';
@@ -21,6 +21,8 @@ export interface DetailGroupingControlsProps {
   onToggleSeparation: (value: boolean) => void;
   size?: 'small' | 'middle';
   hiddenFields?: GroupField[];
+  /** the scrolled order bar: the same menu and switch as icons with a hint */
+  iconOnly?: boolean;
 }
 
 export const DetailGroupingControls: React.FC<DetailGroupingControlsProps> = ({
@@ -29,6 +31,7 @@ export const DetailGroupingControls: React.FC<DetailGroupingControlsProps> = ({
   onToggleSeparation,
   size = 'small',
   hiddenFields = [],
+  iconOnly = false,
 }) => {
   const menu: MenuProps = useMemo(
     () => ({
@@ -45,6 +48,33 @@ export const DetailGroupingControls: React.FC<DetailGroupingControlsProps> = ({
     }),
     [hiddenFields, state.field, onFieldChange],
   );
+
+  if (iconOnly) {
+    const def = GROUP_FIELDS.find((f) => f.field === state.field);
+    const label = `Группировка деталей${def ? `: ${def.label}` : ''}`;
+    const separationLabel = state.showSeparation ? 'Убрать разделение на группы' : 'Разделить на группы';
+    return (
+      <>
+        <Dropdown menu={menu} trigger={['click']}>
+          <Tooltip title={label}>
+            <Button aria-label={label} icon={<ApartmentOutlined />} type={state.field ? 'primary' : 'default'} ghost={state.field !== null} />
+          </Tooltip>
+        </Dropdown>
+        {state.field !== null && (
+          <Tooltip title={separationLabel}>
+            <Button
+              aria-label={separationLabel}
+              aria-pressed={state.showSeparation}
+              icon={<GroupOutlined />}
+              type={state.showSeparation ? 'primary' : 'default'}
+              ghost={state.showSeparation}
+              onClick={() => onToggleSeparation(!state.showSeparation)}
+            />
+          </Tooltip>
+        )}
+      </>
+    );
+  }
 
   return (
     <Space size="small">
