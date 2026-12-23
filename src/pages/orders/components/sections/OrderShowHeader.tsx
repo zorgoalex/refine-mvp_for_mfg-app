@@ -30,6 +30,8 @@ import type { OrderHdfDetail } from '../../../../types/orders';
 import { useOptionalUiVariant } from '../../../../ui-variant/UiVariantProvider';
 import { orderDeadlineHint, orderStatusTone, paymentStatusTone } from '../../orderListWorkbench';
 import { initials as clientInitials } from './OrderShowWorkbenchSide';
+import { OrderShowCompactBar } from './OrderShowCompactBar';
+import { shortOrderMaterials } from './orderBarModel';
 
 const { Text } = Typography;
 
@@ -47,8 +49,10 @@ interface OrderShowHeaderProps {
   hdfDetails?: OrderHdfDetail[];
   /** «NewLine» page head: page-level actions rendered at the right of the title. */
   actions?: React.ReactNode;
-  /** «NewLine» compact bar: the short action set shown while the head is scrolled away. */
+  /** Compact bar: the page head's actions as icons, shown while the head is scrolled away. */
   compactActions?: React.ReactNode;
+  /** Compact bar: it needs (or no longer needs) the second row. */
+  onCompactTwoRowsChange?: (twoRows: boolean) => void;
   /** «NewLine» page head: project code shown in the sub line. */
   projectLabel?: string | null;
   onAddPayment?: () => void;
@@ -67,6 +71,7 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
   hdfDetails = [],
   actions,
   compactActions,
+  onCompactTwoRowsChange,
   projectLabel,
   onAddPayment,
   onRefreshOrder,
@@ -383,42 +388,53 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
     );
 
     if (compactSticky) {
+      const orderLabel = `Заказ ${record?.order_name || ''}`;
+      const clientLabel = `${record?.client_name || '—'}${deadlineAt ? ` · срок ${deadlineAt.format('DD.MM')}` : ''}`;
+      const factLabel = `${formatNumber(totals.parts_count, 0)} дет. · ${formatNumber(totals.total_area, 2)} м²`;
+      const materialsLabel = shortOrderMaterials(materialSummaryItems.map((item) => item.colorName));
       return (
-        <div className="wb-order-bar" aria-label="Сводка заказа">
-          <b className="wb-order-bar__title">Заказ {record?.order_name || ''}</b>
-          {statusPills}
-          <span className="wb-order-bar__meta">
-            {record?.client_name || '—'}
-            {deadlineAt ? ` · срок ${deadlineAt.format('DD.MM')}` : ''}
-          </span>
-          <span className="wb-order-bar__fact" title="Состав заказа">
-            {formatNumber(totals.parts_count, 0)} дет. · {formatNumber(totals.total_area, 2)} м²
-          </span>
-          {showFinancials && (
-            <span className="wb-order-bar__fact" title="Сумма заказа и оплата">
-              <b>{money(finalAmount)}</b>
-              {remainingAmount > 0
-                ? <> · <span data-tone="warning">остаток {money(remainingAmount)}</span></>
-                : <> · <span data-tone="ready">оплачен полностью</span></>}
+        <OrderShowCompactBar
+          className="wb-order-bar"
+          contentKey={JSON.stringify([
+            orderLabel, orderStatusName, paymentStatusName, clientLabel, factLabel, materialsLabel,
+            showFinancials, finalAmount, remainingAmount, currentProductionStatusCodes, productionWorkflowDisplay?.displayOrderCodes,
+          ])}
+          onTwoRowsChange={onCompactTwoRowsChange}
+          main={<>
+            <b className="wb-order-bar__title">{orderLabel}</b>
+            {statusPills}
+            <span className="wb-order-bar__meta" title={clientLabel}>{clientLabel}</span>
+            {showFinancials && (
+              <span className="wb-order-bar__fact" title="Сумма заказа и оплата">
+                <b>{money(finalAmount)}</b>
+                {remainingAmount > 0
+                  ? <> · <span data-tone="warning">остаток {money(remainingAmount)}</span></>
+                  : <> · <span data-tone="ready">оплачен полностью</span></>}
+              </span>
+            )}
+          </>}
+          extra={<>
+            <span className="wb-order-bar__fact wb-order-bar__materials" title={`Материал заказа: ${materialsSummary}`}>
+              <b>{materialsLabel || '—'}</b>
             </span>
-          )}
-          {currentProductionStatusCodes.length > 0 && (
-            <span className="wb-order-bar__production">
-              <ProductionStagesDisplay
-                passedCodes={currentProductionStatusCodes}
-                manualCodes={manualProductionStatusCodes}
-                displayOrderCodes={productionWorkflowDisplay?.displayOrderCodes}
-                codeToLetter={productionWorkflowDisplay?.codeToLetter}
-                codeToName={productionWorkflowDisplay?.codeToName}
-                fontSize={12}
-                passedColor="#52c41a"
-                showTooltip={true}
-              />
-            </span>
-          )}
-          <span className="wb-order-bar__spacer" />
-          {compactActions}
-        </div>
+            <span className="wb-order-bar__fact" title="Состав заказа">{factLabel}</span>
+            {currentProductionStatusCodes.length > 0 && (
+              <span className="wb-order-bar__production">
+                <ProductionStagesDisplay
+                  passedCodes={currentProductionStatusCodes}
+                  manualCodes={manualProductionStatusCodes}
+                  displayOrderCodes={productionWorkflowDisplay?.displayOrderCodes}
+                  codeToLetter={productionWorkflowDisplay?.codeToLetter}
+                  codeToName={productionWorkflowDisplay?.codeToName}
+                  fontSize={12}
+                  passedColor="#52c41a"
+                  showTooltip={true}
+                />
+              </span>
+            )}
+          </>}
+          actions={compactActions}
+        />
       );
     }
 
@@ -601,9 +617,17 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
   }
 
   if (compactSticky) {
+    const compactMaterials = shortOrderMaterials(materialSummaryItems.map((item) => item.colorName)) || '—';
     return (
-      <div className="order-show-header order-show-header--compact-sticky" aria-label="Сводка заказа">
-        <div className="order-show-header__compact-line">
+      <OrderShowCompactBar
+        className="order-show-header order-show-header--compact-sticky order-show-header__compact-line"
+        contentKey={JSON.stringify([
+          record?.order_name, record?.priority, record?.order_status_name, record?.production_round, record?.client_name, primaryPhone,
+          showFinancials, compactFinanceItems, record?.payment_status_name, record?.order_date, record?.planned_completion_date,
+          currentProductionStatusCodes, productionWorkflowDisplay?.displayOrderCodes, basisProjectSummary, compactMaterials, totals,
+        ])}
+        onTwoRowsChange={onCompactTwoRowsChange}
+        main={<>
           <span className="order-show-header__compact-primary">
             <Text strong className="order-show-header__compact-text">{record?.order_name || 'Заказ'}</Text>
             <span
@@ -647,13 +671,10 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
               />
             ) : null}
           </span>
-          {basisProjectSummary ? (
-            <span className="order-show-header__compact-item order-show-header__compact-doweling" title={basisProjectSummary}>
-              Базис-проект: <Text strong className="order-show-header__compact-text">{basisProjectSummary}</Text>
-            </span>
-          ) : null}
-          <span className="order-show-header__compact-item order-show-header__compact-material" title={compactMaterialSummary}>
-            <Text strong className="order-show-header__compact-text">{compactMaterialSummary}</Text>
+        </>}
+        extra={<>
+          <span className="order-show-header__compact-item order-show-header__compact-material" title={`Материал заказа: ${compactMaterialSummary}`}>
+            <Text strong className="order-show-header__compact-text">{compactMaterials}</Text>
           </span>
           <span className="order-show-header__compact-item order-show-header__compact-metrics">
             поз. <Text strong>{formatNumber(totals.positions_count, 0)}</Text>
@@ -662,8 +683,14 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
             {' · '}
             <Text strong>{formatNumber(totals.total_area, 2)} м²</Text>
           </span>
-        </div>
-      </div>
+          {basisProjectSummary ? (
+            <span className="order-show-header__compact-item order-show-header__compact-doweling" title={basisProjectSummary}>
+              Базис-проект: <Text strong className="order-show-header__compact-text">{basisProjectSummary}</Text>
+            </span>
+          ) : null}
+        </>}
+        actions={compactActions}
+      />
     );
   }
 
