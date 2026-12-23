@@ -380,9 +380,14 @@ test.describe('Workbench orders polish', () => {
                     return { chrome: Math.round(box.top - tabs.bottom), below: head ? Math.round(head.top - box.bottom) : null, actions: last.right <= box.right, cut: element.scrollWidth - element.clientWidth };
                 });
                 expect(fit.actions).toBe(true);
+                expect((await bar.locator('.order-show-header__compact-client .ant-typography, .wb-order-bar__meta').boundingBox())!.width).toBeGreaterThanOrEqual(48);
                 expect(fit.chrome).toBeGreaterThanOrEqual(-1);
                 expect(fit.cut).toBeLessThanOrEqual(1);
                 if (fit.below !== null) expect(fit.below).toBeGreaterThanOrEqual(-5);
+                if (rows === 1) {
+                    const cut = await bar.locator('.order-show-header__compact-text, .wb-order-bar__fact').evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 1).length);
+                    expect(cut).toBe(0);
+                }
                 await shot(page, `order-bar-${variant}-${width}`);
             }
             await bar.getByRole('button', { name: 'Ещё действия' }).click();
