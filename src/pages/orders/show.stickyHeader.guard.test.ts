@@ -53,6 +53,22 @@ describe('OrderShow sticky detail header guards', () => {
     expect(headerSource).toContain('order-show-header__compact-line');
   });
 
+  it('repeats every classic head action in the scrolled bar as an icon, with the short materials', () => {
+    const bar = showSource.slice(showSource.indexOf('const classicBarActions ='), showSource.indexOf('const workbenchLinkItems'));
+    for (const label of ['Изменить', 'Обновить', 'Печать', 'Экспорт в Excel', 'PDF для производства', 'Ещё действия']) {
+      expect(bar).toContain(`<Tooltip title="${label}">`);
+      expect(bar).toContain(`aria-label="${label}"`);
+    }
+    expect(bar).toContain('{orderSendAction}');
+    expect(bar).toContain('ref={setClientScreenBarSlot}');
+    expect(bar).not.toContain('</Button>');
+    expect(showSource.match(/menu=\{classicMoreMenu\}/g)?.length).toBe(2);
+    expect(showSource).toContain('compactActions={classicBarActions}');
+    expect(showSource).toContain('const ORDER_SHOW_COMPACT_HEADER_TALL_HEIGHT = 60;');
+    expect(headerSource.match(/<OrderShowCompactBar/g)?.length).toBe(2);
+    expect(headerSource.match(/shortOrderMaterials\(materialSummaryItems/g)?.length).toBe(2);
+  });
+
   it('shows actual order and payment statuses in the operational summary', () => {
     expect(operationalHeaderSource).toContain("{withRoundSuffix(record?.order_status_name || 'Не назначен', record?.production_round)}");
     expect(operationalHeaderSource).toContain("{record?.payment_status_name || 'Не назначен'}");

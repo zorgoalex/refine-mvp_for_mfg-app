@@ -41,7 +41,22 @@ describe('order card under the NewLine variant', () => {
 
   it('positions sticky elements below the app chrome, not under it', () => {
     expect(show).toContain("'--wb-order-sticky-top': `${workbenchChromeBottom}px`");
-    expect(show).toContain('{ offsetHeader: workbenchChromeBottom + WORKBENCH_ORDER_BAR_HEIGHT }');
+    expect(show).toContain('{ offsetHeader: workbenchChromeBottom + workbenchBarHeight }');
+    expect(show).toContain("'--wb-order-bar-height': `${workbenchBarHeight}px`");
+  });
+
+  it('keeps every head action in the scrolled bar as an icon with a hint, and the materials of the order', () => {
+    const bar = show.slice(show.indexOf('const workbenchBarActions ='), show.indexOf('// Classic desktop head: its «⋯» menu'));
+    for (const label of ['Добавить платёж', 'Печать и экспорт', 'Изменить', 'Ещё действия']) {
+      expect(bar).toContain(`<Tooltip title="${label}">`);
+      expect(bar).toContain(`aria-label="${label}"`);
+    }
+    expect(bar).toContain('{orderSendAction}');
+    expect(bar).toContain('ref={setClientScreenBarSlot}');
+    expect(bar).toContain('items: workbenchPrintItems');
+    expect(bar).toContain('items: workbenchMoreItems');
+    expect(bar).not.toContain('</Button>');
+    expect(show).toMatch(/compactActions=\{workbenchBarActions\}[\s\S]{0,120}detailMaterialNames=\{headerMaterialNames\}/);
   });
 
   it('lets the right column be folded and remembers it per browser', () => {
