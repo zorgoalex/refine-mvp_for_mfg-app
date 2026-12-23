@@ -390,36 +390,6 @@ type OrderShowActiveSorter = {
   order: 'ascend' | 'descend';
 } | null;
 
-function useWorkspaceTabsHeight(): number {
-  const [height, setHeight] = useState(0);
-
-  useEffect(() => {
-    let ro: ResizeObserver | null = null;
-    const attach = (): boolean => {
-      const tabs = document.querySelector('.workspace-tabs');
-      if (!tabs) return false;
-      const measure = () => setHeight(tabs.getBoundingClientRect().height);
-      measure();
-      if (typeof ResizeObserver !== 'undefined') {
-        ro = new ResizeObserver(measure);
-        ro.observe(tabs);
-      }
-      return true;
-    };
-    if (attach()) return () => ro?.disconnect();
-    const mo = new MutationObserver(() => {
-      if (attach()) mo.disconnect();
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-    return () => {
-      mo.disconnect();
-      ro?.disconnect();
-    };
-  }, []);
-
-  return height;
-}
-
 function useMeasuredElementHeight<T extends HTMLElement>() {
   const [node, setNode] = useState<T | null>(null);
   const [height, setHeight] = useState(0);
@@ -1451,8 +1421,9 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     recordAppActivityRefreshTrigger();
     void refreshLiveDetailProductionStatuses();
   }, [activationRevision, orderRealtimeEnabled, ordinaryReadActive, record?.order_id, refreshLiveDetailProductionStatuses]);
-  const workspaceTabsHeight = useWorkspaceTabsHeight();
   const workbenchChromeBottom = useWorkspaceChromeBottom();
+  // the classic sticky stack stops under the same edge: in the shells with their own top bar the tabs' height alone hid it
+  const workspaceTabsHeight = workbenchChromeBottom;
   // на телефоне NewLine (мокап 22) ход производства открыт сразу
   const [workbenchFlowOpen, setWorkbenchFlowOpen] = useState(() => isWorkbench && isMobile);
   // «NewLine»: the right column can be folded to give the details table the full width (per browser).

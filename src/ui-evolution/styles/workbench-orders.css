@@ -503,7 +503,7 @@
   font-size: 12px;
 }
 
-:root[data-ui-variant="workbench"] .wb-order-bar[data-rows="2"] .wb-order-bar__materials {
+:root[data-ui-variant="workbench"] .wb-order-bar[data-rows="2"] .wb-order-bar__fact {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
