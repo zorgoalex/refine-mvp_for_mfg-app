@@ -242,6 +242,21 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
     expect((await client.query('SELECT message_role FROM cnc_chat_sawn_signals')).rows).toEqual([{ message_role: 'comment' }]);
   });
 
+  it('the journal, its number filter and «Применить накопленные» use the number from the chat, not the cutting number', async () => {
+    await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
+    const list = (query: Record<string, unknown>) => repository.list({ page: 1, pageSize: 50, ...query } as never);
+    expect((await list({})).items.map((item) => item.cutJobDisplayNumber)).toEqual([null]);
+    await client.query(`INSERT INTO cut_job(cut_job_id,name,source_display_number) VALUES(9292,'E2E-Тест',' В-312 ')`);
+    await client.query('UPDATE cnc_telegram_packets SET svg_cut_job_id=9292 WHERE packet_id=$1', [packetId]);
+    const found = await list({ cutJobDisplayNumber: 'В-312' });
+    expect(found.total).toBe(1);
+    expect(found.items.map((item) => item.cutJobDisplayNumber)).toEqual(['В-312']);
+    const byCuttingNo = await list({ cutJobDisplayNumber: '292' });
+    expect([byCuttingNo.total, byCuttingNo.items]).toEqual([0, []]);
+    const id = Number((await packetSignal())[0].packet_signal_id);
+    expect(await repository.manualCandidates([id])).toMatchObject([{ packetSignalId: id, cutJobDisplayNumber: 'В-312' }]);
+  });
+
   it('a replayed report is effect-free', async () => {
     const { report } = await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
     const again = await repository.report({ currentUser: worker, lease, requestId: 'E2E-report-2', report });

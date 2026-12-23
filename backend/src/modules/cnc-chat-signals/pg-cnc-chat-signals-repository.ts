@@ -1062,6 +1062,9 @@ export class PgCncChatSignalsRepository {
     if (query.from) add('s.first_observed_at >= $?', query.from);
     if (query.to) add('s.first_observed_at <= $?', query.to);
     if (query.cuttingSequenceNo) add('s.cutting_sequence_no = $?', query.cuttingSequenceNo);
+    if (query.cutJobDisplayNumber) {
+      add("NULLIF(btrim(job.source_display_number::text), '') = $?", query.cutJobDisplayNumber);
+    }
     if (query.applyState) add('ps.apply_state = $?', query.applyState);
     if (query.openOnly) where.push('s.cleared_observed_at IS NULL AND s.message_missing_observed_at IS NULL');
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1069,11 +1072,13 @@ export class PgCncChatSignalsRepository {
       SELECT count(*)::text AS total FROM cnc_chat_sawn_signals s
         LEFT JOIN cnc_chat_sawn_packet_signals ps ON ps.packet_signal_id = COALESCE(s.packet_signal_id,
           (SELECT o.packet_signal_id FROM cnc_chat_sawn_packet_signals o WHERE o.packet_id=s.packet_id AND o.closed_observed_at IS NULL))
+        LEFT JOIN cnc_telegram_packets p ON p.packet_id=s.packet_id
+        LEFT JOIN cut_job job ON job.cut_job_id=p.svg_cut_job_id
       ${whereSql}`, params);
     const offset = (query.page - 1) * query.pageSize;
     const rows = await this.database.query<Record<string, unknown>>(`
       SELECT s.signal_id::text, s.chat_id, s.message_id::text, s.message_role, s.packet_id::text, s.cutting_sequence_no,
-             job.source_display_number::text AS cut_job_display_number,
+             NULLIF(btrim(job.source_display_number::text), '') AS cut_job_display_number,
              s.reactor_peer_type, s.reactor_peer_id, s.reactor_display_name, s.reactor_username, s.reacted_at,
              s.first_observed_at, s.cleared_observed_at, s.message_missing_observed_at, s.origin,
              ps.packet_signal_id::text, ps.apply_state, ps.freshness, ps.applied_at, ps.closed_observed_at AS packet_closed_at
@@ -1110,18 +1115,21 @@ export class PgCncChatSignalsRepository {
   }
 
   async manualCandidates(ids: number[] | undefined): Promise<Array<{ packetSignalId: number; packetId: string;
-    cuttingSequenceNo: number | null; applyState: ApplyState }>> {
+    cuttingSequenceNo: number | null; cutJobDisplayNumber: string | null; applyState: ApplyState }>> {
     const rows = await this.database.query<{ packet_signal_id: string; packet_id: string; cutting_sequence_no: number | null;
-      apply_state: ApplyState }>(`
-      SELECT ps.packet_signal_id::text, ps.packet_id::text, p.cutting_sequence_no, ps.apply_state
+      cut_job_display_number: string | null; apply_state: ApplyState }>(`
+      SELECT ps.packet_signal_id::text, ps.packet_id::text, p.cutting_sequence_no,
+             NULLIF(btrim(job.source_display_number::text), '') AS cut_job_display_number, ps.apply_state
         FROM cnc_chat_sawn_packet_signals ps JOIN cnc_telegram_packets p ON p.packet_id=ps.packet_id
+        LEFT JOIN cut_job job ON job.cut_job_id=p.svg_cut_job_id
        WHERE ps.closed_observed_at IS NULL
          AND ($1::bigint[] IS NULL OR ps.packet_signal_id = ANY($1::bigint[]))
          AND ($1::bigint[] IS NOT NULL OR ps.apply_state = ANY($2::text[]))
        ORDER BY p.cutting_sequence_no NULLS LAST, ps.packet_signal_id
        LIMIT 200`, [ids ?? null, [...MANUAL_APPLY_STATES, 'held_engine', 'held_return_barrier']]);
     return rows.rows.map((row) => ({ packetSignalId: Number(row.packet_signal_id), packetId: row.packet_id,
-      cuttingSequenceNo: row.cutting_sequence_no === null ? null : Number(row.cutting_sequence_no), applyState: row.apply_state }));
+      cuttingSequenceNo: row.cutting_sequence_no === null ? null : Number(row.cutting_sequence_no),
+      cutJobDisplayNumber: row.cut_job_display_number, applyState: row.apply_state }));
   }
 
   async recordPreviewAudit(input: { actor: CurrentUser; requestId: string; items: SawnSignalPreviewItem[] }): Promise<void> {
