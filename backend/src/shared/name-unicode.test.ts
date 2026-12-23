@@ -30,6 +30,12 @@ describe('Unicode business names', () => {
     expect(decodeUploadedFileName(Buffer.from('Тест Ёлка.xml').toString('latin1'))).toBe('Тест Ёлка.xml');
     expect(decodeUploadedFileName('Тест.xml')).toBe('Тест.xml');
     expect(decodeUploadedFileName('café.xml')).toBe('café.xml');
+    // multer 2.5 decodes a literal %0A / %0D / %22 in the multipart filename; a line break never reaches a stored name
+    expect(decodeUploadedFileName('panel\nmm.xml')).toBe('panel_mm.xml');
+    expect(decodeUploadedFileName('a\r\nb\u0000.xml')).toBe('a__b_.xml');
+    expect(decodeUploadedFileName('panel"mm.xml')).toBe('panel"mm.xml');
+    expect(decodeUploadedFileName('panel\u0085mm.xml')).toBe('panel_mm.xml');
+    expect(decodeUploadedFileName(Buffer.from('Ёлка.xml').toString('latin1'))).toBe('Ёлка.xml');
   });
   it('produces valid HTTP headers and lossless UTF-8 filename', () => {
     const name = 'Тест "Әлия"; 100%.json';
