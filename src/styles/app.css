@@ -1208,6 +1208,12 @@ body .ant-notification .ant-notification-notice.app-balloon.app-balloon--critica
   flex: 0 0 auto;
 }
 
+/* материал заказа виден обязательно: в нижней строке уступают оплата и состав, не он */
+.order-bar[data-rows="2"] .order-show-header__compact-material {
+  flex: 0 0 auto;
+  max-width: 60%;
+}
+
 .order-show-header--compact-sticky .ant-tag {
   margin-inline-end: 0;
   padding: 0 6px;
