@@ -25,7 +25,8 @@ export type CncSawnBlockedReason =
 export interface CncSawnSignalsQuery {
   from?: string;
   to?: string;
-  cuttingSequenceNo?: number;
+  /** Number shown in the chat («Раскрой №…»). */
+  cutJobDisplayNumber?: string;
   applyState?: CncSawnApplyState;
   openOnly?: boolean;
   page?: number;
@@ -113,6 +114,7 @@ export interface CncSawnApplyPreviewItem {
   packetSignalId: number;
   packetId: string;
   cuttingSequenceNo: number | null;
+  cutJobDisplayNumber: string | null;
   applyState: CncSawnApplyState;
   eligible: boolean;
   blockedReason: CncSawnBlockedReason | null;

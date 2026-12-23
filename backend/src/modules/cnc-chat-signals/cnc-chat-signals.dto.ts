@@ -62,7 +62,10 @@ export type SawnSignalClaimRequestDto = { reactionSetAware: boolean };
 const listQuerySchema = z.object({
   from: iso.optional(),
   to: iso.optional(),
+  /** Internal cutting number; kept for an older frontend. */
   cuttingSequenceNo: z.coerce.number().int().positive().optional(),
+  /** Number shown in the chat («Раскрой №…»); not unique: a job can be sent as several cuttings. */
+  cutJobDisplayNumber: z.string().trim().min(1).max(64).optional(),
   applyState: z.enum(['pending', 'held_disabled', 'held_baseline', 'held_history', 'held_return_barrier', 'held_engine',
     'retry_wait', 'failed_final', 'applied', 'already_completed', 'closed']).optional(),
   openOnly: z.enum(['true', 'false']).optional().transform((value) => value === 'true'),
@@ -155,6 +158,7 @@ export interface SawnSignalPreviewItem {
   packetSignalId: number;
   packetId: string;
   cuttingSequenceNo: number | null;
+  cutJobDisplayNumber: string | null;
   applyState: ApplyState;
   eligible: boolean;
   blockedReason: BlockedReason | null;

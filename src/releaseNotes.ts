@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-23", title: "Сигналы «Распилено»: номер раскроя как в чате",
+    services: ["ERP"], repositories: ["repo_erp"],
+    fixed: ["«Аудит» → «Telegram» → «Сигналы «Распилено»»: в журнале, в поиске по номеру и в окне «Применить накопленные» теперь тот же номер, что на картинке в чате («Раскрой №…»). Раньше показывался другой номер, и раскрой из чата было трудно найти."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-23", title: "Фильтры: статусы и вид фрезеровки в календаре, фрезеровка в «Заказах»",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

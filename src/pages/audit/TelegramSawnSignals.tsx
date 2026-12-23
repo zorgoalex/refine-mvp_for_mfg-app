@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, DatePicker, Empty, Form, InputNumber, Modal, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, DatePicker, Empty, Form, Input, Modal, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { Table } from '../../ui/tooltipDelay';
@@ -211,13 +211,13 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
                 onChange={(event) => setSelected((current) => event.target.checked
                   ? [...current, row.packetSignalId]
                   : current.filter((id) => id !== row.packetSignalId))}
-                aria-label={`Отметить раскрой ${row.cuttingSequenceNo ?? '—'}`}
+                aria-label={`Отметить раскрой ${row.cutJobDisplayNumber ?? '—'}`}
               />
             ),
           },
           {
             title: '№ раскроя', key: 'seq', width: 100,
-            render: (_, row) => <Text className="tg-audit-num">{row.cuttingSequenceNo ?? '—'}</Text>,
+            render: (_, row) => <Text className="tg-audit-num">{row.cutJobDisplayNumber ?? '—'}</Text>,
           },
           {
             title: 'Состояние', key: 'state', width: 200,
@@ -297,7 +297,7 @@ export const TelegramSawnSignals: React.FC = () => {
           onFinish={(values) => setQuery(buildSawnSignalsQuery(values, 1, query.pageSize ?? 50))}
         >
           <Form.Item name="period"><DatePicker.RangePicker allowClear /></Form.Item>
-          <Form.Item name="cuttingSequenceNo"><InputNumber min={1} precision={0} placeholder="№ раскроя" style={{ width: 130 }} /></Form.Item>
+          <Form.Item name="cutJobDisplayNumber"><Input allowClear maxLength={64} placeholder="№ раскроя" style={{ width: 130 }} /></Form.Item>
           <Form.Item name="applyState"><Select allowClear placeholder="Применение" style={{ width: 280 }} options={SAWN_APPLY_STATE_OPTIONS} /></Form.Item>
           <Form.Item name="openOnly" valuePropName="checked" label="Только открытые"><Switch /></Form.Item>
           <Form.Item>
@@ -321,7 +321,7 @@ export const TelegramSawnSignals: React.FC = () => {
             { title: 'ERP увидела', dataIndex: 'firstObservedAt', key: 'firstObservedAt', width: 150, render: (v: string) => <Text className="tg-audit-num">{formatDateTime(v)}</Text> },
             {
               title: '№ раскроя', key: 'seq', width: 110,
-              render: (_, r) => <Text className="tg-audit-num">{r.cuttingSequenceNo ?? '—'}</Text>,
+              render: (_, r) => <Text className="tg-audit-num">{r.cutJobDisplayNumber ?? '—'}</Text>,
             },
             {
               title: 'Сообщение', key: 'message', width: 120,

@@ -80,19 +80,16 @@ export const SAWN_APPLY_STATE_OPTIONS = (Object.keys(SAWN_APPLY_STATE_LABELS) as
 
 export interface SawnFilterValues {
   period?: [Dayjs, Dayjs] | null;
-  cuttingSequenceNo?: number | string | null;
+  cutJobDisplayNumber?: string | null;
   applyState?: CncSawnApplyState | null;
   openOnly?: boolean;
 }
 
 export function buildSawnSignalsQuery(values: SawnFilterValues, page = 1, pageSize = 50): CncSawnSignalsQuery {
-  const seq = values.cuttingSequenceNo === null || values.cuttingSequenceNo === undefined || values.cuttingSequenceNo === ''
-    ? NaN
-    : Number(values.cuttingSequenceNo);
   return {
     from: values.period?.[0]?.startOf('day').toISOString(),
     to: values.period?.[1]?.endOf('day').toISOString(),
-    cuttingSequenceNo: Number.isSafeInteger(seq) && seq > 0 ? seq : undefined,
+    cutJobDisplayNumber: values.cutJobDisplayNumber?.trim() || undefined,
     applyState: values.applyState || undefined,
     openOnly: values.openOnly ? true : undefined,
     page,
@@ -137,6 +134,8 @@ export const SAWN_PREVIEW_BATCH = 5;
 export interface SawnCandidate {
   packetSignalId: number;
   cuttingSequenceNo: number | null;
+  /** Number shown in the chat («Раскрой №…»), the only one shown to people. */
+  cutJobDisplayNumber: string | null;
   applyState: CncSawnApplyState;
 }
 
@@ -151,7 +150,7 @@ export function collectSawnCandidates(items: readonly CncSawnSignalItem[]): Sawn
     if (!ps || ps.closedObservedAt || !SAWN_CANDIDATE_STATES.includes(ps.applyState)) continue;
     if (!byId.has(ps.packetSignalId)) {
       byId.set(ps.packetSignalId, { packetSignalId: ps.packetSignalId, cuttingSequenceNo: item.cuttingSequenceNo,
-        applyState: ps.applyState });
+        cutJobDisplayNumber: item.cutJobDisplayNumber, applyState: ps.applyState });
     }
   }
   return [...byId.values()].sort((a, b) => {
