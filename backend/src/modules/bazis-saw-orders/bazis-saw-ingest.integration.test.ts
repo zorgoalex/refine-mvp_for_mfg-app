@@ -993,9 +993,17 @@ describe.skipIf(!databaseUrl)('«Заказы Базис-распила»: intak
       // Without the right to see clients the page is empty, never the whole list.
       expect((await reads.list({ ...filter, clientId: 9 }, { ...all, clients: false })).total).toBe(0);
       expect((await reads.list({ ...filter, clientId: 9 }, false)).total).toBe(0);
+      // «Клиент ERP: есть / нет» — the same client as the column; without the right to see clients it is not applied.
+      const byClient = async (client: 'with' | 'without', scope: BazisSawReadScope = all) =>
+        (await reads.list({ ...filter, client }, scope)).items.map((item) => item.folderName).sort();
+      expect(await byClient('with')).toEqual(['БР-128-МДФ']);
+      expect(await byClient('without')).toEqual(['128', 'БР-129-МДФ']);
+      expect((await reads.list({ ...filter, client: 'without' }, { ...all, clients: false })).total).toBe(3);
       // A link taken back no longer ties the folder to the client.
       await q(`UPDATE bazis_saw_order_onec_links SET removed_at = now(), removed_reason = 'test' WHERE bazis_saw_order_id = $1`, [mdf.ack.erpOrderId]);
       expect(await ofClient(9)).toEqual([]);
+      expect(await byClient('with')).toEqual([]);
+      expect((await reads.list({ ...filter, client: 'without' }, all)).total).toBe(3);
     });
 
     it('the card carries materials, revisions and folder events; a merged copy answers with its original', async () => {

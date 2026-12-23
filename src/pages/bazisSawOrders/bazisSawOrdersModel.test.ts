@@ -93,6 +93,7 @@ describe('classifyFailure and query', () => {
   it('builds the list query', () => {
     expect(sawOrdersSearch({ q: ' 31 ', page: 2, pageSize: 50, onec: 'linked', workshopCopy: true, dateFrom: '2026-11-01' }))
       .toBe('q=31&page=2&pageSize=50&onec=linked&workshopCopy=true&dateFrom=2026-11-01');
+    expect(sawOrdersSearch({ page: 1, pageSize: 50, onec: 'linked', client: 'without' })).toBe('page=1&pageSize=50&onec=linked&client=without');
     expect(sawOrdersSearch({ page: 1, pageSize: 50 })).toBe('page=1&pageSize=50');
   });
 });
