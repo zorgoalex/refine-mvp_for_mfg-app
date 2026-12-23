@@ -29,7 +29,7 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-22", title: "Заказы Базис-распила: фильтр «Клиент ERP»",
+    version: APP_VERSION, date: "2026-12-23", title: "Заказы Базис-распила: фильтр «Клиент ERP»",
     services: ["ERP"], repositories: ["repo_erp"],
     added: ["В списке «Заказы Базис-распила» появился фильтр «Клиент ERP: есть / нет». Вместе с «Заказ 1С: привязан» он показывает заказы, контрагент 1С которых ещё не связан с клиентом ERP. Фильтр виден тем, кому доступны клиенты."],
   },
