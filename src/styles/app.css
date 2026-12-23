@@ -1059,6 +1059,117 @@ html {
   flex: 1 3 140px;
 }
 
+/* строка заказа при прокрутке карточки: сведения слева, действия значками справа;
+   не помещается — высота ×1,5, дополнительные сведения в нижней половине мельче */
+.order-bar {
+  --order-bar-gap: 0px;
+  box-sizing: border-box;
+}
+
+.order-show-header--compact-sticky.order-bar {
+  min-height: var(--order-show-compact-header-height);
+  height: var(--order-show-compact-header-height);
+}
+
+.order-bar__info,
+.order-bar__row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--order-bar-gap);
+}
+
+.order-bar__info {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.order-bar__row {
+  flex: 0 1 auto;
+}
+
+/* замер: каждое сведение во всю свою ширину */
+.order-bar[data-rows="0"] .order-bar__row,
+.order-bar[data-rows="0"] .order-bar__row > * {
+  flex: 0 0 max-content !important;
+}
+
+.order-bar[data-rows="2"] .order-bar__info {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.order-bar[data-rows="2"] .order-bar__row--extra {
+  font-size: 11px;
+}
+
+.order-bar[data-rows="2"] .order-bar__row--extra .ant-typography {
+  font-size: inherit;
+}
+
+.order-bar[data-rows="2"] .order-bar__row--extra > :first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.order-bar .order-show-header__compact-client,
+.order-bar .order-show-header__compact-money,
+.order-bar .order-show-header__compact-material {
+  flex: 0 1 auto;
+}
+
+.order-bar__actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+}
+
+.order-bar__slot {
+  display: contents;
+}
+
+.order-bar__actions .ant-btn.ant-btn-icon-only {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+/* тесно: сначала уступает телефон, имя клиента остаётся */
+.order-bar .order-show-header__compact-client > .order-show-header__compact-text {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
+.order-bar .order-show-header__compact-client > a {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.order-bar .order-show-header__compact-client {
+  min-width: 92px;
+}
+
+.order-bar .order-show-header__compact-money > .ant-tag {
+  flex: 0 0 auto;
+}
+
+/* материал заказа виден обязательно: в нижней строке уступают оплата и состав, не он */
+.order-bar[data-rows="2"] .order-show-header__compact-material {
+  flex: 0 0 auto;
+  max-width: 60%;
+}
+
 .order-show-header--compact-sticky .ant-tag {
   margin-inline-end: 0;
   padding: 0 6px;

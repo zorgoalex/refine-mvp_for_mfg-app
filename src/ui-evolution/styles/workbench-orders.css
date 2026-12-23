@@ -485,6 +485,35 @@
   font-size: 13px;
 }
 
+/* карточка заказа: раскладка строки (одна или две) — .order-bar в app.css */
+:root[data-ui-variant="workbench"] .wb-order-bar.order-bar {
+  --order-bar-gap: 10px;
+}
+
+:root[data-ui-variant="workbench"] .wb-order-bar .order-bar__actions .ant-btn {
+  width: 32px;
+  padding-inline: 0;
+}
+
+:root[data-ui-variant="workbench"] .wb-order-bar .order-bar__row > .wb-pill {
+  flex: 0 0 auto;
+}
+
+:root[data-ui-variant="workbench"] .wb-order-bar[data-rows="2"] .order-bar__row--extra .wb-order-bar__fact {
+  font-size: 12px;
+}
+
+:root[data-ui-variant="workbench"] .wb-order-bar[data-rows="2"] .wb-order-bar__fact {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-ui-variant="workbench"] .wb-order-bar.order-bar .wb-order-bar__production {
+  display: inline-flex;
+}
+
 /* --- шапка страницы --- */
 :root[data-ui-variant="workbench"] .wb-order-head {
   margin-bottom: 12px;

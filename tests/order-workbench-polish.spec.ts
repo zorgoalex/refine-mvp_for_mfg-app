@@ -342,6 +342,62 @@ test.describe('Workbench orders polish', () => {
         await shot(page, 'order-card-scrolled');
     });
 
+    for (const variant of ['workbench', 'evolution'] as const) {
+        test(`scrolled order bar (${variant}): head actions as icons, materials, a second row when tight`, async ({ page }) => {
+            const pageErrors = await openWithVariant(page, variant, 'light', { manyDetails: true });
+            await page.setViewportSize({ width: 2200, height: 700 });
+            await page.goto('/orders/show/15', { waitUntil: 'domcontentloaded' });
+            await expect(page.getByRole('tablist', { name: 'Секции заказа' })).toBeVisible({ timeout: 60000 });
+            await expect(page.locator('.order-show-details-table tbody tr[data-row-key]').nth(20)).toBeAttached({ timeout: 30000 });
+            await page.mouse.move(900, 500);
+            await page.mouse.wheel(0, 1100);
+
+            const bar = page.locator('.order-bar');
+            await expect(bar).toBeVisible({ timeout: 10000 });
+            const names = variant === 'workbench'
+                ? ['Добавить платёж', 'Печать и экспорт', 'Изменить', 'Ещё действия']
+                : ['Изменить', 'Обновить', 'Печать', 'Экспорт в Excel', 'PDF для производства', 'Ещё действия'];
+            for (const name of names) {
+                const button = bar.getByRole('button', { name, exact: true });
+                await expect(button).toBeVisible();
+                expect((await button.textContent())?.trim()).toBe('');
+            }
+            const materials = bar.locator('.wb-order-bar__materials, .order-show-header__compact-material');
+            await expect(materials).toHaveText('МДФ-16, МДФ-18');
+
+            const oneRow = variant === 'workbench' ? 52 : 40;
+            for (const [width, rows] of [[2200, 1], [1100, 2], [2200, 1]] as const) {
+                await page.setViewportSize({ width, height: 700 });
+                await expect(bar).toHaveAttribute('data-rows', String(rows));
+                await expect.poll(async () => (await bar.boundingBox())?.height).toBe(rows === 1 ? oneRow : oneRow * 1.5);
+                await expect(materials).toBeVisible();
+                // the materials are never cut, whatever else gives way
+                expect(await materials.evaluate((element) => [element, ...element.querySelectorAll('*')].some((item) => item.scrollWidth > item.clientWidth + 1 && getComputedStyle(item).display !== 'inline'))).toBe(false);
+                // the bar neither hides under the sticky table header nor sticks out of the page
+                const fit = await bar.evaluate((element) => {
+                    const box = element.getBoundingClientRect();
+                    const head = document.querySelector('.order-show-details-table .ant-table-header')?.getBoundingClientRect();
+                    const last = [...element.querySelectorAll('.order-bar__actions .ant-btn')].pop()!.getBoundingClientRect();
+                    const tabs = document.querySelector('.workspace-tabs')!.getBoundingClientRect();
+                    return { chrome: Math.round(box.top - tabs.bottom), below: head ? Math.round(head.top - box.bottom) : null, actions: last.right <= box.right, cut: element.scrollWidth - element.clientWidth };
+                });
+                expect(fit.actions).toBe(true);
+                expect((await bar.locator('.order-show-header__compact-client .ant-typography, .wb-order-bar__meta').boundingBox())!.width).toBeGreaterThanOrEqual(48);
+                expect(fit.chrome).toBeGreaterThanOrEqual(-1);
+                expect(fit.cut).toBeLessThanOrEqual(1);
+                if (fit.below !== null) expect(fit.below).toBeGreaterThanOrEqual(-5);
+                if (rows === 1) {
+                    const cut = await bar.locator('.order-show-header__compact-text, .wb-order-bar__fact').evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 1).length);
+                    expect(cut).toBe(0);
+                }
+                await shot(page, `order-bar-${variant}-${width}`);
+            }
+            await bar.getByRole('button', { name: 'Ещё действия' }).click();
+            await expect(page.getByRole('menuitem').first()).toBeVisible();
+            expect(pageErrors).toEqual([]);
+        });
+    }
+
     test('dark theme keeps the card readable', async ({ page }) => {
         await openWithVariant(page, 'workbench', 'dark');
 
@@ -742,12 +798,20 @@ async function openWithVariant(
     page: Page,
     uiVariant: 'workbench' | 'evolution',
     themeMode: 'light' | 'dark' = 'light',
-    extra: { cut?: boolean } = {},
+    extra: { cut?: boolean; manyDetails?: boolean } = {},
 ) {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
     const db = createWorkflowMockDb();
     seed(db);
+    if (extra.manyDetails) {
+        const [sample] = db.order_details;
+        for (let id = 4; id <= 40; id += 1) db.order_details.push({ ...sample, detail_id: id, detail_number: id, detail_name: `Тест фасад ${id}` });
+        db.order_details.forEach((detail, index) => {
+            const name = index % 2 === 0 ? 'МДФ 16 мм' : 'МДФ 18 мм';
+            Object.assign(detail, { material_name: name, material_name_resolved: name });
+        });
+    }
     await setupWorkflowMockApi(page, db, {
         uiVariant,
         themeMode,

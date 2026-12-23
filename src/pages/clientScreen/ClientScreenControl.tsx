@@ -22,7 +22,15 @@ const LOSS_TEXT: Partial<Record<PublisherLoss, { type: 'info' | 'warning' | 'err
 
 const compact: React.CSSProperties = { height: '27px', fontSize: '13px', padding: '0 12px' };
 
-export const ClientScreenControl: React.FC<{ orderKey: string; provider: ClientScreenOrderProvider; referencesReady: boolean }> = ({ orderKey, provider, referencesReady }) => {
+interface ClientScreenControlProps {
+  orderKey: string;
+  provider: ClientScreenOrderProvider;
+  referencesReady: boolean;
+  /** A repeat of the control as one icon button with a hint; it does not announce a lost presentation. */
+  iconOnly?: boolean;
+}
+
+export const ClientScreenControl: React.FC<ClientScreenControlProps> = ({ orderKey, provider, referencesReady, iconOnly = false }) => {
   const view = useClientScreenView();
   const announced = useRef<PublisherLoss | null>(null);
 
@@ -30,13 +38,35 @@ export const ClientScreenControl: React.FC<{ orderKey: string; provider: ClientS
     if (view.lost === announced.current) return;
     announced.current = view.lost;
     const note = view.lost ? LOSS_TEXT[view.lost] : undefined;
-    if (note) void message[note.type](note.text, note.type === 'info' ? 4 : 8);
-  }, [view.lost]);
+    if (note && !iconOnly) void message[note.type](note.text, note.type === 'info' ? 4 : 8);
+  }, [iconOnly, view.lost]);
 
   if (!view.available) return null;
   const presenter = getClientScreenPresenter();
   if (!presenter) return null;
   const model = clientScreenControlModel(view, orderKey, referencesReady);
+
+  if (iconOnly) {
+    if (model.mode === 'workstation-off') {
+      return (
+        <Tooltip title="Экран клиента отключён. Включить">
+          <Button aria-label="Включить экран клиента" icon={<DesktopOutlined />} onClick={() => void presenter.enableWorkstation().catch(() => undefined)} />
+        </Tooltip>
+      );
+    }
+    if (model.mode === 'presenting') {
+      return (
+        <Tooltip title={`${model.waiting ? 'Открываем экран клиента…' : 'Клиент видит этот заказ.'} Скрыть от клиента`}>
+          <Button aria-label="Скрыть от клиента" type="primary" ghost icon={<EyeInvisibleOutlined />} onClick={() => presenter.hide(orderKey)} />
+        </Tooltip>
+      );
+    }
+    return (
+      <Tooltip title={model.canPresent ? model.label : model.hint}>
+        <Button aria-label={model.label} icon={<DesktopOutlined />} disabled={!model.canPresent} onClick={() => presenter.present(orderKey, provider)} />
+      </Tooltip>
+    );
+  }
 
   if (model.mode === 'workstation-off') {
     return (

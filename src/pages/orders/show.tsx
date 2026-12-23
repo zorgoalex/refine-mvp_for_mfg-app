@@ -206,6 +206,8 @@ const productionPdfButtonStyle: CSSProperties = {
 
 // «NewLine»: height of the compact order bar that replaces the head while it is scrolled away.
 const WORKBENCH_ORDER_BAR_HEIGHT = 52;
+// …and when its information does not fit in one row: half as tall again, the rest in the lower half.
+const WORKBENCH_ORDER_BAR_TALL_HEIGHT = 78;
 const WORKBENCH_DETAIL_COLUMN_SCALE = 1.4;
 const WORKBENCH_SIDE_COLLAPSED_KEY = 'erp.orderShow.sideCollapsed';
 const WORKBENCH_GROUP_TITLES: Record<string, string> = {
@@ -244,6 +246,7 @@ const ORDER_DETAIL_SHOW_BASIS_PROJECT_COLUMN_WIDTH = 96;
 const ORDER_DETAIL_SHOW_BAZIS_CUT_COLUMN_WIDTH = 104;
 const ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH = 86;
 const ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT = 40;
+const ORDER_SHOW_COMPACT_HEADER_TALL_HEIGHT = 60;
 const ORDER_DETAIL_STATUS_REFRESH_MS = 15_000;
 const ORDER_CUT_ISSUES_REFRESH_MS = 60_000;
 const EMPTY_DETAIL_PRODUCTION_STATUS_MAP = new Map<number, number | null>();
@@ -386,36 +389,6 @@ type OrderShowActiveSorter = {
   key: string;
   order: 'ascend' | 'descend';
 } | null;
-
-function useWorkspaceTabsHeight(): number {
-  const [height, setHeight] = useState(0);
-
-  useEffect(() => {
-    let ro: ResizeObserver | null = null;
-    const attach = (): boolean => {
-      const tabs = document.querySelector('.workspace-tabs');
-      if (!tabs) return false;
-      const measure = () => setHeight(tabs.getBoundingClientRect().height);
-      measure();
-      if (typeof ResizeObserver !== 'undefined') {
-        ro = new ResizeObserver(measure);
-        ro.observe(tabs);
-      }
-      return true;
-    };
-    if (attach()) return () => ro?.disconnect();
-    const mo = new MutationObserver(() => {
-      if (attach()) mo.disconnect();
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-    return () => {
-      mo.disconnect();
-      ro?.disconnect();
-    };
-  }, []);
-
-  return height;
-}
 
 function useMeasuredElementHeight<T extends HTMLElement>() {
   const [node, setNode] = useState<T | null>(null);
@@ -1448,8 +1421,9 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     recordAppActivityRefreshTrigger();
     void refreshLiveDetailProductionStatuses();
   }, [activationRevision, orderRealtimeEnabled, ordinaryReadActive, record?.order_id, refreshLiveDetailProductionStatuses]);
-  const workspaceTabsHeight = useWorkspaceTabsHeight();
   const workbenchChromeBottom = useWorkspaceChromeBottom();
+  // the classic sticky stack stops under the same edge: in the shells with their own top bar the tabs' height alone hid it
+  const workspaceTabsHeight = workbenchChromeBottom;
   // на телефоне NewLine (мокап 22) ход производства открыт сразу
   const [workbenchFlowOpen, setWorkbenchFlowOpen] = useState(() => isWorkbench && isMobile);
   // «NewLine»: the right column can be folded to give the details table the full width (per browser).
@@ -1472,6 +1446,11 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     });
   }, []);
   const [workbenchHeadHidden, setWorkbenchHeadHidden] = useState(false);
+  const [orderBarTwoRows, setOrderBarTwoRows] = useState(false);
+  const workbenchBarHeight = orderBarTwoRows ? WORKBENCH_ORDER_BAR_TALL_HEIGHT : WORKBENCH_ORDER_BAR_HEIGHT;
+  const compactHeaderHeight = orderBarTwoRows ? ORDER_SHOW_COMPACT_HEADER_TALL_HEIGHT : ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT;
+  // the customer-screen button of the bar is drawn here by the head's own control (one bridge per page)
+  const [clientScreenBarSlot, setClientScreenBarSlot] = useState<HTMLElement | null>(null);
   const orderShowStickySentinelRef = useRef<HTMLDivElement>(null);
   const orderShowDetailsBlockRef = useRef<HTMLDivElement>(null);
   const orderShowSummaryTabsRef = useRef<HTMLDivElement>(null);
@@ -1484,12 +1463,13 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     orderShowStickyEnabled && orderShowStickyStackMeasured
       ? Math.max(0, Math.ceil(
           workspaceTabsHeight +
-          ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT +
+          compactHeaderHeight +
           orderShowTabsShellHeight +
           orderShowDetailsToolbarHeight,
         ))
       : 0
   ), [
+    compactHeaderHeight,
     orderShowDetailsToolbarHeight,
     orderShowStickyEnabled,
     orderShowStickyStackMeasured,
@@ -1498,13 +1478,13 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   ]);
   const orderShowStickyStyle = useMemo<OrderShowStickyStyle>(() => ({
     '--wb-order-sticky-top': `${workbenchChromeBottom}px`,
-    '--wb-order-bar-height': `${WORKBENCH_ORDER_BAR_HEIGHT}px`,
+    '--wb-order-bar-height': `${workbenchBarHeight}px`,
     '--order-show-sticky-top': `${workspaceTabsHeight}px`,
-    '--order-show-compact-header-height': `${ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT}px`,
+    '--order-show-compact-header-height': `${compactHeaderHeight}px`,
     '--order-show-tabs-shell-height': `${orderShowTabsShellHeight}px`,
     '--order-show-details-toolbar-height': `${orderShowDetailsToolbarHeight}px`,
     '--order-show-table-header-top': `${orderShowTableHeaderTop}px`,
-  }), [orderShowDetailsToolbarHeight, orderShowTableHeaderTop, orderShowTabsShellHeight, workbenchChromeBottom, workspaceTabsHeight]);
+  }), [compactHeaderHeight, orderShowDetailsToolbarHeight, orderShowTableHeaderTop, orderShowTabsShellHeight, workbenchBarHeight, workbenchChromeBottom, workspaceTabsHeight]);
   const orderShowPageClassName = useMemo(() => [
     'order-show-page',
     isOperational ? 'order-show-page--operational' : '',
@@ -1518,13 +1498,13 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const orderShowDetailTableSticky = useMemo(() => {
     if (isWorkbench) {
       return workbenchChromeBottom > 0
-        ? { offsetHeader: workbenchChromeBottom + WORKBENCH_ORDER_BAR_HEIGHT }
+        ? { offsetHeader: workbenchChromeBottom + workbenchBarHeight }
         : undefined;
     }
     return orderShowStickyEnabled && orderShowTableHeaderTop > 0
       ? { offsetHeader: orderShowTableHeaderTop }
       : undefined;
-  }, [isWorkbench, orderShowStickyEnabled, orderShowTableHeaderTop, workbenchChromeBottom]);
+  }, [isWorkbench, orderShowStickyEnabled, orderShowTableHeaderTop, workbenchBarHeight, workbenchChromeBottom]);
 
   // «NewLine»: the compact bar appears once the page head has scrolled under the app chrome.
   useEffect(() => {
@@ -3401,6 +3381,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   );
   const clientScreenControl = record?.order_id && !deletedOrder ? (
     <ClientScreenShowHeader
+      barSlot={clientScreenBarSlot}
       orderId={record.order_id}
       activeInfoPanel={activeInfoPanel}
       ready={Boolean(productionSummaryDetailsLoaded && millingTypesData && edgeTypesData && filmsData && productionStatusesData)}
@@ -3433,8 +3414,6 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   const workbenchPaymentButton = openAddPayment ? (
     <Button className="wb-head-pay" icon={<WalletOutlined />} onClick={openAddPayment}>Добавить платёж</Button>
   ) : null;
-  // NewLine: the same «Отправить заказ» also stays at hand in the sticky order bar
-  const workbenchBarSendAction = isWorkbench ? orderSendAction : null;
   const workbenchHeadActions = isWorkbench ? (
     <>
       {clientScreenControl}
@@ -3452,6 +3431,166 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
         <Dropdown trigger={['click']} menu={{ items: workbenchMoreItems, onClick: handleWorkbenchAction }}>
           <Tooltip title="Ещё действия">
             <Button aria-label="Ещё действия" icon={<EllipsisOutlined />} loading={isRefreshingOrder} disabled={!record} />
+          </Tooltip>
+        </Dropdown>
+      ) : null}
+    </>
+  ) : null;
+  // the same actions as in the head, as icons with a hint
+  const workbenchBarActions = isWorkbench && record ? (
+    <>
+      <span ref={setClientScreenBarSlot} className="order-bar__slot" />
+      {openAddPayment ? (
+        <Tooltip title="Добавить платёж">
+          <Button aria-label="Добавить платёж" icon={<WalletOutlined />} onClick={openAddPayment} />
+        </Tooltip>
+      ) : null}
+      {workbenchPrintItems.length > 0 ? (
+        <Dropdown trigger={['click']} menu={{ items: workbenchPrintItems, onClick: handleWorkbenchAction }}>
+          <Tooltip title="Печать и экспорт">
+            <Button aria-label="Печать и экспорт" icon={<PrinterOutlined />} loading={isAnyExcelExporting || isSnapshotExporting} />
+          </Tooltip>
+        </Dropdown>
+      ) : null}
+      {canEditOrderContent && record.order_id ? (
+        <Tooltip title="Изменить">
+          <Button aria-label="Изменить" type="primary" icon={<EditOutlined />} onClick={() => navigate(`/orders/edit/${record.order_id}`)} />
+        </Tooltip>
+      ) : null}
+      {orderSendAction}
+      {workbenchMoreItems.length > 0 ? (
+        <Dropdown trigger={['click']} menu={{ items: workbenchMoreItems, onClick: handleWorkbenchAction }}>
+          <Tooltip title="Ещё действия">
+            <Button aria-label="Ещё действия" icon={<EllipsisOutlined />} loading={isRefreshingOrder} />
+          </Tooltip>
+        </Dropdown>
+      ) : null}
+    </>
+  ) : null;
+  // Classic desktop head: its «⋯» menu, shared with the bar shown while the head is scrolled away.
+  const classicMoreMenu = {
+    items: [
+      ...(canExportOrders
+        ? [
+            {
+              key: 'excel-without-prices',
+              icon: <FileExcelOutlined />,
+              label: 'Excel для производства',
+              disabled: productionExcelDisabled,
+            },
+          ]
+        : []),
+      ...(canExportOrders && canViewFinancials
+        ? [
+            {
+              key: 'pdf',
+              icon: <FilePdfOutlined />,
+              label: 'Экспорт в PDF',
+              disabled: !record || details.length === 0,
+            },
+            {
+              key: 'json',
+              icon: <FileTextOutlined />,
+              label: 'JSON snapshot',
+              disabled: !record || isSnapshotExporting,
+            },
+          ]
+        : []),
+      ...(canExportOrders && (canMoveOrderProject || canDeleteOrder)
+        ? [
+            {
+              type: 'divider' as const,
+            },
+          ]
+        : []),
+      ...reworkMenuItems,
+      ...(canMoveOrderProject
+        ? [
+            {
+              key: 'move-project',
+              icon: <SwapOutlined />,
+              label: 'Перенести в другой проект',
+            },
+          ]
+        : []),
+      ...(canDeleteOrder
+        ? [
+            {
+              key: 'delete-order',
+              icon: <DeleteOutlined />,
+              label: 'Удалить заказ',
+              danger: true,
+            },
+          ]
+        : []),
+    ],
+    onClick: ({ key }: { key: string }) => {
+      if (key === 'excel-without-prices') {
+        void handleExportExcel('without-prices');
+      }
+      if (key === 'pdf') {
+        handlePrint();
+      }
+      if (key === 'json') {
+        void handleExportSnapshot();
+      }
+      if (key === 'move-project') {
+        setMoveModalOpen(true);
+      }
+      if (key === 'rework-start') {
+        setReworkStartRequest((n) => n + 1);
+      }
+      if (key === 'delete-order') {
+        handleDeleteOrder();
+      }
+    },
+  };
+  const classicMoreMenuShown = canExportOrders || canMoveOrderProject || canDeleteOrder || reworkMenuItems.length > 0;
+  const classicBarActions = !isWorkbench && !isOperational && !isMobile && record && !deletedOrder ? (
+    <>
+      <span ref={setClientScreenBarSlot} className="order-bar__slot" />
+      {canEditOrderContent ? (
+        <Tooltip title="Изменить">
+          <Button aria-label="Изменить" icon={<EditOutlined />} onClick={() => navigate(`/orders/edit/${record.order_id}`)} />
+        </Tooltip>
+      ) : null}
+      {canUpdateOrders ? (
+        <Tooltip title="Обновить">
+          <Button aria-label="Обновить" icon={<ReloadOutlined />} onClick={() => void handleRefreshOrder()} loading={isRefreshingOrder} />
+        </Tooltip>
+      ) : null}
+      {canExportOrders && canViewFinancials ? (
+        <>
+          <Tooltip title="Печать">
+            <Button aria-label="Печать" type="primary" icon={<PrinterOutlined />} onClick={handlePrint} disabled={details.length === 0} />
+          </Tooltip>
+          <Tooltip title="Экспорт в Excel">
+            <Button
+              aria-label="Экспорт в Excel"
+              icon={<FileExcelOutlined />}
+              onClick={() => void handleExportExcel()}
+              loading={isExporting}
+              disabled={details.length === 0 || isClientResolving || isAnyExcelExporting}
+            />
+          </Tooltip>
+        </>
+      ) : null}
+      {canExportOrders ? (
+        <Tooltip title="PDF для производства">
+          <Button
+            aria-label="PDF для производства"
+            icon={<FilePdfOutlined />}
+            style={{ ...productionPdfButtonStyle, minWidth: 28, minHeight: 28 }}
+            onClick={handleProductionPdf}
+            disabled={productionPdfDisabled}
+          />
+        </Tooltip>
+      ) : null}
+      {orderSendAction}
+      {classicMoreMenuShown ? (
+        <Dropdown trigger={['click']} menu={classicMoreMenu}>
+          <Tooltip title="Ещё действия">
+            <Button aria-label="Ещё действия" icon={<EllipsisOutlined />} loading={isSnapshotExporting} />
           </Tooltip>
         </Dropdown>
       ) : null}
@@ -3666,86 +3805,10 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                 </>
               ) : null}
               {orderSendAction}
-              {canExportOrders || canMoveOrderProject || canDeleteOrder || reworkMenuItems.length > 0 ? (
+              {classicMoreMenuShown ? (
                 <Dropdown
                   trigger={['click']}
-                  menu={{
-                    items: [
-                      ...(canExportOrders
-                        ? [
-                            {
-                              key: 'excel-without-prices',
-                              icon: <FileExcelOutlined />,
-                              label: 'Excel для производства',
-                              disabled: productionExcelDisabled,
-                            },
-                          ]
-                        : []),
-                      ...(canExportOrders && canViewFinancials
-                        ? [
-                            {
-                              key: 'pdf',
-                              icon: <FilePdfOutlined />,
-                              label: 'Экспорт в PDF',
-                              disabled: !record || details.length === 0,
-                            },
-                            {
-                              key: 'json',
-                              icon: <FileTextOutlined />,
-                              label: 'JSON snapshot',
-                              disabled: !record || isSnapshotExporting,
-                            },
-                          ]
-                        : []),
-                      ...(canExportOrders && (canMoveOrderProject || canDeleteOrder)
-                        ? [
-                            {
-                              type: 'divider' as const,
-                            },
-                          ]
-                        : []),
-                      ...reworkMenuItems,
-                      ...(canMoveOrderProject
-                        ? [
-                            {
-                              key: 'move-project',
-                              icon: <SwapOutlined />,
-                              label: 'Перенести в другой проект',
-                            },
-                          ]
-                        : []),
-                      ...(canDeleteOrder
-                        ? [
-                            {
-                              key: 'delete-order',
-                              icon: <DeleteOutlined />,
-                              label: 'Удалить заказ',
-                              danger: true,
-                            },
-                          ]
-                        : []),
-                    ],
-                    onClick: ({ key }) => {
-                      if (key === 'excel-without-prices') {
-                        void handleExportExcel('without-prices');
-                      }
-                      if (key === 'pdf') {
-                        handlePrint();
-                      }
-                      if (key === 'json') {
-                        void handleExportSnapshot();
-                      }
-                      if (key === 'move-project') {
-                        setMoveModalOpen(true);
-                      }
-                      if (key === 'rework-start') {
-                        setReworkStartRequest((n) => n + 1);
-                      }
-                      if (key === 'delete-order') {
-                        handleDeleteOrder();
-                      }
-                    },
-                  }}
+                  menu={classicMoreMenu}
                 >
                   <Tooltip title="Ещё действия">
                     <Button
@@ -3797,7 +3860,10 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                   showFinancials={canViewFinancials}
                   hdfDetails={hdfDetails}
                   onRefreshOrder={refreshOrderShow}
-                  compactActions={<>{workbenchPaymentButton}{workbenchEditButton}{workbenchBarSendAction}</>}
+                  compactActions={workbenchBarActions}
+                  onCompactTwoRowsChange={setOrderBarTwoRows}
+                  detailMaterialNames={headerMaterialNames}
+                  headerMaterialName={headerMaterialName}
                 />
               </div>
             </>
@@ -3940,6 +4006,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               showFinancials={canViewFinancials}
               hdfDetails={hdfDetails}
               actions={workbenchHeadActions}
+              compactActions={classicBarActions}
+              onCompactTwoRowsChange={setOrderBarTwoRows}
               projectLabel={featureFlags.projects && projectId ? projectLabel : null}
               onAddPayment={openAddPayment}
               onRefreshOrder={refreshOrderShow}
