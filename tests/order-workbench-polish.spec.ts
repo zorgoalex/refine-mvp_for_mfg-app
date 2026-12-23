@@ -371,6 +371,8 @@ test.describe('Workbench orders polish', () => {
                 await expect(bar).toHaveAttribute('data-rows', String(rows));
                 await expect.poll(async () => (await bar.boundingBox())?.height).toBe(rows === 1 ? oneRow : oneRow * 1.5);
                 await expect(materials).toBeVisible();
+                // the materials are never cut, whatever else gives way
+                expect(await materials.evaluate((element) => [element, ...element.querySelectorAll('*')].some((item) => item.scrollWidth > item.clientWidth + 1 && getComputedStyle(item).display !== 'inline'))).toBe(false);
                 // the bar neither hides under the sticky table header nor sticks out of the page
                 const fit = await bar.evaluate((element) => {
                     const box = element.getBoundingClientRect();
