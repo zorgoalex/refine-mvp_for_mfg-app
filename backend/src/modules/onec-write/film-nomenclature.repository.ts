@@ -25,10 +25,11 @@ const UUID_KEY = `lower(m.source_key) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 const LIVE_ITEM = `m.entity_code = 'items' AND NOT m.deleted AND m.missing_in_source_at IS NULL
   AND COALESCE(m.data->>'IsFolder', 'false') <> 'true' AND COALESCE(m.data->>'DeletionMark', 'false') <> 'true'
   AND ${UUID_KEY}`;
-// The film is found by its unique index: a comparison as text reads every film for every item (3 s for the film group).
+/** The film `f` linked to the item `m`, by the unique index: a comparison as text reads every film for every item (seconds). */
+const FILM_OF_ITEM = `f.ref_key_1c = CASE WHEN ${UUID_KEY} THEN m.source_key::uuid END`;
 const ITEM_COLUMNS = `lower(m.source_key) AS ref, COALESCE(NULLIF(btrim(m.data->>'Description'), ''), '—') AS name,
   NULLIF(btrim(m.data->>'Code'), '') AS code,
-  (SELECT f.film_name FROM films f WHERE f.ref_key_1c = CASE WHEN ${UUID_KEY} THEN m.source_key::uuid END) AS film_name`;
+  (SELECT f.film_name FROM films f WHERE ${FILM_OF_ITEM}) AS film_name`;
 /** The comparison of 1C (`NAME_EXISTS`): the case and extra spaces do not matter. */
 const plainName = (expr: string) => `lower(btrim(regexp_replace(coalesce(${expr}, ''), '\\s+', ' ', 'g')))`;
 
@@ -59,7 +60,7 @@ export class FilmNomenclatureRepository {
       `WITH g AS (SELECT lower(onec_ref::text) AS ref FROM onec_write_mappings WHERE source_id = $1 AND kind = 'film_group' AND erp_key = 'films:group' AND onec_ref IS NOT NULL)
        SELECT ${ITEM_COLUMNS} FROM onec_etl_mirror_rows m WHERE m.source_id = $1 AND ${LIVE_ITEM}
           AND (NOT EXISTS (SELECT 1 FROM g) OR lower(m.data->>'Parent_Key') IN (SELECT ref FROM g)
-               OR EXISTS (SELECT 1 FROM films f WHERE f.ref_key_1c::text = lower(m.source_key)))`, [sourceId])).rows.map(toItem);
+               OR EXISTS (SELECT 1 FROM films f WHERE ${FILM_OF_ITEM}))`, [sourceId])).rows.map(toItem);
   }
 
   /** Search for «Связать»: by name or code within the bases of the active agents. */
