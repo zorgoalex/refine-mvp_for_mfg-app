@@ -50,31 +50,31 @@ export class CncDetailedMachinePreviewError extends Error {
   }
 }
 
-class LruCache<Key, Value> {
-  private readonly values = new Map<Key, Value>();
+/** Shares one request per key and keeps the most recently used ones; a failed request is not kept. */
+class PromiseCache<Value> {
+  private readonly requests = new Map<string, Promise<Value>>();
 
   constructor(private readonly limit: number) {}
 
-  get(key: Key): Value | undefined {
-    const value = this.values.get(key);
-    if (value === undefined) return undefined;
-    this.values.delete(key);
-    this.values.set(key, value);
-    return value;
-  }
+  load(key: string, loader: () => Promise<Value>): Promise<Value> {
+    const cached = this.requests.get(key);
+    const request = cached ?? loader();
+    this.requests.delete(key);
+    this.requests.set(key, request);
+    if (cached) return cached;
 
-  set(key: Key, value: Value): void {
-    this.values.delete(key);
-    this.values.set(key, value);
-    while (this.values.size > this.limit) {
-      const oldestKey = this.values.keys().next().value as Key | undefined;
-      if (oldestKey === undefined) break;
-      this.values.delete(oldestKey);
+    request.catch(() => {
+      if (this.requests.get(key) === request) this.requests.delete(key);
+    });
+    if (this.requests.size > this.limit) {
+      const [oldestKey] = this.requests.keys();
+      this.requests.delete(oldestKey);
     }
+    return request;
   }
 
   clear(): void {
-    this.values.clear();
+    this.requests.clear();
   }
 }
 
@@ -95,12 +95,9 @@ const defaultDependencies: CncDetailedMachinePreviewDependencies = {
   fetchScreenshot: async (imageUrl) => (await cncTelegramApi.downloadSheetImage(imageUrl)).blob,
 };
 
-const resultCache = new LruCache<string, CutResultDto>(CNC_MACHINE_RESULT_CACHE_LIMIT);
-const svgCache = new LruCache<string, string>(CNC_MACHINE_SVG_CACHE_LIMIT);
-const screenshotCache = new LruCache<string, Blob>(CNC_MACHINE_SCREENSHOT_CACHE_LIMIT);
-const resultRequests = new Map<string, Promise<CutResultDto>>();
-const svgRequests = new Map<string, Promise<string>>();
-const screenshotRequests = new Map<string, Promise<Blob>>();
+const resultCache = new PromiseCache<CutResultDto>(CNC_MACHINE_RESULT_CACHE_LIMIT);
+const svgCache = new PromiseCache<string>(CNC_MACHINE_SVG_CACHE_LIMIT);
+const screenshotCache = new PromiseCache<Blob>(CNC_MACHINE_SCREENSHOT_CACHE_LIMIT);
 
 export async function loadCncDetailedMachineSvgPreview(
   source: CncDetailedMachineSource,
@@ -112,9 +109,7 @@ export async function loadCncDetailedMachineSvgPreview(
   }
 
   const resultKey = `${source.cutJobId}:${source.resultNo}`;
-  const result = await loadCached(
-    resultCache,
-    resultRequests,
+  const result = await resultCache.load(
     resultKey,
     () => dependencies.getResult(source.cutJobId!, source.resultNo!),
   );
@@ -124,9 +119,7 @@ export async function loadCncDetailedMachineSvgPreview(
   }
 
   const sheets = await Promise.all(matchingSheets.map(async (sheet) => {
-    const svgText = await loadCached(
-      svgCache,
-      svgRequests,
+    const svgText = await svgCache.load(
       sheet.key,
       async () => {
         const blob = await dependencies.fetchSheetSvg(
@@ -149,43 +142,11 @@ export function loadCncDetailedMachineScreenshot(
   imageUrl: string,
   dependencies: CncDetailedMachinePreviewDependencies = defaultDependencies,
 ): Promise<Blob> {
-  return loadCached(
-    screenshotCache,
-    screenshotRequests,
-    imageUrl,
-    () => dependencies.fetchScreenshot(imageUrl),
-  );
+  return screenshotCache.load(imageUrl, () => dependencies.fetchScreenshot(imageUrl));
 }
 
 export function clearCncDetailedMachinePreviewCaches(): void {
   resultCache.clear();
   svgCache.clear();
   screenshotCache.clear();
-  resultRequests.clear();
-  svgRequests.clear();
-  screenshotRequests.clear();
-}
-
-async function loadCached<Key, Value>(
-  cache: LruCache<Key, Value>,
-  requests: Map<Key, Promise<Value>>,
-  key: Key,
-  loader: () => Promise<Value>,
-): Promise<Value> {
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-
-  const pending = requests.get(key);
-  if (pending) return pending;
-
-  const request = loader()
-    .then((value) => {
-      cache.set(key, value);
-      return value;
-    })
-    .finally(() => {
-      requests.delete(key);
-    });
-  requests.set(key, request);
-  return request;
 }

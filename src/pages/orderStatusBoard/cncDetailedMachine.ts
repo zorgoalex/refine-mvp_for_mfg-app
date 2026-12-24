@@ -111,18 +111,31 @@ export function selectCncMachineResultSheets(
   return sheets;
 }
 
-export function cncPacketHasOtherMaterialMarker(packet: CncTelegramPacket): boolean {
-  const metadata = [
-    packet.materialName,
-    packet.programName ?? '',
-    packet.externalPacketKey,
-    ...packet.comments,
-  ];
-  if (metadata.some((text) => CNC_OTHER_MATERIAL_MARKER_PATTERN.test(text))) return true;
+type CncMaterialKind = 'mdf' | 'other' | 'unknown';
 
-  const materialName = packet.materialName.trim();
-  if (!materialName || CNC_UNKNOWN_MATERIAL_PATTERN.test(materialName)) return false;
-  return !CNC_MDF_MATERIAL_PATTERN.test(materialName);
+// Empty and unrecognised names are neither MDF nor other material.
+function classifyCncMaterial(materialName: string | null | undefined): CncMaterialKind {
+  const normalized = materialName?.trim() ?? '';
+  if (!normalized) return 'unknown';
+  if (CNC_OTHER_MATERIAL_MARKER_PATTERN.test(normalized)) return 'other';
+  if (CNC_UNKNOWN_MATERIAL_PATTERN.test(normalized)) return 'unknown';
+  return CNC_MDF_MATERIAL_PATTERN.test(normalized) ? 'mdf' : 'other';
+}
+
+// A marker anywhere in the file's metadata outweighs its material name.
+function classifyCncPacket(packet: CncTelegramPacket): CncMaterialKind {
+  const metadata = [packet.programName ?? '', packet.externalPacketKey, ...packet.comments];
+  return metadata.some((text) => CNC_OTHER_MATERIAL_MARKER_PATTERN.test(text))
+    ? 'other'
+    : classifyCncMaterial(packet.materialName);
+}
+
+export function cncPacketHasOtherMaterialMarker(packet: CncTelegramPacket): boolean {
+  return classifyCncPacket(packet) === 'other';
+}
+
+export function cncPacketCountsForMdfReadiness(packet: CncTelegramPacket): boolean {
+  return classifyCncPacket(packet) === 'mdf';
 }
 
 // A Bazis-cut set is other-material when any of its details names a non-MDF
@@ -133,31 +146,12 @@ export function cncBazisCutSetHasOtherMaterial(
   return card.items.some((item) => cncMaterialNameIsOther(item.materialName));
 }
 
-// One detail named in a non-MDF material (ЛДСП, ХДФ…); empty or unrecognised names do not count.
 export function cncMaterialNameIsOther(materialName: string | null | undefined): boolean {
-  const normalized = materialName?.trim() ?? '';
-  if (!normalized) return false;
-  if (CNC_OTHER_MATERIAL_MARKER_PATTERN.test(normalized)) return true;
-  if (CNC_UNKNOWN_MATERIAL_PATTERN.test(normalized)) return false;
-  return !CNC_MDF_MATERIAL_PATTERN.test(normalized);
+  return classifyCncMaterial(materialName) === 'other';
 }
 
 export function cncMaterialNameIsMdf(materialName: string | null | undefined): boolean {
-  const normalized = materialName?.trim() ?? '';
-  if (!normalized || CNC_UNKNOWN_MATERIAL_PATTERN.test(normalized)) return false;
-  if (CNC_OTHER_MATERIAL_MARKER_PATTERN.test(normalized)) return false;
-  return CNC_MDF_MATERIAL_PATTERN.test(normalized);
-}
-
-export function cncPacketCountsForMdfReadiness(packet: CncTelegramPacket): boolean {
-  const metadata = [
-    packet.materialName,
-    packet.programName ?? '',
-    packet.externalPacketKey,
-    ...packet.comments,
-  ];
-  if (metadata.some((text) => CNC_OTHER_MATERIAL_MARKER_PATTERN.test(text))) return false;
-  return cncMaterialNameIsMdf(packet.materialName);
+  return classifyCncMaterial(materialName) === 'mdf';
 }
 
 function isExactMatch(item: CncTelegramPacketItem, bathItem: CncTelegramBathItem): boolean {

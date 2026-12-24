@@ -4,7 +4,6 @@ import type { OrderStatusBoardCard } from '../../api/types/orderStatusBoardApi.t
 import {
   classifyOrderStatusBoardMoveFailure,
   executeOrderStatusBoardMove,
-  isCncPreviewRequestCurrent,
   releaseCncPreviewLoadKey,
   reserveOrderStatusBoardMutation,
   resolveStatusBoardEdgeButtonInsets,
@@ -223,12 +222,6 @@ describe('order status board interactions', () => {
     expect(releaseCncPreviewLoadKey('bath:1', 'bath:1', false)).toBeNull();
     expect(releaseCncPreviewLoadKey('bath:1', 'bath:1', true)).toBe('bath:1');
     expect(releaseCncPreviewLoadKey('bath:2', 'bath:1', false)).toBe('bath:2');
-  });
-
-  it('prevents a cancelled or stale PDF request from settling a newer same-key request', () => {
-    expect(isCncPreviewRequestCurrent(false, 2, 2)).toBe(true);
-    expect(isCncPreviewRequestCurrent(true, 2, 2)).toBe(false);
-    expect(isCncPreviewRequestCurrent(false, 3, 2)).toBe(false);
   });
 });
 

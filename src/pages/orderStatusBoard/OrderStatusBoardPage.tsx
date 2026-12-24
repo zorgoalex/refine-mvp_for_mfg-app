@@ -144,7 +144,6 @@ import type { LabelCutMapFallbackImage } from '../../api/types/labelsApi.types';
 import {
   classifyOrderStatusBoardMoveFailure,
   executeOrderStatusBoardMove,
-  isCncPreviewRequestCurrent,
   releaseCncPreviewLoadKey,
   reserveOrderStatusBoardMutation,
   resolveStatusBoardEdgeButtonInsets,
@@ -179,7 +178,9 @@ import {
   isCncCardSummaryOnly,
   isCncOrderHiddenFromMdfBoard,
   mergeOrderStatusBoardColumnPage,
+  nonNegativeInteger,
   parseOrderStatusBoardViewState,
+  positiveIntegerOrNull,
   resolveMdfBoardHiddenOrderStatusIds,
   serializeOrderStatusBoardViewState,
   toggleCncCardStandardOverride,
@@ -187,6 +188,7 @@ import {
   type CncCardDisplayMode,
   type CncOrderMissingDetail,
   type CncOrderSearchPeriod,
+  type CncSearchedOrderItem,
   type MdfBoardHiddenStatusesSetting,
   type OrderStatusBoardViewState,
 } from './model';
@@ -230,6 +232,8 @@ import {
   type CncDetailedMachineSvgPreview,
 } from './cncDetailedMachinePreview';
 import { fetchCncMdfBoardSheetSvg } from './cncMdfSheetPreview';
+import type { CncPdfPagePreview } from './cncPdfPreview';
+import { useStoredChoice } from './useStoredChoice';
 
 const BOARD_DRAG_TYPE = 'ORDER_STATUS_BOARD_CARD';
 const CNC_BOARD_DRAG_TYPE = 'CNC_STATUS_BOARD_CARD';
@@ -252,6 +256,21 @@ const CncLabelActionLoadingButton: React.FC = () => (
   <Button className="app-hit-area-sm" size="small" icon={<TagsOutlined />} loading disabled>
     Бирки
   </Button>
+);
+const StatusBoardRefreshButton: React.FC<{
+  className?: string;
+  loading: boolean;
+  onRefresh: () => void;
+}> = ({ className, loading, onRefresh }) => (
+  <Tooltip title="Обновить доску">
+    <Button
+      className={className}
+      aria-label="Обновить доску"
+      icon={<ReloadOutlined />}
+      loading={loading}
+      onClick={onRefresh}
+    />
+  </Tooltip>
 );
 const CNC_ORDER_SEARCH_PERIOD_OPTIONS: Array<{
   label: string;
@@ -836,12 +855,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   viewStateRef.current = viewState;
   const [cardDisplayMode, setCardDisplayMode] =
     useState<StatusBoardCardDisplayMode>('compact');
-  const [cncCardDisplayMode, setCncCardDisplayMode] =
-    useState<CncCardDisplayMode>(() => readCncCardDisplayPreference(currentUser?.id));
-  const [cncMobileFontSize, setCncMobileFontSize] =
-    useState<CncMobileFontSize>(() => readCncMobileFontSizePreference(currentUser?.id));
-  const [cncMobileColumnScale, setCncMobileColumnScale] =
-    useState<CncMobileColumnScale>(() => readCncMobileColumnScalePreference(currentUser?.id));
+  const [cncCardDisplayMode, updateCncCardDisplayMode] = useStoredChoice<CncCardDisplayMode>(
+    CNC_CARD_DISPLAY_STORAGE_PREFIX, currentUser?.id, CNC_CARD_DISPLAY_OPTIONS, 'standard');
+  const [cncMobileFontSize, updateCncMobileFontSize] = useStoredChoice<CncMobileFontSize>(
+    CNC_MOBILE_FONT_SIZE_STORAGE_PREFIX, currentUser?.id, CNC_MOBILE_FONT_SIZE_OPTIONS, 'normal');
+  const [cncMobileColumnScale, updateCncMobileColumnScale] = useStoredChoice<CncMobileColumnScale>(
+    CNC_MOBILE_COLUMN_SCALE_STORAGE_PREFIX, currentUser?.id, CNC_MOBILE_COLUMN_SCALE_OPTIONS, 'normal');
   const [mobileToolbarExpanded, setMobileToolbarExpanded] = useState(false);
   // The order-search dropdown closes after Enter or a pick so it does not cover the cards below.
   const [cncOrderSearchOpen, setCncOrderSearchOpen] = useState(false);
@@ -1276,15 +1295,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   }, [active, datasetKey, mdfWorkdayTodayOpenPatchNeeded]);
 
   useEffect(() => {
-    setCncCardDisplayMode(readCncCardDisplayPreference(currentUser?.id));
-  }, [currentUser?.id]);
-
-  useEffect(() => {
-    setCncMobileFontSize(readCncMobileFontSizePreference(currentUser?.id));
-    setCncMobileColumnScale(readCncMobileColumnScalePreference(currentUser?.id));
-  }, [currentUser?.id]);
-
-  useEffect(() => {
     if (!active) return undefined;
     const refreshWhenVisible = () => {
       if (
@@ -1516,27 +1526,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         ),
       })),
     [],
-  );
-  const updateCncCardDisplayMode = useCallback(
-    (mode: CncCardDisplayMode) => {
-      setCncCardDisplayMode(mode);
-      writeCncCardDisplayPreference(currentUser?.id, mode);
-    },
-    [currentUser?.id],
-  );
-  const updateCncMobileFontSize = useCallback(
-    (size: CncMobileFontSize) => {
-      setCncMobileFontSize(size);
-      writeCncMobileFontSizePreference(currentUser?.id, size);
-    },
-    [currentUser?.id],
-  );
-  const updateCncMobileColumnScale = useCallback(
-    (scale: CncMobileColumnScale) => {
-      setCncMobileColumnScale(scale);
-      writeCncMobileColumnScalePreference(currentUser?.id, scale);
-    },
-    [currentUser?.id],
   );
   const tabletBoardSwitchOptions = useMemo(
     () => [
@@ -2764,9 +2753,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       ? todayCncWorkday
       : viewState.cncWorkday ?? todayCncWorkday,
   );
-  const cncNavigationDate = cncSelectedDate;
-  const cncCanStepBack = cncNavigationDate.startOf('day').isAfter(cncMinDate);
-  const cncCanStepForward = cncNavigationDate.startOf('day').isBefore(cncMaxDate);
+  const cncCanStepBack = cncSelectedDate.startOf('day').isAfter(cncMinDate);
+  const cncCanStepForward = cncSelectedDate.startOf('day').isBefore(cncMaxDate);
   const updateCncWorkday = (date: Dayjs) =>
     updateViewState({ cncWorkday: date.format('YYYY-MM-DD'), cncOrderFilters: [] });
   const updateCncDisplayPeriod = (period: CncOrderSearchPeriod) => {
@@ -2825,6 +2813,30 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       )?.focus();
     });
   };
+  const cardSortRows = (fieldLabel: string, directionLabel: string) => (
+    <>
+      <div className="status-board-toolbar__sort-row">
+        <Typography.Text>Сортировать по</Typography.Text>
+        <Select<OrderStatusBoardSortBy>
+          value={viewState.sortBy}
+          options={STATUS_BOARD_SORT_FIELD_OPTIONS}
+          onChange={(sortBy) => updateViewState({ sortBy })}
+          aria-label={fieldLabel}
+        />
+      </div>
+      <div className="status-board-toolbar__sort-row">
+        <Typography.Text>Показывать сначала</Typography.Text>
+        <Segmented
+          value={viewState.sortOrder}
+          options={sortDirectionOptions}
+          onChange={(sortOrder) =>
+            updateViewState({ sortOrder: sortOrder as OrderStatusBoardSortOrder })
+          }
+          aria-label={directionLabel}
+        />
+      </div>
+    </>
+  );
   const cncSettingsContent = (
     <section className="status-board-settings__modes" aria-label="Настройки отображения МДФ-доски">
       <strong>Отображение</strong>
@@ -2915,26 +2927,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         aria-label="Сортировка карточек заказов МДФ-доски"
       >
         <strong>Сортировка заказов</strong>
-        <div className="status-board-toolbar__sort-row">
-          <Typography.Text>Сортировать по</Typography.Text>
-          <Select<OrderStatusBoardSortBy>
-            value={viewState.sortBy}
-            options={STATUS_BOARD_SORT_FIELD_OPTIONS}
-            onChange={(sortBy) => updateViewState({ sortBy })}
-            aria-label="Свойство сортировки заказов МДФ-доски"
-          />
-        </div>
-        <div className="status-board-toolbar__sort-row">
-          <Typography.Text>Показывать сначала</Typography.Text>
-          <Segmented
-            value={viewState.sortOrder}
-            options={sortDirectionOptions}
-            onChange={(sortOrder) =>
-              updateViewState({ sortOrder: sortOrder as OrderStatusBoardSortOrder })
-            }
-            aria-label="Направление сортировки заказов МДФ-доски"
-          />
-        </div>
+        {cardSortRows('Свойство сортировки заказов МДФ-доски', 'Направление сортировки заказов МДФ-доски')}
       </div>
     </section>
   );
@@ -2947,26 +2940,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       <span className="status-board-settings__hint">
         Применяется ко всем колонкам этой доски и сохраняется в текущем браузере.
       </span>
-      <div className="status-board-toolbar__sort-row">
-        <Typography.Text>Сортировать по</Typography.Text>
-        <Select<OrderStatusBoardSortBy>
-          value={viewState.sortBy}
-          options={STATUS_BOARD_SORT_FIELD_OPTIONS}
-          onChange={(sortBy) => updateViewState({ sortBy })}
-          aria-label="Поле сортировки карточек"
-        />
-      </div>
-      <div className="status-board-toolbar__sort-row">
-        <Typography.Text>Показывать сначала</Typography.Text>
-        <Segmented
-          value={viewState.sortOrder}
-          options={sortDirectionOptions}
-          onChange={(sortOrder) =>
-            updateViewState({ sortOrder: sortOrder as OrderStatusBoardSortOrder })
-          }
-          aria-label="Направление сортировки карточек"
-        />
-      </div>
+      {cardSortRows('Поле сортировки карточек', 'Направление сортировки карточек')}
     </section>
   );
   const statusBoardPageStyle = useMemo<StatusBoardPageStyle | undefined>(() => (
@@ -3021,14 +2995,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                         Обновлено {formatDateTime(generatedAt)}
                       </Typography.Text>
                     ) : null}
-                    <Tooltip title="Обновить доску">
-                      <Button
-                        aria-label="Обновить доску"
-                        icon={<ReloadOutlined />}
-                        loading={loading}
-                        onClick={() => void fetchInitial()}
-                      />
-                    </Tooltip>
+                    <StatusBoardRefreshButton loading={loading} onRefresh={() => void fetchInitial()} />
                   </>
                 )}
               </>
@@ -3050,14 +3017,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                   Обновлено {formatDateTime(generatedAt)}
                 </Typography.Text>
               )}
-              <Tooltip title="Обновить доску">
-                <Button
-                  aria-label="Обновить доску"
-                  icon={<ReloadOutlined />}
-                  loading={loading}
-                  onClick={() => void fetchInitial()}
-                />
-              </Tooltip>
+              <StatusBoardRefreshButton loading={loading} onRefresh={() => void fetchInitial()} />
             </div>
           </div>
         )}
@@ -3208,15 +3168,11 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 }
               />
             </div>
-            <Tooltip title="Обновить доску">
-              <Button
-                className="status-board-toolbar__tablet-refresh"
-                aria-label="Обновить доску"
-                icon={<ReloadOutlined />}
-                loading={loading}
-                onClick={() => void fetchInitial()}
-              />
-            </Tooltip>
+            <StatusBoardRefreshButton
+              className="status-board-toolbar__tablet-refresh"
+              loading={loading}
+              onRefresh={() => void fetchInitial()}
+            />
             <StatusBoardColumnSettingsButton
               key={STATUS_BOARD_COLUMN_PREFERENCE_KEYS[viewState.view]}
               boardLabel={STATUS_BOARD_LABELS[viewState.view]}
@@ -3244,7 +3200,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 aria-label="Предыдущий день"
                 icon={<LeftOutlined />}
                 disabled={!cncCanStepBack}
-                onClick={() => updateCncWorkday(cncNavigationDate.subtract(1, 'day'))}
+                onClick={() => updateCncWorkday(cncSelectedDate.subtract(1, 'day'))}
               />
             </Tooltip>
             <DatePicker
@@ -3269,7 +3225,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 aria-label="Следующий день"
                 icon={<RightOutlined />}
                 disabled={!cncCanStepForward}
-                onClick={() => updateCncWorkday(cncNavigationDate.add(1, 'day'))}
+                onClick={() => updateCncWorkday(cncSelectedDate.add(1, 'day'))}
               />
             </Tooltip>
             <Tooltip title="Перейти на сегодняшнюю дату">
@@ -3397,15 +3353,11 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 onClick={() => setCncDetailedEnabled((current) => !current)}
               />
             </Tooltip>
-            <Tooltip title="Обновить доску">
-              <Button
-                className="status-board-toolbar__tablet-refresh"
-                aria-label="Обновить доску"
-                icon={<ReloadOutlined />}
-                loading={loading}
-                onClick={() => void fetchInitial()}
-              />
-            </Tooltip>
+            <StatusBoardRefreshButton
+              className="status-board-toolbar__tablet-refresh"
+              loading={loading}
+              onRefresh={() => void fetchInitial()}
+            />
             <StatusBoardColumnSettingsButton
               key={STATUS_BOARD_COLUMN_PREFERENCE_KEYS.cnc_today}
               boardLabel={STATUS_BOARD_LABELS.cnc_today}
@@ -3578,7 +3530,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 focusedCardId={viewState.cncCardId}
                 showOrdersColumn={cncDetailedWorkspaceActive || cncOrdersColumnVisible}
                 loading={cncColumnsLoading}
-                printDate={cncNavigationDate.format(DATE_FORMAT)}
+                printDate={cncSelectedDate.format(DATE_FORMAT)}
                 onSelectRelation={toggleCncRelation}
                 onSelectDetailedBath={selectCncDetailedBath}
                 onCloseDetailedBath={closeCncDetailedBath}
@@ -4208,23 +4160,15 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   const detailedBathActive = detailedEnabled && Boolean(detailedContext?.activeBathId);
   const displayColumns = useMemo<CncTelegramTodayDisplayColumn[]>(
     () => {
-      const primaryColumns = detailedBathActive
-        ? CNC_STATUS_BOARD_COLUMN_DEFINITIONS
-            .filter((definition) => !isCncOrderColumnKey(definition.key))
-            .map((definition) => manualDisplayColumns.find((column) => column.key === definition.key) ?? ({
-              key: definition.key as CncTelegramTodayColumn['key'],
-              title: definition.label,
-              total: 0,
-              packets: [],
-              baths: [],
-              bazisCutSets: [],
-            }))
-        : CNC_STATUS_BOARD_COLUMN_DEFINITIONS
-            .filter((definition) => !isCncOrderColumnKey(definition.key))
-            .flatMap((definition) => {
-              const column = manualDisplayColumns.find((candidate) => candidate.key === definition.key);
-              return column ? [column] : [];
-            });
+      const primaryColumns = CNC_STATUS_BOARD_COLUMN_DEFINITIONS
+        .filter((definition) => !isCncOrderColumnKey(definition.key))
+        .flatMap((definition) => {
+          const column = manualDisplayColumns.find((candidate) => candidate.key === definition.key);
+          if (column) return [column];
+          return detailedBathActive
+            ? [createCncPlaceholderColumn(definition.key as CncTelegramTodayColumn['key'], definition.label)]
+            : [];
+        });
       const terminalColumns = CNC_TERMINAL_COLUMN_DEFINITIONS.flatMap((definition) => {
         const column = manualDisplayColumns.find((candidate) => candidate.key === definition.key);
         return column ? [column] : [];
@@ -4232,35 +4176,18 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
       return [
         ...primaryColumns,
         ...(showOrdersColumn
-          ? [
-              {
-                key: 'orders' as const,
-                title: 'Заказы',
-                total: loading ? 0 : orderDisplayCards.orders.length,
+          ? CNC_ORDER_DISPLAY_COLUMN_KEYS.map((key) => {
+              const cards = loading ? [] : orderDisplayCards[key];
+              return {
+                key,
+                title: cncColumnTitleByKey(key),
+                total: cards.length,
                 packets: [],
                 baths: [],
                 bazisCutSets: [],
-                orderCards: loading ? [] : orderDisplayCards.orders,
-              },
-              {
-                key: 'orders_ready' as const,
-                title: 'Готов к выдаче',
-                total: loading ? 0 : orderDisplayCards.orders_ready.length,
-                packets: [],
-                baths: [],
-                bazisCutSets: [],
-                orderCards: loading ? [] : orderDisplayCards.orders_ready,
-              },
-              {
-                key: 'orders_issued' as const,
-                title: 'Выдан',
-                total: loading ? 0 : orderDisplayCards.orders_issued.length,
-                packets: [],
-                baths: [],
-                bazisCutSets: [],
-                orderCards: loading ? [] : orderDisplayCards.orders_issued,
-              },
-            ]
+                orderCards: cards,
+              };
+            })
           : []),
         ...terminalColumns,
       ];
@@ -4371,7 +4298,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
         const orderColumnKey = isCncOrderColumnKey(column.key) ? column.key : null;
         const orderColumn = orderColumnKey !== null;
         const terminalColumn = isCncTerminalColumnKey(column.key);
-        const columnClassNames = [`cnc-today-column--${column.key}`];
         const title = cncColumnDisplayTitle(column);
         const totals = buildCncColumnTotals(column, relationContext, detailedContext);
         const searchTotals = buildCncSearchedOrderTotals(column, searchOrderFilters);
@@ -4425,7 +4351,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
             }}
             className={[
               'status-board-column cnc-today-column',
-              ...columnClassNames,
+              `cnc-today-column--${column.key}`,
               dropActive ? 'status-board-column--drop' : '',
               terminalColumn ? 'cnc-today-column--terminal' : '',
               columnCovered ? 'cnc-today-column--detailed-covered' : '',
@@ -5542,7 +5468,6 @@ const CncDetailedMachineMapCard: React.FC<CncDetailedMachineMapCardProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const svgBodyRef = useRef<HTMLDivElement | null>(null);
-  const requestSeqRef = useRef(0);
   const automaticallyExpanded = source.autoExpand && selectedDetailId !== null;
   const expanded = automaticallyExpanded || manuallyExpanded;
   const previewDetailId = source.autoExpand ? selectedDetailId : null;
@@ -5551,8 +5476,6 @@ const CncDetailedMachineMapCard: React.FC<CncDetailedMachineMapCardProps> = ({
     : 'Развернуть карту файла станка';
 
   useEffect(() => {
-    const requestSeq = requestSeqRef.current + 1;
-    requestSeqRef.current = requestSeq;
     setError(null);
     if (!expanded || source.previewKind !== 'svg') {
       setSvgPreview(null);
@@ -5570,20 +5493,18 @@ const CncDetailedMachineMapCard: React.FC<CncDetailedMachineMapCardProps> = ({
     setLoading(true);
     void loadCncDetailedMachineSvgPreview(source, previewDetailId)
       .then((preview) => {
-        if (!isCncPreviewRequestCurrent(cancelled, requestSeqRef.current, requestSeq)) return;
+        if (cancelled) return;
         setSvgPreview((current) => (
           cncDetailedMachinePreviewsShareSheets(current, preview) ? current : preview
         ));
       })
       .catch((previewError: unknown) => {
-        if (!isCncPreviewRequestCurrent(cancelled, requestSeqRef.current, requestSeq)) return;
+        if (cancelled) return;
         setSvgPreview(null);
         setError(errorMessage(previewError, 'Не удалось загрузить SVG-раскладку файла станка'));
       })
       .finally(() => {
-        if (isCncPreviewRequestCurrent(cancelled, requestSeqRef.current, requestSeq)) {
-          setLoading(false);
-        }
+        if (!cancelled) setLoading(false);
       });
 
     return () => {
@@ -7807,20 +7728,14 @@ interface CncBathPdfPreviewProps {
   onClose: () => void;
 }
 
-interface CncBathPdfPagePreview {
-  pageNumber: number;
-  url: string;
-}
-
 const CncBathPdfPreview: React.FC<CncBathPdfPreviewProps> = ({ bath, open, onClose }) => {
-  const requestSeqRef = useRef(0);
   const loadedPdfKeyRef = useRef<string | null>(null);
   const pagePreviewUrlsRef = useRef<string[]>([]);
   const bathDisplayCutNumber = formatCncBathCardCutNumber(bath);
   const [template, setTemplate] = useState(CNC_BATH_DEFAULT_PDF_TEMPLATE);
   const [templateOptions, setTemplateOptions] = useState(CNC_BATH_PDF_TEMPLATE_OPTIONS);
   const [url, setUrl] = useState<string | null>(null);
-  const [pagePreviews, setPagePreviews] = useState<CncBathPdfPagePreview[]>([]);
+  const [pagePreviews, setPagePreviews] = useState<CncPdfPagePreview[]>([]);
   const [blob, setBlob] = useState<Blob | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -7881,10 +7796,6 @@ const CncBathPdfPreview: React.FC<CncBathPdfPreviewProps> = ({ bath, open, onClo
     if (!open || loadedPdfKeyRef.current === pdfPreviewKey) return;
     let cancelled = false;
     let loaded = false;
-    const requestSeq = requestSeqRef.current + 1;
-    requestSeqRef.current = requestSeq;
-    const isCurrentRequest = () =>
-      isCncPreviewRequestCurrent(cancelled, requestSeqRef.current, requestSeq);
     loadedPdfKeyRef.current = pdfPreviewKey;
     setLoading(true);
     setError(null);
@@ -7896,7 +7807,7 @@ const CncBathPdfPreview: React.FC<CncBathPdfPreviewProps> = ({ bath, open, onClo
 
     fetchFreshPdf()
       .then(async (result) => {
-        if (!isCurrentRequest()) return;
+        if (cancelled) return;
         const nextUrl = URL.createObjectURL(result.blob);
         setUrl(nextUrl);
         setBlob(result.blob);
@@ -7905,38 +7816,34 @@ const CncBathPdfPreview: React.FC<CncBathPdfPreviewProps> = ({ bath, open, onClo
         try {
           const { renderCncPdfPagePreviews } = await import('./cncPdfPreview');
           const nextPagePreviews = await renderCncPdfPagePreviews(result.blob);
-          if (!isCurrentRequest()) {
+          if (cancelled) {
             revokeCncPdfPagePreviewUrls(nextPagePreviews);
             return;
           }
           pagePreviewUrlsRef.current = nextPagePreviews.map((preview) => preview.url);
           setPagePreviews(nextPagePreviews);
         } catch (renderError) {
-          if (isCurrentRequest()) {
+          if (!cancelled) {
             setPreviewError(errorMessage(renderError, 'Не удалось показать предпросмотр PDF'));
           }
         }
         loaded = true;
       })
       .catch((previewError: unknown) => {
-        if (isCurrentRequest()) {
-          if (loadedPdfKeyRef.current === pdfPreviewKey) {
-            loadedPdfKeyRef.current = null;
-          }
-          setError(errorMessage(previewError, 'Не удалось загрузить PDF'));
-        }
+        if (cancelled) return;
+        loadedPdfKeyRef.current = null;
+        setError(errorMessage(previewError, 'Не удалось загрузить PDF'));
       })
       .finally(() => {
-        if (isCurrentRequest()) {
-          setLoading(false);
-        }
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
-      requestSeqRef.current += 1;
-      if (!loaded && loadedPdfKeyRef.current === pdfPreviewKey) {
-        loadedPdfKeyRef.current = null;
-      }
+      loadedPdfKeyRef.current = releaseCncPreviewLoadKey(
+        loadedPdfKeyRef.current,
+        pdfPreviewKey,
+        loaded,
+      );
     };
   }, [
     bath.cutJobId,
@@ -7950,7 +7857,6 @@ const CncBathPdfPreview: React.FC<CncBathPdfPreviewProps> = ({ bath, open, onClo
   ]);
 
   useEffect(() => () => {
-    requestSeqRef.current += 1;
     revokePagePreviews();
     revokePreviewUrl();
   }, [revokePagePreviews, revokePreviewUrl]);
@@ -9765,14 +9671,6 @@ export function cncOrderReadinessProgress(readiness: CncOrderReadiness): {
   return { cutPercent, rolledPercent };
 }
 
-function nonNegativeInteger(value: number): number {
-  return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
-}
-
-function positiveIntegerOrNull(value: number | null | undefined): number | null {
-  return Number.isInteger(value) && (value ?? 0) > 0 ? value as number : null;
-}
-
 function cncRelationTargetEquals(
   left: CncRelationTarget | null,
   right: CncRelationTarget,
@@ -9823,14 +9721,8 @@ interface CncColumnTotals {
   areaM2: number;
   /** Details of non-MDF files (cream cards): shown on the board, never part of the MDF totals. */
   otherDetails?: number;
-  /** Area of those non-MDF details; filled for the searched-order totals. */
+  /** Area of those non-MDF details; shown only in the searched-order totals. */
   otherAreaM2?: number;
-}
-
-interface CncColumnTotalItem {
-  widthMm: number | null;
-  heightMm: number | null;
-  quantity: number;
 }
 
 function buildCncColumnTotals(
@@ -9859,8 +9751,8 @@ function buildCncColumnTotals(
         { details: 0, areaM2: 0 },
       );
   }
-  const otherItems: CncColumnTotalItem[] = [];
-  const items: CncColumnTotalItem[] =
+  const otherItems: CncSearchedOrderItem[] = [];
+  const items: CncSearchedOrderItem[] =
     isCncBathColumnKey(column.key)
       ? column.baths
         .filter((bath) =>
@@ -9890,18 +9782,7 @@ function buildCncColumnTotals(
             })),
         ];
 
-  const totals = items.reduce<CncColumnTotals>(
-    (totals, item) => {
-      const quantity = Math.max(0, Number.isFinite(item.quantity) ? item.quantity : 0);
-      totals.details += quantity;
-      totals.areaM2 += cncItemAreaM2(item, quantity);
-      return totals;
-    },
-    { details: 0, areaM2: 0 },
-  );
-  const otherDetails = otherItems.reduce(
-    (sum, item) => sum + Math.max(0, Number.isFinite(item.quantity) ? item.quantity : 0), 0);
-  return otherDetails > 0 ? { ...totals, otherDetails } : totals;
+  return sumCncMaterialTotals(items, otherItems);
 }
 
 const NO_CNC_ORDER_FILTERS: readonly string[] = [];
@@ -9914,19 +9795,23 @@ function buildCncSearchedOrderTotals(
   searchOrderFilters: readonly string[],
 ): CncColumnTotals | null {
   if (searchOrderFilters.length === 0) return null;
-  if (isCncOrderColumnKey(column.key)) {
-    return (column.orderCards ?? []).length > 0
-      ? buildCncColumnTotals(column, null, null)
-      : { details: 0, areaM2: 0 };
-  }
+  if (isCncOrderColumnKey(column.key)) return buildCncColumnTotals(column, null);
   const { mdf, other } = splitCncSearchedOrderItems(column, searchOrderFilters);
-  const totals = sumCncTotalItems(mdf);
-  if (other.length === 0) return totals;
-  const otherTotals = sumCncTotalItems(other);
-  return { ...totals, otherDetails: otherTotals.details, otherAreaM2: otherTotals.areaM2 };
+  return sumCncMaterialTotals(mdf, other);
 }
 
-function sumCncTotalItems(items: readonly CncColumnTotalItem[]): { details: number; areaM2: number } {
+function sumCncMaterialTotals(
+  items: readonly CncSearchedOrderItem[],
+  otherItems: readonly CncSearchedOrderItem[],
+): CncColumnTotals {
+  const totals = sumCncTotalItems(items);
+  const other = sumCncTotalItems(otherItems);
+  return other.details > 0
+    ? { ...totals, otherDetails: other.details, otherAreaM2: other.areaM2 }
+    : totals;
+}
+
+function sumCncTotalItems(items: readonly CncSearchedOrderItem[]): { details: number; areaM2: number } {
   return items.reduce(
     (totals, item) => {
       const quantity = Math.max(0, Number.isFinite(item.quantity) ? item.quantity : 0);
@@ -9957,7 +9842,7 @@ function isCncTerminalColumnKey(
   return columnKey === 'completed_laminated' || columnKey === 'completed_baths';
 }
 
-function cncItemAreaM2(item: CncColumnTotalItem, quantity: number): number {
+function cncItemAreaM2(item: CncSearchedOrderItem, quantity: number): number {
   const width = item.widthMm ?? 0;
   const height = item.heightMm ?? 0;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -10108,7 +9993,7 @@ function buildCncDetailedContext(
     for (const item of selectedItems) {
       fingerprint.detailIds.add(item.detailId);
       addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId);
-      for (const fallbackKey of cncBathItemFallbackKeys(item)) {
+      for (const fallbackKey of cncItemFallbackKeys(item, item.orderId)) {
         fingerprint.fallbackKeys.add(fallbackKey);
       }
     }
@@ -10284,7 +10169,7 @@ function buildCncPacketFingerprint(packet: CncTelegramPacket): CncRelationFinger
   for (const item of packet.items) {
     if (item.matchDetailId != null) fingerprint.detailIds.add(item.matchDetailId);
     addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId, item.matchOrderId);
-    for (const fallbackKey of cncPacketItemFallbackKeys(item)) {
+    for (const fallbackKey of cncItemFallbackKeys(item, item.orderId, item.matchOrderId)) {
       fingerprint.fallbackKeys.add(fallbackKey);
     }
   }
@@ -10306,7 +10191,7 @@ function buildCncBazisCutSetFingerprint(
   for (const item of card.items) {
     if (item.detailId !== null) fingerprint.detailIds.add(item.detailId);
     addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId);
-    for (const fallbackKey of cncBazisCutSetItemFallbackKeys(item)) {
+    for (const fallbackKey of cncItemFallbackKeys(item, item.orderId)) {
       fingerprint.fallbackKeys.add(fallbackKey);
     }
   }
@@ -10333,7 +10218,7 @@ function buildCncBathFingerprint(bath: CncTelegramBathCard): CncRelationFingerpr
   for (const item of bath.items) {
     fingerprint.detailIds.add(item.detailId);
     addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId);
-    for (const fallbackKey of cncBathItemFallbackKeys(item)) {
+    for (const fallbackKey of cncItemFallbackKeys(item, item.orderId)) {
       fingerprint.fallbackKeys.add(fallbackKey);
     }
   }
@@ -10349,27 +10234,11 @@ function emptyCncRelationFingerprint(): CncRelationFingerprint {
   };
 }
 
-function cncPacketItemFallbackKeys(item: CncTelegramPacket['items'][number]): string[] {
-  const orderKeys = cncRelationOrderKeys(item.orderName, item.orderId, item.matchOrderId);
-  return orderKeys
-    .map((orderKey) =>
-      cncRelationFallbackKey(orderKey, item.detailNumber, item.widthMm, item.heightMm),
-    )
-    .filter((key): key is string => key !== null);
-}
-
-function cncBathItemFallbackKeys(item: CncTelegramBathCard['items'][number]): string[] {
-  return cncRelationOrderKeys(item.orderName, item.orderId)
-    .map((orderKey) =>
-      cncRelationFallbackKey(orderKey, item.detailNumber, item.widthMm, item.heightMm),
-    )
-    .filter((key): key is string => key !== null);
-}
-
-function cncBazisCutSetItemFallbackKeys(
-  item: CncTelegramBazisCutSetCard['items'][number],
+function cncItemFallbackKeys(
+  item: Pick<CncTelegramPacket['items'][number], 'orderName' | 'detailNumber' | 'widthMm' | 'heightMm'>,
+  ...orderIds: Array<number | null | undefined>
 ): string[] {
-  return cncRelationOrderKeys(item.orderName, item.orderId)
+  return cncRelationOrderKeys(item.orderName, ...orderIds)
     .map((orderKey) =>
       cncRelationFallbackKey(orderKey, item.detailNumber, item.widthMm, item.heightMm),
     )
@@ -10447,15 +10316,13 @@ function trimmedText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// A fallback key contains an order key that is in orderKeys too, so it needs no check of its own here.
 function cncFingerprintsIntersect(
   left: CncRelationFingerprint,
   right: CncRelationFingerprint,
 ): boolean {
   for (const detailId of left.detailIds) {
     if (right.detailIds.has(detailId)) return true;
-  }
-  for (const fallbackKey of left.fallbackKeys) {
-    if (right.fallbackKeys.has(fallbackKey)) return true;
   }
   for (const orderKey of left.orderKeys) {
     if (right.orderKeys.has(orderKey)) return true;
@@ -10557,7 +10424,7 @@ function cncSheetPreviewRotate90(
 type CncBathPdfTemplateOption = { value: string; label: string };
 let cncBathPdfTemplateOptionsPromise: Promise<CncBathPdfTemplateOption[]> | null = null;
 
-function revokeCncPdfPagePreviewUrls(previews: CncBathPdfPagePreview[]): void {
+function revokeCncPdfPagePreviewUrls(previews: CncPdfPagePreview[]): void {
   previews.forEach((preview) => URL.revokeObjectURL(preview.url));
 }
 
@@ -10645,99 +10512,6 @@ function statusBoardSortDirectionOptions(
 
 function cncUsesStandardColumnLayout(displayMode: CncCardDisplayMode): boolean {
   return displayMode === 'standard' || displayMode === 'screenshot';
-}
-
-function isCncCardDisplayMode(value: unknown): value is CncCardDisplayMode {
-  return value === 'standard' ||
-    value === 'screenshot' ||
-    value === 'compact' ||
-    value === 'minimal';
-}
-
-function readCncCardDisplayPreference(userId: string | undefined): CncCardDisplayMode {
-  if (typeof window === 'undefined') return 'standard';
-  try {
-    const raw = window.localStorage.getItem(cncCardDisplayPreferenceKey(userId));
-    return isCncCardDisplayMode(raw) ? raw : 'standard';
-  } catch {
-    return 'standard';
-  }
-}
-
-function writeCncCardDisplayPreference(
-  userId: string | undefined,
-  value: CncCardDisplayMode,
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(cncCardDisplayPreferenceKey(userId), value);
-  } catch {
-    // Browser storage can be blocked; the in-memory choice still applies.
-  }
-}
-
-function cncCardDisplayPreferenceKey(userId: string | undefined): string {
-  return `${CNC_CARD_DISPLAY_STORAGE_PREFIX}.${userId ?? 'anonymous'}`;
-}
-
-function isCncMobileFontSize(value: unknown): value is CncMobileFontSize {
-  return value === 'normal' || value === 'large' || value === 'xlarge';
-}
-
-function readCncMobileFontSizePreference(userId: string | undefined): CncMobileFontSize {
-  if (typeof window === 'undefined') return 'normal';
-  try {
-    const raw = window.localStorage.getItem(cncMobileFontSizePreferenceKey(userId));
-    return isCncMobileFontSize(raw) ? raw : 'normal';
-  } catch {
-    return 'normal';
-  }
-}
-
-function writeCncMobileFontSizePreference(
-  userId: string | undefined,
-  value: CncMobileFontSize,
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(cncMobileFontSizePreferenceKey(userId), value);
-  } catch {
-    // Browser storage can be blocked; the in-memory choice still applies.
-  }
-}
-
-function cncMobileFontSizePreferenceKey(userId: string | undefined): string {
-  return `${CNC_MOBILE_FONT_SIZE_STORAGE_PREFIX}.${userId ?? 'anonymous'}`;
-}
-
-function isCncMobileColumnScale(value: unknown): value is CncMobileColumnScale {
-  return value === 'normal' || value === 'wide' || value === 'xwide';
-}
-
-function readCncMobileColumnScalePreference(userId: string | undefined): CncMobileColumnScale {
-  if (typeof window === 'undefined') return 'normal';
-  try {
-    const raw = window.localStorage.getItem(cncMobileColumnScalePreferenceKey(userId));
-    return isCncMobileColumnScale(raw) ? raw : 'normal';
-  } catch {
-    return 'normal';
-  }
-}
-
-function writeCncMobileColumnScalePreference(
-  userId: string | undefined,
-  value: CncMobileColumnScale,
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(cncMobileColumnScalePreferenceKey(userId), value);
-  } catch {
-    // Browser storage can be blocked; the in-memory choice still applies.
-  }
-}
-
-function cncMobileColumnScalePreferenceKey(userId: string | undefined): string {
-  return `${CNC_MOBILE_COLUMN_SCALE_STORAGE_PREFIX}.${userId ?? 'anonymous'}`;
 }
 
 function readStatusBoardSortPreference(

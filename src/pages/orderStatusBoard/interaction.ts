@@ -214,11 +214,3 @@ export function releaseCncPreviewLoadKey(
 ): string | null {
   return !loaded && currentKey === requestKey ? null : currentKey;
 }
-
-export function isCncPreviewRequestCurrent(
-  cancelled: boolean,
-  currentRequestSeq: number,
-  requestSeq: number,
-): boolean {
-  return !cancelled && currentRequestSeq === requestSeq;
-}

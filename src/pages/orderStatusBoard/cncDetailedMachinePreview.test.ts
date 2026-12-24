@@ -73,6 +73,24 @@ describe('CNC detailed machine preview cache', () => {
     expect(dependencies.fetchSheetSvg).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a newer request when an older one for the same key fails later', async () => {
+    const dependencies = previewDependencies();
+    let failFirst: (error: Error) => void = () => undefined;
+    vi.mocked(dependencies.fetchScreenshot).mockImplementationOnce(
+      () => new Promise<Blob>((_resolve, reject) => { failFirst = reject; }),
+    );
+    const first = loadCncDetailedMachineScreenshot('/sheet.jpg', dependencies);
+    clearCncDetailedMachinePreviewCaches();
+    const second = loadCncDetailedMachineScreenshot('/sheet.jpg', dependencies);
+
+    failFirst(new Error('late failure'));
+    await expect(first).rejects.toThrow('late failure');
+    await second;
+    await loadCncDetailedMachineScreenshot('/sheet.jpg', dependencies);
+
+    expect(dependencies.fetchScreenshot).toHaveBeenCalledTimes(2);
+  });
+
   it('loads every SVG sheet for a manually expanded non-MDF overview', async () => {
     const dependencies = previewDependencies();
     vi.mocked(dependencies.getResult).mockResolvedValue(

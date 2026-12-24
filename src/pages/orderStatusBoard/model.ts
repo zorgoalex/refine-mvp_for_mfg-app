@@ -308,19 +308,19 @@ export function buildCncOrderFilterOptions(
   for (const column of columns) {
     for (const packet of column.packets ?? []) {
       for (const item of packet.items) {
-        if (isLinkedCncOrderId(item.orderId ?? item.matchOrderId) && !item.orderDeleted) {
+        if (isPositiveInteger(item.orderId ?? item.matchOrderId) && !item.orderDeleted) {
           addCncOrderFilterOption(orderNamesByKey, item.orderName);
         }
       }
     }
     for (const bath of column.baths ?? []) {
       for (const item of bath.items) {
-        if (isLinkedCncOrderId(item.orderId)) addCncOrderFilterOption(orderNamesByKey, item.orderName);
+        if (isPositiveInteger(item.orderId)) addCncOrderFilterOption(orderNamesByKey, item.orderName);
       }
     }
     for (const bazisCutSet of column.bazisCutSets ?? []) {
       for (const item of bazisCutSet.items) {
-        if (isLinkedCncOrderId(item.orderId) && !item.orderDeleted) {
+        if (isPositiveInteger(item.orderId) && !item.orderDeleted) {
           addCncOrderFilterOption(orderNamesByKey, item.orderName);
         }
       }
@@ -329,31 +329,30 @@ export function buildCncOrderFilterOptions(
   return Array.from(orderNamesByKey.values()).sort(compareCncOrderNames);
 }
 
-function isLinkedCncOrderId(value: number | null | undefined): boolean {
-  return Number.isInteger(value) && Number(value) > 0;
-}
-
 export function filterCncTodayColumnsByOrders(
   columns: CncTelegramTodayColumn[],
   orderFilters: readonly string[],
 ): CncTelegramTodayColumn[] {
-  const orderKeys = new Set(
-    normalizeCncOrderFilterValues(orderFilters).map((value) =>
-      normalizeCncOrderKey(value),
-    ),
-  );
+  const orderKeys = cncOrderFilterKeys(orderFilters);
   if (orderKeys.size === 0) return columns;
 
+  return filterCncColumnCards(columns, (item) =>
+    orderKeys.has(normalizeCncOrderKey(item.orderName)));
+}
+
+/** Keeps the cards with at least one matching item and recounts the columns. */
+function filterCncColumnCards(
+  columns: CncTelegramTodayColumn[],
+  matches: (item: {
+    orderName: string;
+    orderId: number | null;
+    matchOrderId?: number | null;
+  }) => boolean,
+): CncTelegramTodayColumn[] {
   return columns.map((column) => {
-    const baths = (column.baths ?? []).filter((bath) =>
-      bath.items.some((item) => orderKeys.has(normalizeCncOrderKey(item.orderName))),
-    );
-    const packets = (column.packets ?? []).filter((packet) =>
-      packet.items.some((item) => orderKeys.has(normalizeCncOrderKey(item.orderName))),
-    );
-    const bazisCutSets = (column.bazisCutSets ?? []).filter((set) =>
-      set.items.some((item) => orderKeys.has(normalizeCncOrderKey(item.orderName))),
-    );
+    const baths = (column.baths ?? []).filter((bath) => bath.items.some(matches));
+    const packets = (column.packets ?? []).filter((packet) => packet.items.some(matches));
+    const bazisCutSets = (column.bazisCutSets ?? []).filter((set) => set.items.some(matches));
     const total = isCncBathColumnKey(column.key)
       ? baths.length
       : packets.length + bazisCutSets.length;
@@ -375,11 +374,7 @@ export function splitCncSearchedOrderItems(
   column: { key: string } & Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>,
   orderFilters: readonly string[],
 ): { mdf: CncSearchedOrderItem[]; other: CncSearchedOrderItem[] } {
-  const orderKeys = new Set(
-    normalizeCncOrderFilterValues(orderFilters).map((value) =>
-      normalizeCncOrderKey(value),
-    ),
-  );
+  const orderKeys = cncOrderFilterKeys(orderFilters);
   const mdf: CncSearchedOrderItem[] = [];
   const other: CncSearchedOrderItem[] = [];
   if (orderKeys.size === 0) return { mdf, other };
@@ -407,11 +402,7 @@ export function filterCncOrderCardsByOrders(
   orderFilters: readonly string[],
   searchedOrderIds: ReadonlySet<number> = new Set(),
 ): OrderStatusBoardCard[] {
-  const orderKeys = new Set(
-    normalizeCncOrderFilterValues(orderFilters).map((value) =>
-      normalizeCncOrderKey(value),
-    ),
-  );
+  const orderKeys = cncOrderFilterKeys(orderFilters);
   if (orderKeys.size === 0) return [...cards];
   return cards.filter((card) =>
     searchedOrderIds.has(card.orderId)
@@ -426,11 +417,7 @@ export function collectCncSearchedOrderIds(
   columns: readonly Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>[],
   orderFilters: readonly string[],
 ): Set<number> {
-  const orderKeys = new Set(
-    normalizeCncOrderFilterValues(orderFilters).map((value) =>
-      normalizeCncOrderKey(value),
-    ),
-  );
+  const orderKeys = cncOrderFilterKeys(orderFilters);
   const orderIds = new Set<number>();
   if (orderKeys.size === 0) return orderIds;
   const add = (orderName: string, orderId: number | null | undefined) => {
@@ -469,29 +456,8 @@ export function filterCncTodayColumnsByPlannedOrderDate(
   if (!plannedDateOnly) return columns;
   const matcher = buildCncPlannedOrderMatcher(orderCards, plannedDateOnly);
 
-  return columns.map((column) => {
-    const baths = (column.baths ?? []).filter((bath) =>
-      bath.items.some((item) =>
-        cncItemMatchesPlannedOrder(matcher, item.orderName, item.orderId)),
-    );
-    const packets = (column.packets ?? []).filter((packet) =>
-      packet.items.some((item) =>
-        cncItemMatchesPlannedOrder(
-          matcher,
-          item.orderName,
-          item.orderId,
-          item.matchOrderId,
-        )),
-    );
-    const bazisCutSets = (column.bazisCutSets ?? []).filter((set) =>
-      set.items.some((item) =>
-        cncItemMatchesPlannedOrder(matcher, item.orderName, item.orderId)),
-    );
-    const total = isCncBathColumnKey(column.key)
-      ? baths.length
-      : packets.length + bazisCutSets.length;
-    return { ...column, baths, packets, bazisCutSets, total };
-  });
+  return filterCncColumnCards(columns, (item) =>
+    cncItemMatchesPlannedOrder(matcher, item.orderName, item.orderId, item.matchOrderId));
 }
 
 export function filterCncBathColumnsByMachineOrderMatches(
@@ -1002,9 +968,7 @@ export function cncOrderSearchPeriodDays(
 }
 
 function addCncOrderId(target: Set<number>, value: number | null | undefined): void {
-  if (Number.isInteger(value) && Number(value) > 0) {
-    target.add(Number(value));
-  }
+  if (isPositiveInteger(value)) target.add(value);
 }
 
 function isDoneProductionStatus(column: OrderStatusBoardColumn): boolean {
@@ -1183,11 +1147,11 @@ function isPositiveInteger(value: number | null | undefined): value is number {
   return Number.isInteger(value) && Number(value) > 0;
 }
 
-function positiveIntegerOrNull(value: number | null | undefined): number | null {
+export function positiveIntegerOrNull(value: number | null | undefined): number | null {
   return isPositiveInteger(value) ? value : null;
 }
 
-function nonNegativeInteger(value: number): number {
+export function nonNegativeInteger(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 }
 
@@ -1226,6 +1190,10 @@ function compareCncMissingDetails(
   if (left.detailNumber !== null) return -1;
   if (right.detailNumber !== null) return 1;
   return left.detailId - right.detailId;
+}
+
+function cncOrderFilterKeys(orderFilters: readonly string[]): Set<string> {
+  return new Set(normalizeCncOrderFilterValues(orderFilters).map(normalizeCncOrderKey));
 }
 
 function normalizeCncOrderFilterValues(values: readonly string[]): string[] {

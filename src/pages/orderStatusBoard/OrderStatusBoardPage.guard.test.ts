@@ -940,7 +940,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     const mobileCncContainer = css.slice(mobileCncContainerStart, mobileCncContainerEnd);
 
     expect(page).toContain('type CncCardDisplayMode,');
-    expect(page).toContain('const [cncCardDisplayMode, setCncCardDisplayMode]');
+    expect(page).toContain('const [cncCardDisplayMode, updateCncCardDisplayMode] = useStoredChoice<CncCardDisplayMode>(');
     expect(page).toContain('aria-label="Формат карточек МДФ-доски"');
     expect(page).toContain("label: 'Стандартный'");
     expect(page).toContain("label: 'Средний'");
@@ -1038,9 +1038,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("{ label: 'Скрин', value: 'screenshot' }");
     expect(page).toContain('screenshot: <PictureOutlined />');
     expect(page).toContain("const CNC_CARD_DISPLAY_STORAGE_PREFIX = 'erp.status-board.cnc-card-display'");
-    expect(page).toContain('useState<CncCardDisplayMode>(() => readCncCardDisplayPreference(currentUser?.id))');
-    expect(page).toContain('writeCncCardDisplayPreference(currentUser?.id, mode)');
-    expect(page).toContain("value === 'screenshot'");
+    expect(page).toContain("CNC_CARD_DISPLAY_STORAGE_PREFIX, currentUser?.id, CNC_CARD_DISPLAY_OPTIONS, 'standard');");
     expect(page).toContain('cncUsesStandardColumnLayout(cardDisplayMode)');
     expect(page).toContain("cardDisplayMode === 'screenshot' ? 'status-board-columns--cnc-screenshot' : ''");
     expect(packetCard).toContain("displayMode === 'screenshot' && hasSheetPreview");
@@ -1249,7 +1247,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('cncRelationTargetEquals(current, target) ? null : target');
     expect(page).toContain('cncRelationsEnabled');
     expect(page).toContain('? buildCncRelationContext(cncShownDataColumns, cncOrderCards, activeCncRelation)');
-    expect(page).toContain("key: 'orders' as const");
+    expect(page).toContain('? CNC_ORDER_DISPLAY_COLUMN_KEYS.map((key) => {');
     expect(page).toContain("orders: 'Заказы'");
     expect(page).toContain('orderStatusBoardApi.consumePrefetchedGet(');
     expect(page).toContain('cncOrderStatusBoardQuery(chunk, sortPreference)');
@@ -1342,8 +1340,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("completed_baths: 'Завершенные ванны'");
     expect(css).toContain('.cnc-today-column--orders_ready');
     expect(css).toContain('.cnc-today-column--orders_issued');
-    expect(page).toContain("title: 'Готов к выдаче'");
-    expect(page).toContain("title: 'Выдан'");
+    expect(page).toContain("orders_ready: 'Готов к выдаче'");
+    expect(page).toContain("orders_issued: 'Выдан'");
     expect(page).toContain('Распилено {cncReadiness.cutDetails}');
     expect(page).toContain('if (packet.rework) continue;');
     expect(page).toContain('if (!cncPacketCountsForMdfReadiness(packet)) continue;');
@@ -1564,12 +1562,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(settings).toContain('Завершенные файлы и ванны');
     expect(page).toContain("const CNC_MOBILE_FONT_SIZE_STORAGE_PREFIX = 'erp.status-board.cnc-mobile-font-size'");
     expect(page).toContain("const CNC_MOBILE_COLUMN_SCALE_STORAGE_PREFIX = 'erp.status-board.cnc-mobile-column-scale'");
-    expect(page).toContain('readCncMobileFontSizePreference(currentUser?.id)');
-    expect(page).toContain('readCncMobileColumnScalePreference(currentUser?.id)');
-    expect(page).toContain('writeCncMobileFontSizePreference(currentUser?.id, size)');
-    expect(page).toContain('writeCncMobileColumnScalePreference(currentUser?.id, scale)');
-    expect(page).toContain("return `${CNC_MOBILE_FONT_SIZE_STORAGE_PREFIX}.${userId ?? 'anonymous'}`;");
-    expect(page).toContain("return `${CNC_MOBILE_COLUMN_SCALE_STORAGE_PREFIX}.${userId ?? 'anonymous'}`;");
+    expect(page).toContain("CNC_MOBILE_FONT_SIZE_STORAGE_PREFIX, currentUser?.id, CNC_MOBILE_FONT_SIZE_OPTIONS, 'normal');");
+    expect(page).toContain("CNC_MOBILE_COLUMN_SCALE_STORAGE_PREFIX, currentUser?.id, CNC_MOBILE_COLUMN_SCALE_OPTIONS, 'normal');");
     expect(settings).toContain('Мобильные размеры');
     expect(settings).toContain('Размер текста');
     expect(settings).toContain('Ширина скринов');
@@ -1711,7 +1705,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('const loadedPdfKeyRef = useRef<string | null>(null)');
     expect(page).toContain('loadedPdfKeyRef.current === pdfPreviewKey');
     expect(page).toContain('loadedPdfKeyRef.current = pdfPreviewKey');
-    expect(page).toContain('isCncPreviewRequestCurrent(cancelled, requestSeqRef.current, requestSeq)');
+    expect(page).toMatch(/loadedPdfKeyRef\.current = releaseCncPreviewLoadKey\(\s*loadedPdfKeyRef\.current,\s*pdfPreviewKey,\s*loaded,/);
     expect(page).toMatch(
       /const previewKey = useMemo\([\s\S]*?\[bath\.cutJobId, bath\.resultNo, bath\.sheets, completedKey, detailed, orderFillKey\],/,
     );
@@ -2079,7 +2073,7 @@ describe('hybrid MDF board wiring (engine active/read_only)', () => {
     expect(page).toContain('{!searchTotals ? (');
     expect(page).not.toContain('{!searchTotals || !orderColumn ? (');
     expect(page).toContain('не МДФ: {searchTotals.otherDetails} дет.');
-    expect(page).toContain(': { details: 0, areaM2: 0 };');
+    expect(page).toContain('if (isCncOrderColumnKey(column.key)) return buildCncColumnTotals(column, null);');
   });
 
   it('closes the order-search dropdown after Enter or a pick', () => {
