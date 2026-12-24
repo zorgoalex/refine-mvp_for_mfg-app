@@ -2,7 +2,7 @@
 // The layout, focus and drag gestures need a browser and are not checked here.
 import React from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import type {
@@ -27,7 +27,6 @@ const api = vi.hoisted(() => ({
   dropOrders: vi.fn(),
   http: vi.fn(),
 }));
-const settingsPanel = vi.hoisted(() => ({ open: false }));
 const columnPreferences = vi.hoisted(() => ({
   settings: { hidden: [] as string[], order: [] as string[] }, saveSettings: async () => undefined,
 }));
@@ -108,15 +107,15 @@ vi.mock('./MdfProductionReturnDialog', async (importOriginal) => ({
 vi.mock('./mdfPrint/MdfPrintDialog', () => ({ MdfPrintDialog: () => null }));
 vi.mock('./MdfBoardHistoryPanel', () => ({ MdfBoardHistoryPanel: 'mock-history-panel' }));
 vi.mock('./StatusBoardColumnSettings', () => ({
-  StatusBoardColumnSettingsButton: ({ extraContent }: { extraContent?: React.ReactNode }) => (
-    settingsPanel.open ? extraContent ?? null : null
-  ),
+  StatusBoardColumnSettingsButton: ({ extraContent }: { extraContent?: React.ReactNode }) => extraContent ?? null,
 }));
 vi.mock('../../ui/tooltipDelay', () => ({
   Tooltip: ({ children }: React.PropsWithChildren) => children,
   Popover: ({ children }: React.PropsWithChildren) => children,
 }));
 vi.mock('../../ui/Segmented', () => ({ Segmented: () => null }));
+// the hidden print sheet of the compact views goes to the document body
+vi.mock('react-dom', async (importOriginal) => ({ ...await importOriginal<object>(), createPortal: () => null }));
 vi.mock('react-dnd', () => ({
   DndProvider: ({ children }: React.PropsWithChildren) => children,
   useDrag: () => [{ isDragging: false }, () => undefined, () => undefined],
@@ -363,7 +362,6 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame);
 
   auth.permissions = [];
-  settingsPanel.open = false;
   auth.generation += 1; // a start snapshot left by another test belongs to another session
   [...Object.values(api), ...Object.values(toast), rework.explainNotReady].forEach((mock) => mock.mockReset());
   rework.ready = true;
@@ -878,7 +876,6 @@ describe('MDF board: session change while it reads or is hidden', () => {
 describe('MDF board: order history and the session', () => {
   it('a session change closes the order history; without orders.view it cannot be opened again', async () => {
     auth.permissions = ['orders.view'];
-    settingsPanel.open = true;
     await open(mdfPage());
     const history = () => root().findAllByType('mock-history-panel' as never);
     const historySwitch = () => host((props) => props['aria-label'] === 'Настройки отображения МДФ-доски')[0]
@@ -967,6 +964,172 @@ describe('MDF board: selected cards', () => {
     expect(mdfCards()).toEqual({ baths: ['A'] });
     expect(relation()).toBe('normal');
     expect(detailedView()).toHaveLength(0);
+  });
+});
+
+describe('MDF board: an order card', () => {
+  let path = '';
+  const Location = () => { path = useLocation().pathname; return null; };
+  const page = () => (
+    <MemoryRouter initialEntries={['/mdf']}><Location /><MdfWorkBoardPage active /></MemoryRouter>
+  );
+  const card = () => boardCard(BATH_ORDER_ID);
+  const click = (node: ReactTestInstance) => {
+    const event = { stopPropagation: vi.fn(), preventDefault: () => undefined, target: 1, currentTarget: 1 };
+    return step(() => node.props.onClick(event)).then(() => event);
+  };
+  const press = (key: string, target = 1) => step(() => card().props.onKeyDown({
+    key, target, currentTarget: 1, preventDefault: () => undefined, stopPropagation: () => undefined,
+  }));
+  const relation = () => card().props['data-cnc-relation-state'];
+
+  const flip = (setting: string) => {
+    const label = root().findAllByType('label').find((node) => textOf(node).trim() === setting)!;
+    const { checked, onChange } = label.findByType('mock-switch' as never).props;
+    return step(() => onChange(!checked));
+  };
+
+  it('with the relations off and the history closed only the number is a button: it opens the order', async () => {
+    await open(page());
+    await flip('Связи');
+    expect(card().props).toMatchObject({ role: undefined, tabIndex: -1, onClick: undefined });
+    expect(relation()).toBeUndefined();
+    const number = card().find((node) => node.props['aria-label'] === `Открыть заказ Т-${BATH_ORDER_ID}`);
+    const event = await click(number);
+    expect(event.stopPropagation).toHaveBeenCalled();
+    expect(path).toBe(`/orders/show/${BATH_ORDER_ID}`);
+  });
+
+  it('a click, Enter or Space on the card selects its relations and drops the selection', async () => {
+    await open(page());
+    expect(card().props).toMatchObject({ role: 'button', tabIndex: 0 });
+    expect(relation()).toBe('normal');
+    await click(card());
+    expect(relation()).toBe('active');
+    await press('Enter');
+    expect(relation()).toBe('normal');
+    await press(' ');
+    expect(relation()).toBe('active');
+    await press('Enter', 2); // the key belongs to a button inside the card
+    expect(relation()).toBe('active');
+    expect(path).toBe('/mdf');
+  });
+
+  it('the full and the summary view have their own name element: antd measures its tooltip only on mount', async () => {
+    await open(page());
+    const name = () => card().find((node) => node.props.ellipsis);
+    const bathView = () => root().findAll((node) => node.props.onOpenDetailed && node.props.detailed === false)[0];
+    const full = name();
+    expect(full.props.className).toBe('cnc-order-card__client');
+    await step(() => host((props) => props['aria-label'] === 'Включить подробный режим')[0].props.onClick());
+    expect(name() === full).toBe(true);
+    await step(() => bathView().props.onOpenDetailed());
+    expect(name().props.className).toBe('cnc-order-card__compact-client');
+    expect(name() === full).toBe(false);
+  });
+
+  it('a finished order without a column of its own is shown grey, with the finished cards only', async () => {
+    api.mdfOrders.mockImplementation(async () => orderBoard([{ ...orderCard(BATH_ORDER_ID), orderStatusIssuedOrLater: true }]));
+    await open(page());
+    expect(card()).toBeUndefined();
+    await step(() => root().findAllByType('mock-checkbox' as never)
+      .find((node) => textOf(node).trim() === 'Завершенные файлы и ванны')!.props.onChange({ target: { checked: true } }));
+    expect(card().props.className).toContain('cnc-terminal-card--muted');
+  });
+
+  it('with the history open a click shows the history of the order', async () => {
+    auth.permissions = ['orders.view'];
+    await open(page());
+    await flip('История');
+    expect(card().props['aria-label']).toBe(`Показать историю заказа Т-${BATH_ORDER_ID}`);
+    await click(card());
+    expect(root().findByType('mock-history-panel' as never).props).toMatchObject({
+      selectedOrderId: BATH_ORDER_ID, selectedOrderNumber: `Т-${BATH_ORDER_ID}`,
+    });
+    expect(path).toBe('/mdf');
+  });
+});
+
+describe('MDF board: every kind of card', () => {
+  const kinds = ['bath', 'bazisCutSet', 'order', 'packet'];
+  /** An attribute of the four cards, by kind. */
+  const shown = (attribute: string) => Object.fromEntries(kinds.map((kind) => [
+    kind, mdfShells((props) => props['data-cnc-card-kind'] === kind)[0].findAll((node) => (
+      typeof node.type === 'string' && node.props['data-cnc-card-view']))[0].props[attribute],
+  ]));
+  const all = (value: string) => Object.fromEntries(kinds.map((kind) => [kind, value]));
+  const cardOf = (kind: string) => mdfShells((props) => props['data-cnc-card-kind'] === kind)[0];
+  const event = { stopPropagation: () => undefined, target: 1, currentTarget: 1 };
+  const deleted = <Item extends object>(card: { items: Item[] }) => (
+    { ...card, items: card.items.map((item) => ({ ...item, orderDeleted: true })) });
+
+  beforeEach(() => {
+    api.today.mockImplementation(async () => fullToday({
+      parsed: { packets: [packet('P')], bazisCutSets: [bazisCutSet(9001)] }, baths: { baths: [bath('A')] },
+    }));
+  });
+
+  it.each(kinds)('compact view: the button of one card (%s) opens only that card', async (kind) => {
+    window.localStorage.setItem('erp.status-board.cnc-card-display.7', 'compact');
+    await open(mdfPage());
+    expect(shown('data-cnc-card-view')).toEqual(all('compact'));
+    await step(() => cardOf(kind).find((node) => node.props['aria-label'] === 'Показать стандартный вид карточки'
+      && typeof node.type === 'string').props.onClick(event));
+    expect(shown('data-cnc-card-view')).toEqual({ ...all('compact'), [kind]: 'standard' });
+  });
+
+  it.each(kinds)('a click on one card (%s) marks the others of its order as related', async (kind) => {
+    await open(mdfPage());
+    expect(shown('data-cnc-relation-state')).toEqual(all('normal'));
+    await step(() => cardOf(kind).find((node) => node.props['data-cnc-card-view']).props.onClick(event));
+    expect(shown('data-cnc-relation-state')).toEqual({ ...all('related'), [kind]: 'active' });
+  });
+
+  it('the item table marks a deleted order and links to it, by the match when the item has no order', async () => {
+    const own = packet('P');
+    api.today.mockImplementation(async () => fullToday({ parsed: {
+      packets: [deleted({ ...own, items: [{ ...own.items[0], orderId: null }] })], bazisCutSets: [deleted(bazisCutSet(9001))],
+    } }) as CncTelegramTodayResponse);
+    await open(mdfPage());
+    for (const kind of ['packet', 'bazisCutSet']) {
+      await step(() => cardOf(kind).find((node) => node.type === 'button' && node.props['aria-expanded'] === false
+        && textOf(node).trim() === '1 дет.').props.onClick(event));
+      const row = cardOf(kind).findAll((node) => node.props.role === 'row')[1];
+      expect(row.props.className).toContain('order-deleted-reference-line');
+      expect(textOf(row)).toContain('удалён');
+      expect(textOf(row.findByType('button'))).toBe(`Т-${BATH_ORDER_ID}`);
+    }
+  });
+});
+
+describe('MDF board: a read by the timer renders only what changed', () => {
+  // An element that was not rendered again keeps its props object.
+  const rendered = () => new Map(mdfShells(() => true).map((shell) => [
+    `${shell.props['data-cnc-card-kind']}:${shell.props['data-cnc-card-id']}`,
+    shell.findAll((node) => typeof node.type === 'string').map((node) => node.props),
+  ]));
+  const renderedAgain = (before: ReturnType<typeof rendered>) => [...rendered()]
+    .filter(([key, props]) => props.length !== before.get(key)?.length
+      || props.some((own, index) => own !== before.get(key)![index]))
+    .map(([key]) => key);
+
+  it('equal data renders no card again, a changed order renders its own card', async () => {
+    api.today.mockImplementation(async () => fullToday({
+      parsed: { packets: [packet('P')], bazisCutSets: [bazisCutSet(9001)] }, baths: { baths: [bath('A'), bath('B', 502)] },
+    }));
+    await open(mdfPage());
+    const before = rendered();
+    expect([...before.keys()].sort()).toEqual(['bath:A', 'bath:B', 'bazisCutSet:9001', 'order:501', 'order:502', 'packet:P']);
+    forgetReads();
+    await wait(15_000);
+    expect(reads().sort()).toEqual(['moves', 'orders']);
+    expect(renderedAgain(before)).toEqual([]);
+
+    api.mdfOrders.mockImplementation(async ({ orderIds }) => orderBoard(orderIds.map((id: number) => (
+      id === 502 ? { ...orderCard(id), clientName: 'Тест Новое имя', version: 5 } : orderCard(id)
+    ))));
+    await wait(15_000);
+    expect(renderedAgain(before)).toEqual(['order:502']);
   });
 });
 
@@ -1085,14 +1248,27 @@ describe.each([
     move: () => chooseInMenu(boardCard(BATH_ORDER_ID), '3'),
     isPending: () => boardCard(BATH_ORDER_ID).props['aria-busy'] === true
       && String(boardCard(BATH_ORDER_ID).props.className).includes('status-board-card--pending'),
+    failures: {
+      denied: { error: ['Недостаточно прав для изменения статуса этого заказа.'] },
+      unavailable: { warning: ['Статус больше недоступен. Каталог доски обновляется.'] },
+      other: {
+        warning: ['Результат команды не подтверждён. Загружается актуальное состояние заказа.'],
+        info: ['Актуальное состояние заказа загружено с сервера.'],
+      },
+    },
   },
   {
     board: 'MDF board', page: mdfPage, keyPrefix: 'mdf-board-order-status', reads: api.today,
     move: () => moveMdfCard(String(BATH_ORDER_ID), 'orders_ready'),
     // present behaviour: this board has no visible mark, the card only cannot be moved again
     isPending: () => menuOf(mdfCard(String(BATH_ORDER_ID))).props.disabled === true,
+    failures: {
+      denied: { error: ['Недостаточно прав для изменения статуса этого заказа.'] },
+      unavailable: { warning: ['Целевой статус больше недоступен. Доска обновляется.'] },
+      other: { error: ['Нет связи'] },
+    },
   },
-])('order status move from the $board', ({ page, keyPrefix, reads, move, isPending }) => {
+])('order status move from the $board', ({ page, keyPrefix, reads, move, isPending, failures }) => {
   beforeEach(() => { api.orderBoard.mockImplementation(async () => orderBoard([orderCard(BATH_ORDER_ID)])); });
 
   it('success', async () => {
@@ -1128,6 +1304,28 @@ describe.each([
     expect(isPending()).toBe(false);
     expect(toast.warning.mock.calls).toEqual([['Заказ уже изменён другим пользователем. Доска обновляется.']]);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['denied', new ApiError({ code: 'PERMISSION_DENIED', message: 'denied', status: 403 })],
+    ['unavailable', new ApiError({ code: 'STATUS_NOT_FOUND', message: 'gone', status: 404 })],
+    ['other', new Error('Нет связи')],
+  ] as const)('failure: %s', async (kind, failure) => {
+    api.changeOrderStatus.mockRejectedValueOnce(failure);
+    await open(page());
+    const readsBefore = reads.mock.calls.length;
+    // the mark stays until the board is read again
+    const answer = deferred<never>();
+    const usual = reads.getMockImplementation()!;
+    reads.mockImplementationOnce(async (...args: unknown[]) => { await answer.promise.catch(() => undefined); return usual(...args); });
+    await move();
+    expect(reads).toHaveBeenCalledTimes(readsBefore + 1);
+    expect(isPending()).toBe(true);
+    await step(() => answer.reject(undefined));
+    expect(isPending()).toBe(false);
+    expect(Object.fromEntries(Object.entries(toast)
+      .filter(([, mock]) => mock.mock.calls.length > 0)
+      .map(([level, mock]) => [level, mock.mock.calls.flat()]))).toEqual(failures[kind]);
   });
 });
 

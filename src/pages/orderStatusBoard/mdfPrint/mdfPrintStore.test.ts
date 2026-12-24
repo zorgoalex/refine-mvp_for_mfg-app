@@ -35,7 +35,10 @@ describe('MDF board print', () => {
   it('the board itself is printed: all cards drawn while the dialog is open, the copy isolated on paper', () => {
     const page = readFileSync(join(__dirname, '..', 'OrderStatusBoardPage.tsx'), 'utf8');
     expect(page).toContain('const mdfPrintAll = isWorkbenchUi && mdfPrintState.open;');
-    expect(page.match(/defer=\{!mdfPrintAll && shouldDeferCncCard\(/g)?.length).toBe(4);
+    // one place defers the cards, and every kind of card goes through it
+    expect(page.match(/defer=\{!mdfPrintAll && shouldDeferCncCard\(/g)?.length).toBe(1);
+    expect(page.match(/<CncDeferredCard\n/g)?.length).toBe(1);
+    expect(page.match(/return renderBoardCard\(\{/g)?.length).toBe(4);
     expect(page).toContain('&& !mdfPrintAll');
     expect(page).toContain('getBoard={() => mdfPrintSourceRef.current}');
     const css = readFileSync(join(__dirname, 'mdfPrint.css'), 'utf8');

@@ -35,7 +35,6 @@ import {
 } from './mdfHybridBoard';
 import { keepsShownMdfBoard, mdfShownDataKey } from './mdfBoardSessionData';
 import {
-  orderStatusOptionColumns,
   reuseIfSameData,
   reuseUnchangedCncColumns,
   reuseUnchangedMap,
@@ -150,6 +149,8 @@ import {
   revealOrderStatusBoardCard,
   restoreOrderStatusBoardFocus,
   syncCncBathSelectedDetail,
+  type ExecuteBoardMoveInput,
+  type OrderStatusBoardMoveFailure,
 } from './interaction';
 import {
   buildCncOrderSearchDateRange,
@@ -406,7 +407,6 @@ function statusBoardHorizontalScrollEdges(
 }
 
 type StatusBoardCardDisplayMode = 'standard' | 'compact' | 'minimal';
-type StatusBoardCardPrimaryStatusKind = 'board' | 'order';
 export type CncManualCardKind = 'packet' | 'bazisCutSet' | 'bath' | 'order';
 const CNC_DRAG_PREVIEW_KIND_LABELS: Record<CncManualCardKind, string> = {
   packet: 'Файл станка',
@@ -1312,6 +1312,45 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [fetchInitial, stale],
   );
 
+  // Sends one status command and reads the board again. The caller has reserved the order and reports the outcome;
+  // `onFailure` runs before the second read.
+  const runOrderStatusCommand = useCallback(async (
+    nextPending: Set<number>,
+    trigger: HTMLElement | null,
+    move: ExecuteBoardMoveInput,
+    onFailure: (failure: OrderStatusBoardMoveFailure, error: unknown) => void,
+  ): Promise<{ failure: OrderStatusBoardMoveFailure | null; refreshed: boolean }> => {
+    const refetch = () => fetchInitial({ mutationRefetch: true, preserveLoading: true });
+    actionFocusRef.current = trigger;
+    commandInFlightRef.current = true;
+    replacePending(nextPending);
+    try {
+      const result = await executeOrderStatusBoardMove(
+        move,
+        {
+          changeOrderStatus: productionActionsApi.changeOrderStatus,
+          changeProductionStatus: productionActionsApi.changeProductionStatus,
+          afterCommand: () => {
+            commandInFlightRef.current = false;
+            focusOrderRef.current = move.card.orderId;
+          },
+          refetch,
+        },
+      );
+      return { failure: null, refreshed: result.kind === 'refreshed' };
+    } catch (error) {
+      commandInFlightRef.current = false;
+      const failure = classifyOrderStatusBoardMoveFailure(error);
+      if (failure === 'version-conflict') {
+        message.warning('Заказ уже изменён другим пользователем. Доска обновляется.');
+      } else if (failure === 'permission-denied') {
+        message.error('Недостаточно прав для изменения статуса этого заказа.');
+      }
+      onFailure(failure, error);
+      return { failure, refreshed: await refetch() };
+    }
+  }, [fetchInitial, replacePending]);
+
   const reworkStatuses = useReworkOrderStatusIds();
   const moveCard = useCallback(
     async (
@@ -1355,67 +1394,27 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         return;
       }
 
-      const boardType = viewState.view === 'production' ? 'production' : 'order';
       const nextPending = reserveOrderStatusBoardMutation(
         pendingRef.current,
         card.orderId,
       );
       if (!nextPending) return;
 
-      actionFocusRef.current = trigger;
       revealTouchMovedCardRef.current = revealTouchMovedCard;
-      const idempotencyKey = createProductionActionIdempotencyKey(
-        boardType === 'order'
-          ? 'status-board-order'
-          : 'status-board-production',
-      );
-      commandInFlightRef.current = true;
-      replacePending(nextPending);
-
-      try {
-        const result = await executeOrderStatusBoardMove(
-          {
-            board: boardType,
-            card,
-            targetStatusId,
-            targetName,
-            idempotencyKey,
-          },
-          {
-            changeOrderStatus: productionActionsApi.changeOrderStatus,
-            changeProductionStatus: productionActionsApi.changeProductionStatus,
-            afterCommand: () => {
-              commandInFlightRef.current = false;
-              focusOrderRef.current = card.orderId;
-            },
-            refetch: () =>
-              fetchInitial({
-                mutationRefetch: true,
-                preserveLoading: true,
-              }),
-          },
-        );
-
-        if (result.kind === 'refreshed') {
-          const orderNumber = formatStatusBoardOrderNumber(card);
-          message.success(`Заказ ${orderNumber}: статус «${targetName}» применён.`);
-          setAnnouncement(
-            `Заказ ${orderNumber}. Актуальный статус загружен после изменения.`,
-          );
-        }
-      } catch (error) {
-        commandInFlightRef.current = false;
+      const boardType = viewState.view === 'production' ? 'production' : 'order';
+      const { failure, refreshed } = await runOrderStatusCommand(nextPending, trigger, {
+        board: boardType,
+        card,
+        targetStatusId,
+        targetName,
+        idempotencyKey: createProductionActionIdempotencyKey(`status-board-${boardType}`),
+      }, (reason) => {
         focusOrderRef.current = card.orderId;
-        const failure = classifyOrderStatusBoardMoveFailure(error);
-
-        if (failure === 'version-conflict') {
-          message.warning('Заказ уже изменён другим пользователем. Доска обновляется.');
+        if (reason === 'version-conflict') {
           setAnnouncement('Конфликт версии заказа. Загружается актуальное состояние.');
-        } else if (failure === 'permission-denied') {
-          message.error('Недостаточно прав для изменения статуса этого заказа.');
-        } else if (failure === 'status-unavailable') {
+        } else if (reason === 'status-unavailable') {
           message.warning('Статус больше недоступен. Каталог доски обновляется.');
-        } else {
+        } else if (reason === 'ambiguous') {
           message.warning(
             'Результат команды не подтверждён. Загружается актуальное состояние заказа.',
           );
@@ -1423,17 +1422,19 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
             'Связь с сервером прервалась после отправки команды. Доска перепроверяется.',
           );
         }
-
-        const refreshed = await fetchInitial({
-          mutationRefetch: true,
-          preserveLoading: true,
-        });
-        if (refreshed && failure === 'ambiguous') {
-          message.info('Актуальное состояние заказа загружено с сервера.');
-        }
+      });
+      if (!refreshed) return;
+      if (failure === null) {
+        const orderNumber = formatStatusBoardOrderNumber(card);
+        message.success(`Заказ ${orderNumber}: статус «${targetName}» применён.`);
+        setAnnouncement(
+          `Заказ ${orderNumber}. Актуальный статус загружен после изменения.`,
+        );
+      } else if (failure === 'ambiguous') {
+        message.info('Актуальное состояние заказа загружено с сервера.');
       }
     },
-    [fetchInitial, replacePending, reworkStatuses, stale, viewState.view],
+    [fetchInitial, reworkStatuses, runOrderStatusCommand, stale, viewState.view],
   );
 
   const productionToolbarCompact = viewState.view === 'production';
@@ -2353,47 +2354,23 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       }
       const nextPending = reserveOrderStatusBoardMutation(pendingRef.current, orderId);
       if (!nextPending) return;
-      replacePending(nextPending);
-      commandInFlightRef.current = true;
-      actionFocusRef.current = trigger;
-      const idempotencyKey = createProductionActionIdempotencyKey('mdf-board-order-status');
-      void executeOrderStatusBoardMove(
-        {
-          board: 'order',
-          card,
-          targetStatusId: targetStatus.id,
-          targetName: targetStatus.name,
-          idempotencyKey,
-        },
-        {
-          changeOrderStatus: productionActionsApi.changeOrderStatus,
-          changeProductionStatus: productionActionsApi.changeProductionStatus,
-          afterCommand: () => {
-            commandInFlightRef.current = false;
-            focusOrderRef.current = orderId;
-          },
-          refetch: () => fetchInitial({ mutationRefetch: true, preserveLoading: true }),
-        },
-      )
-        .then((result) => {
-          if (result.kind === 'refreshed') {
-            message.success(`Заказ ${card.orderName}: статус «${targetStatus.name}» применён.`);
-            setAnnouncement(`Заказ ${card.orderName}. Актуальный статус и связанные МДФ-карточки загружены.`);
-          }
-        })
-        .catch(async (error) => {
-          commandInFlightRef.current = false;
-          const failure = classifyOrderStatusBoardMoveFailure(error);
-          if (failure === 'version-conflict') {
-            message.warning('Заказ уже изменён другим пользователем. Доска обновляется.');
-          } else if (failure === 'permission-denied') {
-            message.error('Недостаточно прав для изменения статуса этого заказа.');
-          } else if (failure === 'status-unavailable') {
-            message.warning('Целевой статус больше недоступен. Доска обновляется.');
-          } else {
-            message.error(errorMessage(error, 'Не удалось изменить статус заказа.'));
-          }
-          await fetchInitial({ mutationRefetch: true, preserveLoading: true });
+      void runOrderStatusCommand(nextPending, trigger, {
+        board: 'order',
+        card,
+        targetStatusId: targetStatus.id,
+        targetName: targetStatus.name,
+        idempotencyKey: createProductionActionIdempotencyKey('mdf-board-order-status'),
+      }, (reason, error) => {
+        if (reason === 'status-unavailable') {
+          message.warning('Целевой статус больше недоступен. Доска обновляется.');
+        } else if (reason === 'ambiguous') {
+          message.error(errorMessage(error, 'Не удалось изменить статус заказа.'));
+        }
+      })
+        .then(({ failure, refreshed }) => {
+          if (failure !== null || !refreshed) return;
+          message.success(`Заказ ${card.orderName}: статус «${targetStatus.name}» применён.`);
+          setAnnouncement(`Заказ ${card.orderName}. Актуальный статус и связанные МДФ-карточки загружены.`);
         })
         .finally(() => {
           commandInFlightRef.current = false;
@@ -2467,6 +2444,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     replacePending,
     resolveMdfReturnDialog,
     restoreCncManualMove,
+    runOrderStatusCommand,
   ]);
   moveCncCardRef.current = moveCncCard;
 
@@ -3375,7 +3353,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 manualMoves={cncBoardManualMoves}
                 mdfHybrid={mdfHybridBoard && mdfHybridSnapshot ? { board: mdfHybridBoard, snapshot: mdfHybridSnapshot } : null}
                 mutedOrderIds={cncMutedOrderIds}
-                orderStatusColumns={cncOrderBoardColumns}
                 orderCardsLoading={cncOrderBoardLoading}
                 orderMovesEnabled={!cncOrderStatusesLoading}
                 pendingOrderIds={pendingOrders}
@@ -3570,7 +3547,6 @@ interface CncTelegramTodayColumnsProps {
   orderCards: OrderStatusBoardCard[];
   manualMoves: CncBoardManualMoveState;
   mutedOrderIds: ReadonlySet<number>;
-  orderStatusColumns: OrderStatusBoardColumn[];
   orderCardsLoading: boolean;
   orderMovesEnabled: boolean;
   pendingOrderIds: ReadonlySet<number>;
@@ -3834,7 +3810,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   orderCards,
   manualMoves,
   mutedOrderIds,
-  orderStatusColumns,
   orderCardsLoading,
   orderMovesEnabled,
   pendingOrderIds,
@@ -3993,13 +3968,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
     stableOrderDisplayCardsRef.current = split;
     return split;
   }, [mdfWorkOrderIds, orderCards, orderMissingDetailsByOrderId, orderReadinessByOrderId, orderSort]);
-  // order cards need the columns only as status options (not their cards)
-  const stableOrderStatusOptionsRef = useRef<OrderStatusBoardColumn[] | null>(null);
-  const orderStatusOptions = useMemo(() => {
-    const options = orderStatusOptionColumns(stableOrderStatusOptionsRef.current, orderStatusColumns);
-    stableOrderStatusOptionsRef.current = options;
-    return options;
-  }, [orderStatusColumns]);
   // the context every card frame reads: unchanged card gates keep the same map
   const stableHybridMetaRef = useRef<ReadonlyMap<string, MdfHybridCardMeta> | null>(null);
   const hybridMoveMeta = useMemo(() => {
@@ -4191,6 +4159,49 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
           ? orderSourceCards.slice(0, CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN)
           : orderSourceCards;
         const columnCovered = detailedBathActive && columnIndex < 4;
+        // The card is built again only when its data or a dependency changes, or a new print starts.
+        const renderBoardCard = ({ kind, id, cardIndex, label, data, dependencies, movesEnabled, content }: {
+          kind: CncManualCardKind;
+          id: string;
+          cardIndex: number;
+          label: string;
+          data: object;
+          dependencies: readonly unknown[];
+          movesEnabled: boolean;
+          content: () => React.ReactElement;
+        }) => {
+          const hybridEntry = hybridMoveMeta?.get(cncManualMoveStorageKey(kind, id));
+          return (
+          <CncDeferredCard
+            key={`${kind}:${id}:${mdfPrintState.generation}`}
+            defer={!mdfPrintAll && shouldDeferCncCard(
+              cardDisplayMode,
+              kind,
+              id,
+              focusedCardKind,
+              focusedCardId,
+              eagerFirstViewport
+                && columnIndex < CNC_INITIAL_EAGER_COLUMNS
+                && cardIndex < CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN,
+            )}
+            fallbackLabel={label}
+            contentIdentity={data}
+            renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies]}
+          >
+            <CncManualCardFrame
+              kind={kind}
+              hybridActive={Boolean(hybridMoveMeta)}
+              hybridEntry={hybridEntry}
+              cardId={id}
+              sourceColumn={column.key}
+              onMove={onMove}
+              movesEnabled={movesEnabled}
+            >
+              {content}
+            </CncManualCardFrame>
+          </CncDeferredCard>
+          );
+        };
 
         return (
           <CncColumnDropZone
@@ -4325,93 +4336,54 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                 ) : (
                   sortedOrderCards.map((entry, cardIndex) => {
                     const { card, readiness, missingDetails } = entry;
-                    const cardKey = `order:${card.orderId}`;
+                    const orderId = card.orderId;
+                    const cardKey = `order:${orderId}`;
                     const summaryOnly = detailedBathActive || isCncCardSummaryOnly(
                       cardDisplayMode,
                       standardCardOverrides,
                       cardKey,
                     );
-                    return (
-                      <CncDeferredCard
-                        key={`${card.orderId}:${mdfPrintState.generation}`}
-                        defer={!mdfPrintAll && shouldDeferCncCard(
-                          cardDisplayMode,
-                          'order',
-                          String(card.orderId),
-                          focusedCardKind,
-                          focusedCardId,
-                          eagerFirstViewport
-                            && columnIndex < CNC_INITIAL_EAGER_COLUMNS
-                            && cardIndex < CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN,
-                        )}
-                        fallbackLabel={card.orderName || String(card.orderId)}
-                        contentIdentity={card}
-                        renderDependencies={cncOrderCardRenderDependencies({
-                          orderMovesEnabled,
-                          pending: pendingOrderIds.has(card.orderId),
-                          readiness,
-                          missingDetails,
-                          summaryOnly,
-                          muted: mutedOrderIds.has(card.orderId),
-                          orderStatusOptions,
-                          relationContext,
-                          relationsEnabled,
-                          historySelectable: Boolean(onSelectOrderHistory),
-                          cardDisplayMode,
-                          detailedBathActive,
-                        })}
-                      >
-                      <CncManualCardFrame
-                        kind="order"
-                        cardId={String(card.orderId)}
-                        sourceColumn={column.key}
-                        onMove={onMove}
-                        movesEnabled={
-                          orderMovesEnabled
-                          && card.canChangeOrderStatus
-                          && !pendingOrderIds.has(card.orderId)
-                        }
-                      >
-                        {() => (
-                      <StatusBoardCardView
-                        board="production"
-                        card={card}
-                        sourceColumn={column.key}
-                        allColumns={orderStatusOptions}
-                        finePointer={false}
-                        mutationsEnabled={false}
-                        pending={false}
-                        displayMode={cardDisplayMode === 'minimal' ? 'minimal' : 'standard'}
-                        actionsVisible={false}
-                        cncOrderCard
-                        cncMuted={mutedOrderIds.has(card.orderId)}
-                        cncSummaryOnly={summaryOnly}
-                        cncReadiness={readiness}
-                        cncMissingDetails={missingDetails}
-                        primaryStatusKind="order"
-                        displayToggleVisible={!detailedBathActive && cardDisplayMode === 'compact'}
-                        onToggleDisplay={() => toggleCardDisplay(cardKey)}
-                        relationState={orderStateFor(entry)}
-                        relationsEnabled={relationsEnabled}
-                        highlightEnabled={relationsEnabled}
-                        onSelectRelation={() =>
-                          onSelectRelation({ kind: 'order', id: card.orderId })
-                        }
-                        onSelectCard={onSelectOrderHistory
-                          ? () => onSelectOrderHistory(
-                              card.orderId,
-                              card.orderName || String(card.orderId),
-                            )
-                          : undefined}
-                        openOrderOnNumber={!relationsEnabled}
-                        onMove={() => undefined}
-                        onOpenOrder={onOpenOrder}
-                        showFinancials={false}
-                      />
-                        )}
-                      </CncManualCardFrame>
-                      </CncDeferredCard>
-                    );
+                    const orderName = card.orderName || String(orderId);
+                    const pending = pendingOrderIds.has(orderId);
+                    const muted = mutedOrderIds.has(orderId);
+                    return renderBoardCard({
+                      kind: 'order',
+                      id: String(orderId),
+                      cardIndex,
+                      label: orderName,
+                      data: card,
+                      dependencies: cncOrderCardRenderDependencies({
+                        orderMovesEnabled,
+                        pending,
+                        readiness,
+                        missingDetails,
+                        summaryOnly,
+                        muted,
+                        relationContext,
+                        relationsEnabled,
+                        historySelectable: Boolean(onSelectOrderHistory),
+                        cardDisplayMode,
+                        detailedBathActive,
+                      }),
+                      movesEnabled: orderMovesEnabled && card.canChangeOrderStatus && !pending,
+                      content: () => (
+                        <CncOrderCard
+                          entry={entry}
+                          minimal={cardDisplayMode === 'minimal'}
+                          muted={muted}
+                          summaryOnly={summaryOnly}
+                          displayToggleVisible={!detailedBathActive && cardDisplayMode === 'compact'}
+                          onToggleDisplay={() => toggleCardDisplay(cardKey)}
+                          relationState={orderStateFor(entry)}
+                          relationsEnabled={relationsEnabled}
+                          onSelectRelation={() => onSelectRelation({ kind: 'order', id: orderId })}
+                          onSelectHistory={onSelectOrderHistory
+                            ? () => onSelectOrderHistory(orderId, orderName)
+                            : undefined}
+                          onOpenOrder={onOpenOrder}
+                        />
+                      ),
+                    });
                   })
                 )
               ) : bathColumn ? (
@@ -4434,70 +4406,48 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         ? detailedContext.activeDetail.detailId
                         : null;
 
-                    return (
-                      <CncDeferredCard
-                        key={`${bath.bathCardId}:${mdfPrintState.generation}`}
-                        defer={!mdfPrintAll && shouldDeferCncCard(
-                          cardDisplayMode,
-                          'bath',
-                          bath.bathCardId,
-                          focusedCardKind,
-                          focusedCardId,
-                          eagerFirstViewport
-                            && columnIndex < CNC_INITIAL_EAGER_COLUMNS
-                            && cardIndex < CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN,
-                        )}
-                        fallbackLabel={formatCncBathCardCutNumber(bath)}
-                        contentIdentity={bath}
-                        renderDependencies={[
-                          hybridMoveMeta?.get(cncManualMoveStorageKey('bath', bath.bathCardId)),
-                          Boolean(hybridMoveMeta),
-                          summaryOnly,
-                          relationContext,
-                          relationsEnabled,
-                          detailedContext,
-                          detailedEnabled,
-                          cardDisplayMode,
-                        ]}
-                      >
-                      <CncManualCardFrame
-                        kind="bath"
-                        hybridActive={Boolean(hybridMoveMeta)}
-                        hybridEntry={hybridMoveMeta?.get(cncManualMoveStorageKey('bath', bath.bathCardId))}
-                        cardId={bath.bathCardId}
-                        sourceColumn={column.key}
-                        onMove={onMove}
-                        movesEnabled
-                      >
-                        {() => (
-                      <CncTelegramBathCardView
-                        bath={bath}
-                        relationState={getCncBathRelationState(bath, relationContext)}
-                        relationsEnabled={relationsEnabled}
-                        highlightEnabled={relationsEnabled}
-                        highlightedOrderKeys={highlightedOrderKeys}
-                        detailed={false}
-                        detailedEnabled={detailedEnabled}
-                        summaryOnly={summaryOnly}
-                        displayMode={cardDisplayMode}
-                        displayToggleVisible={cardDisplayMode === 'compact'}
-                        selectedDetailId={selectedDetailId}
-                        onToggleDisplay={() => toggleCardDisplay(cardKey)}
-                        onSelect={() => {
-                          if (relationsEnabled) {
-                            onSelectRelation({ kind: 'bath', id: bath.bathCardId });
+                    return renderBoardCard({
+                      kind: 'bath',
+                      id: bath.bathCardId,
+                      cardIndex,
+                      label: formatCncBathCardCutNumber(bath),
+                      data: bath,
+                      dependencies: [
+                        summaryOnly,
+                        relationContext,
+                        relationsEnabled,
+                        detailedContext,
+                        detailedEnabled,
+                        cardDisplayMode,
+                      ],
+                      movesEnabled: true,
+                      content: () => (
+                        <CncTelegramBathCardView
+                          bath={bath}
+                          relationState={getCncBathRelationState(bath, relationContext)}
+                          relationsEnabled={relationsEnabled}
+                          highlightEnabled={relationsEnabled}
+                          highlightedOrderKeys={highlightedOrderKeys}
+                          detailed={false}
+                          detailedEnabled={detailedEnabled}
+                          summaryOnly={summaryOnly}
+                          displayMode={cardDisplayMode}
+                          displayToggleVisible={cardDisplayMode === 'compact'}
+                          selectedDetailId={selectedDetailId}
+                          onToggleDisplay={() => toggleCardDisplay(cardKey)}
+                          onSelect={() => {
+                            if (relationsEnabled) {
+                              onSelectRelation({ kind: 'bath', id: bath.bathCardId });
+                            }
+                          }}
+                          onOpenDetailed={() => onSelectDetailedBath(bath.bathCardId)}
+                          onSelectDetail={(detailId) =>
+                            onSelectDetailedDetail({ bathId: bath.bathCardId, detailId })
                           }
-                        }}
-                        onOpenDetailed={() => onSelectDetailedBath(bath.bathCardId)}
-                        onSelectDetail={(detailId) =>
-                          onSelectDetailedDetail({ bathId: bath.bathCardId, detailId })
-                        }
-                        onOpenOrder={onOpenOrder}
-                      />
-                        )}
-                      </CncManualCardFrame>
-                      </CncDeferredCard>
-                    );
+                          onOpenOrder={onOpenOrder}
+                        />
+                      ),
+                    });
                   })
                 )
               ) : machineFileCards.length === 0 ? (
@@ -4507,146 +4457,76 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                   <small>Новые файлы появятся здесь после загрузки.</small>
                 </div>
               ) : (
-                <>
-                {machineFileCards.map((entry, cardIndex) => {
-                  if (entry.kind === 'bazisCutSet') {
-                    const bazisCutSet = entry.card;
-                    const cardKey = `bazis-cut:${bazisCutSet.bazisCutSetId}`;
-                    const state = entry.state;
-                    const summaryOnly = isCncCardSummaryOnly(
-                      cardDisplayMode,
-                      standardCardOverrides,
-                      cardKey,
-                      detailedPacketHighlightEnabled && state === 'related',
-                    );
-                    return (
-                      <CncDeferredCard
-                        key={`${`bazis:${bazisCutSet.bazisCutSetId}`}:${mdfPrintState.generation}`}
-                        defer={!mdfPrintAll && shouldDeferCncCard(
-                          cardDisplayMode,
-                          'bazisCutSet',
-                          String(bazisCutSet.bazisCutSetId),
-                          focusedCardKind,
-                          focusedCardId,
-                          eagerFirstViewport
-                            && columnIndex < CNC_INITIAL_EAGER_COLUMNS
-                            && cardIndex < CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN,
-                        )}
-                        fallbackLabel={`Раскрой №${bazisCutSet.bazisCutSetId}`}
-                        contentIdentity={bazisCutSet}
-                        renderDependencies={[
-                          hybridMoveMeta?.get(cncManualMoveStorageKey('bazisCutSet', String(bazisCutSet.bazisCutSetId))),
-                          Boolean(hybridMoveMeta),
-                          state,
-                          summaryOnly,
-                          relationContext,
-                          relationsEnabled,
-                          detailedPacketHighlightEnabled,
-                          highlightedOrderKeys,
-                          cardDisplayMode,
-                        ]}
-                      >
-                      <CncManualCardFrame
-                        kind="bazisCutSet"
-                        hybridActive={Boolean(hybridMoveMeta)}
-                        hybridEntry={hybridMoveMeta?.get(cncManualMoveStorageKey('bazisCutSet', String(bazisCutSet.bazisCutSetId)))}
-                        cardId={String(bazisCutSet.bazisCutSetId)}
-                        sourceColumn={column.key}
-                        onMove={onMove}
-                        movesEnabled
-                      >
-                        {() => (
-                          <CncBazisCutSetCardView
-                            card={bazisCutSet}
-                            relationState={state}
-                            relationsEnabled={relationsEnabled}
-                            highlightEnabled={relationsEnabled || detailedPacketHighlightEnabled}
-                            highlightedOrderKeys={highlightedOrderKeys}
-                            summaryOnly={summaryOnly}
-                            displayMode={cardDisplayMode}
-                            displayToggleVisible={cardDisplayMode === 'compact'}
-                            onToggleDisplay={() => toggleCardDisplay(cardKey)}
-                            onSelectRelation={() =>
-                              onSelectRelation({
-                                kind: 'bazisCutSet',
-                                id: bazisCutSet.bazisCutSetId,
-                              })
-                            }
-                            onOpenOrder={onOpenOrder}
-                            onOpenBazisCut={onOpenBazisCut}
-                          />
-                        )}
-                      </CncManualCardFrame>
-                      </CncDeferredCard>
-                    );
-                  }
-                  const packet = entry.card;
-                  const cardKey = `packet:${packet.packetId}`;
-                  const packetState = entry.state;
+                machineFileCards.map((entry, cardIndex) => {
+                  const { state } = entry;
+                  const cardKey = entry.kind === 'bazisCutSet'
+                    ? `bazis-cut:${entry.card.bazisCutSetId}`
+                    : `packet:${entry.card.packetId}`;
                   const summaryOnly = isCncCardSummaryOnly(
                     cardDisplayMode,
                     standardCardOverrides,
                     cardKey,
-                    detailedPacketHighlightEnabled && packetState === 'related',
+                    detailedPacketHighlightEnabled && state === 'related',
                   );
-                  return (
-                    <CncDeferredCard
-                      key={`${`packet:${packet.packetId}`}:${mdfPrintState.generation}`}
-                      defer={!mdfPrintAll && shouldDeferCncCard(
-                        cardDisplayMode,
-                        'packet',
-                        packet.packetId,
-                        focusedCardKind,
-                        focusedCardId,
-                        eagerFirstViewport
-                          && columnIndex < CNC_INITIAL_EAGER_COLUMNS
-                          && cardIndex < CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN,
-                      )}
-                      fallbackLabel={`Раскрой №${formatCncPacketCompactNumber(packet)}`}
-                      contentIdentity={packet}
-                      renderDependencies={[
-                        hybridMoveMeta?.get(cncManualMoveStorageKey('packet', packet.packetId)),
-                        Boolean(hybridMoveMeta),
-                        packetState,
-                        summaryOnly,
-                        relationContext,
-                        relationsEnabled,
-                        detailedPacketHighlightEnabled,
-                        highlightedOrderKeys,
-                        cardDisplayMode,
-                      ]}
-                    >
-                    <CncManualCardFrame
-                      kind="packet"
-                      hybridActive={Boolean(hybridMoveMeta)}
-                      hybridEntry={hybridMoveMeta?.get(cncManualMoveStorageKey('packet', packet.packetId))}
-                      cardId={packet.packetId}
-                      sourceColumn={column.key}
-                      onMove={onMove}
-                      movesEnabled
-                    >
-                      {() => (
-                    <CncTelegramPacketCard
-                      packet={packet}
-                      relationState={packetState}
-                      relationsEnabled={relationsEnabled}
-                      highlightEnabled={relationsEnabled || detailedPacketHighlightEnabled}
-                      highlightedOrderKeys={highlightedOrderKeys}
-                      summaryOnly={summaryOnly}
-                      displayMode={cardDisplayMode}
-                      displayToggleVisible={cardDisplayMode === 'compact'}
-                      onToggleDisplay={() => toggleCardDisplay(cardKey)}
-                      onSelectRelation={() =>
-                        onSelectRelation({ kind: 'packet', id: packet.packetId })
-                      }
-                      onOpenOrder={onOpenOrder}
-                    />
-                      )}
-                    </CncManualCardFrame>
-                    </CncDeferredCard>
-                  );
-                })}
-                </>
+                  const dependencies = [
+                    state,
+                    summaryOnly,
+                    relationContext,
+                    relationsEnabled,
+                    detailedPacketHighlightEnabled,
+                    highlightedOrderKeys,
+                    cardDisplayMode,
+                  ];
+                  const view = {
+                    relationState: state,
+                    relationsEnabled,
+                    highlightEnabled: relationsEnabled || detailedPacketHighlightEnabled,
+                    highlightedOrderKeys,
+                    summaryOnly,
+                    displayMode: cardDisplayMode,
+                    displayToggleVisible: cardDisplayMode === 'compact',
+                    onToggleDisplay: () => toggleCardDisplay(cardKey),
+                    onOpenOrder,
+                  };
+                  if (entry.kind === 'bazisCutSet') {
+                    const bazisCutSet = entry.card;
+                    const setId = bazisCutSet.bazisCutSetId;
+                    return renderBoardCard({
+                      kind: 'bazisCutSet',
+                      id: String(setId),
+                      cardIndex,
+                      label: `Раскрой №${setId}`,
+                      data: bazisCutSet,
+                      dependencies,
+                      movesEnabled: true,
+                      content: () => (
+                        <CncBazisCutSetCardView
+                          {...view}
+                          card={bazisCutSet}
+                          onSelectRelation={() => onSelectRelation({ kind: 'bazisCutSet', id: setId })}
+                          onOpenBazisCut={onOpenBazisCut}
+                        />
+                      ),
+                    });
+                  }
+                  const packet = entry.card;
+                  return renderBoardCard({
+                    kind: 'packet',
+                    id: packet.packetId,
+                    cardIndex,
+                    label: `Раскрой №${formatCncPacketCompactNumber(packet)}`,
+                    data: packet,
+                    dependencies,
+                    movesEnabled: true,
+                    content: () => (
+                      <CncTelegramPacketCard
+                        {...view}
+                        packet={packet}
+                        onSelectRelation={() => onSelectRelation({ kind: 'packet', id: packet.packetId })}
+                      />
+                    ),
+                  });
+                })
               )}
             </div>
           </article>
@@ -4833,7 +4713,6 @@ export function cncOrderCardRenderDependencies(input: {
   missingDetails: unknown;
   summaryOnly: boolean;
   muted: boolean;
-  orderStatusOptions: unknown;
   relationContext: unknown;
   relationsEnabled: boolean;
   historySelectable: boolean;
@@ -4841,8 +4720,8 @@ export function cncOrderCardRenderDependencies(input: {
   detailedBathActive: boolean;
 }): unknown[] {
   return [input.orderMovesEnabled, input.pending, input.readiness, input.missingDetails, input.summaryOnly, input.muted,
-    input.orderStatusOptions, input.relationContext, input.relationsEnabled, input.historySelectable,
-    input.cardDisplayMode, input.detailedBathActive];
+    input.relationContext, input.relationsEnabled, input.historySelectable, input.cardDisplayMode,
+    input.detailedBathActive];
 }
 
 /** A card re-renders only when its own data object or one of its own dependencies changed. */
@@ -5791,6 +5670,98 @@ const CncOrderSummaryLine: React.FC<CncOrderSummaryLineProps> = ({
   );
 };
 
+interface CncOrderSummariesProps extends Omit<CncOrderSummaryLineProps, 'summary'> {
+  label: string;
+  summaries: CncOrderSummary[];
+}
+
+const CncOrderSummaries: React.FC<CncOrderSummariesProps> = ({ label, summaries, ...lineProps }) => (
+  <div className="cnc-packet-card__summaries" aria-label={label}>
+    {summaries.map((summary) => (
+      <CncOrderSummaryLine key={summary.orderName} summary={summary} {...lineProps} />
+    ))}
+  </div>
+);
+
+interface CncCardItemRow {
+  key: string;
+  orderId?: number | null;
+  orderName: string;
+  orderDeleted?: boolean;
+  detailNumber: number | null;
+  widthMm: number | null;
+  heightMm: number | null;
+  quantity: number;
+  warning?: string | null;
+}
+
+interface CncCardItemsTableProps {
+  label: string;
+  rows: CncCardItemRow[];
+  /** Mark the lines of deleted orders. */
+  showDeleted?: boolean;
+  onOpenOrder: (orderId: number) => void;
+}
+
+const CncCardItemsTable: React.FC<CncCardItemsTableProps> = ({ label, rows, showDeleted, onOpenOrder }) => (
+  <div className="cnc-packet-card__items" role="table" aria-label={label}>
+    <div className="cnc-packet-card__item cnc-packet-card__item--head" role="row">
+      <span>Заказ</span>
+      <span>Деталь / размер</span>
+      <span>Кол.</span>
+    </div>
+    {rows.map((row) => {
+      const { orderId } = row;
+      const orderCell = orderId ? (
+        <Button
+          type="link"
+          className="cnc-packet-card__order-link"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenOrder(orderId);
+          }}
+        >
+          {row.orderName}
+        </Button>
+      ) : row.orderName;
+
+      return (
+        <div
+          className={[
+            'cnc-packet-card__item',
+            showDeleted && row.orderDeleted ? ORDER_DELETED_REFERENCE_LINE_CLASS : '',
+          ].filter(Boolean).join(' ')}
+          role="row"
+          key={row.key}
+        >
+          <span>
+            {showDeleted ? (
+              <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+                {orderCell}
+                <OrderDeletedTag deleted={row.orderDeleted} />
+              </span>
+            ) : orderCell}
+          </span>
+          <span>
+            <span>{row.detailNumber ? `#${row.detailNumber}` : '—'}</span>
+            <span className="cnc-packet-card__size">{formatCncSize(row.widthMm, row.heightMm)}</span>
+          </span>
+          <span className="cnc-packet-card__qty">
+            {row.quantity}
+            {row.warning && (
+              <Tooltip title={row.warning}>
+                <span className="cnc-packet-card__qty-warning" aria-label={row.warning}>
+                  !
+                </span>
+              </Tooltip>
+            )}
+          </span>
+        </div>
+      );
+    })}
+  </div>
+);
+
 interface CncTelegramPrintBoardProps {
   columns: CncTelegramTodayDisplayColumn[];
   displayMode: CncCardDisplayMode;
@@ -6104,16 +6075,12 @@ const CncBazisCutSetCardView = memo<CncBazisCutSetCardViewProps>(({
         <>
       <div className="status-board-card__top">
         <div className="cnc-packet-card__title">
-          <div className="cnc-packet-card__summaries" aria-label="Итоги по ERP-заказам набора">
-            {orderSummaries.map((summary) => (
-              <CncOrderSummaryLine
-                key={summary.orderName}
-                summary={summary}
-                highlightedOrderKeys={highlightedOrderKeys}
-                onOpenOrder={onOpenOrder}
-              />
-            ))}
-          </div>
+          <CncOrderSummaries
+            label="Итоги по ERP-заказам набора"
+            summaries={orderSummaries}
+            highlightedOrderKeys={highlightedOrderKeys}
+            onOpenOrder={onOpenOrder}
+          />
         </div>
         <div className="cnc-bazis-cut-card__actions">
           <CncCardDisplayToggle
@@ -6158,50 +6125,15 @@ const CncBazisCutSetCardView = memo<CncBazisCutSetCardViewProps>(({
               className="cnc-packet-card__items-panel"
               onClick={stopCncCardClickPropagation}
             >
-              <div className="cnc-packet-card__items" role="table" aria-label="Детали Базис-раскроя">
-                <div className="cnc-packet-card__item cnc-packet-card__item--head" role="row">
-                  <span>Заказ</span>
-                  <span>Деталь / размер</span>
-                  <span>Кол.</span>
-                </div>
-                {card.items.map((item, index) => (
-                  <div
-                    className={[
-                      'cnc-packet-card__item',
-                      item.orderDeleted ? ORDER_DELETED_REFERENCE_LINE_CLASS : '',
-                    ].filter(Boolean).join(' ')}
-                    role="row"
-                    key={`${card.bazisCutSetId}:${item.detailId ?? 'manual'}:${index}`}
-                  >
-                    <span>
-                      <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
-                        {item.orderId !== null ? (
-                          <Button
-                            type="link"
-                            className="cnc-packet-card__order-link"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onOpenOrder(item.orderId!);
-                            }}
-                          >
-                            {item.orderName}
-                          </Button>
-                        ) : (
-                          item.orderName
-                        )}
-                        <OrderDeletedTag deleted={item.orderDeleted} />
-                      </span>
-                    </span>
-                    <span>
-                      <span>{item.detailNumber ? `#${item.detailNumber}` : '—'}</span>
-                      <span className="cnc-packet-card__size">
-                        {formatCncSize(item.widthMm, item.heightMm)}
-                      </span>
-                    </span>
-                    <span className="cnc-packet-card__qty">{item.quantity}</span>
-                  </div>
-                ))}
-              </div>
+              <CncCardItemsTable
+                label="Детали Базис-раскроя"
+                rows={card.items.map((item, index) => ({
+                  ...item,
+                  key: `${card.bazisCutSetId}:${item.detailId ?? 'manual'}:${index}`,
+                }))}
+                showDeleted
+                onOpenOrder={onOpenOrder}
+              />
             </div>
           )}
 
@@ -6527,16 +6459,12 @@ const CncTelegramPacketCard = memo<CncTelegramPacketCardProps>(({
     >
       <div className="status-board-card__top">
         <div className="cnc-packet-card__title">
-          <div className="cnc-packet-card__summaries" aria-label="Итоги по заказам">
-            {orderSummaries.map((summary) => (
-              <CncOrderSummaryLine
-                key={summary.orderName}
-                summary={summary}
-                highlightedOrderKeys={highlightedOrderKeys}
-                onOpenOrder={onOpenOrder}
-              />
-            ))}
-          </div>
+          <CncOrderSummaries
+            label="Итоги по заказам"
+            summaries={orderSummaries}
+            highlightedOrderKeys={highlightedOrderKeys}
+            onOpenOrder={onOpenOrder}
+          />
           {!summaryOnly && (
             <>
               {isOperational ? (
@@ -6657,65 +6585,17 @@ const CncTelegramPacketCard = memo<CncTelegramPacketCardProps>(({
               className="cnc-packet-card__items-panel"
               onClick={stopCncCardClickPropagation}
             >
-              <div className="cnc-packet-card__items" role="table" aria-label="Результаты распознавания">
-            <div className="cnc-packet-card__item cnc-packet-card__item--head" role="row">
-              <span>Заказ</span>
-              <span>Деталь / размер</span>
-              <span>Кол.</span>
-            </div>
-            {packet.items.map((item) => {
-              const quantityWarningTitle = cncItemQuantityWarningTitle(item);
-              const orderId = item.orderId ?? item.matchOrderId;
-
-              return (
-                <div
-                  className={[
-                    'cnc-packet-card__item',
-                    item.orderDeleted ? ORDER_DELETED_REFERENCE_LINE_CLASS : '',
-                  ].filter(Boolean).join(' ')}
-                  role="row"
-                  key={item.packetItemId}
-                >
-                  <span>
-                    <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
-                      {orderId ? (
-                        <Button
-                          type="link"
-                          className="cnc-packet-card__order-link"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onOpenOrder(orderId);
-                          }}
-                        >
-                          {item.orderName}
-                        </Button>
-                      ) : (
-                        item.orderName
-                      )}
-                      <OrderDeletedTag deleted={item.orderDeleted} />
-                    </span>
-                  </span>
-                  <span>
-                    <span>{item.detailNumber ? `#${item.detailNumber}` : '—'}</span>
-                    <span className="cnc-packet-card__size">{formatCncSize(item.widthMm, item.heightMm)}</span>
-                  </span>
-                  <span className="cnc-packet-card__qty">
-                    {item.quantity}
-                    {quantityWarningTitle && (
-                      <Tooltip title={quantityWarningTitle}>
-                        <span
-                          className="cnc-packet-card__qty-warning"
-                          aria-label={quantityWarningTitle}
-                        >
-                          !
-                        </span>
-                      </Tooltip>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-              </div>
+              <CncCardItemsTable
+                label="Результаты распознавания"
+                rows={packet.items.map((item) => ({
+                  ...item,
+                  key: item.packetItemId,
+                  orderId: item.orderId ?? item.matchOrderId,
+                  warning: cncItemQuantityWarningTitle(item),
+                }))}
+                showDeleted
+                onOpenOrder={onOpenOrder}
+              />
             </div>
           )}
 
@@ -6999,16 +6879,12 @@ const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
         <>
       <div className="status-board-card__top">
         <div className="cnc-packet-card__title">
-          <div className="cnc-packet-card__summaries" aria-label="Итоги по заказам">
-            {orderSummaries.map((summary) => (
-              <CncOrderSummaryLine
-                key={summary.orderName}
-                summary={summary}
-                highlightedOrderKeys={highlightedOrderKeys}
-                onOpenOrder={onOpenOrder}
-              />
-            ))}
-          </div>
+          <CncOrderSummaries
+            label="Итоги по заказам"
+            summaries={orderSummaries}
+            highlightedOrderKeys={highlightedOrderKeys}
+            onOpenOrder={onOpenOrder}
+          />
         </div>
         <div className="cnc-bath-card__actions">
           <CncCardDisplayToggle
@@ -7088,52 +6964,19 @@ const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
                   {bath.cutJobName}
                 </span>
               </div>
-              <div className="cnc-packet-card__items" role="table" aria-label="Детали ванны">
-            <div className="cnc-packet-card__item cnc-packet-card__item--head" role="row">
-              <span>Заказ</span>
-              <span>Деталь / размер</span>
-              <span>Кол.</span>
-            </div>
-            {bath.items.map((item) => (
-              <div className="cnc-packet-card__item" role="row" key={item.bathItemId}>
-                <span>
-                  <Button
-                    type="link"
-                    className="cnc-packet-card__order-link"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenOrder(item.orderId);
-                    }}
-                  >
-                    {item.orderName}
-                  </Button>
-                </span>
-                <span>
-                  <span>{item.detailNumber ? `#${item.detailNumber}` : '—'}</span>
-                  <span className="cnc-packet-card__size">
-                    {formatCncSize(item.widthMm, item.heightMm)}
-                  </span>
-                </span>
-                <span className="cnc-packet-card__qty">
-                  {item.quantity}
-                  {!item.ready && (
-                    <Tooltip title={item.coverageUnknown
+              <CncCardItemsTable
+                label="Детали ванны"
+                rows={bath.items.map((item) => ({
+                  ...item,
+                  key: item.bathItemId,
+                  warning: item.ready
+                    ? null
+                    : item.coverageUnknown
                       ? 'Нет данных учёта о распиленных деталях'
-                      : `Готово ${item.completedQuantity} из ${item.quantity}`}>
-                      <span
-                        className="cnc-packet-card__qty-warning"
-                        aria-label={item.coverageUnknown
-                          ? 'Нет данных учёта о распиленных деталях'
-                          : `Готово ${item.completedQuantity} из ${item.quantity}`}
-                      >
-                        !
-                      </span>
-                    </Tooltip>
-                  )}
-                </span>
-              </div>
-            ))}
-              </div>
+                      : `Готово ${item.completedQuantity} из ${item.quantity}`,
+                }))}
+                onOpenOrder={onOpenOrder}
+              />
             </div>
           )}
 
@@ -8065,6 +7908,70 @@ const StatusBoardColumnView: React.FC<StatusBoardColumnViewProps> = ({
   );
 };
 
+interface StatusBoardOrderNumberProps {
+  card: OrderStatusBoardCard;
+  className?: string;
+  onOpenOrder: (orderId: number) => void;
+}
+
+const StatusBoardOrderNumber: React.FC<StatusBoardOrderNumberProps> = ({ card, className, onOpenOrder }) => {
+  const orderNumber = formatStatusBoardOrderNumber(card);
+  return (
+    <Button
+      type="link"
+      className={['status-board-card__number', className].filter(Boolean).join(' ')}
+      data-cnc-manual-drag-ignore="true"
+      aria-label={`Открыть заказ ${orderNumber}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpenOrder(card.orderId);
+      }}
+    >
+      {orderNumber}
+    </Button>
+  );
+};
+
+function formatStatusBoardPlanDate(card: OrderStatusBoardCard): string {
+  return card.plannedCompletionDate
+    ? dayjs(card.plannedCompletionDate).format(DATE_FORMAT)
+    : 'План не задан';
+}
+
+const StatusBoardPlanAndManager: React.FC<{ card: OrderStatusBoardCard }> = ({ card }) => (
+  <>
+    <span className="status-board-card__standard-cell">
+      <span>{formatStatusBoardPlanDate(card)}</span>
+      {card.pastPlannedDate && (
+        <Tooltip title="Плановая дата прошла">
+          <ClockCircleOutlined
+            className="status-board-card__overdue-icon"
+            aria-label="Плановая дата прошла"
+          />
+        </Tooltip>
+      )}
+    </span>
+    {card.managerName && (
+      <span className="status-board-card__standard-cell">
+        <UserOutlined />
+        {card.managerName}
+      </span>
+    )}
+  </>
+);
+
+function isUrgentStatusBoardCard(card: OrderStatusBoardCard): boolean {
+  return card.priority <= 50;
+}
+
+const StatusBoardUrgentTag: React.FC<{ card: OrderStatusBoardCard }> = ({ card }) => (
+  isUrgentStatusBoardCard(card) ? (
+    <div className="status-board-card__tags status-board-card__standard-tags">
+      <Tag color="red">Срочный</Tag>
+    </div>
+  ) : null
+);
+
 interface StatusBoardCardViewProps {
   board: OrderStatusBoardType;
   card: OrderStatusBoardCard;
@@ -8074,24 +7981,9 @@ interface StatusBoardCardViewProps {
   pending: boolean;
   displayMode: StatusBoardCardDisplayMode;
   finePointer: boolean;
-  actionsVisible?: boolean;
-  cncOrderCard?: boolean;
-  cncMuted?: boolean;
-  cncSummaryOnly?: boolean;
-  cncReadiness?: CncOrderReadiness;
-  cncMissingDetails?: CncOrderMissingDetail[];
-  primaryStatusKind?: StatusBoardCardPrimaryStatusKind;
-  displayToggleVisible?: boolean;
-  onToggleDisplay?: () => void;
-  relationState?: CncRelationCardState;
-  relationsEnabled?: boolean;
-  highlightEnabled?: boolean;
-  onSelectRelation?: () => void;
-  onSelectCard?: () => void;
-  openOrderOnNumber?: boolean;
-  touchDragEnabled?: boolean;
+  touchDragEnabled: boolean;
   onMove: StatusBoardColumnViewProps['onMove'];
-  onAnnounce?: (message: string) => void;
+  onAnnounce: (message: string) => void;
   onOpenOrder: (orderId: number) => void;
   showFinancials: boolean;
 }
@@ -8105,24 +7997,9 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
   pending,
   displayMode,
   finePointer,
-  actionsVisible = true,
-  cncOrderCard = false,
-  cncMuted = false,
-  cncSummaryOnly = false,
-  cncReadiness,
-  cncMissingDetails = [],
-  primaryStatusKind = 'board',
-  displayToggleVisible = false,
-  onToggleDisplay,
-  relationState = 'normal',
-  relationsEnabled = false,
-  highlightEnabled = false,
-  onSelectRelation,
-  onSelectCard,
-  openOrderOnNumber = true,
-  touchDragEnabled = false,
+  touchDragEnabled,
   onMove,
-  onAnnounce = () => undefined,
+  onAnnounce,
   onOpenOrder,
   showFinancials,
 }) => {
@@ -8160,7 +8037,6 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
           ? 'Нет доступных активных статусов для перемещения.'
           : null;
   const orderNumber = formatStatusBoardOrderNumber(card);
-  const orderNumberOpensOrder = openOrderOnNumber || cncOrderCard;
   const updateDragSuppression = useCallback((event: React.SyntheticEvent<HTMLElement>) => {
     dragSuppressedRef.current = isCncManualDragIgnored(event.target);
   }, []);
@@ -8179,23 +8055,16 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
   });
 
   const primaryStatus =
-    primaryStatusKind === 'order' || board === 'order'
+    board === 'order'
       ? card.orderStatusName || 'Без статуса'
       : orderProductionSummaryLabel(card);
-  const primaryStatusColor =
-    (
-      primaryStatusKind === 'order' && board !== 'order'
-        ? null
-        : resolveStatusBoardStatusColor(board, card, allColumns)
-    ) ??
-    '#8c8c8c';
   const {
     active: isTouchDragging,
     ghost: touchDragGhost,
     handleProps: touchDragHandleProps,
     ready: touchDragReady,
   } = useTouchBoardCardDrag({
-    enabled: actionsVisible && touchDragEnabled && moveAvailable,
+    enabled: touchDragEnabled && moveAvailable,
     orderNumber,
     sourceColumn,
     statusName: primaryStatus,
@@ -8213,33 +8082,14 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
       onMove(card, destination.statusId, destination.statusName, trigger, true);
     },
   });
-  const showCompactDetails = displayMode !== 'minimal';
-  const showStandardDetails = displayMode === 'standard';
-  const cncNumberOnly = cncOrderCard && displayMode === 'minimal';
   const paymentSummary = showFinancials ? formatPaymentSummary(card) : null;
-  const showUrgentFlag = card.priority <= 50;
-  const showOverdueFlag = card.pastPlannedDate;
-  const showFlags = showUrgentFlag;
-  const relationClickEnabled = relationsEnabled && Boolean(onSelectRelation);
-  const cardClickAction = onSelectCard ?? (relationClickEnabled ? onSelectRelation : undefined);
-  const cardClickEnabled = Boolean(cardClickAction);
-  const compactFlagText = [
-    showUrgentFlag ? 'Срочный' : null,
-  ].filter((item): item is string => item !== null);
   const compactDetailText = [
     card.clientName || 'Клиент не указан',
-    card.plannedCompletionDate
-      ? dayjs(card.plannedCompletionDate).format(DATE_FORMAT)
-      : 'План не задан',
+    formatStatusBoardPlanDate(card),
     `${card.partsCount} дет.`,
     formatArea(card.totalArea),
-    ...compactFlagText,
+    ...(isUrgentStatusBoardCard(card) ? ['Срочный'] : []),
   ].join(' · ');
-  const flagTags = (
-    <>
-      {showUrgentFlag && <Tag color="red">Срочный</Tag>}
-    </>
-  );
   const statusMoveMenu = useMemo<MenuProps>(() => ({
     items: [
       {
@@ -8266,9 +8116,6 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
       }
     },
   }), [card, destinations, onMove]);
-  const readinessProgress = cncReadiness && !cncReadiness.unknown && !cncReadiness.withoutMdfWork
-    ? cncOrderReadinessProgress(cncReadiness)
-    : null;
 
   return (
     <Dropdown
@@ -8286,52 +8133,27 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
         cardRef.current = node;
         dragRef(node);
       }}
-      className={cncRelationCardClassName(
-        [
-          'status-board-card',
-          `status-board-card--${displayMode}`,
-          cncOrderCard ? 'cnc-order-card' : '',
-          cncNumberOnly ? 'cnc-order-card--minimal cnc-compact-card' : '',
-          cncMuted ? 'cnc-terminal-card--muted' : '',
-          cncSummaryOnly ? 'cnc-order-card--summary-only' : '',
-          touchDragReady ? 'status-board-card--touch-ready' : '',
-          isDragging || isTouchDragging ? 'status-board-card--dragging' : '',
-          pending ? 'status-board-card--pending' : '',
-        ].filter(Boolean).join(' '),
-        relationState,
-        highlightEnabled,
-      )}
+      className={[
+        'status-board-card',
+        `status-board-card--${displayMode}`,
+        touchDragReady ? 'status-board-card--touch-ready' : '',
+        isDragging || isTouchDragging ? 'status-board-card--dragging' : '',
+        pending ? 'status-board-card--pending' : '',
+      ].filter(Boolean).join(' ')}
       data-status-board-order-id={card.orderId}
-      data-cnc-card-kind={cncOrderCard ? 'order' : undefined}
-      data-cnc-card-id={cncOrderCard ? String(card.orderId) : undefined}
-      data-cnc-relation-state={highlightEnabled ? relationState : undefined}
-      data-cnc-card-view={
-        cncOrderCard
-          ? cncNumberOnly ? 'minimal' : cncSummaryOnly ? 'compact' : 'standard'
-          : undefined
-      }
-      data-cnc-clickable={cardClickEnabled ? 'true' : undefined}
-      role={cardClickEnabled || moveAvailable ? 'button' : undefined}
-      tabIndex={cardClickEnabled || moveAvailable ? 0 : -1}
-      aria-label={onSelectCard
-        ? `Показать историю заказа ${orderNumber}`
-        : moveAvailable ? `Меню перемещения заказа ${orderNumber}` : undefined}
+      role={moveAvailable ? 'button' : undefined}
+      tabIndex={moveAvailable ? 0 : -1}
+      aria-label={moveAvailable ? `Меню перемещения заказа ${orderNumber}` : undefined}
       aria-busy={pending}
       aria-haspopup={moveAvailable ? 'menu' : undefined}
       aria-expanded={moveAvailable ? menuOpen : undefined}
       aria-describedby={!moveAvailable ? readonlyReasonId : undefined}
-      aria-disabled={!moveAvailable && !cardClickEnabled ? true : undefined}
-      onClick={cardClickAction}
+      aria-disabled={!moveAvailable ? true : undefined}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
-        if (moveAvailable && isKeyboardMoveMenuTrigger(event)) {
-          event.preventDefault();
-          setMenuOpen(true);
-          return;
-        }
-        if (!cardClickEnabled || (event.key !== 'Enter' && event.key !== ' ')) return;
+        if (!moveAvailable || !isKeyboardMoveMenuTrigger(event)) return;
         event.preventDefault();
-        cardClickAction?.();
+        setMenuOpen(true);
       }}
       onMouseDownCapture={updateDragSuppression}
       onMouseUpCapture={clearDragSuppression}
@@ -8342,41 +8164,17 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
     >
       <div className="status-board-card__top">
         <div className="status-board-card__identity">
-          <Button
-            type="link"
-            className={[
-              'status-board-card__number',
-              cncNumberOnly ? 'cnc-compact-card__number' : '',
-            ].filter(Boolean).join(' ')}
-            data-cnc-manual-drag-ignore="true"
-            aria-label={`Открыть заказ ${orderNumber}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (!orderNumberOpensOrder) return;
-              onOpenOrder(card.orderId);
-            }}
-          >
-            {orderNumber}
-          </Button>
+          <StatusBoardOrderNumber card={card} onOpenOrder={onOpenOrder} />
           {/* The production board column already names the stage: no extra word badge on the card. */}
-          {!cncNumberOnly && (primaryStatusKind === 'order' || board !== 'production') && (
+          {board !== 'production' && (
             <Tag
               className="status-board-card__status-badge"
-              color={primaryStatusColor}
+              color={resolveStatusBoardStatusColor(card, allColumns) ?? '#8c8c8c'}
             >
               {primaryStatus}
             </Tag>
           )}
         </div>
-        {displayToggleVisible && (
-          <div className="status-board-card__actions">
-            <CncCardDisplayToggle
-              visible={displayToggleVisible}
-              standardView={!cncSummaryOnly}
-              onToggle={onToggleDisplay ?? (() => undefined)}
-            />
-          </div>
-        )}
       </div>
 
       {!moveAvailable && (
@@ -8385,138 +8183,33 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
         </span>
       )}
 
-      {cncOrderCard && !cncSummaryOnly && !cncNumberOnly && (
-        <Typography.Text
-          className="cnc-order-card__client"
-          ellipsis={{ tooltip: card.clientName }}
-        >
-          {card.clientName || 'Клиент не указан'}
-        </Typography.Text>
-      )}
-
-      {showCompactDetails && showStandardDetails && !cncSummaryOnly && (
+      {displayMode === 'standard' && (
         <div className="status-board-card__standard-grid">
-          {!cncOrderCard && (
-            <Typography.Text
-              className="status-board-card__client status-board-card__standard-client"
-              ellipsis={{ tooltip: card.clientName }}
-            >
-              {card.clientName || 'Клиент не указан'}
-            </Typography.Text>
-          )}
-          <span className="status-board-card__standard-cell">
-            <span>
-              {card.plannedCompletionDate
-                ? dayjs(card.plannedCompletionDate).format(DATE_FORMAT)
-                : 'План не задан'}
-            </span>
-            {showOverdueFlag && (
-              <Tooltip title="Плановая дата прошла">
-                <ClockCircleOutlined
-                  className="status-board-card__overdue-icon"
-                  aria-label="Плановая дата прошла"
-                />
-              </Tooltip>
-            )}
-          </span>
-          {card.managerName && (
-            <span className="status-board-card__standard-cell">
-              <UserOutlined />
-              {card.managerName}
-            </span>
-          )}
-          <span
-            className={[
-              'status-board-card__standard-cell',
-              cncOrderCard ? 'cnc-order-card__parts-total' : '',
-            ].filter(Boolean).join(' ')}
+          <Typography.Text
+            className="status-board-card__client status-board-card__standard-client"
+            ellipsis={{ tooltip: card.clientName }}
           >
+            {card.clientName || 'Клиент не указан'}
+          </Typography.Text>
+          <StatusBoardPlanAndManager card={card} />
+          <span className="status-board-card__standard-cell">
             {card.partsCount} дет. · {formatArea(card.totalArea)}
           </span>
-          {paymentSummary && !cncOrderCard && (
+          {paymentSummary && (
             <span className="status-board-card__standard-cell">
               {paymentSummary}
             </span>
           )}
-          {showFlags && (
-            <div className="status-board-card__tags status-board-card__standard-tags">
-              {flagTags}
-            </div>
-          )}
+          <StatusBoardUrgentTag card={card} />
         </div>
       )}
 
-      {cncSummaryOnly && !cncNumberOnly && (
-        <Typography.Text
-          className="cnc-order-card__compact-client"
-          ellipsis={{ tooltip: card.clientName }}
-        >
-          {card.clientName || 'Клиент не указан'}
-        </Typography.Text>
-      )}
-
-      {showCompactDetails && !showStandardDetails && !cncSummaryOnly && (
+      {displayMode === 'compact' && (
         <div
           className="status-board-card__compact-text"
           title={compactDetailText}
         >
           {compactDetailText}
-        </div>
-      )}
-
-      {cncOrderCard && cncReadiness?.unknown && !cncNumberOnly && (
-        <div className="cnc-order-card__readiness cnc-order-card__readiness--unknown"
-          title="Состав заказа и производственный учёт МДФ ещё не совпали — данные обновятся при следующем чтении">
-          <span>Учёт обновляется</span>
-        </div>
-      )}
-
-      {cncOrderCard && cncReadiness?.withoutMdfWork && !cncNumberOnly && (
-        <div className="cnc-order-card__readiness" title="На доске только работы не по МДФ (файлы других материалов)">
-          <span>Без МДФ</span>
-        </div>
-      )}
-
-      {cncOrderCard && cncReadiness && !cncReadiness.unknown && !cncReadiness.withoutMdfWork && !cncNumberOnly && (
-        <div className="cnc-order-card__readiness">
-          <span>Распилено {cncReadiness.cutDetails}</span>
-          <span>Закатано {cncReadiness.rolledDetails}</span>
-          <span>Осталось {cncReadiness.remainingDetails}</span>
-          {cncReadinessExcessText(cncReadiness) && (
-            <span className="cnc-order-card__readiness-excess"
-              title="Сверх заказа: одни и те же детали в нескольких файлах станка, наборах или ваннах (перераскрой, повторный файл) или строки без привязки к составу заказа">
-              {cncReadinessExcessText(cncReadiness)}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* the open «Переделка» round: its own line, shown whatever the main counters show («Без МДФ», «Учёт обновляется») */}
-      {cncOrderCard && !cncNumberOnly && cncOrderReworkText(card) && (
-        <div className="cnc-order-card__readiness">
-          <span className="cnc-order-card__readiness-rework"
-            title="Детали круга переделки: их этапы отмечаются вручную; счёт — по текущему статусу деталей круга">
-            {cncOrderReworkText(card)}
-          </span>
-        </div>
-      )}
-
-      {cncOrderCard && cncMissingDetails.length > 0 && !cncNumberOnly && (
-        <CncOrderMissingDetailsSpoiler details={cncMissingDetails} />
-      )}
-
-      {cncOrderCard && readinessProgress && !cncNumberOnly && (
-        <div className="cnc-order-card__footer" aria-label="Готовность деталей заказа">
-          <div className="cnc-order-card__progress">
-            <span
-              className="cnc-order-card__progress-segment cnc-order-card__progress-segment--cut"
-              style={{ width: `${readinessProgress.cutPercent}%` }}
-            />
-            <span
-              className="cnc-order-card__progress-segment cnc-order-card__progress-segment--rolled"
-              style={{ width: `${readinessProgress.rolledPercent}%` }}
-            />
-          </div>
         </div>
       )}
 
@@ -8531,6 +8224,182 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
   );
 });
 StatusBoardCardView.displayName = 'StatusBoardCardView';
+
+interface CncOrderCardProps {
+  entry: CncOrderBoardCard;
+  minimal: boolean;
+  muted: boolean;
+  summaryOnly: boolean;
+  displayToggleVisible: boolean;
+  onToggleDisplay: () => void;
+  relationState: CncRelationCardState;
+  relationsEnabled: boolean;
+  onSelectRelation: () => void;
+  onSelectHistory?: () => void;
+  onOpenOrder: (orderId: number) => void;
+}
+
+/** An order on the MDF board. Its move menu and drag belong to the frame around it. */
+const CncOrderCard: React.FC<CncOrderCardProps> = ({
+  entry: { card, readiness, missingDetails },
+  minimal,
+  muted,
+  summaryOnly,
+  displayToggleVisible,
+  onToggleDisplay,
+  relationState,
+  relationsEnabled,
+  onSelectRelation,
+  onSelectHistory,
+  onOpenOrder,
+}) => {
+  const readonlyReasonId = `status-board-readonly-${card.orderId}`;
+  const onSelect = onSelectHistory ?? (relationsEnabled ? onSelectRelation : undefined);
+  const countersKnown = !readiness.unknown && !readiness.withoutMdfWork;
+  const excessText = cncReadinessExcessText(readiness);
+  const reworkText = cncOrderReworkText(card);
+  const progress = countersKnown ? cncOrderReadinessProgress(readiness) : null;
+
+  return (
+    // the class and the attribute that a disabled antd Dropdown gives its child: the board markup keeps them
+    <div className="ant-dropdown-trigger" {...{ disabled: true }}>
+      <div
+        className={cncRelationCardClassName(
+          [
+            'status-board-card',
+            `status-board-card--${minimal ? 'minimal' : 'standard'}`,
+            'cnc-order-card',
+            minimal ? 'cnc-order-card--minimal cnc-compact-card' : '',
+            muted ? 'cnc-terminal-card--muted' : '',
+            summaryOnly ? 'cnc-order-card--summary-only' : '',
+          ].filter(Boolean).join(' '),
+          relationState,
+          relationsEnabled,
+        )}
+        data-status-board-order-id={card.orderId}
+        data-cnc-card-kind="order"
+        data-cnc-card-id={String(card.orderId)}
+        data-cnc-relation-state={relationsEnabled ? relationState : undefined}
+        data-cnc-card-view={minimal ? 'minimal' : summaryOnly ? 'compact' : 'standard'}
+        data-cnc-clickable={onSelect ? 'true' : undefined}
+        role={onSelect ? 'button' : undefined}
+        tabIndex={onSelect ? 0 : -1}
+        aria-label={onSelectHistory ? `Показать историю заказа ${formatStatusBoardOrderNumber(card)}` : undefined}
+        aria-busy={false}
+        aria-describedby={readonlyReasonId}
+        aria-disabled={onSelect ? undefined : true}
+        onClick={onSelect}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (!onSelect || (event.key !== 'Enter' && event.key !== ' ')) return;
+          event.preventDefault();
+          onSelect();
+        }}
+      >
+        <div className="status-board-card__top">
+          <div className="status-board-card__identity">
+            <StatusBoardOrderNumber
+              card={card}
+              className={minimal ? 'cnc-compact-card__number' : undefined}
+              onOpenOrder={onOpenOrder}
+            />
+            {!minimal && (
+              <Tag className="status-board-card__status-badge" color="#8c8c8c">
+                {card.orderStatusName || 'Без статуса'}
+              </Tag>
+            )}
+          </div>
+          {displayToggleVisible && (
+            <div className="status-board-card__actions">
+              <CncCardDisplayToggle visible standardView={!summaryOnly} onToggle={onToggleDisplay} />
+            </div>
+          )}
+        </div>
+
+        <span id={readonlyReasonId} className="status-board-sr-only">
+          Изменения временно заблокированы до актуализации доски.
+        </span>
+
+        {!minimal && (
+          <>
+            {/* the key: antd measures the ellipsis (and so the tooltip) on mount, and the two views differ in width */}
+            <Typography.Text
+              key={summaryOnly ? 'compact' : 'full'}
+              className={summaryOnly ? 'cnc-order-card__compact-client' : 'cnc-order-card__client'}
+              ellipsis={{ tooltip: card.clientName }}
+            >
+              {card.clientName || 'Клиент не указан'}
+            </Typography.Text>
+
+            {!summaryOnly && (
+              <div className="status-board-card__standard-grid">
+                <StatusBoardPlanAndManager card={card} />
+                <span className="status-board-card__standard-cell cnc-order-card__parts-total">
+                  {card.partsCount} дет. · {formatArea(card.totalArea)}
+                </span>
+                <StatusBoardUrgentTag card={card} />
+              </div>
+            )}
+
+            {readiness.unknown && (
+              <div className="cnc-order-card__readiness cnc-order-card__readiness--unknown"
+                title="Состав заказа и производственный учёт МДФ ещё не совпали — данные обновятся при следующем чтении">
+                <span>Учёт обновляется</span>
+              </div>
+            )}
+
+            {readiness.withoutMdfWork && (
+              <div className="cnc-order-card__readiness" title="На доске только работы не по МДФ (файлы других материалов)">
+                <span>Без МДФ</span>
+              </div>
+            )}
+
+            {countersKnown && (
+              <div className="cnc-order-card__readiness">
+                <span>Распилено {readiness.cutDetails}</span>
+                <span>Закатано {readiness.rolledDetails}</span>
+                <span>Осталось {readiness.remainingDetails}</span>
+                {excessText && (
+                  <span className="cnc-order-card__readiness-excess"
+                    title="Сверх заказа: одни и те же детали в нескольких файлах станка, наборах или ваннах (перераскрой, повторный файл) или строки без привязки к составу заказа">
+                    {excessText}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* the open «Переделка» round: its own line, shown whatever the main counters show («Без МДФ», «Учёт обновляется») */}
+            {reworkText && (
+              <div className="cnc-order-card__readiness">
+                <span className="cnc-order-card__readiness-rework"
+                  title="Детали круга переделки: их этапы отмечаются вручную; счёт — по текущему статусу деталей круга">
+                  {reworkText}
+                </span>
+              </div>
+            )}
+
+            {missingDetails.length > 0 && <CncOrderMissingDetailsSpoiler details={missingDetails} />}
+
+            {progress && (
+              <div className="cnc-order-card__footer" aria-label="Готовность деталей заказа">
+                <div className="cnc-order-card__progress">
+                  <span
+                    className="cnc-order-card__progress-segment cnc-order-card__progress-segment--cut"
+                    style={{ width: `${progress.cutPercent}%` }}
+                  />
+                  <span
+                    className="cnc-order-card__progress-segment cnc-order-card__progress-segment--rolled"
+                    style={{ width: `${progress.rolledPercent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
 
 interface CncOrderMissingDetailsSpoilerProps {
   details: CncOrderMissingDetail[];
@@ -8576,15 +8445,11 @@ export function formatStatusBoardOrderNumber(
 }
 
 function resolveStatusBoardStatusColor(
-  board: OrderStatusBoardType,
   card: OrderStatusBoardCard,
   allColumns: OrderStatusBoardColumn[],
 ): string | null {
-  const statusId = board === 'order'
-    ? card.orderStatusId
-    : card.productionStatusId;
-  if (statusId === null) return null;
-  return allColumns.find((column) => column.status.id === statusId)?.status.color ?? null;
+  if (card.orderStatusId === null) return null;
+  return allColumns.find((column) => column.status.id === card.orderStatusId)?.status.color ?? null;
 }
 
 function errorMessage(error: unknown, fallback: string): string {

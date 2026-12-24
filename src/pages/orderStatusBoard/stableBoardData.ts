@@ -94,13 +94,3 @@ export function reuseUnchangedMap<K, V>(previous: ReadonlyMap<K, V> | null, next
   }
   return changed ? result : previous;
 }
-
-/** The order-board columns as status options only (no cards): what an order card needs from them, unchanged while
- * only cards change. */
-export function orderStatusOptionColumns(
-  previous: readonly OrderStatusBoardColumn[] | null,
-  columns: readonly OrderStatusBoardColumn[],
-): OrderStatusBoardColumn[] {
-  const options = columns.map((column) => ({ ...column, cards: [], total: 0, nextCursor: null }));
-  return reuseIfSameData(previous as OrderStatusBoardColumn[] | null, options);
-}

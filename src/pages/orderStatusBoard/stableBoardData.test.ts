@@ -7,7 +7,6 @@ import {
   reuseUnchangedOrderBoardColumns,
   reuseUnchangedMap,
   reuseUnchangedOrderEntries,
-  orderStatusOptionColumns,
 } from './stableBoardData';
 import { cncDeferredCardPropsEqual, cncOrderCardRenderDependencies } from './OrderStatusBoardPage';
 
@@ -93,14 +92,6 @@ describe('stable board data', () => {
     expect(after.get('packet:a')?.commandToken).toBe('t2');
   });
 
-  it('gives order cards status options that do not change when only cards move', () => {
-    const column = (cards: number[]) => ({ key: 'c', status: { id: 1, name: 'Новый', isActive: true }, total: cards.length,
-      cards: cards.map((orderId) => ({ orderId })), nextCursor: null }) as never;
-    const first = orderStatusOptionColumns(null, [column([1, 2])]);
-    expect(first[0].cards).toEqual([]);
-    expect(orderStatusOptionColumns(first, [column([1])])).toBe(first);
-  });
-
   it('after a refresh only the card whose data or own gate changed re-renders', () => {
     const before = reuseUnchangedCncColumns(null, [column('parsed', [packet('a'), packet('b')])]);
     const gates = new Map([['packet:a', { commandToken: 't1' }], ['packet:b', { commandToken: 't1' }]]);
@@ -121,7 +112,7 @@ describe('stable board data', () => {
 
   it('an unchanged order card re-renders when any of its view inputs changes (display mode, gate, pending…)', () => {
     const base = { orderMovesEnabled: false, pending: false, readiness: {}, missingDetails: [], summaryOnly: true,
-      muted: false, orderStatusOptions: [], relationContext: null, relationsEnabled: true, historySelectable: false,
+      muted: false, relationContext: null, relationsEnabled: true, historySelectable: false,
       cardDisplayMode: 'compact' as const, detailedBathActive: false };
     const card = { orderId: 1 };
     const props = (input: typeof base | Record<string, unknown>) => ({ defer: false, fallbackLabel: '1', contentIdentity: card,
