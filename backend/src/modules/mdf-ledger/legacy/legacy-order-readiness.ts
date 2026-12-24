@@ -570,10 +570,16 @@ export function normalizeLegacyOrderReadiness(
     cutDetails = nonNegativeInteger(source.cutDetails);
     rolledDetails = nonNegativeInteger(source.rolledDetails);
   }
+  // Same as the browser: a piece is shown once, each detail capped at its ordered quantity;
+  // without a known composition the raw facts are capped by the total.
+  const shownRolled = details.length > 0 ? creditedQuantities.rolled : Math.min(rolledDetails, totalDetails);
+  const shownCut = details.length > 0
+    ? creditedQuantities.cut
+    : Math.min(cutDetails, Math.max(0, totalDetails - shownRolled));
   return {
     totalDetails,
-    cutDetails,
-    rolledDetails,
+    cutDetails: shownCut,
+    rolledDetails: shownRolled,
     remainingDetails: Math.max(0, totalDetails - creditedQuantities.cut - creditedQuantities.rolled),
     creditedQuantities,
   };

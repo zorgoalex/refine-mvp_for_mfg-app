@@ -1,0 +1,523 @@
+// Behaviour of the rendered board page (real page logic, mocked API client, fake timers).
+// The layout, focus and drag gestures need a browser and are not checked here.
+import React from 'react';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../api/apiError';
+import type { CncTelegramBathCard, CncTelegramTodayResponse } from '../../api/types/cncTelegramApi.types';
+import type { OrderStatusBoardCard, OrderStatusBoardResponse } from '../../api/types/orderStatusBoardApi.types';
+import { mdfPrint } from './mdfPrint/mdfPrintStore';
+import { MdfWorkBoardPage, OrderStatusBoardPage, prefetchMdfOrderStatusBoard } from './OrderStatusBoardPage';
+
+const auth = vi.hoisted(() => ({ generation: 1, listeners: new Set<() => void>() }));
+const api = vi.hoisted(() => ({
+  today: vi.fn(),
+  moves: vi.fn(),
+  upsertMove: vi.fn(),
+  mdfOrders: vi.fn(),
+  prefetchMdfOrders: vi.fn(),
+  orderBoard: vi.fn(),
+  changeOrderStatus: vi.fn(),
+}));
+const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }));
+
+vi.mock('../../api/authSession', () => ({
+  authSession: {
+    getUser: () => ({ id: 7, role: 'admin', permissions: [] }),
+    getSessionGeneration: () => auth.generation,
+    subscribe: (listener: () => void) => {
+      auth.listeners.add(listener);
+      return () => auth.listeners.delete(listener);
+    },
+    subscribeBeforeClear: () => () => undefined,
+  },
+}));
+vi.mock('../../api/cncTelegramApi', () => ({ cncTelegramApi: { consumePrefetchedToday: api.today } }));
+// the MDF engine is switched off: the board shows the legacy cards
+vi.mock('../../api/mdfCorrectionApi', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  mdfCorrectionApi: { getEngineMode: async () => ({ mode: 'legacy', publishedReads: false }) },
+}));
+vi.mock('../../api/mdfPublishedApi', () => ({
+  mdfPublishedApi: { get: async () => { throw new Error('the engine is off'); } },
+}));
+vi.mock('../../api/orderStatusBoardApi', () => ({
+  orderStatusBoardApi: {
+    get: api.orderBoard,
+    hasPrefetchedGet: () => false,
+    prefetchGet: api.prefetchMdfOrders,
+    consumePrefetchedGet: api.mdfOrders,
+    listMdfManualMoves: api.moves,
+    upsertMdfManualMove: api.upsertMove,
+  },
+}));
+vi.mock('../../api/productionActionsApi', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  createProductionActionIdempotencyKey: (prefix: string) => `${prefix}:key`,
+  productionActionsApi: { changeOrderStatus: api.changeOrderStatus },
+}));
+vi.mock('../../config/featureFlags', () => ({
+  featureFlags: { cncTelegram: true, useBackendProductionActions: true },
+}));
+vi.mock('../../hooks/useAppSettings', async (importOriginal) => {
+  const settings = { getSetting: () => undefined, refetch: async () => undefined, isLoading: false };
+  return { ...await importOriginal<object>(), useAppSettings: () => settings };
+});
+vi.mock('../../hooks/useOrderFinancialVisibility', () => ({ useOrderFinancialVisibility: () => false }));
+vi.mock('../../hooks/useDeviceTier', () => ({ useCoarsePointer: () => false }));
+vi.mock('../calendar/hooks/useOrderStatuses', () => {
+  const statuses = {
+    orderStatuses: [{ id: 1, name: 'Новый' }, { id: 2, name: 'В производстве' }, { id: 3, name: 'Готов к выдаче' }],
+    isLoading: false,
+  };
+  return { useOrderStatuses: () => statuses };
+});
+vi.mock('../orders/components/rework/useReworkOrderStatusIds', () => {
+  const rework = { ready: true, ids: new Set<number>(), explainNotReady: () => undefined };
+  return { useReworkOrderStatusIds: () => rework };
+});
+vi.mock('../orders/components/tables/OrderDetailColumnSettings', () => {
+  const preferences = { settings: { hidden: [], order: [] }, saveSettings: async () => undefined };
+  return { useOrderDetailColumnPreferences: () => preferences };
+});
+vi.mock('../../ui-variant/UiVariantProvider', () => ({ useOptionalUiVariant: () => ({ variant: 'workbench' }) }));
+vi.mock('../../ui-operational/OperationalPrimitives', () => ({
+  useOperationalUi: () => false,
+  OperationalPageHeader: 'header',
+}));
+vi.mock('./MdfProductionReturnDialog', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  MdfProductionReturnDialog: 'mock-return-dialog',
+}));
+vi.mock('./mdfPrint/MdfPrintDialog', () => ({ MdfPrintDialog: () => null }));
+vi.mock('./MdfBoardHistoryPanel', () => ({ MdfBoardHistoryPanel: () => null }));
+vi.mock('./StatusBoardColumnSettings', () => ({ StatusBoardColumnSettingsButton: () => null }));
+vi.mock('../../ui/tooltipDelay', () => ({
+  Tooltip: ({ children }: React.PropsWithChildren) => children,
+  Popover: ({ children }: React.PropsWithChildren) => children,
+}));
+vi.mock('../../ui/Segmented', () => ({ Segmented: () => null }));
+vi.mock('react-dnd', () => ({
+  DndProvider: ({ children }: React.PropsWithChildren) => children,
+  useDrag: () => [{ isDragging: false }, () => undefined, () => undefined],
+  useDrop: () => [{ isOver: false, canDrop: false }, () => undefined],
+  useDragLayer: () => ({ isDragging: false, item: null, itemType: null, offset: null }),
+}));
+vi.mock('react-dnd-touch-backend', () => ({ TouchBackend: {} }));
+vi.mock('antd', () => ({
+  Alert: 'mock-alert', Badge: 'span', Button: 'button', Checkbox: 'mock-checkbox', Collapse: 'mock-collapse',
+  DatePicker: Object.assign(() => null, { RangePicker: () => null }),
+  Dropdown: 'mock-dropdown', Empty: 'mock-empty', Input: Object.assign(() => null, { Search: () => null }),
+  Modal: ({ open, children }: React.PropsWithChildren<{ open?: boolean }>) => (open ? children : null),
+  Select: 'mock-select', Skeleton: Object.assign(() => null, { Input: () => null, Button: () => null, Node: () => null }), Space: 'div', Spin: 'mock-spin', Switch: 'mock-switch',
+  Tabs: 'mock-tabs', Tag: 'span', Typography: { Text: 'span', Title: 'h1', Paragraph: 'p', Link: 'a' }, message: toast,
+}));
+vi.mock('@ant-design/icons', async (importOriginal) => (
+  Object.fromEntries(Object.keys(await importOriginal<object>()).map((name) => [name, () => null]))
+));
+
+const TODAY = '2026-06-10';
+const at = (time: string, day = TODAY) => new Date(`${day}T${time}`);
+const BATH_ORDER_ID = 501;
+
+/** A request the test answers when it wants to. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((onResolve, onReject) => { resolve = onResolve; reject = onReject; });
+  return { promise, resolve, reject };
+}
+
+function bath(bathCardId: string, orderId = BATH_ORDER_ID): CncTelegramBathCard {
+  return {
+    bathCardId, cutJobId: 1, cutResultId: 1, resultNo: 1, revisionNo: 1, cutNumber: bathCardId,
+    displayCutNumber: bathCardId, cutJobName: `Раскрой ${bathCardId}`, createdAt: '2026-06-09T08:00:00.000Z',
+    ready: false, orderCount: 1, positionCount: 1, itemQuantityTotal: 1, sheets: [],
+    items: [{
+      bathItemId: `${bathCardId}-1`, orderId, orderName: `Т-${orderId}`, detailId: orderId * 10, detailNumber: 1,
+      widthMm: 400, heightMm: 700, quantity: 1, completedQuantity: 0,
+      ready: false, laminatedOrLater: false, packedOrLater: false,
+    } as CncTelegramBathCard['items'][number]],
+  };
+}
+
+function today(baths: CncTelegramBathCard[], key: 'baths' | 'baths_laminated' = 'baths'): CncTelegramTodayResponse {
+  return {
+    workday: TODAY, generatedAt: '2026-06-10T06:00:00.000Z', historicalReadinessSources: [],
+    columns: [{ key, title: 'Ванны', total: baths.length, packets: [], baths }],
+  };
+}
+
+function orderCard(orderId: number, statusId = 1, statusName = 'Новый'): OrderStatusBoardCard {
+  return {
+    orderId, orderName: `Т-${orderId}`, fullNumber: `Т-${orderId}`, clientId: 1, clientName: 'Тест Клиент',
+    priority: 1, plannedCompletionDate: null, pastPlannedDate: false,
+    orderStatusId: statusId, orderStatusName: statusName, orderStatusIssuedOrLater: false,
+    productionStatusId: null, productionStatusName: null, productionStatusFromDetailsEnabled: false,
+    paymentStatusId: null, paymentStatusName: null, finalAmount: null, paidAmount: null, debtAmount: null,
+    partsCount: 1, totalArea: 1, managerId: null, managerName: null, updatedAt: '2026-06-09T08:00:00.000Z', version: 4,
+    details: [{ detailId: orderId * 10, detailNumber: 1, quantity: 1, bazisCutQuantity: 0 }],
+    canChangeOrderStatus: true, canChangeProductionStatus: true,
+  };
+}
+
+function orderBoard(cards: OrderStatusBoardCard[]): OrderStatusBoardResponse {
+  const column = (id: number, name: string) => {
+    const own = cards.filter((card) => card.orderStatusId === id);
+    return {
+      key: String(id), total: own.length, cards: own, nextCursor: null,
+      status: { id, code: null, name, color: null, sortOrder: id, isActive: true },
+    };
+  };
+  return {
+    board: 'order', generatedAt: '2026-06-10T06:00:00.000Z', filterKey: 'test', financialsVisible: false,
+    columns: [column(1, 'Новый'), column(2, 'В производстве'), column(3, 'Готов к выдаче')],
+  };
+}
+
+const manualMove = (cardId: string, targetColumn: string) => ({
+  cardKind: 'bath', cardId, targetColumn, version: 1, createdAt: '', createdByUserId: 7, updatedAt: '', updatedByUserId: 7,
+});
+const movesResponse = (...moves: ReturnType<typeof manualMove>[]) => ({ generatedAt: '', moves });
+
+let renderer: ReactTestRenderer | null = null;
+
+const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const step = async (action: () => void) => { await act(async () => { action(); }); await flush(); };
+
+const mdfPage = (active = true) => <MemoryRouter initialEntries={['/mdf']}><MdfWorkBoardPage active={active} /></MemoryRouter>;
+const orderPage = () => <MemoryRouter initialEntries={['/order-board']}><OrderStatusBoardPage /></MemoryRouter>;
+
+const nodeMock = () => ({
+  style: { setProperty: () => undefined, removeProperty: () => undefined },
+  classList: { add: () => undefined, remove: () => undefined, toggle: () => undefined },
+  getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+  scrollWidth: 0, clientWidth: 0, scrollHeight: 0, clientHeight: 0, scrollLeft: 0, scrollTop: 0, children: [],
+  firstElementChild: null, isConnected: true, closest: () => null, querySelector: () => null, querySelectorAll: () => [],
+  scrollTo: () => undefined, scrollIntoView: () => undefined, focus: () => undefined, contains: () => false,
+  addEventListener: () => undefined, removeEventListener: () => undefined,
+});
+
+async function open(page: React.ReactElement) {
+  await act(async () => { renderer = create(page, { createNodeMock: nodeMock }); });
+  await flush();
+}
+const show = (page: React.ReactElement) => step(() => renderer!.update(page));
+async function close() {
+  await act(async () => { renderer?.unmount(); });
+  renderer = null;
+}
+
+const root = () => renderer!.root;
+const host = (match: (props: Record<string, unknown>) => boolean) => (
+  root().findAll((node) => typeof node.type === 'string' && match(node.props))
+);
+const mdfShells = (match: (props: Record<string, unknown>) => boolean) => (
+  host((props) => String(props.className).startsWith('cnc-board-card-shell') && match(props))
+);
+const textOf = (node: ReactTestInstance): string => (
+  node.children.map((child) => (typeof child === 'string' ? child : textOf(child))).join('')
+);
+/** Ids of the MDF cards on the board, by column key. */
+function mdfCards(kind = 'bath'): Record<string, string[]> {
+  const shown: Record<string, string[]> = {};
+  for (const card of mdfShells((props) => props['data-cnc-card-kind'] === kind)) {
+    let column = card.parent;
+    while (column && !column.props['data-status-board-column-key']) column = column.parent;
+    const key = String(column?.props['data-status-board-column-key']);
+    (shown[key] ??= []).push(String(card.props['data-cnc-card-id']));
+  }
+  return shown;
+}
+function menuOf(card: ReactTestInstance): ReactTestInstance {
+  let menu: ReactTestInstance | null = card;
+  while (menu && menu.type !== ('mock-dropdown' as never)) menu = menu.parent;
+  return menu!;
+}
+/** Chooses a destination in the context menu of a card, as a user does. */
+async function chooseInMenu(card: ReactTestInstance, key: string) {
+  const menu = menuOf(card);
+  expect(menu.props.disabled).not.toBe(true);
+  type Item = { key?: string; children?: Item[] };
+  const offered = (menu.props.menu.items as Item[]).flatMap((item) => [item, ...(item.children ?? [])]);
+  expect(offered.map((item) => String(item.key))).toContain(key);
+  await step(() => menu.props.menu.onClick({ key, domEvent: { stopPropagation: () => undefined } }));
+}
+const mdfCard = (id: string) => mdfShells((props) => props['data-cnc-card-id'] === id)[0];
+const boardCard = (id: number) => host((props) => props['data-status-board-order-id'] === id)[0];
+const moveMdfCard = (id: string, column: string) => chooseInMenu(mdfCard(id), `move:${column}`);
+const choosePeriod = (label: string) => step(() => {
+  host((props) => String(props.className).includes('cnc-period-chip')).find((node) => textOf(node) === label)!.props.onClick();
+});
+const todayRanges = () => api.today.mock.calls.map(([query]) => `${query.dateFrom}..${query.dateTo}`);
+
+function changeSession() {
+  auth.generation += 1;
+  auth.listeners.forEach((listener) => listener());
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(at('12:00:00'));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const storage = new Map<string, string>();
+  const localStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  };
+  const events = { addEventListener: () => undefined, removeEventListener: () => undefined };
+  const requestAnimationFrame = (run: () => void) => setTimeout(run, 16);
+  const cancelAnimationFrame = (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
+  vi.stubGlobal('window', {
+    ...events, localStorage, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame,
+    cancelAnimationFrame, innerWidth: 1600, innerHeight: 900, matchMedia: () => ({ matches: false, ...events }),
+  });
+  vi.stubGlobal('document', {
+    ...events, visibilityState: 'visible', body: nodeMock(), documentElement: nodeMock(),
+    querySelector: () => null, querySelectorAll: () => [], getElementById: () => null,
+  });
+  class Observer { observe() { /* no layout */ } unobserve() { /* no layout */ } disconnect() { /* no layout */ } }
+  vi.stubGlobal('ResizeObserver', Observer);
+  vi.stubGlobal('MutationObserver', Observer);
+  vi.stubGlobal('localStorage', localStorage);
+  vi.stubGlobal('requestAnimationFrame', requestAnimationFrame);
+  vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame);
+
+  auth.generation += 1; // a start snapshot left by another test belongs to another session
+  [...Object.values(api), ...Object.values(toast)].forEach((mock) => mock.mockReset());
+  api.today.mockImplementation(async () => today([bath('A')]));
+  api.moves.mockImplementation(async () => movesResponse());
+  const ordersOf = async ({ orderIds }: { orderIds: number[] }) => orderBoard(orderIds.map((id) => orderCard(id)));
+  api.mdfOrders.mockImplementation(ordersOf);
+  api.prefetchMdfOrders.mockImplementation(ordersOf);
+});
+
+afterEach(async () => {
+  await close();
+  mdfPrint.close();
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('MDF board: what it shows belongs to one session and one period', () => {
+  it('a session change drops the cards and the print; a late answer of the former session is ignored', async () => {
+    await open(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    await step(() => mdfPrint.open());
+    expect(mdfPrint.get().open).toBe(true);
+
+    const former = deferred<CncTelegramTodayResponse>();
+    const current = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(former.promise).mockReturnValueOnce(current.promise);
+    await show(mdfPage(false));
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+
+    await step(changeSession);
+    expect(mdfCards()).toEqual({});
+    expect(mdfPrint.get().open).toBe(false);
+
+    await step(() => former.resolve(today([bath('FORMER')])));
+    expect(mdfCards()).toEqual({});
+    await step(() => current.resolve(today([bath('CURRENT')])));
+    expect(mdfCards()).toEqual({ baths: ['CURRENT'] });
+    await wait(60_000);
+    expect(mdfCards()).toEqual({ baths: ['CURRENT'] });
+  });
+
+  it('a failed read after a session change does not bring back the cards of the former session', async () => {
+    await open(mdfPage());
+    api.today.mockRejectedValueOnce(new Error('Нет связи'));
+    await step(changeSession);
+    expect(api.today).toHaveBeenCalledTimes(2);
+    expect(host((props) => props.message === 'Не удалось загрузить доску')).toHaveLength(1);
+    expect(mdfCards()).toEqual({});
+  });
+
+  it('a session change closes an open return dialog', async () => {
+    api.today.mockImplementation(async () => today([bath('A')], 'baths_laminated'));
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths_ready');
+    const dialog = () => root().findAllByType('mock-return-dialog' as never);
+    expect(dialog()[0].props.intent).toMatchObject({ source: { kind: 'bath', id: 'A' }, targetColumn: 'baths_ready' });
+    expect(api.upsertMove).not.toHaveBeenCalled();
+
+    await step(changeSession);
+    expect(dialog()).toHaveLength(0);
+  });
+
+  it('a late answer for the period left behind is ignored', async () => {
+    const month = deferred<CncTelegramTodayResponse>();
+    const week = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(month.promise).mockReturnValueOnce(week.promise);
+    await open(mdfPage());
+    await choosePeriod('1нед');
+    expect(todayRanges()).toEqual(['2026-05-11..2026-06-10', '2026-06-04..2026-06-10']);
+
+    await step(() => week.resolve(today([bath('WEEK')])));
+    await step(() => month.resolve(today([bath('MONTH')])));
+    expect(mdfCards()).toEqual({ baths: ['WEEK'] });
+  });
+
+  it('late order cards for the period left behind are ignored', async () => {
+    const monthOrders = deferred<OrderStatusBoardResponse>();
+    api.mdfOrders.mockReturnValueOnce(monthOrders.promise);
+    api.today.mockResolvedValueOnce(today([bath('MONTH', 601)])).mockResolvedValue(today([bath('WEEK', 602)]));
+    await open(mdfPage());
+    await choosePeriod('1нед');
+    expect(mdfCards('order')).toEqual({ orders: ['602'] });
+
+    await step(() => monthOrders.resolve(orderBoard([orderCard(601)])));
+    expect(mdfCards('order')).toEqual({ orders: ['602'] });
+  });
+});
+
+describe('MDF board: start snapshot', () => {
+  it('opens from the snapshot without a read, and the next opening reads again', async () => {
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    api.moves.mockClear();
+    await open(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['SNAPSHOT'] });
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+    expect([api.today, api.moves, api.mdfOrders].map((mock) => mock.mock.calls.length)).toEqual([0, 0, 0]);
+
+    await close();
+    await open(mdfPage());
+    expect(api.today).toHaveBeenCalledTimes(1);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+  });
+
+  it('is left aside once another period is chosen, on the open page and on the next opening', async () => {
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    await open(mdfPage());
+    await choosePeriod('1нед');
+    expect(todayRanges()).toEqual(['2026-06-04..2026-06-10']);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+
+    // the shell read a month again, but the user's remembered period is a week
+    await close();
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    await open(mdfPage());
+    expect(todayRanges()).toEqual(['2026-06-04..2026-06-10', '2026-06-04..2026-06-10']);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+  });
+});
+
+describe('MDF board: opening, hiding, midnight', () => {
+  it('hide then show reads once and keeps the cards meanwhile', async () => {
+    const reads = () => [api.today, api.moves, api.mdfOrders].map((mock) => mock.mock.calls.length);
+    await open(mdfPage());
+    expect(api.today).toHaveBeenCalledTimes(1);
+    await show(mdfPage(false));
+    [api.today, api.moves, api.mdfOrders].forEach((mock) => mock.mockClear());
+    await wait(120_000);
+    expect(reads()).toEqual([0, 0, 0]);
+
+    const again = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(again.promise);
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    await step(() => again.resolve(today([bath('B')])));
+    expect(mdfCards()).toEqual({ baths: ['B'] });
+    expect(reads()).toEqual([1, 1, 1]);
+  });
+
+  it('goes to the new day once at midnight', async () => {
+    vi.setSystemTime(at('23:57:30'));
+    await open(mdfPage());
+    await wait(120_000);
+    expect(todayRanges()).toEqual(['2026-05-11..2026-06-10']);
+
+    api.today.mockImplementation(async () => today([bath('NEW-DAY')]));
+    await wait(5 * 60_000);
+    expect(todayRanges()).toEqual(['2026-05-11..2026-06-10', '2026-05-12..2026-06-11']);
+    expect(mdfCards()).toEqual({ baths: ['NEW-DAY'] });
+  });
+});
+
+describe('MDF board: manual moves', () => {
+  it('two moves in flight, the first fails late: only its card returns', async () => {
+    api.today.mockImplementation(async () => today([bath('A'), bath('B')]));
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await open(mdfPage());
+
+    await moveMdfCard('A', 'baths_ready');
+    await moveMdfCard('B', 'baths_ready');
+    expect(api.upsertMove.mock.calls).toEqual([['bath', 'A', 'baths_ready'], ['bath', 'B', 'baths_ready']]);
+    expect(mdfCards().baths_ready.sort()).toEqual(['A', 'B']);
+
+    await step(() => second.resolve({ generatedAt: '', changed: true, move: manualMove('B', 'baths_ready') }));
+    // the control read after the failure stays open: the rollback alone must be right
+    const control = deferred<unknown>();
+    api.moves.mockReturnValueOnce(control.promise);
+    await step(() => first.reject(new Error('Перемещение не сохранено')));
+    expect(mdfCards()).toEqual({ baths: ['A'], baths_ready: ['B'] });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+
+    // then the board follows the server: a colleague has moved the second card on
+    await step(() => control.resolve(movesResponse(manualMove('B', 'baths_laminated'))));
+    expect(mdfCards()).toEqual({ baths: ['A'], baths_laminated: ['B'] });
+  });
+});
+
+const conflict = () => new ApiError({ code: 'ORDER_VERSION_CONFLICT', message: 'conflict', status: 409 });
+
+// The same command from both boards: one request, a pending mark until the board is read again, a message.
+describe.each([
+  {
+    board: 'order board', page: orderPage, keyPrefix: 'status-board-order', reads: api.orderBoard,
+    move: () => chooseInMenu(boardCard(BATH_ORDER_ID), '3'),
+    isPending: () => boardCard(BATH_ORDER_ID).props['aria-busy'] === true
+      && String(boardCard(BATH_ORDER_ID).props.className).includes('status-board-card--pending'),
+  },
+  {
+    board: 'MDF board', page: mdfPage, keyPrefix: 'mdf-board-order-status', reads: api.today,
+    move: () => moveMdfCard(String(BATH_ORDER_ID), 'orders_ready'),
+    // present behaviour: this board has no visible mark, the card only cannot be moved again
+    isPending: () => menuOf(mdfCard(String(BATH_ORDER_ID))).props.disabled === true,
+  },
+])('order status move from the $board', ({ page, keyPrefix, reads, move, isPending }) => {
+  beforeEach(() => { api.orderBoard.mockImplementation(async () => orderBoard([orderCard(BATH_ORDER_ID)])); });
+
+  it('success', async () => {
+    const command = deferred<unknown>();
+    api.changeOrderStatus.mockReturnValueOnce(command.promise);
+    await open(page());
+    expect(isPending()).toBe(false);
+
+    await move();
+    expect(api.changeOrderStatus.mock.calls).toEqual([
+      [BATH_ORDER_ID, { orderStatusId: 3, version: 4, idempotencyKey: `${keyPrefix}:key` }],
+    ]);
+    expect(isPending()).toBe(true);
+    expect(toast.success).not.toHaveBeenCalled();
+
+    const readsBefore = reads.mock.calls.length;
+    await step(() => command.resolve({}));
+    expect(reads).toHaveBeenCalledTimes(readsBefore + 1);
+    expect(isPending()).toBe(false);
+    expect(toast.success.mock.calls).toEqual([[`Заказ Т-${BATH_ORDER_ID}: статус «Готов к выдаче» применён.`]]);
+  });
+
+  it('failure', async () => {
+    const command = deferred<unknown>();
+    api.changeOrderStatus.mockReturnValueOnce(command.promise);
+    await open(page());
+    await move();
+    expect(isPending()).toBe(true);
+
+    const readsBefore = reads.mock.calls.length;
+    await step(() => command.reject(conflict()));
+    expect(reads).toHaveBeenCalledTimes(readsBefore + 1);
+    expect(isPending()).toBe(false);
+    expect(toast.warning.mock.calls).toEqual([['Заказ уже изменён другим пользователем. Доска обновляется.']]);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});

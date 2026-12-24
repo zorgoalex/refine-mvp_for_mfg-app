@@ -1965,7 +1965,7 @@
             "orderId": 14,
             "readiness": {
               "totalDetails": 3,
-              "cutDetails": 10,
+              "cutDetails": 2,
               "rolledDetails": 0,
               "remainingDetails": 1,
               "creditedQuantities": {
@@ -2087,7 +2087,7 @@
             "orderId": 15,
             "readiness": {
               "totalDetails": 6,
-              "cutDetails": 3,
+              "cutDetails": 2,
               "rolledDetails": 0,
               "remainingDetails": 4,
               "creditedQuantities": {
@@ -3910,7 +3910,7 @@
             "orderId": 37,
             "readiness": {
               "totalDetails": 1,
-              "cutDetails": 1,
+              "cutDetails": 0,
               "rolledDetails": 0,
               "remainingDetails": 1,
               "creditedQuantities": {
