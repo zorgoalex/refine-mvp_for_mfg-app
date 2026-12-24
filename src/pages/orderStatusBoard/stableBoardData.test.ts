@@ -122,14 +122,13 @@ describe('stable board data', () => {
   it('an unchanged order card re-renders when any of its view inputs changes (display mode, gate, pending…)', () => {
     const base = { orderMovesEnabled: false, pending: false, readiness: {}, missingDetails: [], summaryOnly: true,
       muted: false, orderStatusOptions: [], relationContext: null, relationsEnabled: true, historySelectable: false,
-      originalMode: false, currentOrderLocations: {}, cardDisplayMode: 'compact' as const, detailedBathActive: false,
-      showFinancials: false };
+      cardDisplayMode: 'compact' as const, detailedBathActive: false };
     const card = { orderId: 1 };
     const props = (input: typeof base | Record<string, unknown>) => ({ defer: false, fallbackLabel: '1', contentIdentity: card,
       renderDependencies: cncOrderCardRenderDependencies(input as typeof base) });
     expect(cncDeferredCardPropsEqual(props(base), props({ ...base }))).toBe(true);
     for (const [key, value] of [['cardDisplayMode', 'minimal'], ['orderMovesEnabled', true], ['pending', true],
-      ['detailedBathActive', true], ['showFinancials', true], ['muted', true]] as const) {
+      ['detailedBathActive', true], ['muted', true]] as const) {
       expect(cncDeferredCardPropsEqual(props(base), props({ ...base, [key]: value }))).toBe(false);
     }
   });

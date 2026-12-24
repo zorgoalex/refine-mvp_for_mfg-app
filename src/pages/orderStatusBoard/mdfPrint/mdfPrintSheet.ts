@@ -22,14 +22,12 @@ export interface MdfPrintSheetOptions {
   title: string;
   printDate: string;
   modeLabel: string;
-  /** width the sheet is laid out at (the preview may be narrower than the paper) */
-  sheetWidth?: number;
 }
 
 /** A detached copy of the board for the sheet: chosen columns in board order, laid out side by side. */
 export function buildMdfPrintSheet(options: MdfPrintSheetOptions): HTMLElement {
   const { board, columnKeys, paper, title, printDate, modeLabel } = options;
-  const sheetWidth = options.sheetWidth ?? MDF_PRINT_SHEET_WIDTH_PX[paper];
+  const sheetWidth = MDF_PRINT_SHEET_WIDTH_PX[paper];
   const chosen = new Set(columnKeys);
   const liveColumns = Array.from(board.querySelectorAll<HTMLElement>(':scope > [data-status-board-column-key]'));
 
@@ -57,8 +55,8 @@ export function buildMdfPrintSheet(options: MdfPrintSheetOptions): HTMLElement {
   });
   // the detailed bath view covers columns on screen; the copy prints the columns themselves
   copy.classList.remove('status-board-columns--cnc-detailed');
-  copy.querySelectorAll<HTMLElement>('.cnc-today-column--detailed-covered, .cnc-today-column--detailed').forEach((element) => {
-    element.classList.remove('cnc-today-column--detailed-covered', 'cnc-today-column--detailed');
+  copy.querySelectorAll<HTMLElement>('.cnc-today-column--detailed-covered').forEach((element) => {
+    element.classList.remove('cnc-today-column--detailed-covered');
   });
   const copiedColumns = Array.from(copy.querySelectorAll<HTMLElement>(':scope > [data-status-board-column-key]'));
   let index = 0;

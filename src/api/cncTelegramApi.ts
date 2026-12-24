@@ -9,7 +9,6 @@ import type {
   CncTelegramManualSvgUploadResponse,
   CncTelegramMediaRestoreResponse,
   CncTelegramOrderCuttingSequencesResponse,
-  CncTelegramOriginalBoardResponse,
   CncTelegramOrderScreenshotsResponse,
   CncTelegramTodayResponse,
   CreateCncTelegramManualSvgCommentPresetRequest,
@@ -30,7 +29,7 @@ export interface CncTelegramTodayQuery {
   date?: string;
   dateFrom?: string;
   dateTo?: string;
-  operationalWindow?: 'month' | 'two_months';
+  operationalWindow?: 'two_months';
   focusBathCardId?: string;
 }
 
@@ -57,11 +56,6 @@ function requestCncToday(
       !response.operationalWindow || !Array.isArray(response.historicalReadinessSources)
       || !response.historicalReadinessSources.every(isHistoricalReadinessSource)
     )) throw new Error('МДФ-доска: отсутствуют данные двухмесячного расчёта');
-    // An old backend returns the full legacy card set, which remains safe during
-    // rollback. A trimmed response without its calculation facts is NOT safe.
-    if (response.operationalWindow && !Array.isArray(response.historicalBathReadiness)) {
-      throw new Error('МДФ-доска: отсутствуют расчётные итоги исторических ванн');
-    }
     return response;
   });
 }
@@ -105,12 +99,6 @@ export const cncTelegramApi = {
       apiRoutes.cncTelegram.mdfBoardHistory(orderId),
       { date },
     ), options);
-  },
-  originalBoard(options?: RequestOptions): Promise<CncTelegramOriginalBoardResponse> {
-    return httpClient.get<CncTelegramOriginalBoardResponse>(
-      apiRoutes.cncTelegram.originalBoard,
-      options,
-    );
   },
   today(
     query: CncTelegramTodayQuery = {},

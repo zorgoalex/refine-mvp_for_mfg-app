@@ -227,7 +227,7 @@ describe('hybrid MDF board: order readiness from engine positions', () => {
   const placed = (card: OrderStatusBoardCard, positions: MdfPublishedSnapshot['positions']) => {
     const readiness = buildMdfHybridOrderReadiness({ legacy: buildCncOrderReadiness([], {}), orderCards: [card],
       snapshot: snapshot({ positions }) });
-    const split = splitCncOrderCardsByManualColumn([card], readiness, {});
+    const split = splitCncOrderCardsByManualColumn([card], readiness);
     const column = split.orders_ready.length ? 'orders_ready' : 'orders';
     return { column, readiness: [...split.orders, ...split.orders_ready][0].readiness };
   };

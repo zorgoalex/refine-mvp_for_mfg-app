@@ -26,22 +26,12 @@ function runBrowserFunctions(input: any) {
   const readiness = buildCncOrderReadiness(
     input.columns,
     input.manualMoves,
-    input.historicalBathReadiness,
     input.historicalSources,
   );
-  const sourceCreatedAt: Record<string, string> | undefined = input.options?.sourceCreatedAtByOrderId;
   const columns = splitCncOrderCardsByManualColumn(
     input.cards,
     readiness,
-    input.manualMoves,
     input.sortPreference,
-    new Map(),
-    {
-      forceOriginal: input.options?.forceOriginal,
-      sourceCreatedAtByOrderId: sourceCreatedAt
-        ? new Map(Object.entries(sourceCreatedAt).map(([id, value]) => [Number(id), value]))
-        : undefined,
-    },
   );
   return {
     readiness: Array.from(readiness, ([orderId, value]) => [orderId, {

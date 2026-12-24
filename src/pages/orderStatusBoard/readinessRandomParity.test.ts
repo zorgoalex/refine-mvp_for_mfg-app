@@ -23,7 +23,6 @@ function applyHiddenRule(board: ReadinessBoard) {
       board.columns,
       board.cards,
       board.hiddenSetting,
-      undefined,
       resolveMdfBoardHiddenOrderStatusIds(board.hiddenSetting),
     ),
     sources: applyMdfHiddenRulesToReadinessSources(board.historicalSources, board.cards, board.hiddenSetting),
@@ -32,15 +31,15 @@ function applyHiddenRule(board: ReadinessBoard) {
 
 function calculate(board: ReadinessBoard) {
   const { columns, sources } = applyHiddenRule(board);
-  const { cards, manualMoves, historicalBathReadiness, sortPreference } = board;
-  const browser = buildCncOrderReadiness(columns, manualMoves, historicalBathReadiness, sources);
-  const port = buildLegacyOrderReadiness(columns, manualMoves, historicalBathReadiness, sources);
+  const { cards, manualMoves, sortPreference } = board;
+  const browser = buildCncOrderReadiness(columns, manualMoves, sources);
+  const port = buildLegacyOrderReadiness(columns, manualMoves, sources);
   return {
     browser: serializeLegacyReadiness(
       browser,
-      splitCncOrderCardsByManualColumn(cards, browser, manualMoves, sortPreference),
+      splitCncOrderCardsByManualColumn(cards, browser, sortPreference),
     ),
-    port: serializeLegacyReadiness(port, splitLegacyOrderColumn(cards, port, manualMoves, sortPreference)),
+    port: serializeLegacyReadiness(port, splitLegacyOrderColumn(cards, port, sortPreference)),
   };
 }
 

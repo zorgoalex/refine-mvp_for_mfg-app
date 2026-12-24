@@ -408,6 +408,19 @@ describe('MDF board: start snapshot', () => {
 });
 
 describe('MDF board: opening, hiding, midnight', () => {
+  it('every read of an opening and of a later refresh skips the browser cache', async () => {
+    await open(mdfPage());
+    await show(mdfPage(false));
+    await show(mdfPage());
+    for (const [read, optionsAt] of [[api.today, 1], [api.moves, 0], [api.mdfOrders, 1]] as const) {
+      expect(read.mock.calls.length).toBeGreaterThan(1);
+      read.mock.calls.forEach((call) => expect(call[optionsAt]).toEqual({ cache: 'no-store' }));
+    }
+    // the all-period Bazis total is not needed: the answer of `today` carries the history
+    api.today.mock.calls.forEach(([query]) => expect(query).toMatchObject({ operationalWindow: 'two_months' }));
+    api.mdfOrders.mock.calls.forEach(([query]) => expect(query).toMatchObject({ includeBazisAllocation: false }));
+  });
+
   it('hide then show reads once and keeps the cards meanwhile', async () => {
     const reads = () => [api.today, api.moves, api.mdfOrders].map((mock) => mock.mock.calls.length);
     await open(mdfPage());

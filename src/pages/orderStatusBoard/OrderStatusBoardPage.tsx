@@ -120,10 +120,8 @@ import type {
 } from '../../api/types/orderStatusBoardApi.types';
 import type {
   CncTelegramBathCard,
-  CncHistoricalBathReadiness,
   CncHistoricalReadinessSource,
   CncTelegramBazisCutSetCard,
-  CncTelegramOriginalBoardResponse,
   CncTelegramPacket,
   CncTelegramPacketCutSheet,
   CncTelegramTodayColumn,
@@ -183,7 +181,6 @@ import {
   mergeOrderStatusBoardColumnPage,
   parseOrderStatusBoardViewState,
   resolveMdfBoardHiddenOrderStatusIds,
-  resolveMdfBoardHiddenProductionStatusIds,
   serializeOrderStatusBoardViewState,
   toggleCncCardStandardOverride,
   toOrderStatusBoardQuery,
@@ -386,14 +383,6 @@ function statusBoardHorizontalScrollEdges(
 
 type StatusBoardCardDisplayMode = 'standard' | 'compact' | 'minimal';
 type StatusBoardCardPrimaryStatusKind = 'board' | 'order';
-export type CncOrderSortField =
-  | 'orderName'
-  | 'readyPercent'
-  | 'remainingDetails'
-  | 'totalDetails'
-  | 'sourceUpdatedAt';
-export type CncOrderSortDirection = 'asc' | 'desc';
-
 export type CncManualCardKind = 'packet' | 'bazisCutSet' | 'bath' | 'order';
 const CNC_DRAG_PREVIEW_KIND_LABELS: Record<CncManualCardKind, string> = {
   packet: 'Файл станка',
@@ -413,7 +402,6 @@ export type CncRelationCardState =
   | 'related'
   | 'order-mentioned'
   | 'dimmed';
-type CncDetailedBathPlacement = 'left' | 'right';
 interface MdfInitialSnapshot {
   createdAt: number;
   manualMoves: CncBoardManualMoveState;
@@ -431,12 +419,6 @@ const CNC_INITIAL_EAGER_COLUMNS = 4;
 const CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN = 6;
 const CNC_OVERFLOW_CARD_DELAY_MS = 1_200;
 let mdfInitialSnapshot: MdfInitialSnapshot | null = null;
-export interface CncOrderSortSettings {
-  field: CncOrderSortField;
-  direction: CncOrderSortDirection;
-}
-
-export type CncBoardPlacementMode = 'current' | 'original';
 
 const STATUS_BOARD_CARD_DISPLAY_OPTIONS: Array<{
   label: string;
@@ -447,29 +429,6 @@ const STATUS_BOARD_CARD_DISPLAY_OPTIONS: Array<{
   { label: 'Компактный', value: 'minimal' },
 ];
 
-export const DEFAULT_CNC_ORDER_SORT_SETTINGS: CncOrderSortSettings = {
-  field: 'orderName',
-  direction: 'asc',
-};
-
-const CNC_ORDER_SORT_FIELD_OPTIONS: Array<{
-  label: string;
-  value: CncOrderSortField;
-}> = [
-  { label: 'Номер заказа', value: 'orderName' },
-  { label: 'Готовность', value: 'readyPercent' },
-  { label: 'Осталось деталей', value: 'remainingDetails' },
-  { label: 'Всего деталей', value: 'totalDetails' },
-  { label: 'Обновлено', value: 'sourceUpdatedAt' },
-];
-
-const CNC_ORDER_SORT_DIRECTION_OPTIONS: Array<{
-  label: string;
-  value: CncOrderSortDirection;
-}> = [
-  { label: 'По возрастанию', value: 'asc' },
-  { label: 'По убыванию', value: 'desc' },
-];
 const STATUS_BOARD_CARD_DISPLAY_ICONS: Record<StatusBoardCardDisplayMode, React.ReactNode> = {
   standard: <ProfileOutlined />,
   compact: <CompressOutlined />,
@@ -544,7 +503,7 @@ interface OrderStatusBoardPageProps {
   active?: boolean;
   defaultCncOrderSearchPeriod?: CncOrderSearchPeriod;
   eagerFirstViewport?: boolean;
-  fixedView?: OrderStatusBoardViewState['view'];
+  fixedView?: 'cnc_today';
 }
 
 interface StatusBoardToolbarDisclosureProps {
@@ -704,7 +663,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setMdfDayTick((tick) => tick + 1);
   }, [currentUser?.id, fixedView, mdfOpeningSearch]);
   const sortPreferenceBoard: OrderStatusBoardType =
-    fixedView === 'production' || (!fixedView && searchParams.get('board') === 'production')
+    !fixedView && searchParams.get('board') === 'production'
       ? 'production'
       : 'order';
   const defaultSort = useMemo(
@@ -773,12 +732,10 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     orderStatuses: cncOrderStatuses,
     isLoading: cncOrderStatusesLoading,
   } = useOrderStatuses({ loadPaymentAndProduction: false });
-  const [cncPlacementMode] = useState<CncBoardPlacementMode>('current');
   // Engine active/read_only: the legacy screen on the engine's data (rollback: runtime flag or `?mdfView=engine`).
   const mdfHybridActive = mdfBoardRenderMode === 'published'
     && featureFlags.mdfHybridBoard
-    && searchParams.get('mdfView') !== 'engine'
-    && cncPlacementMode !== 'original';
+    && searchParams.get('mdfView') !== 'engine';
   const [cncHistoryOpen, setCncHistoryOpen] = useState(false);
   const [cncHistoryCollapsed, setCncHistoryCollapsed] = useState(false);
   const [cncHistoryOrderId, setCncHistoryOrderId] = useState<number | null>(null);
@@ -802,16 +759,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     getAppSetting<MdfBoardHiddenStatusesSetting>(
       SETTING_KEYS.STATUS_AUTOMATION_MDF_BOARD_HIDDEN_PRODUCTION_STATUSES,
     );
-  const datasetKey = useMemo(() => {
-    const baseKey = buildOrderStatusBoardDatasetKey(
-      searchParams,
-      viewState,
-      todayCncWorkday,
-      defaultCncOrderSearchPeriod,
-    );
-    return `${baseKey}|cncPlacement=${cncPlacementMode}`;
-  }, [
-    cncPlacementMode,
+  const datasetKey = useMemo(() => buildOrderStatusBoardDatasetKey(
+    searchParams,
+    viewState,
+    todayCncWorkday,
+    defaultCncOrderSearchPeriod,
+  ), [
     defaultCncOrderSearchPeriod,
     searchParams,
     todayCncWorkday,
@@ -828,8 +781,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const [cncToday, setCncToday] = useState<CncTelegramTodayResponse | null>(
     initialMdfSnapshot?.today ?? null,
   );
-  const [cncOriginalBoard, setCncOriginalBoard] =
-    useState<CncTelegramOriginalBoardResponse | null>(null);
   const cncTodayRef = useRef<CncTelegramTodayResponse | null>(null);
   const [cncOrderSearchToday, setCncOrderSearchToday] =
     useState<CncTelegramTodayResponse | null>(initialMdfSnapshot?.today ?? null);
@@ -883,8 +834,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const [announcement, setAnnouncement] = useState('');
   const viewStateRef = useRef(viewState);
   viewStateRef.current = viewState;
-  const cncPlacementModeRef = useRef(cncPlacementMode);
-  cncPlacementModeRef.current = cncPlacementMode;
   const [cardDisplayMode, setCardDisplayMode] =
     useState<StatusBoardCardDisplayMode>('compact');
   const [cncCardDisplayMode, setCncCardDisplayMode] =
@@ -1092,58 +1041,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           const auxiliaryRevision = ++cncAuxiliaryRefreshRevisionRef.current;
           cncStrongRefreshInFlightRef.current = true;
           let orderBoardApplied = false;
-          if (cncPlacementModeRef.current === 'original') {
-            try {
-              const [response, manualMoves] = await Promise.all([
-                cncTelegramApi.originalBoard({ cache: 'no-store' }),
-                fetchCncManualMoves({ cache: 'no-store' }),
-                refetchMdfBoardSettings(),
-              ]);
-              const sourceColumns = buildCncOriginalSourceColumns(response);
-              const orderIds = collectCncOrderIds(sourceColumns);
-              if (
-                datasetRevisionRef.current !== revision
-                || cncAuxiliaryRefreshRevisionRef.current !== auxiliaryRevision
-              ) return false;
-              setCncOriginalBoard(response);
-              cncTodaySettledRevisionRef.current = revision;
-              setCncTodaySettledRevision(revision);
-              cncTodayRef.current = null;
-              cncOrderSearchTodayRef.current = null;
-              setCncToday(null);
-              setCncOrderSearchToday(null);
-              // unchanged moves keep their object (every card depends on them)
-              cncManualMovesRef.current = reuseIfSameData(cncManualMovesRef.current, manualMoves);
-              setCncManualMoves(cncManualMovesRef.current);
-              if (!options.preserveLoading) setCncOrderBoard(null);
-              boardRef.current = null;
-              setBoard(null);
-              setStale(false);
-              replacePending(new Set());
-              setCncOrderBoardLoading(true);
-              setLoading(false);
-              const orderBoardResponse = await fetchCncOrderStatusBoard(orderIds, {
-                sortBy: currentViewState.sortBy,
-                sortOrder: currentViewState.sortOrder,
-              }, { cache: 'no-store' });
-              if (
-                datasetRevisionRef.current !== revision
-                || cncAuxiliaryRefreshRevisionRef.current !== auxiliaryRevision
-              ) return false;
-              cncOrderBoardRequestKeyRef.current = buildCncOrderStatusBoardRequestKey(
-                orderIds,
-                currentViewState,
-              );
-              rememberCncOrderBoardKey(orderBoardResponse, cncOrderBoardRequestKeyRef.current);
-              startTransition(() => setCncOrderBoard(orderBoardResponse));
-              return true;
-            } finally {
-              if (cncAuxiliaryRefreshRevisionRef.current === auxiliaryRevision) {
-                cncStrongRefreshInFlightRef.current = false;
-                setCncOrderBoardLoading(false);
-              }
-            }
-          }
           const workday = currentViewState.cncWorkday ?? dayjs().format('YYYY-MM-DD');
           const displayRange = buildCncOrderSearchDateRange(
             workday,
@@ -1169,14 +1066,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
             const orderBoardWasPrefetched = hasPrefetchedCncOrderStatusBoard(
               refreshedOrderIds,
               orderSortPreference,
-              false,
             );
             const prefetchedOrderBoard = orderBoardWasPrefetched
               ? await fetchCncOrderStatusBoard(
                   refreshedOrderIds,
                   orderSortPreference,
                   { cache: 'no-store' },
-                  false,
                 )
               : null;
             if (
@@ -1191,7 +1086,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
             cncTodaySettledRevisionRef.current = revision;
             setCncTodaySettledRevision(revision);
             setCncOrderSearchToday(response);
-            setCncOriginalBoard(null);
             // unchanged moves keep their object (every card depends on them)
             cncManualMovesRef.current = reuseIfSameData(cncManualMovesRef.current, manualMoves);
             setCncManualMoves(cncManualMovesRef.current);
@@ -1204,7 +1098,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
               cncOrderBoardRequestKeyRef.current = buildCncOrderStatusBoardRequestKey(
                 refreshedOrderIds,
                 currentViewState,
-                false,
               );
               rememberCncOrderBoardKey(prefetchedOrderBoard, cncOrderBoardRequestKeyRef.current);
               setCncOrderBoard(prefetchedOrderBoard);
@@ -1216,7 +1109,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
               refreshedOrderIds,
               orderSortPreference,
               { cache: 'no-store' },
-              false,
             );
             if (
               datasetRevisionRef.current !== revision
@@ -1227,7 +1119,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
             cncOrderBoardRequestKeyRef.current = buildCncOrderStatusBoardRequestKey(
               refreshedOrderIds,
               currentViewState,
-              false,
             );
             rememberCncOrderBoardKey(orderBoardResponse, cncOrderBoardRequestKeyRef.current);
             // the orders stop "loading" in the same (deferred) render that shows them
@@ -1255,7 +1146,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         cncOrderSearchTodayRef.current = null;
         setCncToday(null);
         setCncOrderSearchToday(null);
-        setCncOriginalBoard(null);
         setCncOrderBoard(null);
         setStale(false);
         if (!commandInFlightRef.current && pendingRef.current.size > 0) {
@@ -1340,7 +1230,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     clearBoard: () => { boardRef.current = null; setBoard(null); },
     clearToday: () => { cncTodayRef.current = null; setCncToday(null); },
     clearOrderSearchToday: () => { cncOrderSearchTodayRef.current = null; setCncOrderSearchToday(null); },
-    clearOriginalBoard: () => setCncOriginalBoard(null),
     clearOrderBoard: () => { cncOrderBoardRequestKeyRef.current = null; setCncOrderBoard(null); },
     setShownKey: (key) => { shownDatasetKeyRef.current = key; },
     reload: () => { void fetchInitial(); },
@@ -1770,7 +1659,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [userVisibleBoardColumns, viewState.hideEmpty],
   );
   const cncOrderFilters = viewState.cncOrderFilters;
-  const cncOriginalView = cncPlacementMode === 'original';
   const cncOrderFilterKey = cncOrderFilters.join('\u0000');
   // Hybrid board: a searched order also brings its old/completed engine cards (snapshot `searchOrderIds`), like the
   // engine's own view; clearing the selection clears them.
@@ -1839,14 +1727,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   // re-render instead of the whole board.
   const stableCncPeriodColumnsRef = useRef<CncTelegramTodayColumn[] | null>(null);
   const cncPeriodColumns = useMemo(() => {
-    const columns = cncOriginalView
-      ? buildCncOriginalSourceColumns(cncOriginalBoard)
-      : (mdfHybridBoard ? applyBathDuplicates(mdfHybridBoard.columns, engineBathDuplicates) : null)
-        ?? cncToday?.columns ?? [];
+    const columns = (mdfHybridBoard ? applyBathDuplicates(mdfHybridBoard.columns, engineBathDuplicates) : null)
+      ?? cncToday?.columns ?? [];
     const stable = reuseUnchangedCncColumns(stableCncPeriodColumnsRef.current, columns);
     stableCncPeriodColumnsRef.current = stable;
     return stable;
-  }, [cncOriginalBoard, cncOriginalView, cncToday?.columns, engineBathDuplicates, mdfHybridBoard]);
+  }, [cncToday?.columns, engineBathDuplicates, mdfHybridBoard]);
   // «Разобрать дубль» (RUNTIME_CONFIG_MDF_BATH_DUPLICATES): the dialog follows the bath by id, so a refresh shows
   // the fresh pair facts (or closes when the bath left the board).
   const cncBoardBaths = useMemo(() => cncPeriodColumns.flatMap((column) => column.baths), [cncPeriodColumns]);
@@ -1854,9 +1740,9 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     ? cncBoardBaths.find((bath) => bath.bathCardId === bathDuplicatesBathId) ?? null
     : null;
   const bathDuplicatesContext = useMemo(() => ({
-    enabled: featureFlags.mdfBathDuplicates && !cncOriginalView,
+    enabled: featureFlags.mdfBathDuplicates,
     open: (bath: CncTelegramBathCard) => setBathDuplicatesBathId(bath.bathCardId),
-  }), [cncOriginalView]);
+  }), []);
   const closeBathDuplicates = useCallback(() => setBathDuplicatesBathId(null), []);
   const refreshAfterBathDuplicate = useCallback(() => {
     setBathDuplicatesRevision((revision) => revision + 1);
@@ -1877,10 +1763,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     () => collectCncOrderIds(cncPeriodColumns),
     [cncPeriodColumns],
   );
-  const cncHistoricalBathReadiness = useMemo(
-    () => cncOriginalView ? [] : cncToday?.historicalBathReadiness ?? [],
-    [cncOriginalView, cncToday?.historicalBathReadiness],
-  );
   const stableCncOrderBoardColumnsRef = useRef<OrderStatusBoardColumn[] | null>(null);
   const cncOrderBoardColumns = useMemo(() => {
     const stable = reuseUnchangedOrderBoardColumns(stableCncOrderBoardColumnsRef.current,
@@ -1897,62 +1779,49 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setMdfHybridExtraOrderIds((current) => current.join(',') === next.join(',') ? current : next);
   }, [cncOrderStatusCards, mdfHybridSnapshot]);
   const cncHistoricalReadinessSources = useMemo(
-    () => cncOriginalView || cncToday?.historicalReadinessSources === undefined ? undefined
-      : applyMdfHiddenRulesToReadinessSources(cncToday.historicalReadinessSources, cncOrderStatusCards, mdfBoardHiddenStatusesSetting),
-    [cncOriginalView, cncToday?.historicalReadinessSources, cncOrderStatusCards, mdfBoardHiddenStatusesSetting],
-  );
-  const cncHiddenProductionStatusIds = useMemo(
-    () => resolveMdfBoardHiddenProductionStatusIds(
-      cncOrderBoardColumns,
-      mdfBoardHiddenStatusesSetting,
+    () => applyMdfHiddenRulesToReadinessSources(
+      cncToday?.historicalReadinessSources ?? [], cncOrderStatusCards, mdfBoardHiddenStatusesSetting,
     ),
-    [cncOrderBoardColumns, mdfBoardHiddenStatusesSetting],
+    [cncToday?.historicalReadinessSources, cncOrderStatusCards, mdfBoardHiddenStatusesSetting],
   );
   const cncHiddenOrderStatusIds = useMemo(
     () => resolveMdfBoardHiddenOrderStatusIds(mdfBoardHiddenStatusesSetting),
     [mdfBoardHiddenStatusesSetting],
   );
   const cncActiveColumns = useMemo(
-    () => cncOriginalView
-      ? cncPeriodColumns
-      : applyMdfBoardHiddenCardRulesToColumns(
-          cncPeriodColumns,
-          cncOrderStatusCards,
-          mdfBoardHiddenStatusesSetting,
-          cncHiddenProductionStatusIds,
-          cncHiddenOrderStatusIds,
-          (packet, sourceColumn) => resolveCncManualTarget(
-            'packet',
-            packet.packetId,
-            sourceColumn,
-            cncBoardManualMoves,
-          ) as CncTelegramTodayColumn['key'],
-        ),
+    () => applyMdfBoardHiddenCardRulesToColumns(
+      cncPeriodColumns,
+      cncOrderStatusCards,
+      mdfBoardHiddenStatusesSetting,
+      cncHiddenOrderStatusIds,
+      (packet, sourceColumn) => resolveCncManualTarget(
+        'packet',
+        packet.packetId,
+        sourceColumn,
+        cncBoardManualMoves,
+      ) as CncTelegramTodayColumn['key'],
+    ),
     [
       cncOrderStatusCards,
       cncHiddenOrderStatusIds,
-      cncHiddenProductionStatusIds,
       cncPeriodColumns,
       cncBoardManualMoves,
       mdfBoardHiddenStatusesSetting,
-      cncOriginalView,
     ],
   );
   const cncOrderFilteredColumns = useMemo(
-    () => cncOriginalView
-      ? cncActiveColumns
-      : filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters),
-    [cncOriginalView, cncActiveColumns, cncOrderFilterKey],
+    () => filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters),
+    [cncActiveColumns, cncOrderFilterKey],
   );
   const preservedCncBathCardId = viewState.cncCardKind === 'bath'
     ? viewState.cncCardId
     : undefined;
   const cncFilteredColumns = useMemo(
     () =>
-      !cncOriginalView && cncBathsRequireMachineFiles
+      cncBathsRequireMachineFiles
         ? filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId)
         : cncOrderFilteredColumns,
-    [cncBathsRequireMachineFiles, cncOrderFilteredColumns, cncOriginalView, preservedCncBathCardId],
+    [cncBathsRequireMachineFiles, cncOrderFilteredColumns, preservedCncBathCardId],
   );
   const cncVisibleOrderIds = useMemo(
     // every order with work on the board, MDF or not (a non-MDF order has a card without MDF counters)
@@ -1964,7 +1833,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [cncOrderStatusCards, cncVisibleOrderIds],
   );
   const cncDisplayOrderStatusCards = useMemo(
-    () => !cncOriginalView && viewState.cncPlannedTodayOnly
+    () => viewState.cncPlannedTodayOnly
       ? filterCncOrderCardsByPlannedOrderDate(
           cncVisibleOrderStatusCards,
           cncPlannedTodayDate,
@@ -1973,14 +1842,13 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [
       cncVisibleOrderStatusCards,
       cncPlannedTodayDate,
-      cncOriginalView,
       viewState.cncPlannedTodayOnly,
     ],
   );
   // Planned date affects visibility only. Lifecycle placement and readiness keep
   // every linked order, including non-today orders inside a mixed card.
   const cncPlannedDateColumns = useMemo(
-    () => !cncOriginalView && viewState.cncPlannedTodayOnly
+    () => viewState.cncPlannedTodayOnly
       ? filterCncTodayColumnsByPlannedOrderDate(
           cncFilteredColumns,
           cncOrderStatusCards,
@@ -1991,19 +1859,16 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       cncFilteredColumns,
       cncOrderStatusCards,
       cncPlannedTodayDate,
-      cncOriginalView,
       viewState.cncPlannedTodayOnly,
     ],
   );
-  const cncSearchActive = !cncOriginalView && cncOrderFilters.length > 0;
+  const cncSearchActive = cncOrderFilters.length > 0;
   const cncTerminalSearchVisibility = useMemo(
-    () => cncOriginalView
-      ? { columns: cncPlannedDateColumns, revealedColumnKeys: [] }
-      : buildCncTerminalSearchVisibility(cncPlannedDateColumns, cncBoardManualMoves, {
-          searchActive: cncSearchActive,
-          terminalColumnsVisible: cncTerminalColumnsVisible,
-        }),
-    [cncPlannedDateColumns, cncBoardManualMoves, cncOriginalView, cncSearchActive, cncTerminalColumnsVisible],
+    () => buildCncTerminalSearchVisibility(cncPlannedDateColumns, cncBoardManualMoves, {
+      searchActive: cncSearchActive,
+      terminalColumnsVisible: cncTerminalColumnsVisible,
+    }),
+    [cncPlannedDateColumns, cncBoardManualMoves, cncSearchActive, cncTerminalColumnsVisible],
   );
   const cncShownDataColumns = cncTerminalSearchVisibility.columns;
   const mdfEngineViewShown = mdfBoardRenderMode === 'published' && Boolean(mdfPublishedBoard.session)
@@ -2085,14 +1950,10 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       cncDisplayOrderStatusCards
         .filter((card) =>
           resolveCncOrderStatusColumn(card) === null &&
-          isCncOrderHiddenFromMdfBoard(
-            card,
-            cncHiddenProductionStatusIds,
-            cncHiddenOrderStatusIds,
-          ))
+          isCncOrderHiddenFromMdfBoard(card, cncHiddenOrderStatusIds))
         .map((card) => card.orderId),
     ),
-    [cncDisplayOrderStatusCards, cncHiddenOrderStatusIds, cncHiddenProductionStatusIds],
+    [cncDisplayOrderStatusCards, cncHiddenOrderStatusIds],
   );
   const cncSearchedOrderIds = useMemo(
     () => collectCncSearchedOrderIds(cncActiveColumns, cncOrderFilters),
@@ -2100,7 +1961,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   );
   const cncOrderCards = useMemo(
     () => {
-      const cards = cncOriginalView || cncTerminalColumnsVisible
+      const cards = cncTerminalColumnsVisible
         ? cncDisplayOrderStatusCards
         : cncDisplayOrderStatusCards.filter((card) => !cncMutedOrderIds.has(card.orderId));
       return cncSearchActive
@@ -2111,7 +1972,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       cncDisplayOrderStatusCards,
       cncMutedOrderIds,
       cncOrderFilterKey,
-      cncOriginalView,
       cncSearchActive,
       cncSearchedOrderIds,
       cncTerminalColumnsVisible,
@@ -2123,14 +1983,14 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   );
   const cncRelationContext = useMemo(
     () =>
-      !cncOriginalView && cncRelationsEnabled
+      cncRelationsEnabled
         ? buildCncRelationContext(cncShownDataColumns, cncOrderCards, activeCncRelation)
         : null,
-    [activeCncRelation, cncOrderCards, cncOriginalView, cncRelationsEnabled, cncShownDataColumns],
+    [activeCncRelation, cncOrderCards, cncRelationsEnabled, cncShownDataColumns],
   );
   const cncDetailedContext = useMemo(
     () =>
-      !cncOriginalView && cncDetailedEnabled
+      cncDetailedEnabled
         ? buildCncDetailedContext(
             cncShownDataColumns,
             activeCncDetailedBathId,
@@ -2141,21 +2001,18 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       activeCncDetailedBathId,
       activeCncDetailedDetail,
       cncDetailedEnabled,
-      cncOriginalView,
       cncShownDataColumns,
     ],
   );
   const cncVisibleColumns = useMemo(
-    () => cncOriginalView
-      ? cncShownDataColumns
-      : filterVisibleStatusBoardColumns(
-          cncShownDataColumns,
-          cncColumnPreferences.settings.hidden,
-          cncTerminalSearchVisibility.revealedColumnKeys,
-        ).filter((column) =>
-          isCncTerminalColumnKey(column.key) || !viewState.hideEmpty || column.total > 0,
-        ),
-    [cncColumnPreferences.settings.hidden, cncOriginalView, cncShownDataColumns, cncTerminalSearchVisibility.revealedColumnKeys, viewState.hideEmpty],
+    () => filterVisibleStatusBoardColumns(
+      cncShownDataColumns,
+      cncColumnPreferences.settings.hidden,
+      cncTerminalSearchVisibility.revealedColumnKeys,
+    ).filter((column) =>
+      isCncTerminalColumnKey(column.key) || !viewState.hideEmpty || column.total > 0,
+    ),
+    [cncColumnPreferences.settings.hidden, cncShownDataColumns, cncTerminalSearchVisibility.revealedColumnKeys, viewState.hideEmpty],
   );
   const cncPlaceholderColumns = useMemo(
     () =>
@@ -2177,9 +2034,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       ),
     [cncColumnPreferences.settings.hidden, cncTerminalColumnsVisible],
   );
-  const cncDetailedWorkspaceActive = !cncOriginalView && cncDetailedEnabled && cncDetailedContext !== null;
-  const cncOrdersColumnVisible =
-    cncOriginalView || !cncColumnPreferences.settings.hidden.includes('orders');
+  const cncDetailedWorkspaceActive = cncDetailedEnabled && cncDetailedContext !== null;
+  const cncOrdersColumnVisible = !cncColumnPreferences.settings.hidden.includes('orders');
   const cncColumnsLoading = isCncToday && loading;
   const cncRenderColumns = cncColumnsLoading
     ? cncPlaceholderColumns
@@ -2196,50 +2052,10 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     (definition) => cncColumnPreferences.settings.hidden.includes(definition.key),
   );
   const generatedAt = isCncToday
-    ? cncOriginalView
-      ? cncOriginalBoard?.generatedAt
-      : cncOrderFilters.length > 0
+    ? cncOrderFilters.length > 0
       ? cncOrderSearchToday?.generatedAt
       : cncToday?.generatedAt
-      : board?.generatedAt;
-  const cncOriginalCurrentRuleColumns = useMemo(
-    () => applyMdfBoardHiddenCardRulesToColumns(
-      buildCncOriginalCurrentColumns(cncOriginalBoard),
-      cncDisplayOrderStatusCards,
-      mdfBoardHiddenStatusesSetting,
-      cncHiddenProductionStatusIds,
-      cncHiddenOrderStatusIds,
-      (packet, sourceColumn) => resolveCncManualTarget(
-        'packet',
-        packet.packetId,
-        sourceColumn,
-        cncManualMoves,
-      ) as CncTelegramTodayColumn['key'],
-    ),
-    [
-      cncDisplayOrderStatusCards,
-      cncHiddenOrderStatusIds,
-      cncHiddenProductionStatusIds,
-      cncManualMoves,
-      cncOriginalBoard,
-      mdfBoardHiddenStatusesSetting,
-    ],
-  );
-  // passed to every card: an equal map keeps its object (a new `{}` would re-render the whole board)
-  const stableCncCurrentLocationsRef = useRef<CncOriginalCurrentLocationMap | null>(null);
-  const cncOriginalCurrentLocations = useMemo(() => {
-    const locations = reuseIfSameData(stableCncCurrentLocationsRef.current, buildCncOriginalCurrentLocations(
-      cncOriginalBoard,
-      cncOriginalCurrentRuleColumns,
-      cncManualMoves,
-    ));
-    stableCncCurrentLocationsRef.current = locations;
-    return locations;
-  }, [cncManualMoves, cncOriginalBoard, cncOriginalCurrentRuleColumns]);
-  const cncOriginalOrderCreatedAt = useMemo(
-    () => buildCncOriginalOrderCreatedAt(cncOriginalBoard),
-    [cncOriginalBoard],
-  );
+    : board?.generatedAt;
 
   useEffect(() => {
     if (!cncRelationsEnabled) setActiveCncRelation(null);
@@ -2254,7 +2070,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       return undefined;
     }
 
-    const requestKey = buildCncOrderStatusBoardRequestKey(cncOrderIds, viewState, cncOriginalView);
+    const requestKey = buildCncOrderStatusBoardRequestKey(cncOrderIds, viewState);
     if (preserveInitialMdfOrderBoardRef.current) {
       preserveInitialMdfOrderBoardRef.current = false;
       cncOrderBoardRequestKeyRef.current = requestKey;
@@ -2288,7 +2104,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         const response = await fetchCncOrderStatusBoard(cncOrderIds, {
           sortBy: viewState.sortBy,
           sortOrder: viewState.sortOrder,
-        }, { cache: 'no-store' }, cncOriginalView);
+        }, { cache: 'no-store' });
         if (
           !cancelled
           && cncAuxiliaryRefreshRevisionRef.current === requestRevision
@@ -2316,7 +2132,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [active, cncOrderIds, isCncToday, viewState.sortBy, viewState.sortOrder, cncOriginalView]);
+  }, [active, cncOrderIds, isCncToday, viewState.sortBy, viewState.sortOrder]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -3029,7 +2845,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         <Switch
           size="small"
           checked={viewState.hideEmpty}
-          disabled={cncOriginalView}
           onChange={(checked) => updateViewState({ hideEmpty: checked })}
         />
         Скрыть пустые
@@ -3038,7 +2853,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         <Switch
           size="small"
           checked={!cncBathsRequireMachineFiles}
-          disabled={cncOriginalView}
           onChange={(checked) => setCncBathsRequireMachineFiles(!checked)}
           aria-label="Отображать карточки ванн без связанных файлов станка"
         />
@@ -3048,7 +2862,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         <Switch
           size="small"
           checked={cncRelationsEnabled}
-          disabled={cncOriginalView}
           onChange={setCncRelationsEnabled}
         />
         Связи
@@ -3057,7 +2870,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         <Switch
           size="small"
           checked={cncDetailedEnabled}
-          disabled={cncOriginalView}
           onChange={setCncDetailedEnabled}
         />
         Подробный
@@ -3065,7 +2877,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       <div className="status-board-settings__terminal-toggle">
         <Checkbox
           checked={cncTerminalColumnsVisible}
-          disabled={cncOriginalView}
           onChange={(event) => setCncTerminalColumnsVisible(event.target.checked)}
         >
           Завершенные файлы и ванны
@@ -3099,7 +2910,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           />
         </div>
       </div>
-      {!cncOriginalView && <div
+      <div
         className="status-board-toolbar__sort-settings"
         aria-label="Сортировка карточек заказов МДФ-доски"
       >
@@ -3124,7 +2935,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
             aria-label="Направление сортировки заказов МДФ-доски"
           />
         </div>
-      </div>}
+      </div>
     </section>
   );
   const cardSortSettingsContent = (
@@ -3670,9 +3481,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           className="status-board-viewport"
           aria-label={
             isCncToday
-              ? cncOriginalView
-                ? 'Исходные места МДФ-карточек за два месяца'
-                : 'CNC-работы на сегодня'
+              ? 'CNC-работы на сегодня'
               : activeBoard === 'order'
               ? 'Доска статусов заказов'
               : 'Доска производственных статусов'
@@ -3745,7 +3554,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
               <CncTelegramTodayColumns
                 columns={cncRenderColumns}
                 readinessColumns={cncActiveColumns}
-                historicalBathReadiness={cncHistoricalBathReadiness}
                 historicalReadinessSources={cncHistoricalReadinessSources}
                 orderCards={cncOrderCards}
                 manualMoves={cncBoardManualMoves}
@@ -3757,14 +3565,11 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 pendingOrderIds={pendingOrders}
                 terminalColumnsVisible={cncTerminalColumnsVisible || cncSearchActive}
                 searchOrderFilters={cncSearchActive ? cncOrderFilters : NO_CNC_ORDER_FILTERS}
-                originalMode={cncOriginalView}
-                currentLocations={cncOriginalCurrentLocations}
-                originalOrderCreatedAt={cncOriginalOrderCreatedAt}
                 orderSort={cncOrderSortPreference}
                 relationContext={cncRelationContext}
-                relationsEnabled={!cncOriginalView && cncRelationsEnabled}
+                relationsEnabled={cncRelationsEnabled}
                 detailedContext={cncDetailedContext}
-                detailedEnabled={!cncOriginalView && cncDetailedEnabled}
+                detailedEnabled={cncDetailedEnabled}
                 autoRevealOverflowCards={active}
                 eagerFirstViewport={eagerFirstViewport}
                 canViewCut={canViewCncCutMaps}
@@ -3784,7 +3589,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 onOpenOrder={(orderId) => navigate(`/orders/show/${orderId}`)}
                 onOpenBazisCut={(setId) => navigate(`/bazis-cut/${setId}`)}
                 onMove={stableMoveCncCard}
-                showFinancials={canViewFinancials}
               />
               </MdfBathDuplicatesContext.Provider>
               {bathDuplicatesBath && (
@@ -3946,8 +3750,7 @@ const StatusBoardToolbarIconToggle: React.FC<{
 interface CncTelegramTodayColumnsProps {
   columns: CncTelegramTodayColumn[];
   readinessColumns: CncTelegramTodayColumn[];
-  historicalBathReadiness?: readonly CncHistoricalBathReadiness[];
-  historicalReadinessSources?: readonly CncHistoricalReadinessSource[];
+  historicalReadinessSources: readonly CncHistoricalReadinessSource[];
   orderCards: OrderStatusBoardCard[];
   manualMoves: CncBoardManualMoveState;
   mutedOrderIds: ReadonlySet<number>;
@@ -3958,9 +3761,6 @@ interface CncTelegramTodayColumnsProps {
   terminalColumnsVisible: boolean;
   /** Searched order numbers; empty when no search is active. */
   searchOrderFilters: readonly string[];
-  originalMode: boolean;
-  currentLocations: CncOriginalCurrentLocationMap;
-  originalOrderCreatedAt: ReadonlyMap<number, string>;
   orderSort: {
     sortBy: OrderStatusBoardSortBy;
     sortOrder: OrderStatusBoardSortOrder;
@@ -3993,7 +3793,6 @@ interface CncTelegramTodayColumnsProps {
     trigger: HTMLElement | null,
     sourceColumn?: CncTelegramTodayDisplayColumnKey,
   ) => void;
-  showFinancials: boolean;
   /** Engine active/read_only: the board's MDF facts come from the engine (`mdfHybridBoard.ts`). */
   mdfHybrid?: { board: MdfHybridBoard; snapshot: MdfPublishedSnapshot } | null;
 }
@@ -4021,7 +3820,6 @@ interface CncOrderColumnScrollTopState {
 }
 
 export type CncBoardManualMoveState = Partial<Record<string, CncTelegramTodayDisplayColumnKey>>;
-export type CncOriginalCurrentLocationMap = Partial<Record<string, string>>;
 
 export interface CncOrderReadiness {
   totalDetails: number;
@@ -4219,141 +4017,9 @@ function createCncPlaceholderColumn(
   };
 }
 
-export function buildCncOriginalSourceColumns(
-  response: CncTelegramOriginalBoardResponse | null,
-): CncTelegramTodayColumn[] {
-  const packets = response?.packets ?? [];
-  const baths = response?.baths ?? [];
-  const bazisCutSets = response?.bazisCutSets ?? [];
-  const definitions = [
-    ...CNC_STATUS_BOARD_COLUMN_DEFINITIONS.filter((definition) => !isCncOrderColumnKey(definition.key)),
-    ...CNC_TERMINAL_COLUMN_DEFINITIONS,
-  ];
-  return definitions.map((definition) => {
-    const columnPackets = definition.key === 'parsed' ? packets : [];
-    const columnBaths = definition.key === 'baths' ? baths : [];
-    const columnBazisCutSets = definition.key === 'parsed' ? bazisCutSets : [];
-    return {
-      key: definition.key as CncTelegramTodayColumn['key'],
-      title: definition.label,
-      total: columnPackets.length + columnBaths.length + columnBazisCutSets.length,
-      packets: columnPackets,
-      baths: columnBaths,
-      bazisCutSets: columnBazisCutSets,
-    };
-  });
-}
-
-export function buildCncOriginalCurrentColumns(
-  response: CncTelegramOriginalBoardResponse | null,
-): CncTelegramTodayColumn[] {
-  const columns = buildCncOriginalSourceColumns(null);
-  const byKey = new Map(columns.map((column) => [column.key, column]));
-  for (const packet of response?.packets ?? []) {
-    if (packet.currentBoardVisibility !== 'hidden' && packet.currentBoardColumn) {
-      byKey.get(packet.currentBoardColumn)?.packets.push(packet);
-    }
-  }
-  for (const bath of response?.baths ?? []) {
-    if (bath.currentBoardVisibility === 'visible' && bath.currentBoardColumn) {
-      byKey.get(bath.currentBoardColumn)?.baths.push(bath);
-    }
-  }
-  for (const card of response?.bazisCutSets ?? []) {
-    byKey.get(card.currentBoardColumn)?.bazisCutSets?.push(card);
-  }
-  return columns.map((column) => ({
-    ...column,
-    total: column.packets.length + column.baths.length + (column.bazisCutSets?.length ?? 0),
-  }));
-}
-
-export function buildCncOriginalCurrentLocations(
-  response: CncTelegramOriginalBoardResponse | null,
-  currentRuleColumns: CncTelegramTodayColumn[],
-  manualMoves: CncBoardManualMoveState,
-): CncOriginalCurrentLocationMap {
-  const locations: CncOriginalCurrentLocationMap = {};
-  for (const packet of response?.packets ?? []) {
-    const key = cncManualMoveStorageKey('packet', packet.packetId);
-    if (packet.currentBoardVisibility === 'hidden' || packet.currentBoardColumn === null) {
-      locations[key] = 'скрыта из стандартного вида';
-      continue;
-    }
-  }
-  for (const bath of response?.baths ?? []) {
-    const key = cncManualMoveStorageKey('bath', bath.bathCardId);
-    if (bath.currentBoardVisibility === 'hidden') {
-      locations[key] = 'скрыта из стандартного вида';
-      continue;
-    }
-    if (bath.currentBoardVisibility === 'archived' || bath.currentBoardColumn === null) {
-      locations[key] = 'не отображается в стандартном виде';
-      continue;
-    }
-  }
-  const currentBathCardIdBySourceId = new Map(
-    (response?.baths ?? []).map((bath) => [
-      bath.bathCardId,
-      bath.currentBoardCardId ?? bath.bathCardId,
-    ]),
-  );
-  for (const column of currentRuleColumns) {
-    for (const packet of column.packets) {
-      locations[cncManualMoveStorageKey('packet', packet.packetId)] = cncColumnTitleByKey(
-        resolveCncManualTarget('packet', packet.packetId, column.key, manualMoves),
-      );
-    }
-    for (const bath of column.baths) {
-      locations[cncManualMoveStorageKey('bath', bath.bathCardId)] = cncColumnTitleByKey(
-        resolveCncManualTarget(
-          'bath',
-          currentBathCardIdBySourceId.get(bath.bathCardId) ?? bath.bathCardId,
-          column.key,
-          manualMoves,
-        ),
-      );
-    }
-    for (const card of column.bazisCutSets ?? []) {
-      locations[cncManualMoveStorageKey('bazisCutSet', String(card.bazisCutSetId))] =
-        cncColumnTitleByKey(resolveCncManualTarget(
-          'bazisCutSet',
-          String(card.bazisCutSetId),
-          column.key,
-          manualMoves,
-        ));
-    }
-  }
-  return locations;
-}
-
-function buildCncOriginalOrderCreatedAt(
-  response: CncTelegramOriginalBoardResponse | null,
-): ReadonlyMap<number, string> {
-  const result = new Map<number, string>();
-  const record = (orderId: number | null | undefined, createdAt: string | null | undefined) => {
-    if (!orderId || !createdAt) return;
-    const previous = result.get(orderId);
-    if (!previous || createdAt > previous) result.set(orderId, createdAt);
-  };
-  for (const packet of response?.packets ?? []) {
-    for (const item of packet.items) {
-      record(item.matchOrderId ?? item.orderId, packet.sourceCreatedAt);
-    }
-  }
-  for (const bath of response?.baths ?? []) {
-    for (const item of bath.items) record(item.orderId, bath.createdAt);
-  }
-  for (const card of response?.bazisCutSets ?? []) {
-    for (const item of card.items) record(item.orderId, card.createdAt);
-  }
-  return result;
-}
-
 const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   columns,
   readinessColumns,
-  historicalBathReadiness,
   historicalReadinessSources,
   orderCards,
   manualMoves,
@@ -4364,9 +4030,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   pendingOrderIds,
   terminalColumnsVisible,
   searchOrderFilters,
-  originalMode,
-  currentLocations,
-  originalOrderCreatedAt,
   orderSort,
   relationContext,
   relationsEnabled,
@@ -4389,7 +4052,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   onOpenOrder,
   onOpenBazisCut,
   onMove,
-  showFinancials,
   mdfHybrid = null,
 }) => {
   const isOperational = useOperationalUi();
@@ -4490,14 +4152,14 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   const orderReadinessByOrderId = useMemo(
     () => {
       const legacy = buildCncOrderReadiness(
-        applyCncManualMovesToColumns(readinessColumns, manualMoves), manualMoves, historicalBathReadiness, historicalReadinessSources,
+        applyCncManualMovesToColumns(readinessColumns, manualMoves), manualMoves, historicalReadinessSources,
       );
       // Hybrid: the same formula with the engine's MDF facts; unknown when the two reads disagree.
       return mdfHybrid
         ? buildMdfHybridOrderReadiness({ legacy, orderCards, snapshot: mdfHybrid.snapshot })
         : legacy;
     },
-    [manualMoves, readinessColumns, historicalBathReadiness, historicalReadinessSources, mdfHybrid, orderCards],
+    [manualMoves, readinessColumns, historicalReadinessSources, mdfHybrid, orderCards],
   );
   const orderMissingDetailsByOrderId = useMemo(
     () => buildCncOrderMissingDetails(orderCards, readinessColumns, historicalReadinessSources),
@@ -4506,24 +4168,23 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   // MDF work in the window, or only in the compact history: either way not «Без МДФ»
   const mdfWorkOrderIds = useMemo(() => new Set([
     ...collectCncMdfOrderIds(readinessColumns),
-    ...[...(historicalReadinessSources ?? []), ...historicalBathReadiness]
+    ...historicalReadinessSources
       .flatMap((source) => source.items.map((item) => item.orderId))
       .filter((orderId): orderId is number => Number.isInteger(orderId) && (orderId ?? 0) > 0),
-  ]), [historicalBathReadiness, historicalReadinessSources, readinessColumns]);
+  ]), [historicalReadinessSources, readinessColumns]);
   // An unchanged order keeps its entry (card, readiness, missing details): only changed order cards re-render.
-  const stableCurrentOrderDisplayCardsRef = useRef<ReturnType<typeof splitCncOrderCardsByManualColumn> | null>(null);
-  const currentOrderDisplayCards = useMemo(() => {
-    const split = reuseUnchangedOrderEntries(stableCurrentOrderDisplayCardsRef.current, splitCncOrderCardsByManualColumn(
+  const stableOrderDisplayCardsRef = useRef<ReturnType<typeof splitCncOrderCardsByManualColumn> | null>(null);
+  const orderDisplayCards = useMemo(() => {
+    const split = reuseUnchangedOrderEntries(stableOrderDisplayCardsRef.current, splitCncOrderCardsByManualColumn(
       orderCards,
       orderReadinessByOrderId,
-      manualMoves,
       orderSort,
       orderMissingDetailsByOrderId,
-      { mdfWorkOrderIds },
+      mdfWorkOrderIds,
     ));
-    stableCurrentOrderDisplayCardsRef.current = split;
+    stableOrderDisplayCardsRef.current = split;
     return split;
-  }, [manualMoves, mdfWorkOrderIds, orderCards, orderMissingDetailsByOrderId, orderReadinessByOrderId, orderSort]);
+  }, [mdfWorkOrderIds, orderCards, orderMissingDetailsByOrderId, orderReadinessByOrderId, orderSort]);
   // order cards need the columns only as status options (not their cards)
   const stableOrderStatusOptionsRef = useRef<OrderStatusBoardColumn[] | null>(null);
   const orderStatusOptions = useMemo(() => {
@@ -4538,45 +4199,11 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
     stableHybridMetaRef.current = meta;
     return meta;
   }, [mdfHybrid]);
-  const orderDisplayCards = useMemo(
-    () => originalMode
-      ? splitCncOrderCardsByManualColumn(
-          orderCards,
-          orderReadinessByOrderId,
-          {},
-          orderSort,
-          orderMissingDetailsByOrderId,
-          { forceOriginal: true, sourceCreatedAtByOrderId: originalOrderCreatedAt },
-        )
-      : currentOrderDisplayCards,
-    [
-      currentOrderDisplayCards,
-      orderCards,
-      orderMissingDetailsByOrderId,
-      orderReadinessByOrderId,
-      orderSort,
-      originalMode,
-      originalOrderCreatedAt,
-    ],
-  );
-  const stableCurrentOrderLocationsRef = useRef<CncOriginalCurrentLocationMap | null>(null);
-  const currentOrderLocations = useMemo(() => {
-    const locations: CncOriginalCurrentLocationMap = {};
-    for (const columnKey of CNC_ORDER_DISPLAY_COLUMN_KEYS) {
-      for (const entry of currentOrderDisplayCards[columnKey]) {
-        locations[cncManualMoveStorageKey('order', String(entry.card.orderId))] =
-          cncColumnTitleByKey(columnKey);
-      }
-    }
-    const stable = reuseIfSameData(stableCurrentOrderLocationsRef.current, locations);
-    stableCurrentOrderLocationsRef.current = stable;
-    return stable;
-  }, [currentOrderDisplayCards]);
   const manualDisplayColumns = useMemo(
-    () => applyCncManualMovesToColumns(columns, originalMode ? {} : manualMoves, {
+    () => applyCncManualMovesToColumns(columns, manualMoves, {
       includeTerminalManualMoves: terminalColumnsVisible,
     }),
-    [columns, manualMoves, originalMode, terminalColumnsVisible],
+    [columns, manualMoves, terminalColumnsVisible],
   );
   const detailedBathActive = detailedEnabled && Boolean(detailedContext?.activeBathId);
   const displayColumns = useMemo<CncTelegramTodayDisplayColumn[]>(
@@ -4781,9 +4408,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
         const sortedOrderCards = deferOverflowCards
           ? orderSourceCards.slice(0, CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN)
           : orderSourceCards;
-        const columnDetailed = !detailedBathActive && detailedEnabled && bathColumn && bathSourceCards.some(
-          (bath) => bath.bathCardId === detailedContext?.activeBathId,
-        );
         const columnCovered = detailedBathActive && columnIndex < 4;
 
         return (
@@ -4792,7 +4416,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
             columnKey={column.key}
             columnTitle={title}
             onMove={onMove}
-            movesEnabled={!originalMode}
           >
             {({ dropRef, dropActive }) => (
           <article
@@ -4804,7 +4427,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
               'status-board-column cnc-today-column',
               ...columnClassNames,
               dropActive ? 'status-board-column--drop' : '',
-              columnDetailed ? 'cnc-today-column--detailed' : '',
               terminalColumn ? 'cnc-today-column--terminal' : '',
               columnCovered ? 'cnc-today-column--detailed-covered' : '',
             ].filter(Boolean).join(' ')}
@@ -4953,11 +4575,8 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                           relationContext,
                           relationsEnabled,
                           historySelectable: Boolean(onSelectOrderHistory),
-                          originalMode,
-                          currentOrderLocations,
                           cardDisplayMode,
                           detailedBathActive,
-                          showFinancials,
                         })}
                       >
                       <CncManualCardFrame
@@ -4966,15 +4585,10 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         sourceColumn={column.key}
                         onMove={onMove}
                         movesEnabled={
-                          !originalMode
-                          && orderMovesEnabled
+                          orderMovesEnabled
                           && card.canChangeOrderStatus
                           && !pendingOrderIds.has(card.orderId)
                         }
-                        currentLocation={originalMode
-                          ? currentOrderLocations[cncManualMoveStorageKey('order', String(card.orderId))]
-                            ?? 'не отображается в стандартном виде'
-                          : undefined}
                       >
                         {() => (
                       <StatusBoardCardView
@@ -5010,7 +4624,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         openOrderOnNumber={!relationsEnabled}
                         onMove={() => undefined}
                         onOpenOrder={onOpenOrder}
-                        showFinancials={showFinancials}
+                        showFinancials={false}
                       />
                         )}
                       </CncManualCardFrame>
@@ -5028,16 +4642,11 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                 ) : (
                   bathCards.map((bath, cardIndex) => {
                     const cardKey = `bath:${bath.bathCardId}`;
-                    const detailed = !detailedBathActive
-                      && detailedContext?.activeBathId === bath.bathCardId;
                     const summaryOnly = isCncCardSummaryOnly(
                       cardDisplayMode,
                       standardCardOverrides,
                       cardKey,
-                      detailed,
                     );
-                    const detailedPlacement: CncDetailedBathPlacement =
-                      isCncReadyBathColumnKey(column.key) ? 'left' : 'right';
                     const selectedDetailId =
                       detailedContext?.activeDetail?.bathId === bath.bathCardId
                         ? detailedContext.activeDetail.detailId
@@ -5067,8 +4676,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                           detailedContext,
                           detailedEnabled,
                           cardDisplayMode,
-                          originalMode,
-                          currentLocations,
                         ]}
                       >
                       <CncManualCardFrame
@@ -5078,10 +4685,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         cardId={bath.bathCardId}
                         sourceColumn={column.key}
                         onMove={onMove}
-                        movesEnabled={!originalMode}
-                        currentLocation={originalMode
-                          ? currentLocations[cncManualMoveStorageKey('bath', bath.bathCardId)]
-                          : undefined}
+                        movesEnabled
                       >
                         {() => (
                       <CncTelegramBathCardView
@@ -5090,9 +4694,8 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         relationsEnabled={relationsEnabled}
                         highlightEnabled={relationsEnabled}
                         highlightedOrderKeys={highlightedOrderKeys}
-                        detailed={detailed}
+                        detailed={false}
                         detailedEnabled={detailedEnabled}
-                        detailedPlacement={detailedPlacement}
                         summaryOnly={summaryOnly}
                         displayMode={cardDisplayMode}
                         displayToggleVisible={cardDisplayMode === 'compact'}
@@ -5104,7 +4707,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                           }
                         }}
                         onOpenDetailed={() => onSelectDetailedBath(bath.bathCardId)}
-                        onCloseDetailed={() => onCloseDetailedBath(bath.bathCardId)}
                         onSelectDetail={(detailId) =>
                           onSelectDetailedDetail({ bathId: bath.bathCardId, detailId })
                         }
@@ -5160,8 +4762,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                           detailedPacketHighlightEnabled,
                           highlightedOrderKeys,
                           cardDisplayMode,
-                          originalMode,
-                          currentLocations,
                         ]}
                       >
                       <CncManualCardFrame
@@ -5171,13 +4771,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         cardId={String(bazisCutSet.bazisCutSetId)}
                         sourceColumn={column.key}
                         onMove={onMove}
-                        movesEnabled={!originalMode}
-                        currentLocation={originalMode
-                          ? currentLocations[cncManualMoveStorageKey(
-                              'bazisCutSet',
-                              String(bazisCutSet.bazisCutSetId),
-                            )]
-                          : undefined}
+                        movesEnabled
                       >
                         {() => (
                           <CncBazisCutSetCardView
@@ -5238,8 +4832,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         detailedPacketHighlightEnabled,
                         highlightedOrderKeys,
                         cardDisplayMode,
-                        originalMode,
-                        currentLocations,
                       ]}
                     >
                     <CncManualCardFrame
@@ -5249,10 +4841,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                       cardId={packet.packetId}
                       sourceColumn={column.key}
                       onMove={onMove}
-                      movesEnabled={!originalMode}
-                      currentLocation={originalMode
-                        ? currentLocations[cncManualMoveStorageKey('packet', packet.packetId)]
-                        : undefined}
+                      movesEnabled
                     >
                       {() => (
                     <CncTelegramPacketCard
@@ -5326,7 +4915,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                 highlightedOrderKeys={highlightedOrderKeys}
                 detailed
                 detailedEnabled
-                detailedPlacement="right"
                 summaryOnly={false}
                 displayMode="standard"
                 displayToggleVisible={false}
@@ -5347,7 +4935,6 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
       {cardDisplayMode !== 'standard' && createPortal(
         <CncTelegramPrintBoard
           columns={displayColumns}
-          orderStatusColumns={orderStatusColumns}
           displayMode={cardDisplayMode}
           printDate={printDate}
         />,
@@ -5468,16 +5055,12 @@ export function cncOrderCardRenderDependencies(input: {
   relationContext: unknown;
   relationsEnabled: boolean;
   historySelectable: boolean;
-  originalMode: boolean;
-  currentOrderLocations: unknown;
   cardDisplayMode: CncCardDisplayMode;
   detailedBathActive: boolean;
-  showFinancials: boolean;
 }): unknown[] {
   return [input.orderMovesEnabled, input.pending, input.readiness, input.missingDetails, input.summaryOnly, input.muted,
     input.orderStatusOptions, input.relationContext, input.relationsEnabled, input.historySelectable,
-    input.originalMode, input.currentOrderLocations, input.cardDisplayMode, input.detailedBathActive,
-    input.showFinancials];
+    input.cardDisplayMode, input.detailedBathActive];
 }
 
 /** A card re-renders only when its own data object or one of its own dependencies changed. */
@@ -5613,7 +5196,6 @@ interface CncColumnDropZoneProps {
   columnKey: CncTelegramTodayDisplayColumnKey;
   columnTitle: string;
   onMove: CncTelegramTodayColumnsProps['onMove'];
-  movesEnabled: boolean;
   children: (state: {
     dropRef: (node: HTMLElement | null) => void;
     dropActive: boolean;
@@ -5624,7 +5206,6 @@ const CncColumnDropZone: React.FC<CncColumnDropZoneProps> = ({
   columnKey,
   columnTitle,
   onMove,
-  movesEnabled,
   children,
 }) => {
   const [{ isOver, canDrop }, dropRef] = useDrop<
@@ -5634,7 +5215,6 @@ const CncColumnDropZone: React.FC<CncColumnDropZoneProps> = ({
   >({
     accept: CNC_BOARD_DRAG_TYPE,
     canDrop: (item) =>
-      movesEnabled &&
       item.sourceColumn !== columnKey &&
       isCncManualMoveAllowed(item.kind, columnKey),
     drop: (item) => {
@@ -5665,7 +5245,6 @@ interface CncManualCardFrameProps {
   sourceColumn: CncTelegramTodayDisplayColumnKey;
   onMove: CncTelegramTodayColumnsProps['onMove'];
   movesEnabled: boolean;
-  currentLocation?: string;
   /** Hybrid MDF board: this card's engine state for the move gate (`hybridActive` false outside the hybrid board). */
   hybridActive?: boolean;
   hybridEntry?: MdfHybridCardMeta | null;
@@ -5678,7 +5257,6 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
   sourceColumn,
   onMove,
   movesEnabled,
-  currentLocation,
   hybridActive = false,
   hybridEntry,
   children,
@@ -5854,7 +5432,7 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
       overlayClassName="cnc-card-context-menu"
     >
       <Tooltip
-        title={currentLocation ? `Текущее положение: ${currentLocation}` : hybrid?.reason ?? undefined}
+        title={hybrid?.reason ?? undefined}
         trigger={['hover', 'focus']}
       >
       <div
@@ -5871,8 +5449,7 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
         ].filter(Boolean).join(' ')}
         data-cnc-card-kind={kind}
         data-cnc-card-id={cardId}
-        tabIndex={currentLocation ? 0 : -1}
-        aria-label={currentLocation ? `Текущее положение: ${currentLocation}` : undefined}
+        tabIndex={-1}
         onMouseDownCapture={updateDragSuppression}
         onMouseUpCapture={clearDragSuppression}
         onTouchStartCapture={queueTouchReadySignal}
@@ -6439,7 +6016,6 @@ const CncOrderSummaryLine: React.FC<CncOrderSummaryLineProps> = ({
 
 interface CncTelegramPrintBoardProps {
   columns: CncTelegramTodayDisplayColumn[];
-  orderStatusColumns: OrderStatusBoardColumn[];
   displayMode: CncCardDisplayMode;
   printDate: string;
 }
@@ -6466,7 +6042,6 @@ interface CncPrintColumn {
 
 const CncTelegramPrintBoard: React.FC<CncTelegramPrintBoardProps> = ({
   columns,
-  orderStatusColumns,
   displayMode,
   printDate,
 }) => {
@@ -6532,7 +6107,6 @@ const CncTelegramPrintBoard: React.FC<CncTelegramPrintBoardProps> = ({
                   {column.cards[rowIndex] ? (
                     <CncTelegramPrintCard
                       card={column.cards[rowIndex]}
-                      orderStatusColumns={orderStatusColumns}
                       displayMode={displayMode}
                     />
                   ) : null}
@@ -6548,9 +6122,8 @@ const CncTelegramPrintBoard: React.FC<CncTelegramPrintBoardProps> = ({
 
 const CncTelegramPrintCard: React.FC<{
   card: CncPrintCard;
-  orderStatusColumns: OrderStatusBoardColumn[];
   displayMode: CncCardDisplayMode;
-}> = ({ card, orderStatusColumns, displayMode }) => {
+}> = ({ card, displayMode }) => {
   if (displayMode === 'minimal') {
     const numberOnly = card.kind === 'order'
       ? formatStatusBoardOrderNumber(card.order)
@@ -6882,18 +6455,6 @@ interface CncTelegramPacketCardProps {
   onOpenOrder: (orderId: number) => void;
 }
 
-function detailInstancesFromRepeatedDetailIds(detailIds: number[]): CutSheetLabelDetailInstance[] {
-  const nextInstanceByDetailId = new Map<number, number>();
-  const instances: CutSheetLabelDetailInstance[] = [];
-  for (const detailId of detailIds) {
-    if (!Number.isInteger(detailId) || detailId <= 0) continue;
-    const instance = nextInstanceByDetailId.get(detailId) ?? 1;
-    instances.push({ detailId, instance });
-    nextInstanceByDetailId.set(detailId, instance + 1);
-  }
-  return instances;
-}
-
 interface PacketLabelDetailBuild {
   detailInstances: CutSheetLabelDetailInstance[];
   labelCoverage: CutSheetLabelCoverage | null;
@@ -7032,10 +6593,6 @@ function buildLabelDetailsFromRepeatedDetailIds(
     detailInstances: instances,
     labelCoverage: coverageOrNull(expectedCount, instances.length, issues),
   };
-}
-
-function detailInstancesFromPacketItems(items: CncTelegramPacket['items']): CutSheetLabelDetailInstance[] {
-  return buildLabelDetailsFromPacketItems(items).detailInstances;
 }
 
 function cutMapFallbackImageFromPacket(packet: CncTelegramPacket): LabelCutMapFallbackImage | null {
@@ -7595,7 +7152,6 @@ interface CncTelegramBathCardViewProps {
   highlightedOrderKeys: ReadonlySet<string> | null;
   detailed: boolean;
   detailedEnabled: boolean;
-  detailedPlacement: CncDetailedBathPlacement;
   summaryOnly: boolean;
   displayMode: CncCardDisplayMode;
   displayToggleVisible: boolean;
@@ -7603,7 +7159,7 @@ interface CncTelegramBathCardViewProps {
   onToggleDisplay: () => void;
   onSelect: () => void;
   onOpenDetailed: () => void;
-  onCloseDetailed: () => void;
+  onCloseDetailed?: () => void;
   onSelectDetail: (detailId: number) => void;
   onOpenOrder: (orderId: number) => void;
 }
@@ -7616,7 +7172,6 @@ const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
   highlightedOrderKeys,
   detailed,
   detailedEnabled,
-  detailedPlacement,
   summaryOnly,
   displayMode,
   displayToggleVisible,
@@ -7624,7 +7179,7 @@ const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
   onToggleDisplay,
   onSelect,
   onOpenDetailed,
-  onCloseDetailed,
+  onCloseDetailed = () => undefined,
   onSelectDetail,
   onOpenOrder,
 }) => {
@@ -7641,7 +7196,6 @@ const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
         [
           'status-board-card cnc-bath-card',
           detailed ? 'cnc-bath-card--detailed' : '',
-          detailed ? `cnc-bath-card--detailed-${detailedPlacement}` : '',
           minimal ? 'cnc-bath-card--minimal cnc-compact-card' : '',
           summaryOnly ? 'cnc-card--summary-only' : '',
         ].filter(Boolean).join(' '),
@@ -8237,10 +7791,10 @@ function cncBathDetailCheckRadius(rect: SVGElement | null): number {
   return Math.max(16, Math.min(44, minSide * 0.16));
 }
 
-function cncSvgNumber(value: string | null, fallback: number | null = null): number | null {
-  if (value === null) return fallback;
+function cncSvgNumber(value: string | null): number | null {
+  if (value === null) return null;
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function formatCncSvgNumber(value: number): string {
@@ -9276,54 +8830,6 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function buildCncSheetImagePrintDocument(imageUrl: string, title: string): string {
-  const escapedTitle = escapeHtml(title);
-  const escapedImageUrl = escapeHtml(imageUrl);
-  return `<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapedTitle}</title>
-  <style>
-    @page { margin: 8mm; size: auto; }
-    html, body {
-      margin: 0;
-      min-height: 100%;
-      background: #fff;
-      color: #111;
-    }
-    body {
-      display: grid;
-      place-items: center;
-      min-height: 100vh;
-    }
-    img {
-      display: block;
-      max-width: 100%;
-      max-height: 100vh;
-      object-fit: contain;
-    }
-    @media screen {
-      body { background: #f5f5f5; padding: 24px; box-sizing: border-box; }
-      img { background: #fff; box-shadow: 0 10px 32px rgba(0, 0, 0, 0.16); }
-    }
-  </style>
-</head>
-<body>
-  <img src="${escapedImageUrl}" alt="${escapedTitle}" />
-</body>
-</html>`;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
 function isFailedRefetchResult(result: unknown): result is { isError: true; error?: unknown } {
   return (
     typeof result === 'object'
@@ -9393,13 +8899,12 @@ async function fetchCncOrderStatusBoard(
     sortOrder: OrderStatusBoardSortOrder;
   },
   options?: RequestOptions,
-  includeBazisAllocation = true,
 ): Promise<OrderStatusBoardResponse | null> {
   if (orderIds.length === 0) return null;
   const responses = await Promise.all(
     chunkCncOrderIds(orderIds).map((chunk) =>
       orderStatusBoardApi.consumePrefetchedGet(
-        cncOrderStatusBoardQuery(chunk, sortPreference, includeBazisAllocation),
+        cncOrderStatusBoardQuery(chunk, sortPreference),
         options,
       ),
     ),
@@ -9413,10 +8918,9 @@ function hasPrefetchedCncOrderStatusBoard(
     sortBy: OrderStatusBoardSortBy;
     sortOrder: OrderStatusBoardSortOrder;
   },
-  includeBazisAllocation = true,
 ): boolean {
   return orderIds.length > 0 && chunkCncOrderIds(orderIds).every((chunk) =>
-    orderStatusBoardApi.hasPrefetchedGet(cncOrderStatusBoardQuery(chunk, sortPreference, includeBazisAllocation)),
+    orderStatusBoardApi.hasPrefetchedGet(cncOrderStatusBoardQuery(chunk, sortPreference)),
   );
 }
 
@@ -9434,18 +8938,17 @@ export async function prefetchMdfOrderStatusBoard(
     Promise.all(
       chunkCncOrderIds(orderIds).map((chunk) =>
         orderStatusBoardApi.prefetchGet(
-          cncOrderStatusBoardQuery(chunk, DEFAULT_MDF_ORDER_CARD_SORT, response.historicalReadinessSources === undefined),
+          cncOrderStatusBoardQuery(chunk, DEFAULT_MDF_ORDER_CARD_SORT),
         ),
       ),
     ),
     orderStatusBoardApi.listMdfManualMoves(),
   ]);
   if (authSession.getSessionGeneration() !== sessionGeneration) return false;
-  const includeBazisAllocation = response.historicalReadinessSources === undefined;
   const orderBoard = mergeCncOrderStatusBoardResponses(responses);
   // the page may narrow these orders right after opening; it reuses this read (see cncOrderStatusBoardKeyCovers)
   rememberCncOrderBoardKey(orderBoard,
-    buildCncOrderStatusBoardRequestKey(orderIds, DEFAULT_MDF_ORDER_CARD_SORT, includeBazisAllocation));
+    buildCncOrderStatusBoardRequestKey(orderIds, DEFAULT_MDF_ORDER_CARD_SORT));
   mdfInitialSnapshot = {
     createdAt: Date.now(),
     manualMoves: mapMdfBoardManualMovesResponse(manualMovesResponse.moves),
@@ -9479,13 +8982,12 @@ function cncOrderStatusBoardQuery(
     sortBy: OrderStatusBoardSortBy;
     sortOrder: OrderStatusBoardSortOrder;
   },
-  includeBazisAllocation = true,
 ) {
   return {
     board: 'production' as const,
     limit: CNC_ORDER_STATUS_BOARD_BATCH_SIZE,
     includeDone: true,
-    ...(includeBazisAllocation ? {} : { includeBazisAllocation: false }),
+    includeBazisAllocation: false,
     orderIds,
     sortBy: sortPreference.sortBy,
     sortOrder: sortPreference.sortOrder,
@@ -9503,13 +9005,13 @@ function rememberCncOrderBoardKey(board: OrderStatusBoardResponse | null, key: s
   if (board && key) cncOrderBoardKeys.set(board, key);
 }
 
-/** True when the order board loaded for `loadedKey` already holds every order of `requestKey` (same sort and kind):
+/** True when the order board loaded for `loadedKey` already holds every order of `requestKey` (same sort):
  * the board narrowing its orders (period, hidden statuses) then needs no new read. */
 export function cncOrderStatusBoardKeyCovers(loadedKey: string | null, requestKey: string): boolean {
   if (!loadedKey) return false;
-  const [loadedSort, loadedOrder, loadedIds = '', loadedKind = ''] = loadedKey.split('|');
-  const [sort, order, ids = '', kind = ''] = requestKey.split('|');
-  if (loadedSort !== sort || loadedOrder !== order || loadedKind !== kind || !ids) return false;
+  const [loadedSort, loadedOrder, loadedIds = ''] = loadedKey.split('|');
+  const [sort, order, ids = ''] = requestKey.split('|');
+  if (loadedSort !== sort || loadedOrder !== order || !ids) return false;
   const loaded = new Set(loadedIds.split(','));
   return ids.split(',').every((id) => loaded.has(id));
 }
@@ -9536,10 +9038,9 @@ export function buildCncOrderStatusBoardRequestKey(
     sortBy: OrderStatusBoardSortBy;
     sortOrder: OrderStatusBoardSortOrder;
   },
-  includeBazisAllocation = true,
 ): string {
   const normalizedOrderIds = [...new Set(orderIds)].sort((left, right) => left - right);
-  return `${sortPreference.sortBy}|${sortPreference.sortOrder}|${normalizedOrderIds.join(',')}${includeBazisAllocation ? '' : '|bounded'}`;
+  return `${sortPreference.sortBy}|${sortPreference.sortOrder}|${normalizedOrderIds.join(',')}`;
 }
 
 function chunkCncOrderIds(orderIds: readonly number[]): number[][] {
@@ -9795,7 +9296,6 @@ function shouldProjectCncManualTarget(
 export function buildCncOrderReadiness(
   columns: CncTelegramTodayColumn[],
   manualMoves: CncBoardManualMoveState,
-  historicalBathReadiness: readonly CncHistoricalBathReadiness[] = [],
   historicalSources: readonly CncHistoricalReadinessSource[] = [],
 ): Map<number, CncOrderReadiness> {
   const orders = new Map<number, Map<string, CncReadinessDetailTotals>>();
@@ -9904,27 +9404,11 @@ export function buildCncOrderReadiness(
     }
   }
 
-  // These sources are physically packed: terminal automatic placement wins over
-  // every manual override. Preserve volume without recreating visible cards.
-  for (const bath of historicalBathReadiness) {
-    if (seenBathIds.has(bath.bathCardId)) continue;
-    seenBathIds.add(bath.bathCardId);
-    for (const [index, item] of bath.items.entries()) {
-      const detail = getDetail(item.orderId, item.detailId, item.detailNumber,
-        `historical-bath:${bath.bathCardId}:${index}`);
-      if (!detail) continue;
-      const quantity = nonNegativeInteger(item.quantity);
-      detail.bathTotal += quantity;
-      detail.rolled += quantity;
-    }
-  }
-
   const seenSources = new Set(columns.flatMap(column => [
     ...column.packets.map(card => `packet:${card.packetId}`),
     ...(column.bazisCutSets ?? []).map(card => `bazisCutSet:${card.bazisCutSetId}`),
     ...column.baths.map(card => `bath:${card.bathCardId}`),
   ]));
-  for (const bathId of seenBathIds) seenSources.add(`bath:${bathId}`);
   for (const source of historicalSources) {
     const key = `${source.kind}:${source.cardId}`;
     if (seenSources.has(key)) continue;
@@ -10005,15 +9489,10 @@ function cncReadinessDetailKey(
 export function splitCncOrderCardsByManualColumn(
   cards: OrderStatusBoardCard[],
   readinessByOrderId: ReadonlyMap<number, CncOrderReadiness>,
-  manualMoves: CncBoardManualMoveState,
   sortPreference = DEFAULT_MDF_ORDER_CARD_SORT,
   missingDetailsByOrderId: ReadonlyMap<number, CncOrderMissingDetail[]> = new Map(),
-  options: {
-    forceOriginal?: boolean;
-    sourceCreatedAtByOrderId?: ReadonlyMap<number, string>;
-    /** Orders with MDF (or not proven non-MDF) work on the board; the others are marked «Без МДФ». Absent: none. */
-    mdfWorkOrderIds?: ReadonlySet<number>;
-  } = {},
+  /** Orders with MDF (or not proven non-MDF) work on the board; the others are marked «Без МДФ». Absent: none. */
+  mdfWorkOrderIds?: ReadonlySet<number>,
 ): Record<'orders' | 'orders_ready' | 'orders_issued', CncOrderBoardCard[]> {
   const result: Record<'orders' | 'orders_ready' | 'orders_issued', CncOrderBoardCard[]> = {
     orders: [],
@@ -10021,24 +9500,12 @@ export function splitCncOrderCardsByManualColumn(
     orders_issued: [],
   };
   for (const card of cards) {
-    const withoutMdfWork = options.mdfWorkOrderIds !== undefined && !options.mdfWorkOrderIds.has(card.orderId);
+    const withoutMdfWork = mdfWorkOrderIds !== undefined && !mdfWorkOrderIds.has(card.orderId);
     const normalized = normalizeCncOrderReadiness(card, readinessByOrderId.get(card.orderId));
     const readiness = withoutMdfWork ? { ...normalized, withoutMdfWork: true } : normalized;
-    const statusColumn = resolveCncOrderStatusColumn(card);
-    const readinessColumn: CncTelegramTodayDisplayColumnKey =
-      !readiness.unknown && readiness.totalDetails > 0 && readiness.remainingDetails === 0
-        ? 'orders_ready'
-        : 'orders';
-    const autoColumn = statusColumn ?? readinessColumn;
-    const targetColumn = statusColumn ?? resolveCncManualTarget(
-      'order',
-      String(card.orderId),
-      autoColumn,
-      manualMoves,
-    );
-    const orderColumn = options.forceOriginal
-      ? 'orders'
-      : isCncOrderColumnKey(targetColumn) ? targetColumn : autoColumn;
+    const orderColumn = resolveCncOrderStatusColumn(card)
+      ?? (!readiness.unknown && readiness.totalDetails > 0 && readiness.remainingDetails === 0
+        ? 'orders_ready' : 'orders');
     result[orderColumn].push({
       card,
       readiness,
@@ -10047,11 +9514,7 @@ export function splitCncOrderCardsByManualColumn(
     });
   }
   for (const columnCards of Object.values(result)) {
-    columnCards.sort((left, right) => options.forceOriginal
-      ? (options.sourceCreatedAtByOrderId?.get(right.card.orderId) ?? '')
-          .localeCompare(options.sourceCreatedAtByOrderId?.get(left.card.orderId) ?? '')
-        || left.card.orderName.localeCompare(right.card.orderName, 'ru', { numeric: true })
-      : compareCncOrderBoardCards(left, right, sortPreference));
+    columnCards.sort((left, right) => compareCncOrderBoardCards(left, right, sortPreference));
   }
   return result;
 }
@@ -10355,12 +9818,6 @@ function cncColumnTitleByKey(
   return titles[columnKey] ?? fallback;
 }
 
-function cncColumnCardNoun(columnKey: CncTelegramTodayDisplayColumnKey): string {
-  if (isCncBathColumnKey(columnKey)) return 'ванн';
-  if (isCncOrderColumnKey(columnKey)) return 'заказов';
-  return 'CNC-пакетов';
-}
-
 interface CncColumnTotals {
   details: number;
   areaM2: number;
@@ -10492,14 +9949,6 @@ function isCncBathColumnKey(
 
 function isCncOrderColumnKey(columnKey: string): columnKey is 'orders' | 'orders_ready' | 'orders_issued' {
   return columnKey === 'orders' || columnKey === 'orders_ready' || columnKey === 'orders_issued';
-}
-
-function isCncReadyBathColumnKey(
-  columnKey: CncTelegramTodayDisplayColumnKey,
-): boolean {
-  return columnKey === 'baths_ready'
-    || columnKey === 'baths_laminated'
-    || columnKey === 'completed_baths';
 }
 
 function isCncTerminalColumnKey(

@@ -279,7 +279,7 @@ export class MdfLedgerShadowService implements OnModuleInit, OnModuleDestroy {
       .map((d) => ({ orderId: d.orderId, detailId: d.detailId, quantity: d.quantity }));
     const legacyRemaining = new Map(legacyShadowQuantities(demand, legacy.cards, new Set()).map((q) => [q.detailId, q.remaining]));
     const readiness = buildLegacyOrderReadiness(legacy.columns, legacy.manualMoves);
-    const split = splitLegacyOrderColumn(legacy.orders.map((o) => o.card), readiness, legacy.manualMoves);
+    const split = splitLegacyOrderColumn(legacy.orders.map((o) => o.card), readiness);
     const legacyOrderColumns = new Map<number, string>();
     for (const [column, entries] of Object.entries(split)) for (const e of entries) legacyOrderColumns.set(e.card.orderId, column);
     // MDF details of open orders on no card at all: their demand is uncovered (codex r1-14).

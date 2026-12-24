@@ -7,7 +7,7 @@ const hybrid = readFileSync('src/pages/orderStatusBoard/mdfHybridBoard.ts', 'utf
 
 describe('«Разобрать дубль» wiring guard', () => {
   it('is behind the runtime flag and off in the original board view', () => {
-    expect(page).toContain('enabled: featureFlags.mdfBathDuplicates && !cncOriginalView');
+    expect(page).toContain('enabled: featureFlags.mdfBathDuplicates,');
     expect(dialog).toContain('if (!enabled) return null;');
   });
 

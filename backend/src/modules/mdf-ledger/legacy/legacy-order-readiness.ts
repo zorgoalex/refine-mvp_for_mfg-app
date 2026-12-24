@@ -100,16 +100,6 @@ export interface LegacyColumn {
   bazisCutSets?: LegacyBazisCutSet[];
 }
 
-export interface LegacyHistoricalBathReadiness {
-  bathCardId: string;
-  items: Array<{
-    orderId: number;
-    detailId: number | null;
-    detailNumber: number | null;
-    quantity: number;
-  }>;
-}
-
 export interface LegacyHistoricalReadinessSource {
   kind: 'packet' | 'bazisCutSet' | 'bath';
   cardId: string;
@@ -327,7 +317,6 @@ function legacyReadinessDetailKey(
 export function buildLegacyOrderReadiness(
   columns: readonly LegacyColumn[],
   manualMoves: LegacyManualMoveState,
-  historicalBathReadiness: readonly LegacyHistoricalBathReadiness[] = [],
   historicalSources: readonly LegacyHistoricalReadinessSource[] = [],
 ): Map<number, LegacyOrderReadiness> {
   const orders = new Map<number, Map<string, ReadinessDetailTotals>>();
@@ -436,27 +425,11 @@ export function buildLegacyOrderReadiness(
     }
   }
 
-  // These sources are physically packed: terminal automatic placement wins over
-  // every manual override. Preserve volume without recreating visible cards.
-  for (const bath of historicalBathReadiness) {
-    if (seenBathIds.has(bath.bathCardId)) continue;
-    seenBathIds.add(bath.bathCardId);
-    for (const [index, item] of bath.items.entries()) {
-      const detail = getDetail(item.orderId, item.detailId, item.detailNumber,
-        `historical-bath:${bath.bathCardId}:${index}`);
-      if (!detail) continue;
-      const quantity = nonNegativeInteger(item.quantity);
-      detail.bathTotal += quantity;
-      detail.rolled += quantity;
-    }
-  }
-
   const seenSources = new Set(columns.flatMap(column => [
     ...column.packets.map(card => `packet:${card.packetId}`),
     ...(column.bazisCutSets ?? []).map(card => `bazisCutSet:${card.bazisCutSetId}`),
     ...column.baths.map(card => `bath:${card.bathCardId}`),
   ]));
-  for (const bathId of seenBathIds) seenSources.add(`bath:${bathId}`);
   for (const source of historicalSources) {
     const key = `${source.kind}:${source.cardId}`;
     if (seenSources.has(key)) continue;
@@ -676,17 +649,10 @@ function compareOrderBoardCards(
     right.card.orderId - left.card.orderId;
 }
 
-export interface LegacySplitOptions {
-  forceOriginal?: boolean;
-  sourceCreatedAtByOrderId?: ReadonlyMap<number, string>;
-}
-
 export function splitLegacyOrderColumn(
   cards: readonly LegacyOrderCard[],
   readinessByOrderId: ReadonlyMap<number, LegacyOrderReadiness>,
-  manualMoves: LegacyManualMoveState,
   sortPreference: LegacySortPreference = DEFAULT_LEGACY_ORDER_CARD_SORT,
-  options: LegacySplitOptions = {},
 ): Record<LegacyOrderColumnKey, LegacyOrderBoardCard[]> {
   const result: Record<LegacyOrderColumnKey, LegacyOrderBoardCard[]> = {
     orders: [],
@@ -698,29 +664,12 @@ export function splitLegacyOrderColumn(
       card,
       readinessByOrderId.get(card.orderId),
     );
-    const statusColumn = resolveLegacyOrderStatusColumn(card);
-    const readinessColumn: LegacyDisplayColumnKey =
-      readiness.totalDetails > 0 && readiness.remainingDetails === 0
-        ? 'orders_ready'
-        : 'orders';
-    const autoColumn = statusColumn ?? readinessColumn;
-    const targetColumn = statusColumn ?? resolveLegacyManualTarget(
-      'order',
-      String(card.orderId),
-      autoColumn,
-      manualMoves,
-    );
-    const orderColumn = options.forceOriginal
-      ? 'orders'
-      : isOrderColumnKey(targetColumn) ? targetColumn : autoColumn;
-    result[orderColumn as LegacyOrderColumnKey].push({ card, readiness });
+    const orderColumn = resolveLegacyOrderStatusColumn(card)
+      ?? (readiness.totalDetails > 0 && readiness.remainingDetails === 0 ? 'orders_ready' : 'orders');
+    result[orderColumn].push({ card, readiness });
   }
   for (const columnCards of Object.values(result)) {
-    columnCards.sort((left, right) => options.forceOriginal
-      ? (options.sourceCreatedAtByOrderId?.get(right.card.orderId) ?? '')
-          .localeCompare(options.sourceCreatedAtByOrderId?.get(left.card.orderId) ?? '')
-        || left.card.orderName.localeCompare(right.card.orderName, 'ru', { numeric: true })
-      : compareOrderBoardCards(left, right, sortPreference));
+    columnCards.sort((left, right) => compareOrderBoardCards(left, right, sortPreference));
   }
   return result;
 }
@@ -733,14 +682,9 @@ export function splitLegacyOrderColumn(
 export interface LegacyReadinessFixtureInput {
   columns: LegacyColumn[];
   manualMoves: LegacyManualMoveState;
-  historicalBathReadiness?: LegacyHistoricalBathReadiness[];
   historicalSources?: LegacyHistoricalReadinessSource[];
   cards: LegacyOrderCard[];
   sortPreference?: LegacySortPreference;
-  options?: {
-    forceOriginal?: boolean;
-    sourceCreatedAtByOrderId?: Record<string, string>;
-  };
 }
 
 export interface LegacyReadinessFixtureOutput {
@@ -805,21 +749,12 @@ export function evaluateLegacyReadinessFixture(input: LegacyReadinessFixtureInpu
   const readiness = buildLegacyOrderReadiness(
     input.columns,
     input.manualMoves,
-    input.historicalBathReadiness ?? [],
     input.historicalSources ?? [],
   );
-  const sourceCreatedAt = input.options?.sourceCreatedAtByOrderId;
   const columns = splitLegacyOrderColumn(
     input.cards,
     readiness,
-    input.manualMoves,
     input.sortPreference ?? DEFAULT_LEGACY_ORDER_CARD_SORT,
-    {
-      forceOriginal: input.options?.forceOriginal,
-      sourceCreatedAtByOrderId: sourceCreatedAt
-        ? new Map(Object.entries(sourceCreatedAt).map(([id, value]) => [Number(id), value]))
-        : undefined,
-    },
   );
   return serializeLegacyReadiness(readiness, columns);
 }

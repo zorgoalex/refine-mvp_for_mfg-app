@@ -8,41 +8,38 @@ describe('cncTelegramApi', () => {
     [{ kind: 'packet', cardId: 'old', column: 'completed', items: [{ orderId: 1, detailId: 2, detailNumber: 1, quantity: -1 }], linkedOrders: [] }],
   ])('rejects malformed bounded source facts', async (source) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      workday: '2026-09-13', columns: [], historicalBathReadiness: [],
+      workday: '2026-09-13', columns: [],
       operationalWindow: { dateFrom: '2026-07-13', dateTo: '2026-09-13' }, historicalReadinessSources: [source],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
     await expect(cncTelegramApi.today({ operationalWindow: 'two_months' })).rejects.toThrow('двухмесячного');
   });
   it('never accepts bounded data without its complete source facts', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      workday: '2026-09-13', columns: [], historicalBathReadiness: [],
+      workday: '2026-09-13', columns: [],
       operationalWindow: { dateFrom: '2026-07-13', dateTo: '2026-09-13' },
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
     await expect(cncTelegramApi.today({ operationalWindow: 'two_months' }))
       .rejects.toThrow('двухмесячного');
   });
-  it('rejects trimmed month data without readiness facts, but accepts legacy full responses', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({
-      workday: '2026-09-06', generatedAt: '2026-09-06T08:00:00Z', columns: [],
-      operationalWindow: { dateFrom: '2026-08-07', dateTo: '2026-09-06' },
+  it('accepts bounded data with complete source facts alone', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      workday: '2026-09-13', generatedAt: '2026-09-13T08:00:00Z', columns: [],
+      operationalWindow: { dateFrom: '2026-07-13', dateTo: '2026-09-13' }, historicalReadinessSources: [],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
-    await expect(cncTelegramApi.today({ operationalWindow: 'month' })).rejects.toThrow('расчётные итоги');
-    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({
-      workday: '2026-09-06', generatedAt: '2026-09-06T08:00:00Z', columns: [],
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
-    await expect(cncTelegramApi.today({ operationalWindow: 'month' })).resolves.toMatchObject({ columns: [] });
+    await expect(cncTelegramApi.today({ operationalWindow: 'two_months' })).resolves.toMatchObject({ columns: [] });
   });
 
-  it('does not consume a legacy prefetch for a month/focused query', async () => {
+  it('does not consume a legacy prefetch for a bounded/focused query', async () => {
     const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({
       workday: '2026-09-06', generatedAt: '2026-09-06T08:00:00Z', columns: [],
+      operationalWindow: { dateFrom: '2026-07-06', dateTo: '2026-09-06' }, historicalReadinessSources: [],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
     await cncTelegramApi.prefetchToday({ date: '2026-09-06' });
     await cncTelegramApi.consumePrefetchedToday({ date: '2026-09-06',
-      operationalWindow: 'month', focusBathCardId: 'cut-result:9' });
+      operationalWindow: 'two_months', focusBathCardId: 'cut-result:9' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[1][0]).toContain('operationalWindow=month');
+    expect(fetchMock.mock.calls[1][0]).toContain('operationalWindow=two_months');
     expect(fetchMock.mock.calls[1][0]).toContain('focusBathCardId=cut-result%3A9');
   });
   beforeEach(() => {
@@ -140,25 +137,6 @@ describe('cncTelegramApi', () => {
     await cncTelegramApi.consumePrefetchedToday(query, { cache: 'no-store' });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('loads DB-bounded original MDF board without client dates', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({
-        dateFrom: '2026-06-19',
-        dateTo: '2026-08-19',
-        generatedAt: '2026-08-19T08:00:00.000Z',
-        packets: [],
-        baths: [],
-        bazisCutSets: [],
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    await cncTelegramApi.originalBoard();
-
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/cnc-telegram/mdf-board/original');
-    expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ method: 'GET' }));
   });
 
   it('searches orders independently and loads one MDF causal history', async () => {

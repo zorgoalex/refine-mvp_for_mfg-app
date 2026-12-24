@@ -650,28 +650,6 @@
   text-wrap: pretty;
 }
 
-.cnc-detailed-machine-maps__empty {
-  min-height: 180px;
-  padding: 24px;
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 8px;
-  border: 1px dashed var(--app-border);
-  border-radius: 8px;
-  color: var(--app-text-muted);
-  text-align: center;
-  background: var(--app-surface);
-}
-
-.cnc-detailed-machine-maps__empty > .anticon {
-  font-size: 28px;
-}
-
-.cnc-detailed-machine-maps__empty strong {
-  color: var(--app-text);
-}
-
 .cnc-detailed-machine-map {
   min-width: 0;
   padding: clamp(8px, 0.9vw, 14px);
@@ -808,16 +786,6 @@
   max-width: none;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--detailed {
-  position: relative;
-  overflow: visible;
-  z-index: 12;
-}
-
-.status-board-columns--cnc-detailed .cnc-today-column--detailed .status-board-column__cards {
-  overflow: visible;
-}
-
 .status-board-column {
   --status-color: #8c8c8c;
   width: 304px;
@@ -870,17 +838,9 @@
   opacity: 0.78;
 }
 
-.cnc-today-column--received {
-  --status-color: #8c8c8c;
-}
-
 .cnc-today-column--parsed {
   --status-color: #1677ff;
   background: #edf7ff;
-}
-
-.cnc-today-column--needs_review {
-  --status-color: #d46b08;
 }
 
 .cnc-today-column--completed {
@@ -1643,21 +1603,9 @@
   white-space: normal;
 }
 
-.status-board-card__meta {
-  display: grid;
-  gap: 4px;
-  color: var(--app-text-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
 .status-board-card--compact .status-board-card__client,
 .status-board-card--compact .status-board-card__tags {
   margin-bottom: 5px;
-}
-
-.status-board-card--compact .status-board-card__meta {
-  gap: 3px;
 }
 
 .status-board-card__compact-text {
@@ -1761,34 +1709,12 @@
   margin-bottom: 0;
 }
 
-.status-board-card__standard-cell--wide,
 .status-board-card__standard-tags {
   grid-column: 1 / -1;
 }
 
 .status-board-card__standard-tags {
   margin-bottom: 0;
-}
-
-.status-board-card__meta > span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.status-board-card__finance {
-  margin-top: 8px;
-  padding-top: 8px;
-  display: grid;
-  gap: 2px;
-  border-top: 1px solid var(--app-border-soft);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.status-board-card__debt {
-  color: #cf1322;
-  font-weight: 600;
 }
 
 .status-board-card__footer {
@@ -1833,15 +1759,6 @@
   min-width: 150px;
 }
 
-.cnc-order-card__title {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-}
-
 .status-board-columns--cnc-minimal .status-board-column__cards {
   padding: 6px;
   gap: 5px;
@@ -1865,19 +1782,6 @@
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   overflow-wrap: anywhere;
-  text-align: left;
-  white-space: normal;
-}
-
-.cnc-order-card--minimal .cnc-order-card__order-link.ant-btn {
-  min-height: 24px;
-  color: #1677ff;
-}
-
-.cnc-order-card__order-link.ant-btn {
-  height: auto;
-  min-height: 32px;
-  padding: 0;
   text-align: left;
   white-space: normal;
 }
@@ -1994,12 +1898,6 @@
   min-height: 28px;
   gap: 5px;
   font-size: 13px;
-}
-
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__status-icon,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__status-icon {
-  width: 19px;
-  height: 19px;
 }
 
 .status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sequence,
@@ -2359,27 +2257,6 @@
   transform: scale(0.25);
 }
 
-.cnc-packet-card__status-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--status-color);
-  background: color-mix(in srgb, var(--status-color) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-color) 26%, transparent);
-  transition:
-    background-color 160ms ease,
-    box-shadow 160ms ease,
-    color 160ms ease;
-}
-
-.cnc-packet-card__status-icon:focus-visible {
-  outline: 2px solid var(--status-color);
-  outline-offset: 2px;
-}
-
 .cnc-packet-card__notes {
   display: grid;
   gap: 4px;
@@ -2400,18 +2277,6 @@
 
 .cnc-packet-card__note-rework.ant-typography {
   color: #cf1322;
-}
-
-.cnc-packet-card__order-summary {
-  display: grid;
-  gap: 2px;
-  margin: 0 0 5px;
-  color: var(--app-text);
-  font-size: 12px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 
 .cnc-packet-card__summaries {
@@ -2495,8 +2360,6 @@
 .status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__items-panel,
 .status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sheet-panel,
 .status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sheet-panel,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__collapse,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__collapse,
 .status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sheet,
 .status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sheet {
   margin-top: 5px;
@@ -2509,25 +2372,21 @@
   color: var(--app-deleted-reference-text) !important;
 }
 
-.cnc-packet-card__collapse,
 .cnc-packet-card__sheet {
   margin-top: 8px;
   border-top: 1px solid var(--app-border-soft);
 }
 
-.cnc-packet-card__collapse.ant-collapse,
 .cnc-packet-card__sheet.ant-collapse {
   background: transparent;
 }
 
-.cnc-packet-card__collapse .ant-collapse-header,
 .cnc-packet-card__sheet .ant-collapse-header {
   min-height: 40px;
   padding: 6px 0 !important;
   align-items: center !important;
 }
 
-.cnc-packet-card__collapse .ant-collapse-content-box,
 .cnc-packet-card__sheet .ant-collapse-content-box {
   padding: 0 0 4px !important;
 }
@@ -2622,8 +2481,6 @@
   flex: 0 0 auto;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__collapse .ant-collapse-header,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__collapse .ant-collapse-header,
 .status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sheet .ant-collapse-header,
 .status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sheet .ant-collapse-header {
   min-height: 30px;
@@ -2855,8 +2712,6 @@
 }
 
 .cnc-bath-card--detailed {
-  width: calc(200% + var(--status-board-cnc-column-gap));
-  max-width: calc(200% + var(--status-board-cnc-column-gap));
   align-self: flex-start;
   z-index: 20;
   border-color: #722ed1;
@@ -2865,14 +2720,6 @@
     0 0 0 2px #722ed1,
     0 16px 34px rgba(23, 15, 56, 0.22),
     0 4px 14px var(--app-shadow);
-}
-
-.cnc-bath-card--detailed-left {
-  margin-left: calc(-100% - var(--status-board-cnc-column-gap));
-}
-
-.cnc-bath-card--detailed-right {
-  margin-left: 0;
 }
 
 .cnc-bath-card__actions {
@@ -3339,7 +3186,6 @@
   .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .cnc-packet-card__tabs,
   .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .cnc-packet-card__items-panel,
   .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .cnc-packet-card__sheet-panel,
-  .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .cnc-packet-card__collapse,
   .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .cnc-packet-card__sheet,
   .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .status-board-card__footer,
   .status-board-columns--cnc:not(.status-board-columns--cnc-standard) .cnc-bath-card__actions,
@@ -3349,7 +3195,6 @@
     display: none;
   }
 
-  .status-board-columns--cnc-detailed .cnc-bath-card--detailed .cnc-packet-card__collapse,
   .status-board-columns--cnc-detailed .cnc-bath-card--detailed .cnc-packet-card__sheet {
     display: block;
   }
@@ -3745,7 +3590,6 @@
     .status-board-card__compact-text,
     .status-board-card__standard-cell,
     .status-board-card__standard-client,
-    .status-board-card__meta > span,
     .status-board-card__footer span,
     .cnc-packet-card__summary,
     .cnc-packet-card__summary-order,
@@ -3799,7 +3643,6 @@
   }
 
   .status-board-page--cnc .status-board-columns--cnc:not(.status-board-columns--cnc-detailed) :where(
-    .status-board-card__meta,
     .status-board-card__standard-grid,
     .status-board-card__footer,
     .cnc-order-card__readiness,

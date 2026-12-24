@@ -2541,31 +2541,8 @@
   color: var(--operational-brand);
 }
 
-:root:where([data-ui-variant="line"], [data-ui-variant="air"]) .cnc-packet-card__collapse {
-  width: max-content;
-  margin-top: 7px;
-  border: 0;
-}
-
-:root:where([data-ui-variant="line"], [data-ui-variant="air"]) .cnc-packet-card__collapse > .ant-collapse-item > .ant-collapse-header {
-  min-height: 28px;
-  padding: 3px 8px !important;
-  border: 1px solid var(--operational-border);
-  border-radius: calc(var(--operational-control-radius) - 3px) !important;
-}
-
 :root:where([data-ui-variant="line"], [data-ui-variant="air"]) .cnc-packet-card__collapse-label {
   font-size: 8px;
-}
-
-:root:where([data-ui-variant="line"], [data-ui-variant="air"]) .cnc-packet-card__collapse .ant-collapse-expand-icon {
-  display: none;
-}
-
-:root:where([data-ui-variant="line"], [data-ui-variant="air"]) .cnc-packet-card__collapse .ant-collapse-content {
-  position: relative;
-  width: 260px;
-  margin-top: 6px;
 }
 
 :root:where([data-ui-variant="line"], [data-ui-variant="air"]) .status-board-card__footer {

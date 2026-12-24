@@ -1,5 +1,4 @@
 import type {
-  CncHistoricalBathReadiness,
   CncHistoricalReadinessSource,
   CncTelegramTodayColumn,
 } from '../../api/types/cncTelegramApi.types';
@@ -13,7 +12,6 @@ import type { MdfBoardHiddenStatusesSetting, OrderStatusBoardSortPreference } fr
 export interface ReadinessBoard {
   columns: CncTelegramTodayColumn[];
   manualMoves: Partial<Record<string, MdfBoardManualMoveTargetColumn>>;
-  historicalBathReadiness: CncHistoricalBathReadiness[];
   historicalSources: CncHistoricalReadinessSource[];
   cards: OrderStatusBoardCard[];
   hiddenSetting: MdfBoardHiddenStatusesSetting | null;
@@ -160,11 +158,6 @@ export function generateReadinessBoard(seed: number): ReadinessBoard {
       items,
     };
   });
-  const historicalBathReadiness = list(0, chance(0.4) ? 2 : 0, () => ({
-    bathCardId: `V${int(1, 5)}`,
-    forced: false,
-    items: positions(),
-  })) as CncHistoricalBathReadiness[];
 
   const manualMoves: ReadinessBoard['manualMoves'] = {};
   for (const id of [1, 2, 3, 4, 5]) {
@@ -179,7 +172,6 @@ export function generateReadinessBoard(seed: number): ReadinessBoard {
   return {
     columns,
     manualMoves,
-    historicalBathReadiness,
     historicalSources,
     cards,
     hiddenSetting: pick(HIDDEN_SETTINGS),

@@ -44,10 +44,7 @@ export interface CncDetailedMachinePreviewDependencies {
 }
 
 export class CncDetailedMachinePreviewError extends Error {
-  constructor(
-    public readonly code: 'INVALID_SOURCE' | 'DETAIL_SHEET_NOT_FOUND',
-    message: string,
-  ) {
+  constructor(message: string) {
     super(message);
     this.name = 'CncDetailedMachinePreviewError';
   }
@@ -111,7 +108,7 @@ export async function loadCncDetailedMachineSvgPreview(
   dependencies: CncDetailedMachinePreviewDependencies = defaultDependencies,
 ): Promise<CncDetailedMachineSvgPreview> {
   if (source.previewKind !== 'svg' || source.cutJobId === null || source.resultNo === null) {
-    throw new CncDetailedMachinePreviewError('INVALID_SOURCE', 'SVG-раскладка не привязана');
+    throw new CncDetailedMachinePreviewError('SVG-раскладка не привязана');
   }
 
   const resultKey = `${source.cutJobId}:${source.resultNo}`;
@@ -123,10 +120,7 @@ export async function loadCncDetailedMachineSvgPreview(
   );
   const matchingSheets = selectCncMachineResultSheets(result, selectedDetailId);
   if (selectedDetailId !== null && matchingSheets.length === 0) {
-    throw new CncDetailedMachinePreviewError(
-      'DETAIL_SHEET_NOT_FOUND',
-      'В привязанной SVG-раскладке деталь не найдена',
-    );
+    throw new CncDetailedMachinePreviewError('В привязанной SVG-раскладке деталь не найдена');
   }
 
   const sheets = await Promise.all(matchingSheets.map(async (sheet) => {

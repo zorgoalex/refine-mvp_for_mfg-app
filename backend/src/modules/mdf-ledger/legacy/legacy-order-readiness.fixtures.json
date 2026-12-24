@@ -3,7 +3,6 @@
     "name": "packet only, not yet cut (parsed)",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -119,7 +118,6 @@
     "name": "packet only, cut (completed) covers whole order",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -235,7 +233,6 @@
     "name": "packet falls back to orderId and detailNumber when match ids are absent",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -330,7 +327,6 @@
     "name": "bazis set only, completed",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -439,7 +435,6 @@
     "name": "bazis set only, parsed (not cut) and non-MDF row ignored",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -541,7 +536,6 @@
     "name": "bath only, laminated (rolled)",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -650,7 +644,6 @@
     "name": "bath only, waiting (baths column) gives no rolled credit",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -739,7 +732,6 @@
     "name": "packet + bath: max rule on total",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -853,7 +845,6 @@
     "name": "two packets for the same detail, one cut one not",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -973,7 +964,6 @@
     "name": "two packets for the same detail, both cut",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1093,7 +1083,6 @@
     "name": "rolled vs cut: cut 4, rolled 2 of the same detail",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1207,7 +1196,6 @@
     "name": "packet + bazis independent portions of one position",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1315,7 +1303,6 @@
     "name": "rework packet is skipped (round 2+ never counts)",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1391,7 +1378,6 @@
     "name": "non-MDF packet (LDSP marker in program name) is skipped",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1584,7 +1570,6 @@
     "name": "whole-order: packet without order match makes a fallback key, card has no composition",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1687,7 +1672,6 @@
     "name": "card with no readiness source and partsCount only",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [],
       "cards": [
@@ -1730,7 +1714,6 @@
     "name": "empty order: no columns, no details, partsCount 0",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [],
       "cards": [
@@ -1773,7 +1756,6 @@
     "name": "partsCount larger than composition leaves uncovered remainder",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1868,7 +1850,6 @@
     "name": "cut over demand is capped, unmatched source position grants nothing",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -1984,7 +1965,6 @@
     "name": "duplicate detail ids in composition keep the larger quantity; ambiguous detail number",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -2106,7 +2086,6 @@
     "name": "fractional and negative quantities are truncated / clamped",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -2224,7 +2203,6 @@
       "manualMoves": {
         "packet:P1": "completed"
       },
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -2322,7 +2300,6 @@
         "bazisCutSet:300": "completed_laminated",
         "bath:B1": "baths_laminated"
       },
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -2447,7 +2424,6 @@
         "packet:P2": "baths_laminated",
         "bath:B1": "completed"
       },
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -2616,7 +2592,6 @@
         "order:21": "orders_ready",
         "order:22": "parsed"
       },
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -2774,7 +2749,6 @@
       "manualMoves": {
         "order:23": "orders"
       },
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [],
       "cards": [
@@ -2824,7 +2798,6 @@
     "name": "order status Готов к выдаче overrides readiness (nothing cut)",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [],
       "cards": [
@@ -2874,7 +2847,6 @@
     "name": "order status Готов (short) and padded/uppercased names",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [],
       "cards": [
@@ -2985,7 +2957,6 @@
     "name": "order status В производстве overrides full readiness",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -3080,7 +3051,6 @@
     "name": "order status other (Новый / Завершён) uses readiness",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -3206,7 +3176,6 @@
     "name": "all details covered vs partial in one board",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -3382,12 +3351,14 @@
     }
   },
   {
-    "name": "historical bath readiness and sources",
+    "name": "historical sources, repeated and visible cards counted once",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [
+      "historicalSources": [
         {
-          "bathCardId": "HB1",
+          "kind": "bath",
+          "cardId": "HB1",
+          "column": "completed_baths",
           "items": [
             {
               "orderId": 33,
@@ -3398,7 +3369,9 @@
           ]
         },
         {
-          "bathCardId": "B1",
+          "kind": "bath",
+          "cardId": "B1",
+          "column": "completed_baths",
           "items": [
             {
               "orderId": 33,
@@ -3407,9 +3380,7 @@
               "quantity": 9
             }
           ]
-        }
-      ],
-      "historicalSources": [
+        },
         {
           "kind": "packet",
           "cardId": "HP1",
@@ -3701,7 +3672,6 @@
         "packet:HP1": "parsed",
         "packet:HP2": "parsed"
       },
-      "historicalBathReadiness": [],
       "historicalSources": [
         {
           "kind": "packet",
@@ -3810,7 +3780,6 @@
     "name": "ids that are not positive integers are ignored",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [
         {
@@ -3929,7 +3898,6 @@
     "name": "sort by order number (numeric, ru) default, ties by orderId desc",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "columns": [],
       "cards": [
@@ -4099,7 +4067,6 @@
     "name": "sort by planned date desc with nulls last",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "sortPreference": {
         "sortBy": "plannedDate",
@@ -4243,7 +4210,6 @@
     "name": "sort by updatedAt asc and by priority desc",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "sortPreference": {
         "sortBy": "updatedAt",
@@ -4357,7 +4323,6 @@
     "name": "sort by priority desc",
     "input": {
       "manualMoves": {},
-      "historicalBathReadiness": [],
       "historicalSources": [],
       "sortPreference": {
         "sortBy": "priority",
@@ -4480,168 +4445,6 @@
           },
           {
             "orderId": 54,
-            "readiness": {
-              "totalDetails": 1,
-              "cutDetails": 0,
-              "rolledDetails": 0,
-              "remainingDetails": 1,
-              "creditedQuantities": {
-                "cut": 0,
-                "rolled": 0
-              }
-            }
-          }
-        ],
-        "orders_ready": [],
-        "orders_issued": []
-      }
-    }
-  },
-  {
-    "name": "forceOriginal puts every order in the first column sorted by source creation time",
-    "input": {
-      "manualMoves": {},
-      "historicalBathReadiness": [],
-      "historicalSources": [],
-      "options": {
-        "forceOriginal": true,
-        "sourceCreatedAtByOrderId": {
-          "61": "2026-12-01",
-          "62": "2026-12-05"
-        }
-      },
-      "columns": [
-        {
-          "key": "completed",
-          "packets": [
-            {
-              "packetId": "P1",
-              "externalPacketKey": "key-P1",
-              "programName": "P1.nc",
-              "materialName": "МДФ 16 мм белый",
-              "comments": [],
-              "rework": false,
-              "items": [
-                {
-                  "packetItemId": "P1-i0",
-                  "orderId": null,
-                  "detailNumber": null,
-                  "quantity": 1,
-                  "matchOrderId": 61,
-                  "matchDetailId": 611
-                }
-              ]
-            }
-          ],
-          "baths": [],
-          "bazisCutSets": []
-        }
-      ],
-      "cards": [
-        {
-          "orderId": 61,
-          "orderName": "Z-61",
-          "orderStatusName": "Новый",
-          "priority": 5,
-          "plannedCompletionDate": null,
-          "updatedAt": "2026-12-01T10:00:00Z",
-          "partsCount": 1,
-          "details": [
-            {
-              "detailNumber": null,
-              "bazisCutQuantity": 0,
-              "detailId": 611,
-              "quantity": 1
-            }
-          ]
-        },
-        {
-          "orderId": 62,
-          "orderName": "Z-62",
-          "orderStatusName": "Выдан",
-          "priority": 5,
-          "plannedCompletionDate": null,
-          "updatedAt": "2026-12-01T10:00:00Z",
-          "partsCount": 1,
-          "details": [
-            {
-              "detailNumber": null,
-              "bazisCutQuantity": 0,
-              "detailId": 621,
-              "quantity": 1
-            }
-          ]
-        },
-        {
-          "orderId": 63,
-          "orderName": "Z-63",
-          "orderStatusName": "Новый",
-          "priority": 5,
-          "plannedCompletionDate": null,
-          "updatedAt": "2026-12-01T10:00:00Z",
-          "partsCount": 1,
-          "details": [
-            {
-              "detailNumber": null,
-              "bazisCutQuantity": 0,
-              "detailId": 631,
-              "quantity": 1
-            }
-          ]
-        }
-      ]
-    },
-    "expected": {
-      "readiness": [
-        [
-          61,
-          {
-            "totalDetails": 1,
-            "cutDetails": 1,
-            "rolledDetails": 0,
-            "remainingDetails": 0,
-            "positionQuantities": [
-              [
-                "id:611",
-                {
-                  "cut": 1,
-                  "rolled": 0
-                }
-              ]
-            ]
-          }
-        ]
-      ],
-      "columns": {
-        "orders": [
-          {
-            "orderId": 62,
-            "readiness": {
-              "totalDetails": 1,
-              "cutDetails": 0,
-              "rolledDetails": 0,
-              "remainingDetails": 1,
-              "creditedQuantities": {
-                "cut": 0,
-                "rolled": 0
-              }
-            }
-          },
-          {
-            "orderId": 61,
-            "readiness": {
-              "totalDetails": 1,
-              "cutDetails": 1,
-              "rolledDetails": 0,
-              "remainingDetails": 0,
-              "creditedQuantities": {
-                "cut": 1,
-                "rolled": 0
-              }
-            }
-          },
-          {
-            "orderId": 63,
             "readiness": {
               "totalDetails": 1,
               "cutDetails": 0,

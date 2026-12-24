@@ -1,5 +1,4 @@
 import type {
-  CncHistoricalBathReadiness,
   CncHistoricalReadinessSource,
   CncTelegramBathCard,
   CncTelegramBazisCutSetCard,
@@ -54,9 +53,6 @@ export const DEFAULT_MDF_BOARD_HIDDEN_PRODUCTION_STATUS_NAMES = [
   'выдан',
 ] as const;
 
-const MDF_DEFAULT_HIDDEN_PRODUCTION_STATUS_NAMES = new Set<string>(
-  DEFAULT_MDF_BOARD_HIDDEN_PRODUCTION_STATUS_NAMES,
-);
 const DEFAULT_MDF_BOARD_HIDDEN_ORDER_STATUS_NAMES = [
   'выдан',
   'завершен',
@@ -372,16 +368,9 @@ export interface CncSearchedOrderItem {
 }
 
 // Items of the searched orders only, across every card of the column; other
-// orders sharing the same bath or machine file are left out.
-export function selectCncSearchedOrderItems(
-  column: { key: string } & Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>,
-  orderFilters: readonly string[],
-): CncSearchedOrderItem[] {
-  return splitCncSearchedOrderItems(column, orderFilters).mdf;
-}
-
-// Searched-order items split by material: non-MDF files (cream cards) and non-MDF
-// Bazis-cut positions are shown on the board but are not MDF work.
+// orders sharing the same bath or machine file are left out. Split by material:
+// non-MDF files (cream cards) and non-MDF Bazis-cut positions are shown on the
+// board but are not MDF work.
 export function splitCncSearchedOrderItems(
   column: { key: string } & Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>,
   orderFilters: readonly string[],
@@ -522,23 +511,6 @@ export function filterCncBathColumnsByMachineOrderMatches(
   });
 }
 
-/** Keep whole-bath membership; these facts must never follow planned-today visibility. */
-export function filterCncHistoricalBathReadiness(
-  facts: readonly CncHistoricalBathReadiness[],
-  orderFilteredColumns: CncTelegramTodayColumn[],
-  orderFilters: readonly string[],
-  requireMachineFiles: boolean,
-  preservedBathCardId?: string,
-): CncHistoricalBathReadiness[] {
-  const orderKeys = new Set(normalizeCncOrderFilterValues(orderFilters).map(normalizeCncOrderKey));
-  const machineOrderKeys = collectCncMachineOrderKeys(orderFilteredColumns);
-  return facts.filter((bath) =>
-    (orderKeys.size === 0 || bath.items.some((item) => orderKeys.has(normalizeCncOrderKey(item.orderName))))
-    && (!requireMachineFiles || bath.forced || bath.bathCardId === preservedBathCardId
-      || bath.items.some((item) => machineOrderKeys.has(normalizeCncOrderKey(item.orderName)))),
-  );
-}
-
 function collectCncMachineOrderKeys(columns: CncTelegramTodayColumn[]): Set<string> {
   const machineOrderKeys = new Set<string>();
   for (const column of columns) {
@@ -603,7 +575,7 @@ export function cncOrderDetailSourceKeys(
 export function buildCncOrderMissingDetails(
   cards: readonly OrderStatusBoardCard[],
   columns: readonly CncTelegramTodayColumn[],
-  historicalSources?: readonly CncHistoricalReadinessSource[],
+  historicalSources: readonly CncHistoricalReadinessSource[] = [],
 ): Map<number, CncOrderMissingDetail[]> {
   const orderIdByOrderKey = new Map<string, number>();
   const ambiguousOrderKeys = new Set<string>();
@@ -676,7 +648,7 @@ export function buildCncOrderMissingDetails(
     ...column.packets.map(card => `packet:${card.packetId}`),
     ...(column.bazisCutSets ?? []).map(card => `bazisCutSet:${card.bazisCutSetId}`),
   ]));
-  for (const source of historicalSources ?? []) {
+  for (const source of historicalSources) {
     const key = `${source.kind}:${source.cardId}`;
     if (source.kind === 'bath' || seen.has(key)) continue;
     seen.add(key);
@@ -697,12 +669,10 @@ export function buildCncOrderMissingDetails(
       // its production status already proves it cut (or later): not missing, even without a file on the board
       if (detail.statusCut === true || detail.statusRolled === true) return [];
       const keys = cncOrderDetailSourceKeys(detail, numberCounts);
-      // The all-period BASIS aggregate contains only ID-linked rows. Its visible
-      // subset must not be added twice; number-only portions are independent.
-      const allocated = keys.reduce((sum, key) => sum + (cnc?.get(key) ?? 0)
-        + (historicalSources === undefined && key.startsWith('id:')
-          ? Math.max(basis?.get(key) ?? 0, nonNegativeInteger(detail.bazisCutQuantity))
-          : basis?.get(key) ?? 0), 0);
+      const allocated = keys.reduce(
+        (sum, key) => sum + (cnc?.get(key) ?? 0) + (basis?.get(key) ?? 0),
+        0,
+      );
       const presentQuantity = Math.min(
         requiredQuantity,
         allocated,
@@ -725,36 +695,12 @@ export function buildCncOrderMissingDetails(
 
 export function isCncOrderHiddenFromMdfBoard(
   card: Pick<OrderStatusBoardCard, 'orderStatusId' | 'orderStatusName' | 'orderStatusIssuedOrLater'>,
-  _hiddenProductionStatusIds?: ReadonlySet<number>,
   hiddenOrderStatusIds?: ReadonlySet<number>,
 ): boolean {
-  const orderStatusName = normalizeStatusName(card.orderStatusName);
-  const hiddenByOrderStatus = hiddenOrderStatusIds
+  return hiddenOrderStatusIds
     ? isPositiveInteger(card.orderStatusId) && hiddenOrderStatusIds.has(card.orderStatusId)
-    : card.orderStatusIssuedOrLater === true || MDF_HIDDEN_ORDER_STATUS_NAMES.has(orderStatusName);
-  return (
-    hiddenByOrderStatus
-  );
-}
-
-export function resolveMdfBoardHiddenProductionStatusIds(
-  columns: readonly OrderStatusBoardColumn[],
-  setting: MdfBoardHiddenStatusesSetting | null | undefined,
-): Set<number> {
-  if (setting && Array.isArray(setting.productionStatusIds)) {
-    return new Set(normalizePositiveIntegerArray(setting.productionStatusIds));
-  }
-
-  const ids = new Set<number>();
-  for (const column of columns) {
-    if (
-      isPositiveInteger(column.status.id)
-      && MDF_DEFAULT_HIDDEN_PRODUCTION_STATUS_NAMES.has(normalizeStatusName(column.status.name))
-    ) {
-      ids.add(column.status.id);
-    }
-  }
-  return ids;
+    : card.orderStatusIssuedOrLater === true
+      || MDF_HIDDEN_ORDER_STATUS_NAMES.has(normalizeStatusName(card.orderStatusName));
 }
 
 export function resolveMdfBoardHiddenOrderStatusIds(
@@ -794,38 +740,6 @@ export function resolveDefaultMdfBoardHiddenOrderStatusIds(
   );
 }
 
-export function filterCncBathColumnsByOrderStatuses(
-  columns: CncTelegramTodayColumn[],
-  orderCards: readonly OrderStatusBoardCard[],
-  hiddenProductionStatusIds?: ReadonlySet<number>,
-  hiddenOrderStatusIds?: ReadonlySet<number>,
-): CncTelegramTodayColumn[] {
-  const hiddenOrderIds = new Set(
-    orderCards
-      .filter((card) => isCncOrderHiddenFromMdfBoard(
-        card,
-        hiddenProductionStatusIds,
-        hiddenOrderStatusIds,
-      ))
-      .map((card) => card.orderId),
-  );
-  if (hiddenOrderIds.size === 0) return columns;
-
-  return columns.map((column) => {
-    if (column.key !== 'baths') return column;
-    const baths = (column.baths ?? []).filter((bath) => {
-      const orderIds = new Set(
-        bath.items
-          .map((item) => item.orderId)
-          .filter((orderId) => Number.isInteger(orderId) && orderId > 0),
-      );
-      return orderIds.size === 0
-        || Array.from(orderIds).some((orderId) => !hiddenOrderIds.has(orderId));
-    });
-    return { ...column, baths, total: baths.length };
-  });
-}
-
 export function normalizeMdfBoardHiddenCardRules(
   setting: MdfBoardHiddenStatusesSetting | null | undefined,
   fallbackOrderStatusIds: readonly unknown[] = [],
@@ -845,7 +759,6 @@ export function applyMdfBoardHiddenCardRulesToColumns(
   columns: CncTelegramTodayColumn[],
   orderCards: readonly OrderStatusBoardCard[],
   setting: MdfBoardHiddenStatusesSetting | null | undefined,
-  legacyHiddenProductionStatusIds?: ReadonlySet<number>,
   legacyHiddenOrderStatusIds?: ReadonlySet<number>,
   resolvePacketSourceColumn?: (
     packet: CncTelegramPacket,
@@ -869,11 +782,7 @@ export function applyMdfBoardHiddenCardRulesToColumns(
           ? [[card.orderId, card.orderStatusId] as const]
           : [];
       }
-      return isCncOrderHiddenFromMdfBoard(
-        card,
-        legacyHiddenProductionStatusIds,
-        legacyHiddenOrderStatusIds,
-      )
+      return isCncOrderHiddenFromMdfBoard(card, legacyHiddenOrderStatusIds)
         ? [[card.orderId, 1] as const]
         : [];
     }),
@@ -965,7 +874,7 @@ export function applyMdfHiddenRulesToReadinessSources(
       if (linked.orderId === null) continue;
       const owner = current.get(linked.orderId) ?? linked;
       const statusId = hasRules ? owner.orderStatusId
-        : isCncOrderHiddenFromMdfBoard(owner, undefined, legacyIds) ? 1 : null;
+        : isCncOrderHiddenFromMdfBoard(owner, legacyIds) ? 1 : null;
       if (isPositiveInteger(statusId)) statuses.set(linked.orderId, statusId);
     }
     const ids = source.linkedOrders.map(owner => owner.orderId);

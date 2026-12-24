@@ -3,7 +3,6 @@ import { orderStatusBoardApi } from '../../api/orderStatusBoardApi';
 import type {
   CncTelegramBazisCutSetCard,
   CncHistoricalReadinessSource,
-  CncTelegramOriginalBoardResponse,
   CncTelegramPacket,
   CncTelegramTodayColumn,
 } from '../../api/types/cncTelegramApi.types';
@@ -15,8 +14,6 @@ import type {
 import {
   applyCncManualMovesToColumns,
   buildCncTerminalSearchVisibility,
-  buildCncOriginalCurrentColumns,
-  buildCncOriginalCurrentLocations,
   buildCncMachineColumnCards,
   buildCncOrderReadiness,
   cncOrderReadinessProgress,
@@ -53,14 +50,11 @@ import {
   DEFAULT_MDF_ORDER_CARD_SORT,
   filterBoardColumns,
   filterCncBathColumnsByMachineOrderMatches,
-  filterCncHistoricalBathReadiness,
-  filterCncBathColumnsByOrderStatuses,
   collectCncSearchedOrderIds,
   filterCncOrderCardsByOrders,
   filterCncOrderCardsByPlannedOrderDate,
   filterCncTodayColumnsByOrders,
   filterCncTodayColumnsByPlannedOrderDate,
-  selectCncSearchedOrderItems,
   splitCncSearchedOrderItems,
   isCncCardSummaryOnly,
   isCncOrderHiddenFromMdfBoard,
@@ -69,7 +63,6 @@ import {
   parseOrderStatusBoardViewState,
   resolveDefaultMdfBoardHiddenOrderStatusIds,
   resolveMdfBoardHiddenOrderStatusIds,
-  resolveMdfBoardHiddenProductionStatusIds,
   serializeOrderStatusBoardViewState,
   toggleCncCardStandardOverride,
   toOrderStatusBoardQuery,
@@ -104,7 +97,7 @@ describe('MDF order quantity accounting regressions', () => {
     { key: 'baths_laminated', title: 'Rolled', total: baths.length, packets: [], baths },
   ];
   const calculate = (order: OrderStatusBoardCard, sources: CncTelegramTodayColumn[]) =>
-    splitCncOrderCardsByManualColumn([order], buildCncOrderReadiness(sources, {}), {}).orders[0].readiness;
+    splitCncOrderCardsByManualColumn([order], buildCncOrderReadiness(sources, {})).orders[0].readiness;
 
   it('shadow legacy exact-ID adapter agrees with the actual board formula', () => {
     for (const a of [0, 2, 7, 12]) for (const b of [0, 3, 8]) for (const roll of [0, 2, 9]) {
@@ -130,30 +123,29 @@ describe('MDF order quantity accounting regressions', () => {
     const sources = columns([cut('current', 101, 1, 2)]);
     const facts = [historical('packet', 'old', 3), historical('bazisCutSet', '9', 4),
       historical('bath', 'cut-result:9', 5, 'baths_laminated')];
-    const readiness = buildCncOrderReadiness(sources, {}, [], facts);
-    expect(splitCncOrderCardsByManualColumn([demand([7, 2])], readiness, {}).orders[0].readiness)
+    const readiness = buildCncOrderReadiness(sources, {}, facts);
+    expect(splitCncOrderCardsByManualColumn([demand([7, 2])], readiness).orders[0].readiness)
       .toMatchObject({ cutDetails: 2, rolledDetails: 5, remainingDetails: 2,
         creditedQuantities: { cut: 2, rolled: 5 }, excessQuantities: { cut: 2, rolled: 0 } });
     expect(buildCncOrderMissingDetails([demand([7, 2])], sources, facts).get(2705))
       .toEqual([{ detailId: 102, detailNumber: 2, requiredQuantity: 2, presentQuantity: 0, missingQuantity: 2 }]);
   });
 
-  it('uses visible sources once, and ignores all-period BASIS aggregate in bounded mode', () => {
+  it('uses visible sources once, and ignores the all-period BASIS aggregate', () => {
     const sources = columns([cut('same', 101, 1, 2)]);
     const facts = [historical('packet', 'same', 90), historical('bazisCutSet', '9', 1)];
-    expect(buildCncOrderReadiness(sources, {}, [], [...facts, facts[1]]).get(2705)?.cutDetails).toBe(3);
+    expect(buildCncOrderReadiness(sources, {}, [...facts, facts[1]]).get(2705)?.cutDetails).toBe(3);
     const order = demand([10]);
     order.details[0].bazisCutQuantity = 100;
     expect(buildCncOrderMissingDetails([order], sources, facts).get(2705)?.[0].missingQuantity).toBe(7);
     expect(buildCncOrderMissingDetails([order], sources, []).get(2705)?.[0].missingQuantity).toBe(8);
-    expect(buildCncOrderMissingDetails([order], sources).get(2705)).toBeUndefined();
   });
 
   it('applies current manual moves to compact history but preserves terminal precedence', () => {
     const source = historical('packet', 'old', 3, 'parsed');
-    expect(buildCncOrderReadiness([], { 'packet:old': 'completed' }, [], [source]).get(2705)?.cutDetails).toBe(3);
-    expect(buildCncOrderReadiness([], { 'packet:old': 'parsed' }, [], [{ ...source, column: 'completed' }]).get(2705)?.cutDetails).toBe(0);
-    expect(buildCncOrderReadiness([], { 'packet:old': 'parsed' }, [], [{ ...source, column: 'completed_laminated' }]).get(2705)?.cutDetails).toBe(3);
+    expect(buildCncOrderReadiness([], { 'packet:old': 'completed' }, [source]).get(2705)?.cutDetails).toBe(3);
+    expect(buildCncOrderReadiness([], { 'packet:old': 'parsed' }, [{ ...source, column: 'completed' }]).get(2705)?.cutDetails).toBe(0);
+    expect(buildCncOrderReadiness([], { 'packet:old': 'parsed' }, [{ ...source, column: 'completed_laminated' }]).get(2705)?.cutDetails).toBe(3);
   });
 
   it('checks every historical source owner before hidden-rule completion, not only its selected quantities', () => {
@@ -199,14 +191,15 @@ describe('MDF order quantity accounting regressions', () => {
     expect(buildCncOrderMissingDetails([order], sources).get(2705)?.map(d => d.missingQuantity)).toEqual([3, 3]);
   });
 
-  it.each([0, 2, 6])('adds CNC to all-period BASIS without counting visible BASIS twice (%s visible)', (visible) => {
+  it.each([0, 2, 6])('adds CNC to visible BASIS and ignores the all-period BASIS aggregate (%s visible)', (visible) => {
     const order = demand([10]);
     order.details[0].bazisCutQuantity = 6;
     const sources = columns([cut('E2E-CNC', 101, 1, 4)]);
     const set = cncBazisCutSet(9001, [{ orderName: 'E2E-quantity', orderId: 2705, detailId: 101 }]);
     set.items[0] = { ...set.items[0], detailNumber: 1, quantity: visible };
     sources[0].bazisCutSets = [set];
-    expect(buildCncOrderMissingDetails([order], sources).get(2705)).toBeUndefined();
+    expect(buildCncOrderMissingDetails([order], sources).get(2705)?.[0].missingQuantity)
+      .toBe(visible === 6 ? undefined : 6 - visible);
     // Allocation aggregate is not proof of cutting. Only visible completed parts count here.
     expect(calculate(order, sources).remainingDetails).toBe(6 - visible);
   });
@@ -221,14 +214,14 @@ describe('MDF order quantity accounting regressions', () => {
     expect(missing.get(2706)?.[0].missingQuantity).toBe(2);
   });
 
-  it('adds ID-less BASIS portions outside the ID-based aggregate', () => {
+  it('counts ID-less BASIS portions without the ID-based aggregate', () => {
     const order = demand([9]);
     order.details[0].bazisCutQuantity = 6; // SQL aggregate only includes source_order_detail_id=101.
     const set = cncBazisCutSet(9001, [{ orderName: 'E2E-quantity', orderId: 2705, detailId: null }]);
     set.items[0] = { ...set.items[0], detailNumber: 1, quantity: 3 };
     const sources = columns([]);
     sources[0].bazisCutSets = [set];
-    expect(buildCncOrderMissingDetails([order], sources).get(2705)).toBeUndefined();
+    expect(buildCncOrderMissingDetails([order], sources).get(2705)?.[0].missingQuantity).toBe(6);
     expect(calculate(order, sources).remainingDetails).toBe(6);
   });
 
@@ -251,9 +244,9 @@ describe('MDF order quantity accounting regressions', () => {
   it('does not double count a bath in visible cards and compact historical facts', () => {
     const bath = rolled(101, 1, 3);
     const sources = columns([], [bath]);
-    const history = [{ bathCardId: bath.bathCardId, forced: false, items: bath.items }];
+    const history = [historical('bath', bath.bathCardId, 3, 'completed_baths')];
     const readiness = buildCncOrderReadiness(sources, {}, history);
-    expect(splitCncOrderCardsByManualColumn([demand([3])], readiness, {}).orders[0].readiness)
+    expect(splitCncOrderCardsByManualColumn([demand([3])], readiness).orders[0].readiness)
       .toMatchObject({ cutDetails: 0, rolledDetails: 3, remainingDetails: 0 });
   });
 
@@ -323,10 +316,9 @@ describe('MDF order quantity accounting regressions', () => {
   });
 
   it('counts the same compact historical bath only once', () => {
-    const bath = rolled(101, 1, 3);
-    const history = { bathCardId: bath.bathCardId, forced: false, items: bath.items };
+    const history = historical('bath', 'cut-result:9', 3, 'completed_baths');
     const readiness = buildCncOrderReadiness([], {}, [history, history]);
-    expect(splitCncOrderCardsByManualColumn([demand([3])], readiness, {}).orders[0].readiness)
+    expect(splitCncOrderCardsByManualColumn([demand([3])], readiness).orders[0].readiness)
       .toMatchObject({ rolledDetails: 3, remainingDetails: 0 });
   });
 });
@@ -351,9 +343,9 @@ describe('order status board model', () => {
         baths: kind === 'bath' ? [bath] : [],
       }];
       const sources = buildCncOrderReadiness(columns, {}, kind === 'history'
-        ? [{ bathCardId: 'old-a', forced: false, items: [{ orderId: 2705, orderName: '2705', detailId: 101, detailNumber: 1, quantity: 10 }] }]
+        ? [historicalBath('old-a', [{ orderId: 2705, detailId: 101, detailNumber: 1, quantity: 10 }])]
         : []);
-      const split = splitCncOrderCardsByManualColumn([order], sources, {});
+      const split = splitCncOrderCardsByManualColumn([order], sources);
       expect(split.orders_ready).toEqual([]);
       expect(split.orders[0].readiness).toMatchObject({
         totalDetails: 10, remainingDetails: 5,
@@ -363,7 +355,7 @@ describe('order status board model', () => {
       });
       const progress = cncOrderReadinessProgress(split.orders[0].readiness);
       expect(progress.cutPercent + progress.rolledPercent).toBe(50);
-      expect(splitCncOrderCardsByManualColumn([{ ...order, orderStatusName: 'В производстве' }], sources, {})
+      expect(splitCncOrderCardsByManualColumn([{ ...order, orderStatusName: 'В производстве' }], sources)
         .orders[0].readiness.remainingDetails).toBe(5);
     },
   );
@@ -378,7 +370,7 @@ describe('order status board model', () => {
     packet.items[1].quantity = bQuantity;
     const split = splitCncOrderCardsByManualColumn([order], buildCncOrderReadiness([
       { key: 'completed', title: 'Cut', total: 1, packets: [packet], baths: [] },
-    ], {}), {});
+    ], {}));
     const entry = [...split.orders, ...split.orders_ready][0];
     expect(entry.readiness.remainingDetails).toBe(5 - bQuantity);
     expect(entry.readiness.cutDetails).toBe(5 + bQuantity);
@@ -392,12 +384,12 @@ describe('order status board model', () => {
       { detailId: 101, detailNumber: 1, quantity: 10, bazisCutQuantity: 0 },
     ] });
     const aggregate = new Map([[2705, { totalDetails: 10, cutDetails: 10, rolledDetails: 0, remainingDetails: 0 }]]);
-    expect(splitCncOrderCardsByManualColumn([order], aggregate, {}).orders[0]?.readiness.remainingDetails).toBe(10);
+    expect(splitCncOrderCardsByManualColumn([order], aggregate).orders[0]?.readiness.remainingDetails).toBe(10);
     const unknown = cncPacket('unmatched', ['2705'], [2705]);
     unknown.items[0].quantity = 10;
     const sources = buildCncOrderReadiness([{ key: 'completed', title: 'Cut', total: 1, packets: [unknown], baths: [] }], {});
-    expect(splitCncOrderCardsByManualColumn([order], sources, {}).orders[0]?.readiness.remainingDetails).toBe(10);
-    expect(splitCncOrderCardsByManualColumn([{ ...order, details: [] }], sources, {}).orders[0]?.readiness.remainingDetails).toBe(10);
+    expect(splitCncOrderCardsByManualColumn([order], sources).orders[0]?.readiness.remainingDetails).toBe(10);
+    expect(splitCncOrderCardsByManualColumn([{ ...order, details: [] }], sources).orders[0]?.readiness.remainingDetails).toBe(10);
   });
 
   it.each(['same-id', 'number-only', 'foreign-id', 'ambiguous-number'] as const)(
@@ -415,7 +407,7 @@ describe('order status board model', () => {
         { key: 'parsed', title: 'Machine', total: 2, packets: [packet], bazisCutSets: [set], baths: [] },
       ], { 'packet:part': 'completed', 'bazisCutSet:9001': 'completed' });
       const remaining = identity === 'same-id' || identity === 'number-only' ? 5 : 8;
-      expect(splitCncOrderCardsByManualColumn([order], sources, {}).orders[0]?.readiness)
+      expect(splitCncOrderCardsByManualColumn([order], sources).orders[0]?.readiness)
         .toMatchObject({ cutDetails: 10 - remaining, remainingDetails: remaining,
           excessQuantities: { cut: remaining - 5, rolled: 0 } });
     },
@@ -430,10 +422,8 @@ describe('order status board model', () => {
     packet.items[0].quantity = 5;
     const sources = buildCncOrderReadiness([
       { key: 'completed', title: 'Cut', total: 1, packets: [packet], baths: [] },
-    ], {}, [{ bathCardId: 'old-a', forced: false, items: [
-      { orderId: 2705, orderName: '2705', detailId: 101, detailNumber: 1, quantity: 5 },
-    ] }]);
-    expect(splitCncOrderCardsByManualColumn([order], sources, {}).orders[0]?.readiness.remainingDetails).toBe(10);
+    ], {}, [historicalBath('old-a', [{ orderId: 2705, detailId: 101, detailNumber: 1, quantity: 5 }])]);
+    expect(splitCncOrderCardsByManualColumn([order], sources).orders[0]?.readiness.remainingDetails).toBe(10);
   });
 
   it.each([
@@ -531,12 +521,12 @@ describe('order status board model', () => {
       const orderCards = [card(2706, { partsCount: 1, details: [orderDetail(101)] }),
         card(2707, { partsCount: 2, details: [orderDetail(201), orderDetail(202)] }), card(2708, { partsCount: 1 })];
       const before = JSON.stringify(columns);
-      const activeColumns = applyMdfBoardHiddenCardRulesToColumns(columns, orderCards, null, new Set(), new Set());
+      const activeColumns = applyMdfBoardHiddenCardRulesToColumns(columns, orderCards, null, new Set());
       const readiness = buildCncOrderReadiness(applyCncManualMovesToColumns(activeColumns, moves), {});
       const visibleColumns = filterCncTodayColumnsByOrders(activeColumns, ['2706']);
       const visibleIds = collectCncOrderIds(visibleColumns);
       const visibleCards = orderCards.filter((order) => visibleIds.includes(order.orderId));
-      const result = splitCncOrderCardsByManualColumn(visibleCards, readiness, moves);
+      const result = splitCncOrderCardsByManualColumn(visibleCards, readiness);
 
       expect(collectCncOrderIds(activeColumns)).toEqual([2706, 2707, 2708]);
       expect(visibleIds).toEqual([2706, 2707]);
@@ -547,11 +537,11 @@ describe('order status board model', () => {
         totalDetails: 2, cutDetails: 2, rolledDetails: 0, remainingDetails: 0,
       });
       expect(result.orders_ready).toEqual(
-        splitCncOrderCardsByManualColumn(orderCards, readiness, moves).orders_ready,
+        splitCncOrderCardsByManualColumn(orderCards, readiness).orders_ready,
       );
       // Original failure: computing from visible columns loses B's second source.
       const truncated = splitCncOrderCardsByManualColumn(visibleCards,
-        buildCncOrderReadiness(applyCncManualMovesToColumns(visibleColumns, moves), {}), moves);
+        buildCncOrderReadiness(applyCncManualMovesToColumns(visibleColumns, moves), {}));
       expect(truncated.orders.find(({ card: order }) => order.orderId === 2707)?.readiness.remainingDetails).toBe(1);
       expect(JSON.stringify(columns)).toBe(before);
     },
@@ -563,17 +553,15 @@ describe('order status board model', () => {
     const columns: CncTelegramTodayColumn[] = [
       { key: 'completed', title: 'Распилено', total: 1, packets: [mixed], baths: [], bazisCutSets: [] },
     ];
-    const facts = [{ bathCardId: 'old-b', forced: false,
-      items: [{ orderId: 2707, orderName: '2707', detailId: 201, detailNumber: 1, quantity: 1 }] }];
+    const facts = [historicalBath('old-b', [{ orderId: 2707, detailId: 201, detailNumber: 1, quantity: 1 }])];
     const cards = [card(2706, { partsCount: 1, details: [orderDetail(101)] }),
       card(2707, { partsCount: 2, details: [orderDetail(201, 2)] })];
     const visibleIds = collectCncOrderIds(filterCncTodayColumnsByOrders(columns, ['2706']));
     const result = splitCncOrderCardsByManualColumn(cards.filter((order) => visibleIds.includes(order.orderId)),
-      buildCncOrderReadiness(columns, {}, facts), {});
+      buildCncOrderReadiness(columns, {}, facts));
     expect(result.orders_ready.find(({ card: order }) => order.orderId === 2707)?.readiness).toMatchObject({
       totalDetails: 2, cutDetails: 1, rolledDetails: 1, remainingDetails: 0,
     });
-    expect(filterCncHistoricalBathReadiness(facts, columns, ['2706'], false)).toEqual([]);
   });
 
   it('opens on the period the user left, and its range is the one the prefetch reads', () => {
@@ -627,7 +615,9 @@ describe('order status board model', () => {
     });
     try {
       await prefetchMdfOrderStatusBoard({ workday: '2026-09-08', generatedAt: '2026-09-08T00:00:00Z', columns }, '2026-08-09');
-      expect(prefetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ orderIds: [2706, 2707] }));
+      expect(prefetch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        orderIds: [2706, 2707], includeBazisAllocation: false,
+      }));
       expect(moves).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(columns)).toBe(before);
       // Opting in still hides unmatched baths, without mutating their source data.
@@ -648,19 +638,12 @@ describe('order status board model', () => {
       key: 'completed_baths', title: 'Завершенные ванны', total: 1,
       packets: [], baths: [bath], bazisCutSets: [],
     }];
-    const facts = [{ bathCardId: bath.bathCardId, forced: false,
-      items: bath.items.map(({ orderId, orderName, detailId, detailNumber, quantity }) => ({
-        orderId, orderName, detailId, detailNumber, quantity,
-      })) }];
+    const facts = [historicalBath(bath.bathCardId, bath.items.map(
+      ({ orderId, detailId, detailNumber, quantity }) => ({ orderId, detailId, detailNumber, quantity }),
+    ))];
     expect(buildCncOrderReadiness([], {}, facts)).toEqual(buildCncOrderReadiness(columns, {}));
     expect(collectCncOrderIds([])).toEqual([]);
-    const filtered = filterCncHistoricalBathReadiness(facts, [], ['2706'], false);
-    expect(filtered[0].items).toHaveLength(2);
-    expect(buildCncOrderReadiness([], {}, filtered).has(2707)).toBe(true);
-    expect(filterCncHistoricalBathReadiness(facts, [], [], true)).toEqual([]);
-    expect(filterCncHistoricalBathReadiness([{ ...facts[0], forced: true }], [], [], true)).toHaveLength(1);
-    expect(filterCncHistoricalBathReadiness(facts, [], ['other'], false)).toEqual([]);
-    expect(filterCncHistoricalBathReadiness(facts, [], [], true, bath.bathCardId)).toHaveLength(1);
+    expect(buildCncOrderReadiness([], {}, facts).has(2707)).toBe(true);
   });
   it('builds a stable CNC order-board request key for equivalent order sets', () => {
     const sort = { sortBy: 'priority' as const, sortOrder: 'asc' as const };
@@ -671,19 +654,15 @@ describe('order status board model', () => {
     expect(buildCncOrderStatusBoardRequestKey([3, 7], sort)).not.toBe(
       buildCncOrderStatusBoardRequestKey([3, 7], { ...sort, sortOrder: 'desc' }),
     );
-    expect(buildCncOrderStatusBoardRequestKey([3, 7], sort, false)).not.toBe(
-      buildCncOrderStatusBoardRequestKey([3, 7], sort),
-    );
   });
 
   it('reuses a loaded order board for a narrower order set instead of reading it again', () => {
     const sort = { sortBy: 'orderNumber' as const, sortOrder: 'asc' as const };
-    const loaded = buildCncOrderStatusBoardRequestKey([3, 7, 9], sort, false);
-    expect(cncOrderStatusBoardKeyCovers(loaded, buildCncOrderStatusBoardRequestKey([7, 3], sort, false))).toBe(true);
-    expect(cncOrderStatusBoardKeyCovers(loaded, buildCncOrderStatusBoardRequestKey([3, 8], sort, false))).toBe(false);
-    expect(cncOrderStatusBoardKeyCovers(loaded, buildCncOrderStatusBoardRequestKey([3], sort))).toBe(false);
+    const loaded = buildCncOrderStatusBoardRequestKey([3, 7, 9], sort);
+    expect(cncOrderStatusBoardKeyCovers(loaded, buildCncOrderStatusBoardRequestKey([7, 3], sort))).toBe(true);
+    expect(cncOrderStatusBoardKeyCovers(loaded, buildCncOrderStatusBoardRequestKey([3, 8], sort))).toBe(false);
     expect(cncOrderStatusBoardKeyCovers(loaded,
-      buildCncOrderStatusBoardRequestKey([3], { ...sort, sortOrder: 'desc' }, false))).toBe(false);
+      buildCncOrderStatusBoardRequestKey([3], { ...sort, sortOrder: 'desc' }))).toBe(false);
     expect(cncOrderStatusBoardKeyCovers(null, loaded)).toBe(false);
     const full = board([column('new', [card(3), card(9)], 2, null), column('cut', [card(7)], 1, null)]);
     const narrowed = narrowCncOrderStatusBoard(full, [3, 7]);
@@ -1189,9 +1168,9 @@ describe('order status board model', () => {
         cncBath('c', ['2706'], [2706]),
       ],
     } as unknown as CncTelegramTodayColumn;
-    expect(selectCncSearchedOrderItems(bathColumn, ['2706'])).toHaveLength(3);
-    expect(selectCncSearchedOrderItems(bathColumn, ['2999'])).toEqual([]);
-    expect(selectCncSearchedOrderItems(bathColumn, [])).toEqual([]);
+    expect(splitCncSearchedOrderItems(bathColumn, ['2706']).mdf).toHaveLength(3);
+    expect(splitCncSearchedOrderItems(bathColumn, ['2999']).mdf).toEqual([]);
+    expect(splitCncSearchedOrderItems(bathColumn, []).mdf).toEqual([]);
 
     const machineColumn = {
       key: 'parsed' as const, title: 'Files', total: 2,
@@ -1202,8 +1181,8 @@ describe('order status board model', () => {
         { orderName: '2707', orderId: 2707, detailId: 2 },
       ])],
     } as unknown as CncTelegramTodayColumn;
-    expect(selectCncSearchedOrderItems(machineColumn, ['2706'])).toHaveLength(2);
-    expect(selectCncSearchedOrderItems(machineColumn, ['2706, 2707'])).toHaveLength(4);
+    expect(splitCncSearchedOrderItems(machineColumn, ['2706']).mdf).toHaveLength(2);
+    expect(splitCncSearchedOrderItems(machineColumn, ['2706, 2707']).mdf).toHaveLength(4);
   });
 
   it('splits the searched-order items into MDF and non-MDF for the separate header line', () => {
@@ -1221,7 +1200,6 @@ describe('order status board model', () => {
     const split = splitCncSearchedOrderItems(column, ['2706']);
     expect(split.mdf).toHaveLength(2);
     expect(split.other).toHaveLength(2);
-    expect(selectCncSearchedOrderItems(column, ['2706'])).toEqual(split.mdf);
     expect(splitCncSearchedOrderItems(column, [])).toEqual({ mdf: [], other: [] });
     const baths = { key: 'baths' as const, title: 'Baths', total: 1, packets: [],
       baths: [cncBath('b', ['2706'], [2706])] } as unknown as CncTelegramTodayColumn;
@@ -1242,10 +1220,10 @@ describe('order status board model', () => {
       ])],
     } as unknown as CncTelegramTodayColumn;
     // 2706: the MDF file and the MDF detail of the mixed set; the ЛДСП file and the ХДФ detail stay out.
-    expect(selectCncSearchedOrderItems(column, ['2706'])).toHaveLength(2);
-    expect(selectCncSearchedOrderItems(column, ['2708'])).toEqual([]);
+    expect(splitCncSearchedOrderItems(column, ['2706']).mdf).toHaveLength(2);
+    expect(splitCncSearchedOrderItems(column, ['2708']).mdf).toEqual([]);
     // An unrecognised material is not proven non-MDF: the card is not cream and still counts.
-    expect(selectCncSearchedOrderItems(column, ['2709'])).toHaveLength(1);
+    expect(splitCncSearchedOrderItems(column, ['2709']).mdf).toHaveLength(1);
     // 2708 and 2710 reach the board only through non-MDF work: an order card marked «Без МДФ».
     expect(collectCncOrderIds([column])).toEqual([2706, 2708, 2709, 2710]);
     expect(collectCncMdfOrderIds([column])).toEqual([2706, 2709]);
@@ -1294,7 +1272,6 @@ describe('order status board model', () => {
           { cardKind: 'bath', orderStatusIds: [7] },
         ],
       },
-      new Set([6]),
       new Set([7]),
     );
     const visible = filterCncTodayColumnsByPlannedOrderDate(activeColumns, orderCards, '2026-09-05');
@@ -1647,7 +1624,7 @@ describe('order status board model', () => {
     ];
     const split = splitCncOrderCardsByManualColumn(
       [{ ...card(2705), partsCount: 10, details: [orderDetail(101, 10)], orderStatusName: 'В производстве' }],
-      buildCncOrderReadiness(columns, {}), {},
+      buildCncOrderReadiness(columns, {}),
     );
     expect(split.orders[0]?.readiness).toMatchObject({
       totalDetails: 10, cutDetails: 5, rolledDetails: 5, remainingDetails: 0,
@@ -1726,7 +1703,6 @@ describe('order status board model', () => {
       [{ ...card(2678), orderName: '2678', partsCount: 80,
         details: [orderDetail(267801, 20), orderDetail(267802, 13), orderDetail(267803, 47)] }],
       readiness,
-      {},
     );
 
     expect(readiness.get(2678)?.cutDetails).toBe(33);
@@ -1750,7 +1726,6 @@ describe('order status board model', () => {
           positionQuantities: new Map([['id:501', { cut: 40, rolled: 15 }]]),
         }],
       ]),
-      {},
     );
 
     expect(split.orders.map(({ card: item }) => item.orderId)).toEqual([501]);
@@ -1777,15 +1752,15 @@ describe('order status board model', () => {
     const mdfWorkOrderIds = new Set(collectCncMdfOrderIds(columns));
     expect([...mdfWorkOrderIds]).toEqual([2706, 2707]);
     const missing = buildCncOrderMissingDetails(orders, columns);
-    const split = splitCncOrderCardsByManualColumn(orders, buildCncOrderReadiness(columns, {}), {},
-      undefined, missing, { mdfWorkOrderIds });
+    const split = splitCncOrderCardsByManualColumn(orders, buildCncOrderReadiness(columns, {}),
+      undefined, missing, mdfWorkOrderIds);
     const byId = new Map(split.orders.map((entry) => [entry.card.orderId, entry]));
     expect(byId.get(2705)?.readiness.withoutMdfWork).toBe(true);
     expect(byId.get(2705)?.missingDetails).toEqual([]);
     expect(byId.get(2706)?.readiness.withoutMdfWork).toBeUndefined();
     expect(byId.get(2707)?.readiness.withoutMdfWork).toBeUndefined();
     // without the set nothing is marked
-    expect(splitCncOrderCardsByManualColumn(orders, new Map(), {}).orders.some((entry) => entry.readiness.withoutMdfWork))
+    expect(splitCncOrderCardsByManualColumn(orders, new Map()).orders.some((entry) => entry.readiness.withoutMdfWork))
       .toBe(false);
   });
 
@@ -1803,7 +1778,7 @@ describe('order status board model', () => {
     const columns: CncTelegramTodayColumn[] = [
       { key: 'completed', title: 'Распилено', total: 1, packets: [packet], baths: [] },
     ];
-    const split = splitCncOrderCardsByManualColumn([order], buildCncOrderReadiness(columns, {}), {},
+    const split = splitCncOrderCardsByManualColumn([order], buildCncOrderReadiness(columns, {}),
       undefined, buildCncOrderMissingDetails([order], columns));
     const entry = [...split.orders, ...split.orders_ready][0]!;
     expect(entry.readiness).toMatchObject({ totalDetails: 6, cutDetails: 3, rolledDetails: 3, remainingDetails: 0,
@@ -1820,7 +1795,7 @@ describe('order status board model', () => {
     bath.items[0] = { ...bath.items[0], detailId: 101, detailNumber: 1, quantity: 2 };
     const split = splitCncOrderCardsByManualColumn([order], buildCncOrderReadiness([
       { key: 'baths_laminated', title: 'Закатано', total: 1, packets: [], baths: [bath] },
-    ], {}), {});
+    ], {}));
     expect([...split.orders, ...split.orders_ready][0]!.readiness).toMatchObject({
       cutDetails: 0, rolledDetails: 1, remainingDetails: 0, excessQuantities: { cut: 0, rolled: 1 } });
   });
@@ -1856,7 +1831,6 @@ describe('order status board model', () => {
           positionQuantities: new Map([['id:101', { cut: 53, rolled: 0 }]]),
         }],
       ]),
-      {},
     );
 
     expect(split.orders).toEqual([]);
@@ -1876,7 +1850,6 @@ describe('order status board model', () => {
       new Map([[2705, { totalDetails: 15, cutDetails: 3, rolledDetails: 12, remainingDetails: 0,
         positionQuantities: new Map([['id:101', { cut: 15, rolled: 12 }]]),
       }]]),
-      {},
     );
     expect(split.orders[0]?.readiness).toMatchObject({
       totalDetails: 10, cutDetails: 0, rolledDetails: 10, remainingDetails: 0,
@@ -1886,7 +1859,7 @@ describe('order status board model', () => {
     expect(split.orders_ready).toEqual([]); // real order status still owns placement
   });
 
-  it('forces MDF order cards into status columns before manual moves and readiness', () => {
+  it('forces MDF order cards into status columns before readiness', () => {
     const split = splitCncOrderCardsByManualColumn(
       [
         card(3001, { orderStatusName: 'Выдан' }),
@@ -1903,11 +1876,6 @@ describe('order status board model', () => {
           positionQuantities: new Map([['id:101', { cut: 2, rolled: 0 }]]),
         }],
       ]),
-      {
-        [cncManualMoveStorageKey('order', '3001')]: 'orders',
-        [cncManualMoveStorageKey('order', '3002')]: 'orders_issued',
-        [cncManualMoveStorageKey('order', '3004')]: 'orders_issued',
-      },
     );
 
     expect(split.orders.map(({ card: item }) => item.orderId)).toEqual([3004]);
@@ -1922,7 +1890,7 @@ describe('order status board model', () => {
       { ...card(1), orderName: '1', updatedAt: '2026-07-19T10:00:00.000Z' },
     ];
 
-    const defaultSplit = splitCncOrderCardsByManualColumn(cards, new Map(), {});
+    const defaultSplit = splitCncOrderCardsByManualColumn(cards, new Map());
     expect(DEFAULT_MDF_ORDER_CARD_SORT).toEqual({
       sortBy: 'orderNumber',
       sortOrder: 'asc',
@@ -1933,7 +1901,7 @@ describe('order status board model', () => {
       '10',
     ]);
 
-    const updatedDescSplit = splitCncOrderCardsByManualColumn(cards, new Map(), {}, {
+    const updatedDescSplit = splitCncOrderCardsByManualColumn(cards, new Map(), {
       sortBy: 'updatedAt',
       sortOrder: 'desc',
     });
@@ -1983,7 +1951,7 @@ describe('order status board model', () => {
           ],
         }],
         baths: [],
-        bazisCutSets: [],
+        bazisCutSets: [cncBazisCutSet(8, [{ orderName: '2705', orderId: 2705, detailId: 103 }])],
       },
     ] as CncTelegramTodayColumn[];
 
@@ -2123,55 +2091,13 @@ describe('order status board model', () => {
       ...card(2700),
       orderStatusId: 7,
       orderStatusName: 'Готов к выдаче',
-    }, new Set(), new Set([7]))).toBe(true);
+    }, new Set([7]))).toBe(true);
     expect(isCncOrderHiddenFromMdfBoard({
       ...card(2700),
       orderStatusId: 8,
       orderStatusName: 'Выдан',
       orderStatusIssuedOrLater: true,
-    }, new Set(), new Set())).toBe(false);
-  });
-
-  it('resolves explicit MDF board hidden production statuses by id', () => {
-    const columns = [
-      {
-        key: 'rolled',
-        status: {
-          id: 10,
-          code: 'rolled',
-          name: 'Закатан',
-          color: null,
-          sortOrder: 10,
-          isActive: true,
-        },
-        total: 0,
-        cards: [],
-        nextCursor: null,
-      },
-      {
-        key: 'packed',
-        status: {
-          id: 11,
-          code: 'packed',
-          name: 'Упакован',
-          color: null,
-          sortOrder: 11,
-          isActive: true,
-        },
-        total: 0,
-        cards: [],
-        nextCursor: null,
-      },
-    ];
-
-    expect(Array.from(resolveMdfBoardHiddenProductionStatusIds(columns, null))).toEqual([10, 11]);
-    expect(Array.from(resolveMdfBoardHiddenProductionStatusIds(columns, {
-      productionStatusIds: [11, 11, 0, Number.NaN, 10],
-    }))).toEqual([10, 11]);
-    expect(Array.from(resolveMdfBoardHiddenProductionStatusIds(columns, {
-      productionStatusIds: [],
-      orderStatusIds: [],
-    }))).toEqual([]);
+    }, new Set())).toBe(false);
   });
 
   it('resolves explicit MDF board hidden order statuses without changing legacy settings', () => {
@@ -2318,7 +2244,6 @@ describe('order status board model', () => {
       [card(2700, { orderStatusId: 8, orderStatusName: 'Выдан' })],
       { cardRules: [{ cardKind: 'packet', orderStatusIds: [8] }] },
       undefined,
-      undefined,
       (candidate, sourceColumn) => (
         manualMoves[cncManualMoveStorageKey('packet', candidate.packetId)] as CncTelegramTodayColumn['key']
           | undefined
@@ -2359,7 +2284,6 @@ describe('order status board model', () => {
       columns,
       cards,
       { productionStatusIds: [11] },
-      new Set([11]),
     );
 
     expect(moved.find((column) => column.key === 'parsed')?.packets.map((packet) => packet.packetId))
@@ -2368,30 +2292,7 @@ describe('order status board model', () => {
       .toEqual(['bath-issued']);
   });
 
-  it('reports the Basis cut set location after standard-board hidden-card rules', () => {
-    const response: CncTelegramOriginalBoardResponse = {
-      dateFrom: '2026-06-19',
-      dateTo: '2026-08-19',
-      generatedAt: '2026-08-19T08:00:00.000Z',
-      packets: [],
-      baths: [],
-      bazisCutSets: [{
-        ...cncBazisCutSet(901, [{ orderName: '2700', orderId: 2700, detailId: 1 }]),
-        currentBoardColumn: 'parsed',
-      }],
-    };
-    const currentColumns = applyMdfBoardHiddenCardRulesToColumns(
-      buildCncOriginalCurrentColumns(response),
-      [card(2700, { orderStatusId: 8, orderStatusName: 'Выдан' })],
-      { cardRules: [{ cardKind: 'bazisCutSet', orderStatusIds: [8] }] },
-    );
-
-    expect(buildCncOriginalCurrentLocations(response, currentColumns, {})).toMatchObject({
-      'bazisCutSet:901': 'Распиленные файлы',
-    });
-  });
-
-  it('removes a bath only when every linked order has left the MDF board', () => {
+  it('completes a bath only when every linked order has left the MDF board', () => {
     const columns = [
       {
         key: 'baths',
@@ -2427,10 +2328,10 @@ describe('order status board model', () => {
       { ...card(2712), orderStatusId: 7, orderStatusName: 'Готов к выдаче' },
     ];
 
-    const filtered = filterCncBathColumnsByOrderStatuses(
+    const filtered = applyMdfBoardHiddenCardRulesToColumns(
       columns,
       cards,
-      new Set([10]),
+      null,
       new Set([7]),
     );
 
@@ -2443,6 +2344,8 @@ describe('order status board model', () => {
     expect(filtered[0]?.total).toBe(4);
     expect(filtered[1]?.baths.map((bath) => bath.bathCardId)).toEqual(['ready-inconsistent']);
     expect(filtered[2]?.baths.map((bath) => bath.bathCardId)).toEqual(['archived']);
+    expect(filtered.find((column) => column.key === 'completed_baths')?.baths.map((bath) => bath.bathCardId))
+      .toEqual(['order-terminal']);
   });
 
   it('drops impossible dates from a hand-edited shared URL', () => {
@@ -2584,6 +2487,13 @@ function cncPacket(
       laminatedOrLater: false,
     })),
   };
+}
+
+function historicalBath(
+  cardId: string,
+  items: CncHistoricalReadinessSource['items'],
+): CncHistoricalReadinessSource {
+  return { kind: 'bath', cardId, column: 'completed_baths', items, linkedOrders: [] };
 }
 
 function cncBath(

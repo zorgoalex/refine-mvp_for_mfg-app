@@ -84,39 +84,6 @@ export interface CncTelegramPacketCutSheet {
   detailIds: number[];
 }
 
-export interface CncTelegramCutLayoutItem {
-  orderName: string;
-  detailNumber: number;
-  widthMm: number;
-  heightMm: number;
-  quantity: number;
-  confidence?: number | null;
-  sourceElementId?: string | null;
-  xMm: number;
-  yMm: number;
-  placedWidthMm: number;
-  placedHeightMm: number;
-  rotated: boolean;
-}
-
-export interface CncTelegramCutLayout {
-  status: 'valid' | 'invalid';
-  reasons: string[];
-  sheet: { widthMm: number; heightMm: number } | null;
-  rawCommentCount?: number | null;
-  partContourCount?: number | null;
-  acceptedItemCount?: number | null;
-  items: CncTelegramCutLayoutItem[];
-}
-
-export interface CncTelegramPacketCutSheet {
-  cutGroupId: number;
-  sheetIndex: number;
-  sheetNumber: number;
-  variant: 'auto' | 'manual';
-  detailIds: number[];
-}
-
 export interface CncTelegramPacket {
   /** MDF engine active/read_only only: presentation digest read in the same snapshot as this card. */
   mdfPresentationDigest?: string | null;
@@ -288,7 +255,6 @@ export interface CncTelegramTodayResponse {
   generatedAt: string;
   columns: CncTelegramTodayColumn[];
   operationalWindow?: { dateFrom: string; dateTo: string };
-  historicalBathReadiness?: CncHistoricalBathReadiness[];
   historicalReadinessSources?: CncHistoricalReadinessSource[];
 }
 
@@ -309,37 +275,6 @@ export interface CncHistoricalReadinessSource {
     detailNumber: number | null;
     quantity: number;
   }>;
-}
-
-export interface CncHistoricalBathReadiness {
-  bathCardId: string;
-  forced: boolean;
-  items: Array<Pick<CncTelegramBathItem,
-    'orderId' | 'orderName' | 'detailId' | 'detailNumber' | 'quantity'>>;
-}
-
-export interface CncTelegramOriginalPacket extends CncTelegramPacket {
-  currentBoardVisibility: 'visible' | 'hidden';
-  currentBoardColumn: 'parsed' | 'completed' | 'completed_laminated' | null;
-}
-
-export interface CncTelegramOriginalBathCard extends CncTelegramBathCard {
-  currentBoardVisibility: 'visible' | 'hidden' | 'archived';
-  currentBoardColumn: 'baths' | 'baths_ready' | 'baths_laminated' | 'completed_baths' | null;
-  currentBoardCardId: string | null;
-}
-
-export interface CncTelegramOriginalBazisCutSetCard extends CncTelegramBazisCutSetCard {
-  currentBoardColumn: 'parsed' | 'completed_laminated';
-}
-
-export interface CncTelegramOriginalBoardResponse {
-  dateFrom: string;
-  dateTo: string;
-  generatedAt: string;
-  packets: CncTelegramOriginalPacket[];
-  baths: CncTelegramOriginalBathCard[];
-  bazisCutSets: CncTelegramOriginalBazisCutSetCard[];
 }
 
 export type MdfBoardHistorySubjectKind = 'order' | 'packet' | 'bazisCutSet' | 'bath';
