@@ -105,7 +105,14 @@ vi.mock('./MdfProductionReturnDialog', async (importOriginal) => ({
   MdfProductionReturnDialog: 'mock-return-dialog',
 }));
 vi.mock('./mdfPrint/MdfPrintDialog', () => ({ MdfPrintDialog: () => null }));
-vi.mock('./MdfBoardHistoryPanel', () => ({ MdfBoardHistoryPanel: 'mock-history-panel' }));
+vi.mock('./MdfBoardHistoryPanel', async () => {
+  const { createElement, useState } = await vi.importActual<typeof React>('react');
+  let mounts = 0;
+  return { MdfBoardHistoryPanel: (props: object) => {
+    const [mount] = useState(() => { mounts += 1; return mounts; }); // the search and the history live in the panel
+    return createElement('mock-history-panel', { ...props, mount });
+  } };
+});
 vi.mock('./StatusBoardColumnSettings', () => ({
   StatusBoardColumnSettingsButton: ({ extraContent }: { extraContent?: React.ReactNode }) => extraContent ?? null,
 }));
@@ -417,7 +424,7 @@ describe('MDF board: what it shows belongs to one session and one period', () =>
     expect(mdfCards()).toEqual({});
   });
 
-  it('a session change closes an open return dialog', async () => {
+  it('a session change closes the return dialog: it shows orders of the former scope', async () => {
     api.today.mockImplementation(async () => today([bath('A')], 'baths_laminated'));
     await open(mdfPage());
     await moveMdfCard('A', 'baths_ready');
@@ -425,8 +432,14 @@ describe('MDF board: what it shows belongs to one session and one period', () =>
     expect(dialog()[0].props.intent).toMatchObject({ source: { kind: 'bath', id: 'A' }, targetColumn: 'baths_ready' });
     expect(api.upsertMove).not.toHaveBeenCalled();
 
+    const { onReturned } = dialog()[0].props;
     await step(changeSession);
     expect(dialog()).toHaveLength(0);
+
+    // the answer to a return confirmed before the change does not close the dialog opened after it
+    await moveMdfCard('A', 'baths_ready');
+    await step(() => { void onReturned(); });
+    expect(dialog()).toHaveLength(1);
   });
 
   it('a late answer for the period left behind is ignored', async () => {
@@ -874,7 +887,7 @@ describe('MDF board: session change while it reads or is hidden', () => {
 });
 
 describe('MDF board: order history and the session', () => {
-  it('a session change closes the order history; without orders.view it cannot be opened again', async () => {
+  it('a session change that keeps orders.view empties the order history, one without the right closes it', async () => {
     auth.permissions = ['orders.view'];
     await open(mdfPage());
     const history = () => root().findAllByType('mock-history-panel' as never);
@@ -882,11 +895,12 @@ describe('MDF board: order history and the session', () => {
       .findAllByType('mock-switch' as never)[0];
     await step(() => historySwitch().props.onChange(true));
     await step(() => history()[0].props.onSelectedOrderChange(BATH_ORDER_ID, `Т-${BATH_ORDER_ID}`));
-    // its orders and search belong to the former session, also when the right stays
+    const { mount } = history()[0].props;
+    await wait(15_000);
+    expect(history().map((panel) => panel.props)).toMatchObject([{ selectedOrderId: BATH_ORDER_ID, mount }]);
     await step(changeSession);
-    expect(history()).toHaveLength(0);
-    await step(() => historySwitch().props.onChange(true));
-    expect(history().map((panel) => panel.props.selectedOrderId)).toEqual([null]);
+    expect(history().map((panel) => panel.props)).toMatchObject([{ selectedOrderId: null, selectedOrderNumber: null }]);
+    expect(history()[0].props.mount).not.toBe(mount);
 
     auth.permissions = [];
     api.today.mockRejectedValue(new ApiError({ code: 'FORBIDDEN', message: 'forbidden', status: 403 }));
@@ -1170,6 +1184,121 @@ describe('MDF board: manual moves', () => {
     await step(() => command.resolve({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') }));
     expect(mdfCards()).toEqual({ baths_ready: ['A'] });
   });
+
+  it.each(['before the move is saved', 'after it'])('a refresh sent before a move and answered %s does not undo it', async (when) => {
+    const command = deferred<unknown>();
+    const refresh = deferred<unknown>();
+    const save = () => step(() => command.resolve({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') }));
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await open(mdfPage());
+    api.moves.mockReturnValueOnce(refresh.promise);
+    await wait(15_000);
+    await moveMdfCard('A', 'baths_ready');
+    if (when === 'after it') await save();
+    await step(() => refresh.resolve(movesResponse()));
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+  });
+
+  it('a move saved while a full read still waits for the cards stays in its place', async () => {
+    const cards = deferred<CncTelegramTodayResponse>();
+    await open(mdfPage());
+    await show(mdfPage(false));
+    api.today.mockReturnValueOnce(cards.promise);
+    await show(mdfPage());
+    api.upsertMove.mockResolvedValueOnce({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') });
+    await moveMdfCard('A', 'baths_ready');
+    await step(() => cards.resolve(today([bath('A')])));
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+  });
+
+  it('a move refused after a full read returns the card', async () => {
+    const command = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths_ready');
+    await show(mdfPage(false));
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+    const control = deferred<unknown>();
+    api.moves.mockReturnValueOnce(control.promise);
+    await step(() => command.reject(new Error('Перемещение не сохранено')));
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+  });
+
+  it.each([['first', [0, 1]], ['last', [1, 0]]])(
+    'two refused moves of one card, the earlier refused %s, return it to the saved place', async (_name, order) => {
+      const commands = [deferred<unknown>(), deferred<unknown>()];
+      commands.forEach((command) => api.upsertMove.mockReturnValueOnce(command.promise));
+      await open(mdfPage());
+      await moveMdfCard('A', 'baths_ready');
+      await moveMdfCard('A', 'baths_laminated');
+      for (const index of order) await step(() => commands[index].reject(new Error('Перемещение не сохранено')));
+      expect(mdfCards()).toEqual({ baths: ['A'] });
+    },
+  );
+
+  it.each([['first', [0, 1]], ['last', [1, 0]]])(
+    'the same, the earlier refused %s, while another card is being moved', async (_name, order) => {
+      const commands = [deferred<unknown>(), deferred<unknown>(), deferred<unknown>()];
+      commands.forEach((command) => api.upsertMove.mockReturnValueOnce(command.promise));
+      api.today.mockImplementation(async () => today([bath('A'), bath('B')]));
+      await open(mdfPage());
+      await moveMdfCard('A', 'baths_ready');
+      await moveMdfCard('A', 'baths_laminated');
+      await moveMdfCard('B', 'baths_ready');
+      for (const index of order) await step(() => commands[index].reject(new Error('Перемещение не сохранено')));
+      api.moves.mockImplementation(async () => movesResponse(manualMove('B', 'baths_ready')));
+      await step(() => commands[2].resolve({ generatedAt: '', changed: true, move: manualMove('B', 'baths_ready') }));
+      expect(mdfCards()).toEqual({ baths: ['A'], baths_ready: ['B'] });
+    },
+  );
+
+  it('a move refused after a session change leaves the places of the new session', async () => {
+    const command = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths_ready');
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_laminated')));
+    await step(changeSession);
+    api.moves.mockReturnValueOnce(deferred<unknown>().promise);
+    await step(() => command.reject(new Error('Перемещение не сохранено')));
+    expect(mdfCards()).toEqual({ baths_laminated: ['A'] });
+  });
+
+  it.each([
+    ['packet', 'P', { packets: [packet('P')] }],
+    ['bazisCutSet', '9001', { bazisCutSets: [bazisCutSet(9001)] }],
+  ] as const)('a saved move of a %s brings the new readiness of its bath, also when its answer was lost', async (kind, id, cards) => {
+    for (const lost of [false, true]) {
+      let saved = false;
+      api.today.mockImplementation(async () => fullToday({
+        parsed: cards, [saved ? 'baths_ready' : 'baths']: { baths: [{ ...bath('A'), ready: saved }] },
+      }));
+      api.moves.mockImplementation(async () => (saved ? movesResponse(manualMove(id, 'completed', kind)) : movesResponse()));
+      api.upsertMove.mockImplementationOnce(async () => {
+        saved = true;
+        if (lost) throw new Error('Нет связи');
+        return { generatedAt: '', changed: true, move: manualMove(id, 'completed', kind) };
+      });
+      await open(mdfPage());
+      expect(mdfCards()).toEqual({ baths: ['A'] });
+      const readsBefore = api.today.mock.calls.length;
+      await moveMdfCard(id, 'completed');
+      expect(mdfCards(kind)).toEqual({ completed: [id] });
+      expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+      expect(api.today).toHaveBeenCalledTimes(readsBefore + 1);
+      await close();
+    }
+  });
+
+  it('a failed move whose result could not be read closes the moves', async () => {
+    await open(mdfPage());
+    api.upsertMove.mockRejectedValueOnce(new Error('Нет связи'));
+    api.today.mockRejectedValueOnce(new Error('Нет связи'));
+    await moveMdfCard('A', 'baths_ready');
+    expect(root().findAll((node) => node.props.message === 'Актуальность доски не подтверждена').length).toBeGreaterThan(0);
+    expect(menuOf(mdfCard('A')).props.disabled).toBe(true);
+  });
 });
 
 describe('MDF board: manual moves and hidden columns', () => {
@@ -1178,6 +1307,48 @@ describe('MDF board: manual moves and hidden columns', () => {
     { kind: 'bazisCutSet', id: '9001', own: 'parsed', target: 'completed', cards: { bazisCutSets: [bazisCutSet(9001)] } },
     { kind: 'packet', id: 'P', own: 'parsed', target: 'completed', cards: { packets: [packet('P')] } },
   ] as const;
+
+  it.each(cases)('the board could not be read again after a move: no $kind moves until it is', async ({ kind, id, own, cards }) => {
+    const move = () => mdfShells((props) => props['data-cnc-card-id'] === id && props['data-cnc-card-kind'] === kind)[0];
+    api.today.mockImplementation(async () => fullToday({ completed: { packets: [packet('Q')] }, [own]: cards }));
+    api.upsertMove.mockResolvedValueOnce({ generatedAt: '', changed: true, move: manualMove('Q', 'completed_laminated', 'packet') });
+    await open(mdfPage());
+    api.today.mockRejectedValueOnce(new Error('Нет связи'));
+    const openMenu = menuOf(move()).props.menu;
+    await moveMdfCard('Q', 'completed_laminated');
+    expect(menuOf(move()).props.disabled).toBe(true);
+    await step(() => openMenu.onClick({ key: openMenu.items[0].children[0].key }));
+    expect(api.upsertMove).toHaveBeenCalledTimes(1);
+    await step(() => root().findAll((node) => node.props.message === 'Актуальность доски не подтверждена')[0].props.action.props.onClick());
+    expect(menuOf(move()).props.disabled).toBe(false);
+  });
+
+  it('a failed refresh that overtook the read after a move closes the moves', async () => {
+    api.today.mockImplementation(async () => fullToday({ completed: { packets: [packet('Q')] } }));
+    api.upsertMove.mockResolvedValueOnce({ generatedAt: '', changed: true, move: manualMove('Q', 'completed_laminated', 'packet') });
+    await open(mdfPage());
+    api.today.mockReturnValueOnce(deferred<CncTelegramTodayResponse>().promise).mockRejectedValueOnce(new Error('Нет связи'));
+    await moveMdfCard('Q', 'completed_laminated');
+    await show(mdfPage(false));
+    await show(mdfPage());
+    expect(root().findAll((node) => node.props.message === 'Актуальность доски не подтверждена').length).toBeGreaterThan(0);
+  });
+
+  it('an opening that read the cards but not the orders leaves the moves closed', async () => {
+    const blocked = () => root().findAll((node) => node.props.message === 'Актуальность доски не подтверждена').length > 0;
+    api.today.mockImplementation(async () => fullToday({ completed: { packets: [packet('Q')] } }));
+    api.upsertMove.mockResolvedValueOnce({ generatedAt: '', changed: true, move: manualMove('Q', 'completed_laminated', 'packet') });
+    await open(mdfPage());
+    api.today.mockRejectedValueOnce(new Error('Нет связи'));
+    await moveMdfCard('Q', 'completed_laminated');
+    await show(mdfPage(false));
+    api.mdfOrders.mockRejectedValueOnce(new Error('Нет связи'));
+    await show(mdfPage());
+    expect(blocked()).toBe(true);
+    await show(mdfPage(false));
+    await show(mdfPage());
+    expect(blocked()).toBe(false);
+  });
 
   it.each(cases)('$kind moved from a hidden column is shown and counted where it was moved', async (
     { kind, id, own, target, cards },
@@ -1306,6 +1477,48 @@ describe.each([
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('a session change while the command runs: its outcome is not reported', async () => {
+    const command = deferred<unknown>();
+    api.changeOrderStatus.mockReturnValueOnce(command.promise);
+    await open(page());
+    await move();
+    await step(changeSession);
+    await step(() => command.resolve({}));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(isPending()).toBe(false);
+  });
+
+  it('a session change while the command runs: its failure is not reported either', async () => {
+    const command = deferred<unknown>();
+    api.changeOrderStatus.mockReturnValueOnce(command.promise);
+    await open(page());
+    await move();
+    await step(changeSession);
+    await step(() => command.reject(conflict()));
+    Object.values(toast).forEach((mock) => expect(mock).not.toHaveBeenCalled());
+    expect(isPending()).toBe(false);
+  });
+
+  it('a full read while the command runs keeps the mark', async () => {
+    api.changeOrderStatus.mockReturnValueOnce(deferred<unknown>().promise);
+    await open(page());
+    await move();
+    await step(changeSession);
+    expect(isPending()).toBe(true);
+  });
+
+  it('the board could not be read again after the move: no further move until it is', async () => {
+    const menu = () => menuOf(mdfCard(String(BATH_ORDER_ID)) ?? boardCard(BATH_ORDER_ID));
+    const blocked = () => root().findAll((node) => node.props.message === 'Актуальность доски не подтверждена')[0];
+    await open(page());
+    reads.mockRejectedValueOnce(new Error('Нет связи'));
+    await move();
+    expect(menu().props.disabled).toBe(true);
+    await step(() => blocked().props.action.props.onClick());
+    expect(blocked()).toBeUndefined();
+    expect(menu().props.disabled).toBe(false);
+  });
+
   it.each([
     ['denied', new ApiError({ code: 'PERMISSION_DENIED', message: 'denied', status: 403 })],
     ['unavailable', new ApiError({ code: 'STATUS_NOT_FOUND', message: 'gone', status: 404 })],
@@ -1327,6 +1540,22 @@ describe.each([
       .filter(([, mock]) => mock.mock.calls.length > 0)
       .map(([level, mock]) => [level, mock.mock.calls.flat()]))).toEqual(failures[kind]);
   });
+});
+
+it('an order moved on the MDF board can be moved again only with its new version, no other order moves until then', async () => {
+  api.today.mockImplementation(async () => today([bath('A'), bath('B', 502)]));
+  await open(mdfPage());
+  const card = () => menuOf(mdfCard(String(BATH_ORDER_ID)));
+  const other = () => menuOf(mdfCard('502'));
+  expect(other().props.disabled).toBe(false);
+  const orders = deferred<OrderStatusBoardResponse>();
+  api.mdfOrders.mockReturnValueOnce(orders.promise);
+  await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+  expect([card(), other()].map((menu) => menu.props.disabled)).toEqual([true, true]);
+  await step(() => orders.resolve(orderBoard([{ ...orderCard(BATH_ORDER_ID), version: 5 }, orderCard(502)])));
+  expect([card(), other()].map((menu) => menu.props.disabled)).toEqual([false, false]);
+  await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+  expect(api.changeOrderStatus.mock.calls.map(([, command]) => command.version)).toEqual([4, 5]);
 });
 
 // «Переделка» is set only by the rework command: the board opens its form and sends no status command.

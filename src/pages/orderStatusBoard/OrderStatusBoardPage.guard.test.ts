@@ -172,7 +172,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('buildCncOrderReadiness(readinessColumns, manualMoves, historicalReadinessSources)');
     expect(page).toContain('orderStatusBoardApi.listMdfManualMoves');
     expect(page).toContain('orderStatusBoardApi.upsertMdfManualMove');
-    expect(page).toContain('fetchCncManualMoves');
+    expect(page).toContain('readCncManualMoves');
     expect(page).not.toContain('erp.statusBoard.cncManualMoves');
     expect(page).not.toContain('loadCncManualMoves');
     expect(page).not.toContain('saveCncManualMoves');
@@ -1117,43 +1117,16 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('refetch: refetchAppSettings');
     expect(page).toContain('const cncStrongRefreshInFlightRef = useRef(false)');
     expect(page).toContain("cncTelegramApi.consumePrefetchedToday({");
-    expect(page).toContain("fetchCncManualMoves({ cache: 'no-store' })");
+    expect(page).toContain("readCncManualMoves({ cache: 'no-store' })");
     expect(page).toContain('refetchMdfBoardSettings()');
     expect(page).toContain('datasetRevisionRef.current === requestRevision');
   });
 
-  it('refreshes backend bath readiness after a successful file or BASIS move', () => {
-    const start = page.indexOf('// Bath quantities are backend-owned');
-    expect(start).toBeGreaterThan(-1);
-    expect(page.slice(start - 100, start)).toContain("kind === 'packet' || kind === 'bazisCutSet'");
-    expect(page.slice(start, start + 300)).toContain('void fetchInitial({ mutationRefetch: true, preserveLoading: true })');
-  });
-
-  it('prevents failed manual-move recovery from overwriting a strong MDF refresh', () => {
-    const fallbackStart = page.indexOf(
-      'const refreshSupersededMove =',
-    );
-    const fallbackEnd = page.indexOf(
-      "message.error(errorMessage(error, 'Не удалось сохранить ручное перемещение МДФ-доски.'))",
-      fallbackStart,
-    );
-    const fallback = page.slice(fallbackStart, fallbackEnd);
-
-    expect(fallbackStart).toBeGreaterThan(-1);
-    expect(page).toContain(
-      'const moveRefreshRevision = datasetRevisionRef.current',
-    );
-    expect(fallback).toContain('if (!refreshSupersededMove)');
-    // the restore starts from the current moves (another card may have moved meanwhile); one place writes the moves
-    expect(fallback).toContain('restoreCncManualMove(key, previousTarget);');
+  it('writes the manual moves in one place and undoes a move in the moves of this moment', () => {
+    // another card may have moved since the refused command was sent
     expect(page).toMatch(/const restoreCncManualMove = useCallback\([^\n]*=> \{\s*const next = \{ \.\.\.cncManualMovesRef\.current \};/);
     expect(page.match(/setCncManualMoves\(/g)).toHaveLength(1);
     expect(page.match(/cncManualMovesRef\.current = /g)).toHaveLength(1);
-    expect(fallback).toContain("fetchCncManualMoves({ cache: 'no-store' })");
-    expect(fallback).toContain('cncStrongRefreshInFlightRef.current');
-    expect(fallback).toContain(
-      'datasetRevisionRef.current !== moveRefreshRevision',
-    );
   });
 
   it('keeps visible MDF columns fluid and switches narrow boards to order numbers only', () => {
@@ -1264,7 +1237,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('reuseUnchangedCncColumns(stableCncPeriodColumnsRef.current, columns)');
     expect(page).not.toContain('MdfHybridMoveContext');
     expect(page).toContain('const hybridEntry = hybridMoveMeta?.get(cncManualMoveStorageKey(kind, id));');
-    expect(page).toContain('renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies]}');
+    expect(page).toContain('renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies, movesBlocked]}');
     expect(page).toContain('hybridEntry={hybridEntry}');
     // a packet card navigates without subscribing to the location (no re-render of every card on a route change)
     expect(page).toContain('const { navigator } = useContext(UNSAFE_NavigationContext);');
@@ -1944,8 +1917,9 @@ describe('MDF board session change closes the return dialogs', () => {
     expect(reset).toContain('mdfReturnResolveSeqRef.current += 1;');
     expect(reset).toContain('setMdfCorrectionReturn(null);');
     expect(reset).toContain('setMdfReturnIntent(null);');
-    expect(reset).toContain('setCncHistoryOpen(false);');
-    expect(reset).toContain('setCncHistoryOrderId(null);');
+    // the open history is emptied (the panel itself starts anew under its key)
+    expect(reset).toContain('selectMdfHistoryOrder(null, null);');
+    expect(page).toContain('key={authSession.getSessionGeneration()}');
     expect(reset).toContain('mdfPrint.close();');
   });
 });
@@ -1987,6 +1961,7 @@ describe('MDF board card link (cardKind/cardId)', () => {
     expect(page).toContain(`startTransition(() => {
       applyCncOrderBoard(orderBoardResponse);
       setCncOrderBoardLoading(false);
+      confirmShownData();
     });`);
   });
 });
