@@ -654,7 +654,7 @@ describe('PgAuditLogRepository.filterOptions', () => {
     expect(calls[0].text).toMatch(/WITH recent AS/i);
     expect(calls[0].text).toMatch(/audit_log_related_entity/i);
     // internal ids of DB reader agents (UUIDs) are never offered as «ID сущности» options
-    expect(calls[0].text).toContain("AND entity_type IS DISTINCT FROM 'db_reader_agent' AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY entity_id");
+    expect(calls[0].text).toContain("AND entity_type IS DISTINCT FROM 'db_reader_agent' AND entity_type IS DISTINCT FROM 'corel_connection' AND entity_type IS DISTINCT FROM 'cnc_chat_message' GROUP BY entity_id");
     for (const key of ['user_id', 'request_id', 'related_order_id']) {
       expect(calls[0].text).toContain(`FROM recent WHERE ${key} IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection'`);
     }
