@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const page = readFileSync('src/pages/orderStatusBoard/OrderStatusBoardPage.tsx', 'utf8');
+const cards = readFileSync('src/pages/orderStatusBoard/CncCards.tsx', 'utf8');
 const dialog = readFileSync('src/pages/orderStatusBoard/MdfBathDuplicatesDialog.tsx', 'utf8');
 const hybrid = readFileSync('src/pages/orderStatusBoard/mdfHybridBoard.ts', 'utf8');
 
@@ -12,8 +13,8 @@ describe('«Разобрать дубль» wiring guard', () => {
   });
 
   it('shows the badges on bath cards in the standard and the minimal view', () => {
-    const view = page.slice(page.indexOf('const CncTelegramBathCardView = memo'),
-      page.indexOf("CncTelegramBathCardView.displayName = 'CncTelegramBathCardView';"));
+    const view = cards.slice(cards.indexOf('const CncTelegramBathCardView = memo'),
+      cards.indexOf("CncTelegramBathCardView.displayName = 'CncTelegramBathCardView';"));
     expect(view.match(/<MdfBathDuplicateBadges bath=\{bath\} \/>/g)).toHaveLength(2);
     expect(dialog).toContain('`Дубль: ${duplicateCount} дет.`');
     expect(dialog).toContain('Переделка: {reworkCount} дет.');

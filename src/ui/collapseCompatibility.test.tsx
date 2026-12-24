@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 const targets = [
   ['src/pages/cut/CutPage.tsx', 'cut-results-history-collapse'],
   ['src/pages/cut/CutPage.tsx', 'cut-page-modern__details'],
-  ['src/pages/orderStatusBoard/OrderStatusBoardPage.tsx', 'cnc-packet-card__sheet'],
+  ['src/pages/orderStatusBoard/cncPreviews/CncBathSheetPreview.tsx', 'cnc-packet-card__sheet'],
 ] as const;
 
 describe('installed Collapse compatibility', () => {

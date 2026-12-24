@@ -21,6 +21,19 @@ const pages = [
   ['src/pages/calendar/components/CalendarBoard.tsx', 6],
 ] as const;
 
+// The parts of the MDF board outside its page: they render no Segmented of their own.
+const boardParts = [
+  'src/pages/orderStatusBoard/cncBoardModel.ts',
+  'src/pages/orderStatusBoard/cncBathSheetSvg.ts',
+  'src/pages/orderStatusBoard/CncCards.tsx',
+  'src/pages/orderStatusBoard/CncClassicPrintBoard.tsx',
+  'src/pages/orderStatusBoard/cncPreviews/CncBathPdfPreview.tsx',
+  'src/pages/orderStatusBoard/cncPreviews/CncBathSheetPreview.tsx',
+  'src/pages/orderStatusBoard/cncPreviews/CncDetailedMachineMaps.tsx',
+  'src/pages/orderStatusBoard/cncPreviews/CncPinchZoomImage.tsx',
+  'src/pages/orderStatusBoard/cncPreviews/CncTelegramSheetImagePreview.tsx',
+] as const;
+
 describe('Segmented page wiring', () => {
   it.each(pages)('%s uses the shared adapter at all %i callsites', (file, expectedCount) => {
     const source = readFileSync(file, 'utf8');
@@ -40,6 +53,12 @@ describe('Segmented page wiring', () => {
     visit(ast);
     expect(count).toBe(expectedCount);
     expect(source).not.toContain('CalendarSegmented');
+    expect(source).not.toMatch(/onResizeCapture|onPointerEnterCapture|onPointerLeaveCapture/);
+  });
+
+  it.each(boardParts)('%s has no Segmented callsite', (file) => {
+    const source = readFileSync(file, 'utf8');
+    expect(source).not.toContain('Segmented');
     expect(source).not.toMatch(/onResizeCapture|onPointerEnterCapture|onPointerLeaveCapture/);
   });
 });

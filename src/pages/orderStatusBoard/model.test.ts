@@ -19,19 +19,21 @@ import {
   cncOrderReadinessProgress,
   cncOrderReworkText,
   cncReadinessExcessText,
-  buildCncOrderStatusBoardRequestKey,
-  cncOrderStatusBoardKeyCovers,
   cncRelationStatePriority,
   cncManualMoveDestinations,
   cncManualMoveStorageKey,
   formatStatusBoardOrderNumber,
   isCncManualMoveAllowed,
   resolveCncOrderTargetStatus,
-  prefetchMdfOrderStatusBoard,
   splitCncOrderCardsByManualColumn,
   sortCncRelationCards,
   type CncBoardManualMoveState,
   type CncRelationCardState,
+} from './cncBoardModel';
+import {
+  buildCncOrderStatusBoardRequestKey,
+  cncOrderStatusBoardKeyCovers,
+  prefetchMdfOrderStatusBoard,
 } from './OrderStatusBoardPage';
 import { authSession } from '../../api/authSession';
 import {

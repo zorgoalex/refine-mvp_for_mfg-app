@@ -10,6 +10,30 @@ const cncOrderCard = page.slice(
   page.indexOf('interface CncOrderMissingDetailsSpoilerProps'),
 );
 const model = readFileSync('src/pages/orderStatusBoard/model.ts', 'utf8');
+const boardModel = readFileSync('src/pages/orderStatusBoard/cncBoardModel.ts', 'utf8');
+const cards = readFileSync('src/pages/orderStatusBoard/CncCards.tsx', 'utf8');
+const printBoard = readFileSync('src/pages/orderStatusBoard/CncClassicPrintBoard.tsx', 'utf8');
+const bathSheetSvg = readFileSync('src/pages/orderStatusBoard/cncBathSheetSvg.ts', 'utf8');
+const bathSheetPreview = readFileSync(
+  'src/pages/orderStatusBoard/cncPreviews/CncBathSheetPreview.tsx',
+  'utf8',
+);
+const bathPdfPreview = readFileSync(
+  'src/pages/orderStatusBoard/cncPreviews/CncBathPdfPreview.tsx',
+  'utf8',
+);
+const sheetImagePreview = readFileSync(
+  'src/pages/orderStatusBoard/cncPreviews/CncTelegramSheetImagePreview.tsx',
+  'utf8',
+);
+const machineMaps = readFileSync(
+  'src/pages/orderStatusBoard/cncPreviews/CncDetailedMachineMaps.tsx',
+  'utf8',
+);
+const pinchZoomImage = readFileSync(
+  'src/pages/orderStatusBoard/cncPreviews/CncPinchZoomImage.tsx',
+  'utf8',
+);
 const app = readFileSync('src/App.tsx', 'utf8');
 const siderMenuItems = readFileSync('src/utils/siderMenuItems.ts', 'utf8');
 const customSider = readFileSync('src/components/CustomSider.tsx', 'utf8');
@@ -37,6 +61,20 @@ const interaction = readFileSync(
   'src/pages/orderStatusBoard/interaction.ts',
   'utf8',
 );
+// The whole board code: a check that something is absent must cover every file of it.
+const board = [
+  page,
+  boardModel,
+  cards,
+  printBoard,
+  bathSheetSvg,
+  bathSheetPreview,
+  bathPdfPreview,
+  sheetImagePreview,
+  machineMaps,
+  pinchZoomImage,
+  interaction,
+].join('\n');
 const touchDrag = readFileSync(
   'src/pages/orderStatusBoard/useTouchBoardCardDrag.tsx',
   'utf8',
@@ -67,10 +105,10 @@ describe('MDF order card counters', () => {
     expect(cncOrderCard).toContain('{readiness.withoutMdfWork && (');
     expect(cncOrderCard).toContain('{countersKnown && (');
     expect(page).toContain('<span>Без МДФ</span>');
-    expect(page).toContain('const shownRolled = details.length > 0 ? creditedQuantities.rolled');
+    expect(boardModel).toContain('const shownRolled = details.length > 0 ? creditedQuantities.rolled');
     expect(page).toContain('...collectCncMdfOrderIds(readinessColumns),');
     expect(page).toContain('orderMissingDetailsByOrderId,\n      mdfWorkOrderIds,');
-    expect(page).toContain('missingDetails: withoutMdfWork ? [] :');
+    expect(boardModel).toContain('missingDetails: withoutMdfWork ? [] :');
     // its own block, independent of «Без МДФ» / «Учёт обновляется» and the main counters
     expect(cncOrderCard).toContain('const reworkText = cncOrderReworkText(card);');
     expect(cncOrderCard).toContain('            {reworkText && (');
@@ -103,27 +141,27 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(memo('cncHistoricalReadinessSources')).toContain('cncToday?.historicalReadinessSources');
     expect(memo('cncHistoricalReadinessSources')).not.toContain('cncVisibleOrderIds');
     expect(memo('cncHistoricalReadinessSources')).not.toContain('cncOrderFilters');
-    expect(page).not.toContain('collectCncOrderStatusBoardIds');
+    expect(board).not.toContain('collectCncOrderStatusBoardIds');
     expect(page).toContain('readinessColumns={cncActiveColumns}');
     expect(page).toContain('historicalReadinessSources={cncHistoricalReadinessSources}');
   });
 
   it('defers optional MDF PDF and label tooling until the operator opens it', () => {
-    expect(page).not.toContain("new URL('pdfjs-dist/build/pdf.worker.min.mjs'");
-    expect(page).not.toContain("import('pdfjs-dist')");
-    expect(page).toContain("await import('./cncPdfPreview')");
-    expect(page).toContain("await import('../cut/CutSheetLabelGenerateAction')");
-    expect(page).toContain('<Suspense fallback={<CncLabelActionLoadingButton />}>');
+    expect(board).not.toContain("new URL('pdfjs-dist/build/pdf.worker.min.mjs'");
+    expect(board).not.toContain("import('pdfjs-dist')");
+    expect(bathPdfPreview).toContain("await import('../cncPdfPreview')");
+    expect(sheetImagePreview).toContain("await import('../../cut/CutSheetLabelGenerateAction')");
+    expect(sheetImagePreview).toContain('<Suspense fallback={<CncLabelActionLoadingButton />}>');
   });
 
   it('keeps status-board drag and column helpers bound after branch merges', () => {
-    expect(page.match(/export type CncManualCardKind =/g)).toHaveLength(1);
+    expect(board.match(/export type CncManualCardKind =/g)).toHaveLength(1);
     expect(page).toContain('finePointer={finePointer}');
     expect(page).toContain('finePointer: boolean;');
     expect(page).toContain('isCncBathColumnKey(column.key)');
     expect(page).toContain('if (isCncOrderColumnKey(columnKey))');
-    expect(page).not.toContain('isCncBathColumn(columnKey)');
-    expect(page).not.toContain('isCncOrderColumn(columnKey)');
+    expect(board).not.toContain('isCncBathColumn(columnKey)');
+    expect(board).not.toContain('isCncOrderColumn(columnKey)');
   });
 
   it('keeps keyboard move, live announcements and focus restoration', () => {
@@ -146,9 +184,9 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('moves production cards without the obsolete manual-mode confirmation', () => {
-    expect(page).not.toContain('Перевести заказ в ручной режим?');
-    expect(page).not.toContain('отключит авторасчёт');
-    expect(page).not.toContain('confirmManualProductionMove');
+    expect(board).not.toContain('Перевести заказ в ручной режим?');
+    expect(board).not.toContain('отключит авторасчёт');
+    expect(board).not.toContain('confirmManualProductionMove');
     expect(interaction).not.toContain('confirmManualProductionMove');
     expect(interaction).not.toContain("kind: 'cancelled'");
   });
@@ -173,22 +211,22 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('orderStatusBoardApi.listMdfManualMoves');
     expect(page).toContain('orderStatusBoardApi.upsertMdfManualMove');
     expect(page).toContain('readCncManualMoves');
-    expect(page).not.toContain('erp.statusBoard.cncManualMoves');
-    expect(page).not.toContain('loadCncManualMoves');
-    expect(page).not.toContain('saveCncManualMoves');
+    expect(board).not.toContain('erp.statusBoard.cncManualMoves');
+    expect(board).not.toContain('loadCncManualMoves');
+    expect(board).not.toContain('saveCncManualMoves');
     expect(page).toContain('completed_laminated');
-    expect(page).not.toContain('cncOrderStatusBadgeOverride');
-    expect(page).not.toContain('statusBadgeOverride');
+    expect(board).not.toContain('cncOrderStatusBadgeOverride');
+    expect(board).not.toContain('statusBadgeOverride');
     expect(page).toContain("label: 'Переместить'");
     expect(page).toContain('trigger={[');
     expect(page).toContain('trigger: shellRef.current');
     expect(page).toContain('trigger: cardRef.current');
     expect(page).toContain('dragRef(node)');
     expect(page).toContain('isCncManualDragIgnored(event.target)');
-    expect(page).not.toContain('CncCardMoveActions');
-    expect(page).not.toContain('cncMoveControls');
-    expect(page).not.toContain('DragOutlined');
-    expect(page).not.toContain('MoreOutlined');
+    expect(board).not.toContain('CncCardMoveActions');
+    expect(board).not.toContain('cncMoveControls');
+    expect(board).not.toContain('DragOutlined');
+    expect(board).not.toContain('MoreOutlined');
     expect(page).toContain('const touchBoardDragEnabled = useCoarsePointer()');
     expect(page).toContain('touchDragEnabled={touchBoardDragEnabled}');
     expect(page).toContain('touchDragEnabled={mutationsEnabled && touchDragEnabled}');
@@ -201,7 +239,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(touchDrag).toContain('document.elementFromPoint');
     expect(page).toContain('data-status-board-column-key={column.key}');
     expect(page).toContain('status-board-touch-drag-instructions');
-    expect(page).not.toContain('touchDragEnabled={false}');
+    expect(board).not.toContain('touchDragEnabled={false}');
     expect(css).toContain('.cnc-board-card-shell--draggable');
     expect(css).toContain('.status-board-card--touch-ready');
     expect(css).toContain('.cnc-board-card-shell--touch-ready > .status-board-card');
@@ -214,7 +252,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("document.addEventListener('touchmove', preventTouchScroll");
     expect(page).toContain("document.removeEventListener('touchmove', preventTouchScroll, true)");
     const manualFrameStart = page.indexOf('const CncManualCardFrame: React.FC<CncManualCardFrameProps>');
-    const manualFrameEnd = page.indexOf('interface CncDetailedMachineMapsProps', manualFrameStart);
+    const manualFrameEnd = page.indexOf('function isCncManualDragIgnored', manualFrameStart);
     const manualFrame = page.slice(manualFrameStart, manualFrameEnd);
     const lockedTouchMoveStart = manualFrame.indexOf('if (touchDragLockedRef.current) {');
     const lockedTouchMoveEnd = manualFrame.indexOf('const deltaX', lockedTouchMoveStart);
@@ -244,7 +282,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toMatch(/mdfWorkdayTodayOpenPatchNeeded\s*=\s*[\s\S]*?!hasExplicitMdfCardDeepLink/);
     expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId)');
     expect(page).toContain('const deepLinkFocusAppliedRef = useRef<string | null>(null);');
-    expect(page).not.toContain('if (deepLinkFocusAppliedRef.current === key) return undefined;');
+    expect(board).not.toContain('if (deepLinkFocusAppliedRef.current === key) return undefined;');
     expect(page).toContain('deepLinkFocusAppliedRef.current === key ? null : window.requestAnimationFrame');
     expect(page).toContain('deepLinkFocusAppliedRef.current = key;');
     expect(page.indexOf('deepLinkFocusAppliedRef.current = key;')).toBeGreaterThan(page.indexOf('target.focus({ preventScroll: true });'));
@@ -290,10 +328,10 @@ describe('OrderStatusBoardPage UX guards', () => {
   it('refreshes MDF order statuses and forces status-owned order columns', () => {
     expect(page).toContain('collectCncOrderIds(cncPeriodColumns)');
     expect(page).toContain('resolveCncOrderStatusColumn(card) === null');
-    expect(page).toContain('const orderColumn = resolveCncOrderStatusColumn(card)\n      ??');
-    expect(page).toContain("['выдан', 'orders_issued'],");
-    expect(page).toContain("['готов', 'orders_ready'],");
-    expect(page).toContain("['готов к выдаче', 'orders_ready'],");
+    expect(boardModel).toContain('const orderColumn = resolveCncOrderStatusColumn(card)\n      ??');
+    expect(boardModel).toContain("['выдан', 'orders_issued'],");
+    expect(boardModel).toContain("['готов', 'orders_ready'],");
+    expect(boardModel).toContain("['готов к выдаче', 'orders_ready'],");
   });
 
   it('keeps order status badge in the header and overdue as a clock icon', () => {
@@ -301,8 +339,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('status-board-card__status-badge');
     expect(page).toContain('status-board-card__overdue-icon');
     expect(page).toContain('aria-label="Плановая дата прошла"');
-    expect(page).not.toContain('<Tag color="blue">Авто</Tag>');
-    expect(page).not.toContain('<Tag color="volcano">Плановая дата прошла</Tag>');
+    expect(board).not.toContain('<Tag color="blue">Авто</Tag>');
+    expect(board).not.toContain('<Tag color="volcano">Плановая дата прошла</Tag>');
     expect(css).toContain('.status-board-card__identity');
     expect(css).toContain('.status-board-card__overdue-icon');
     expect(css).toContain('color: #cf1322');
@@ -394,10 +432,10 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toMatch(
       /\.status-board-page--cnc :where\([\s\S]*?\.status-board-viewport,[\s\S]*?\.cnc-board-card-shell,[\s\S]*?\.cnc-board-card-shell--draggable,[\s\S]*?\.status-board-card,[\s\S]*?\.cnc-bath-card[\s\S]*?\)\s*\{[^}]*touch-action: pan-x pan-y;/s,
     );
-    expect(page).toContain('const CncPinchZoomImage');
-    expect(page).toContain('data-cnc-manual-drag-ignore="true"');
-    expect(page).toContain('onTouchMove={handleTouchMove}');
-    expect(page).toContain('viewport.addEventListener(\'touchmove\', preventNativeScroll, { passive: false })');
+    expect(pinchZoomImage).toContain('const CncPinchZoomImage');
+    expect(pinchZoomImage).toContain('data-cnc-manual-drag-ignore="true"');
+    expect(pinchZoomImage).toContain('onTouchMove={handleTouchMove}');
+    expect(pinchZoomImage).toContain('viewport.addEventListener(\'touchmove\', preventNativeScroll, { passive: false })');
     expect(css).toMatch(/\.cnc-pinch-zoom\s*\{[^}]*touch-action: pan-x pan-y;/s);
     expect(css).toMatch(/\.cnc-pinch-zoom\[data-gesture-active="true"\],[\s\S]*?\.cnc-pinch-zoom\[data-zoomed="true"\]\s*\{[^}]*touch-action: none;/s);
     expect(css).toContain('transition-property: transform;');
@@ -426,7 +464,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('revealOrderStatusBoardCard(');
     expect(page).toContain("movedCard.closest<HTMLElement>('.status-board-column__cards')");
     expect(page).toContain("window.matchMedia('(prefers-reduced-motion: reduce)').matches");
-    expect(page).not.toContain('movedCard.scrollIntoView({');
+    expect(board).not.toContain('movedCard.scrollIntoView({');
     expect(interaction).toContain('viewport.scrollTo({ left: targetLeft, behavior })');
     expect(interaction).toContain('cards.scrollTo({ top: targetTop, behavior })');
     expect(css).toMatch(/@media \(max-width: 768px\) \{[\s\S]*?\.status-board-card:focus \{[^}]*outline: 2px solid #1677ff;/);
@@ -435,7 +473,7 @@ describe('OrderStatusBoardPage UX guards', () => {
   it('keeps only tabs and the settings disclosure in the mobile board header', () => {
     expect(page).toContain('label="Настройки доски"');
     expect(page).toContain('label="Настройки МДФ"');
-    expect(page.match(/className="status-board-toolbar__tablet-refresh"/g)).toHaveLength(2);
+    expect(board.match(/className="status-board-toolbar__tablet-refresh"/g)).toHaveLength(2);
     expect(page).toContain('className="status-board-toolbar__mobile-add-bath"');
     expect(css).toContain('.status-board-page > .operational-page-head');
     expect(css).toContain('.status-board-page > .status-board-page__header');
@@ -519,9 +557,9 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toMatch(
       /\.status-board-page--cnc \.cnc-today-column--orders \.status-board-column__cards,[\s\S]*?\.status-board-page--cnc \.cnc-today-column--orders_ready \.status-board-column__cards,[\s\S]*?\.status-board-page--cnc \.cnc-today-column--orders_issued \.status-board-column__cards\s*\{[^}]*max-height: var\(--status-board-cnc-order-cards-max-height\);[^}]*overflow-y: auto;[^}]*scrollbar-gutter: stable;/s,
     );
-    expect(page).not.toContain('interface CncOrderColumnViewportFrame');
-    expect(page).not.toContain('syncOrderColumnViewportFrame');
-    expect(page).not.toContain('window.visualViewport?.addEventListener');
+    expect(board).not.toContain('interface CncOrderColumnViewportFrame');
+    expect(board).not.toContain('syncOrderColumnViewportFrame');
+    expect(board).not.toContain('window.visualViewport?.addEventListener');
     expect(css).not.toContain('--status-board-cnc-order-column-offset-y');
     expect(css).not.toContain('--status-board-cnc-order-column-visual-height');
     expect(css).toMatch(
@@ -529,7 +567,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     );
     expect(css).not.toContain('translateY(var(--status-board-cnc-order-column-offset-y))');
     expect(css).not.toContain('will-change: transform');
-    expect(page).toContain('type CncOrderDisplayColumnKey = Extract<');
+    expect(boardModel).toContain('type CncOrderDisplayColumnKey = Extract<');
     expect(page).toContain('className="cnc-order-column-scroll-top"');
     expect(page).toContain('style={{ left: scrollTopButton.left }}');
     expect(page).toContain('Прокрутить колонку «${title}» наверх');
@@ -541,7 +579,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toContain('min-height: 40px');
     expect(css).toContain('background: rgba(17, 24, 39, 0.66)');
     expect(css).toContain('transform: translateX(-50%) scale(0.96)');
-    expect(page).not.toContain('if (topScrollbar) topScrollbar.scrollLeft = nextLeft');
+    expect(board).not.toContain('if (topScrollbar) topScrollbar.scrollLeft = nextLeft');
     expect(page).toContain('const [cncBoardScrollTopState, setCncBoardScrollTopState] =');
     expect(page).toContain("viewport.scrollTo({ top: 0, behavior: 'smooth' })");
     expect(page).toContain('className="cnc-board-scroll-top"');
@@ -555,7 +593,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('className="cnc-board-scroll-edge cnc-board-scroll-edge--right"');
     expect(page).toContain('style={{ insetInlineEnd: cncBoardScrollButtonInsets.right }}');
     expect(page).toContain("onClick={() => scrollCncBoardHorizontally('right')}");
-    expect(page).not.toContain('cncBoardScrollDirection');
+    expect(board).not.toContain('cncBoardScrollDirection');
     expect(page).toContain('Прокрутить МДФ-доску влево');
     expect(page).toContain('Прокрутить МДФ-доску вправо');
     expect(css).toContain('.cnc-board-scroll-edge.ant-btn');
@@ -599,9 +637,9 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("return 'оплачен'");
     expect(page).toContain("return 'частично оплачен'");
     expect(page).toContain("return 'не оплачен'");
-    expect(page).not.toContain('formatMoney(');
-    expect(page).not.toContain('CURRENCY_CODE');
-    expect(page).not.toContain('paymentStatusName ||');
+    expect(board).not.toContain('formatMoney(');
+    expect(board).not.toContain('CURRENCY_CODE');
+    expect(board).not.toContain('paymentStatusName ||');
   });
 
   it('keeps order status badge in the order header and overdue as a clock icon', () => {
@@ -609,8 +647,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('status-board-card__status-badge');
     expect(page).toContain('status-board-card__overdue-icon');
     expect(page).toContain('aria-label="Плановая дата прошла"');
-    expect(page).not.toContain("<Tag color=\"blue\">Авто</Tag>");
-    expect(page).not.toContain("<Tag color=\"volcano\">Плановая дата прошла</Tag>");
+    expect(board).not.toContain("<Tag color=\"blue\">Авто</Tag>");
+    expect(board).not.toContain("<Tag color=\"volcano\">Плановая дата прошла</Tag>");
     expect(css).toContain('.status-board-card__identity');
     expect(css).toContain('.status-board-card__overdue-icon');
     expect(css).toContain('color: #cf1322');
@@ -650,12 +688,12 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN = 6');
     expect(page).toContain('CNC_OVERFLOW_CARD_DELAY_MS = 1_200');
     expect(page).toContain('onWheel={revealOverflowCards}');
-    expect(page).not.toContain('onPointerEnter={revealOverflowCards}');
+    expect(board).not.toContain('onPointerEnter={revealOverflowCards}');
     expect(page).toContain('export async function prefetchMdfOrderStatusBoard(');
     expect(page).toContain('manualMoves: mapMdfBoardManualMovesResponse(manualMovesResponse.moves)');
     expect(page).toContain('if (preserveInitialSnapshot) {');
     expect(page).toContain('orderSort={cncOrderSortPreference}');
-    expect(page).toContain('compareCncOrderBoardCards');
+    expect(boardModel).toContain('compareCncOrderBoardCards');
   });
 
   it('keeps CNC work as a separate visual flow and API contract', () => {
@@ -671,12 +709,12 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('defaultCncOrderSearchPeriod="1m"');
     expect(page).toContain("{isCncToday ? 'МДФ-работы' : 'Доски статусов'}");
     expect(page).toContain('{!fixedView && (');
-    expect(page).not.toContain("{ key: 'cnc_today', label: 'МДФ-работы' }");
+    expect(board).not.toContain("{ key: 'cnc_today', label: 'МДФ-работы' }");
     expect(app).toContain('name: "mdf-work-board"');
     expect(app).toContain('list: "/mdf-work-board"');
     expect(app).toContain('<Route path="/mdf-work-board">');
     expect(page).toContain('cncTelegramApi.consumePrefetchedToday');
-    expect(page).not.toContain('workday ? { date: workday } : {}');
+    expect(board).not.toContain('workday ? { date: workday } : {}');
     expect(page).toContain('<CncTelegramTodayColumns');
     expect(model).toContain("parsed: { title: 'Файлы на станке'");
     expect(page).toContain('CncTelegramBathCardView');
@@ -698,9 +736,9 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('viewState.cncPlannedTodayOnly');
     expect(page).toContain('cncVisibleOrderStatusCards,\n          todayCncWorkday,');
     expect(page).toContain('cncOrderStatusCards,\n          todayCncWorkday,');
-    expect(page).not.toContain('filterCncBazisCutSetsByMissingBathDetails');
+    expect(board).not.toContain('filterCncBazisCutSetsByMissingBathDetails');
     expect(page).toContain('status-board-toolbar__cnc-period');
-    expect(page).not.toContain('<Typography.Text type="secondary">Период</Typography.Text>');
+    expect(board).not.toContain('<Typography.Text type="secondary">Период</Typography.Text>');
     expect(page).toContain('DEFAULT_CNC_ORDER_SEARCH_PERIOD');
     expect(page).toContain("label: '1 день', value: '1d'");
     expect(page).toContain("label: '1нед'");
@@ -717,19 +755,19 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(model).toContain("state.view === 'cnc_today'");
     expect(model).toContain("key.set('date', state.cncWorkday ?? defaultCncWorkday)");
     expect(model).toContain("key.set('period', state.cncOrderSearchPeriod ?? defaultCncOrderSearchPeriod)");
-    expect(page).not.toContain("if (params.get('flow') === 'cnc') params.delete('order');");
+    expect(board).not.toContain("if (params.get('flow') === 'cnc') params.delete('order');");
     expect(page).toContain('const standardGridMinWidth = displayColumns.length * 220');
     expect(page).toContain('gridTemplateColumns: `repeat(${displayColumns.length}, minmax(${cncColumnMinWidth}, 1fr))`');
     expect(page).toContain('buildCncColumnTotals(column, relationContext, detailedContext)');
     expect(page).toContain('CncBazisCutSetCardView');
-    expect(page).toContain('Итоги по ERP-заказам набора');
-    expect(page).toContain('aria-label={`Открыть Базис-раскрой БР-${card.bazisCutSetId}`}');
+    expect(cards).toContain('Итоги по ERP-заказам набора');
+    expect(cards).toContain('aria-label={`Открыть Базис-раскрой БР-${card.bazisCutSetId}`}');
     expect(page).toContain('getCncBazisCutSetDisplayState(card, relationContext, detailedContext)');
-    expect(page).toContain('buildCncBazisCutSetFingerprint');
+    expect(boardModel).toContain('buildCncBazisCutSetFingerprint');
     expect(css).toContain('.cnc-bazis-cut-card');
-    expect(page).not.toContain('buildCncDetailedDisplayColumns(columns)');
-    expect(page).toContain("getCncBathRelationState(bath, relationContext) !== 'dimmed'");
-    expect(page).toContain("getCncPacketDisplayState(packet, relationContext, detailedContext) !== 'dimmed'");
+    expect(board).not.toContain('buildCncDetailedDisplayColumns(columns)');
+    expect(boardModel).toContain("getCncBathRelationState(bath, relationContext) !== 'dimmed'");
+    expect(boardModel).toContain("getCncPacketDisplayState(packet, relationContext, detailedContext) !== 'dimmed'");
     expect(page).toContain('cnc-today-column__header-main');
     expect(page).toContain('cnc-today-column__totals');
     expect(page).toContain('cnc-today-column__totals-placeholder');
@@ -740,8 +778,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('columns={cncRenderColumns}');
     expect(page).toContain("{totals.details} дет. · {formatArea(totals.areaM2)}");
     expect(page).toContain('По выбранному заказу МДФ-работ нет');
-    expect(page).toContain('В чате {formatDateTime');
-    expect(page).toContain('<Collapse.Panel');
+    expect(cards).toContain('В чате {formatDateTime');
+    expect(bathSheetPreview).toContain('<Collapse.Panel');
     expect(page).toContain('<details');
     expect(page).toContain('className="cnc-order-card__missing-summary"');
     expect(page).toContain('formatCncMissingDetailsSummary(details)');
@@ -759,15 +797,15 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('cncColumnDisplayTitle(column)');
     expect(model).toContain("baths: { title: 'Карты ванн'");
     expect(model).toContain("baths_ready: { title: 'Готовы к закатке'");
-    expect(page).not.toContain('Строка не сопоставлена с ERP');
-    expect(page).not.toContain('items={[{');
-    expect(page).not.toContain("board: 'cnc");
+    expect(board).not.toContain('Строка не сопоставлена с ERP');
+    expect(board).not.toContain('items={[{');
+    expect(board).not.toContain("board: 'cnc");
   });
 
   it('keeps the Basis-cut card compact and expands its full detail list', () => {
-    const cardStart = page.indexOf('const CncBazisCutSetCardView =');
-    const cardEnd = page.indexOf('interface CncTelegramPacketCardProps', cardStart);
-    const card = page.slice(cardStart, cardEnd);
+    const cardStart = cards.indexOf('const CncBazisCutSetCardView =');
+    const cardEnd = cards.indexOf('interface CncTelegramPacketCardProps', cardStart);
+    const card = cards.slice(cardStart, cardEnd);
 
     expect(card).toContain('const [detailsOpen, setDetailsOpen] = useState(false)');
     expect(card).toContain('className="cnc-bazis-cut-card__badge"');
@@ -782,55 +820,55 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(card).toContain('<span>Создан</span>');
     expect(card).toContain('<span>{formatGmtPlus5Date(card.createdAt)}</span>');
     expect(card).toContain('className="status-board-card__footer"');
-    expect(page).toContain('const GMT_PLUS_5_OFFSET_MS = 5 * 60 * 60 * 1000');
-    expect(page).toContain("function formatGmtPlus5Date(value: string | null | undefined): string");
-    expect(page).toContain('date.getUTCDate()');
-    expect(page).toContain('date.getUTCMonth() + 1');
+    expect(cards).toContain('const GMT_PLUS_5_OFFSET_MS = 5 * 60 * 60 * 1000');
+    expect(cards).toContain("function formatGmtPlus5Date(value: string | null | undefined): string");
+    expect(cards).toContain('date.getUTCDate()');
+    expect(cards).toContain('date.getUTCMonth() + 1');
     expect(css).toMatch(
       /\.cnc-bazis-cut-card__tabs\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\);/s,
     );
   });
 
   it('keeps bath cards printable with SVG and PDF previews', () => {
-    expect(page).toContain('fetchCncMdfBoardSheetSvg');
-    expect(page).not.toContain('cutApi.fetchSheetSvg(');
+    expect(bathSheetPreview).toContain('fetchCncMdfBoardSheetSvg');
+    expect(board).not.toContain('cutApi.fetchSheetSvg(');
     expect(mdfSheetPreview).toContain('cutApi.fetchSheetSvg(');
     expect(mdfSheetPreview).toContain('CUT_RENDER_STYLE_MDF_BOARD_PREVIEW');
-    expect(page).toContain('cutApi.fetchJobPdf');
-    expect(page).toContain('CutSheetLabelGenerateAction');
-    expect(page).toContain('svgCutSheet && svgCutSheet.detailIds.length > 0');
-    expect(page).toContain('buildLabelDetailsFromRepeatedDetailIds(svgCutSheet.detailIds, packet.items)');
-    expect(page).toContain('buildLabelDetailsFromPacketItems(packet.items)');
-    expect(page).toContain('detailInstances={labelDetailInstances}');
-    expect(page).not.toContain('detailIds={labelSheet.detailIds}');
-    expect(page).toContain('labelCoverage={labelCoverage}');
-    expect(page).toContain('labelCoverage: CutSheetLabelCoverage | null;');
-    expect(page).toContain('item.matchDetailQuantity');
-    expect(page).toContain('instance <= availableQuantity');
-    expect(page).toContain('В ERP у детали количество');
-    expect(page).toContain('cutMapFallbackImageFromPacket(packet)');
-    expect(page).toContain('ImagePrintPreviewModal');
-    expect(page).toContain('aria-label={`Печать скрина листа ${title}`}');
-    expect(page).toContain('const fetchFreshPdf = useCallback');
-    expect(page).toContain('const downloadPdf = useCallback(async () =>');
-    expect(page).toContain('const printPdf = useCallback(async () =>');
-    expect(page).toContain('<span>Раскрой</span>');
-    expect(page).toContain('<span>{formatGmtPlus5Date(bath.createdAt)}</span>');
-    expect(page).not.toContain('formatDateTime(bath.createdAt)');
-    expect(page).toContain('triggerBlobDownload(result.blob');
-    expect(page).toContain('const freshUrl = URL.createObjectURL(result.blob)');
-    expect(page).toContain("CNC_BATH_DEFAULT_PDF_TEMPLATE = 'bath_profiles'");
-    expect(page).toContain('Шаблон PDF ванны');
-    expect(page).not.toContain("import('pdfjs-dist')");
+    expect(bathPdfPreview).toContain('cutApi.fetchJobPdf');
+    expect(sheetImagePreview).toContain('CutSheetLabelGenerateAction');
+    expect(cards).toContain('svgCutSheet && svgCutSheet.detailIds.length > 0');
+    expect(cards).toContain('buildLabelDetailsFromRepeatedDetailIds(svgCutSheet.detailIds, packet.items)');
+    expect(cards).toContain('buildLabelDetailsFromPacketItems(packet.items)');
+    expect(sheetImagePreview).toContain('detailInstances={labelDetailInstances}');
+    expect(board).not.toContain('detailIds={labelSheet.detailIds}');
+    expect(sheetImagePreview).toContain('labelCoverage={labelCoverage}');
+    expect(sheetImagePreview).toContain('labelCoverage: CutSheetLabelCoverage | null;');
+    expect(cards).toContain('item.matchDetailQuantity');
+    expect(cards).toContain('instance <= availableQuantity');
+    expect(cards).toContain('В ERP у детали количество');
+    expect(cards).toContain('cutMapFallbackImageFromPacket(packet)');
+    expect(sheetImagePreview).toContain('ImagePrintPreviewModal');
+    expect(sheetImagePreview).toContain('aria-label={`Печать скрина листа ${title}`}');
+    expect(bathPdfPreview).toContain('const fetchFreshPdf = useCallback');
+    expect(bathPdfPreview).toContain('const downloadPdf = useCallback(async () =>');
+    expect(bathPdfPreview).toContain('const printPdf = useCallback(async () =>');
+    expect(cards).toContain('<span>Раскрой</span>');
+    expect(cards).toContain('<span>{formatGmtPlus5Date(bath.createdAt)}</span>');
+    expect(board).not.toContain('formatDateTime(bath.createdAt)');
+    expect(bathPdfPreview).toContain('triggerBlobDownload(result.blob');
+    expect(bathPdfPreview).toContain('const freshUrl = URL.createObjectURL(result.blob)');
+    expect(bathPdfPreview).toContain("CNC_BATH_DEFAULT_PDF_TEMPLATE = 'bath_profiles'");
+    expect(bathPdfPreview).toContain('Шаблон PDF ванны');
+    expect(board).not.toContain("import('pdfjs-dist')");
     expect(pdfPreview).toContain("import('pdfjs-dist')");
-    expect(page).toContain('renderCncPdfPagePreviews(result.blob)');
-    expect(page).toContain('data-testid="cnc-bath-pdf-preview-pages"');
-    expect(page).not.toContain('<iframe');
-    expect(page).not.toContain('triggerBlobDownload(blob, fileName');
-    expect(page).not.toContain("window.open(url, '_blank')");
-    expect(page).toContain('PrinterOutlined');
-    expect(page).toContain('TagsOutlined');
-    expect(page).toContain('DownloadOutlined');
+    expect(bathPdfPreview).toContain('renderCncPdfPagePreviews(result.blob)');
+    expect(bathPdfPreview).toContain('data-testid="cnc-bath-pdf-preview-pages"');
+    expect(board).not.toContain('<iframe');
+    expect(board).not.toContain('triggerBlobDownload(blob, fileName');
+    expect(board).not.toContain("window.open(url, '_blank')");
+    expect(bathPdfPreview).toContain('PrinterOutlined');
+    expect(sheetImagePreview).toContain('TagsOutlined');
+    expect(bathPdfPreview).toContain('DownloadOutlined');
     expect(css).toContain('.cnc-packet-card__sheet-actions');
     expect(css).toContain('flex-wrap: nowrap');
     expect(css).toContain('.cnc-bath-card__pdf-pages');
@@ -839,44 +877,40 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('does not duplicate the completed CNC file state with a check marker', () => {
-    const cardStart = page.indexOf('const CncTelegramPacketCard =');
-    const cardEnd = page.indexOf('interface CncPacketSheetPreviewModalProps', cardStart);
-    const packetCard = page.slice(cardStart, cardEnd);
+    const cardStart = cards.indexOf('const CncTelegramPacketCard =');
+    // Only the cards: the page toolbar has its own button with this icon.
+    const packetCard = `${cards.slice(cardStart)}\n${sheetImagePreview}\n${cncOrderCard}`;
 
-    expect(packetCard).not.toContain("packet.completionStatus === 'completed'");
+    expect(board).not.toContain("packet.completionStatus === 'completed'");
     expect(packetCard).not.toContain('<CheckCircleOutlined />');
-    expect(packetCard).not.toContain('Распилено на станке');
+    expect(board).not.toContain('Распилено на станке');
     expect(css).not.toContain('.cnc-packet-card__status-icon--completed');
   });
 
   it('does not duplicate bath readiness with a check marker', () => {
-    const cardStart = page.indexOf('const CncTelegramBathCardView =');
-    const cardEnd = page.indexOf('function buildCncOrderSummaries', cardStart);
-    const bathCard = page.slice(cardStart, cardEnd);
-
-    expect(page).not.toContain('showReadyIcon');
-    expect(page).not.toContain('<CheckCircleFilled');
-    expect(bathCard).not.toContain('cnc-bath-card__ready-icon');
+    expect(board).not.toContain('showReadyIcon');
+    expect(board).not.toContain('<CheckCircleFilled');
+    expect(board).not.toContain('cnc-bath-card__ready-icon');
     expect(css).not.toContain('.cnc-bath-card__ready-icon');
   });
 
   it('shows CNC order totals directly on each card', () => {
-    expect(page).toContain('buildCncOrderSummaries(packet.items)');
-    expect(page.match(/label="Итоги по заказам"/g)).toHaveLength(2);
-    expect(page).toContain('className="cnc-packet-card__summaries" aria-label={label}');
-    expect(page).toContain('<CncOrderSummaryLine');
-    expect(page).toContain('aria-label={`Открыть заказ ${summary.orderName}`}');
-    expect(page).toContain('onOpenOrder(orderId)');
-    expect(page).toContain('summary.orderName');
-    expect(page).toContain('summary.orderId');
-    expect(page).toContain('summary.orderDeleted');
-    expect(page).toContain('OrderDeletedTag');
-    expect(page).toContain('ORDER_DELETED_REFERENCE_LINE_CLASS');
+    expect(cards).toContain('buildCncOrderSummaries(packet.items)');
+    expect(board.match(/label="Итоги по заказам"/g)).toHaveLength(2);
+    expect(cards).toContain('className="cnc-packet-card__summaries" aria-label={label}');
+    expect(cards).toContain('<CncOrderSummaryLine');
+    expect(cards).toContain('aria-label={`Открыть заказ ${summary.orderName}`}');
+    expect(cards).toContain('onOpenOrder(orderId)');
+    expect(cards).toContain('summary.orderName');
+    expect(cards).toContain('summary.orderId');
+    expect(cards).toContain('summary.orderDeleted');
+    expect(cards).toContain('OrderDeletedTag');
+    expect(cards).toContain('ORDER_DELETED_REFERENCE_LINE_CLASS');
     expect(css).toContain('.cnc-packet-card__summary.order-deleted-reference-line');
     expect(css).toContain('.cnc-packet-card__item.order-deleted-reference-line');
-    expect(page).not.toContain('summary.positions');
-    expect(page).toContain('summary.details');
-    expect(page).toContain('summary.orderId ??= item.orderId ?? item.matchOrderId ?? null');
+    expect(board).not.toContain('summary.positions');
+    expect(cards).toContain('summary.details');
+    expect(boardModel).toContain('summary.orderId ??= item.orderId ?? item.matchOrderId ?? null');
     expect(css).toContain('.cnc-packet-card__summaries');
     expect(css).toContain('font-size: 15px');
     expect(css).toContain('margin-bottom: 12px');
@@ -888,15 +922,15 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toContain('font-weight: 400');
     expect(css).toContain('.cnc-packet-card__program');
     expect(css).toMatch(/\.cnc-packet-card__program\s*\{[^}]*color: var\(--app-text-muted\);/);
-    expect(page).toContain('packet.cuttingSequenceNo');
-    expect(page).toContain('Номер раскроя файла станка');
+    expect(boardModel).toContain('packet.cuttingSequenceNo');
+    expect(cards).toContain('Номер раскроя файла станка');
     expect(css).toContain('.cnc-packet-card__sequence');
-    expect(page).toContain('cnc-packet-card__sequence-sign');
+    expect(cards).toContain('cnc-packet-card__sequence-sign');
     expect(css).toContain('.cnc-packet-card__sequence-sign');
     expect(css).toMatch(/\.cnc-packet-card__sequence\s*\{[^}]*color: #000;/);
     expect(css).toMatch(/\.cnc-packet-card__sequence-sign\s*\{[^}]*font-size: 0\.5em;/);
     expect(css).toContain('font-variant-numeric: tabular-nums');
-    expect(page).toContain('isCncReworkComment(comment)');
+    expect(cards).toContain('isCncReworkComment(comment)');
     expect(css).toMatch(/\.cnc-packet-card__note-rework\s*\{[^}]*color: #cf1322;[^}]*font-weight: 700;/);
     expect(css).toMatch(/\.cnc-packet-card__note-rework\.ant-typography\s*\{[^}]*color: #cf1322;/);
     const cncFileNameRules = css.match(/\.cnc-packet-card__note-file\s*\{[^}]*\}/g) ?? [];
@@ -921,10 +955,10 @@ describe('OrderStatusBoardPage UX guards', () => {
       /isCncCardSummaryOnly\(\s*cardDisplayMode,\s*standardCardOverrides,\s*cardKey,\s*\)/,
     );
     expect(page).toContain('<CncCardDisplayToggle');
-    expect(page).toContain('Показать стандартный вид карточки');
-    expect(page).toContain('Вернуть компактный вид карточки');
+    expect(cards).toContain('Показать стандартный вид карточки');
+    expect(cards).toContain('Вернуть компактный вид карточки');
     expect(page).toContain("data-cnc-card-view={minimal ? 'minimal' : summaryOnly ? 'compact' : 'standard'}");
-    expect(page).toContain('event.stopPropagation()');
+    expect(cards).toContain('event.stopPropagation()');
     expect(css).toContain('.cnc-card-display-toggle.ant-btn');
     expect(css).toContain('min-width: 40px');
     expect(css).toContain('min-height: 40px');
@@ -951,14 +985,14 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('adds a number-only compact MDF card mode', () => {
-    const packetCardStart = page.indexOf('const CncTelegramPacketCard =');
-    const packetMinimalStart = page.indexOf('if (minimal) {', packetCardStart);
-    const packetMinimalEnd = page.indexOf('\n\n  return (', packetMinimalStart);
-    const packetMinimal = page.slice(packetMinimalStart, packetMinimalEnd);
-    const bathCardStart = page.indexOf('const CncTelegramBathCardView =');
-    const bathMinimalStart = page.indexOf('{minimal ? (', bathCardStart);
-    const bathMinimalEnd = page.indexOf(') : (', bathMinimalStart);
-    const bathMinimal = page.slice(bathMinimalStart, bathMinimalEnd);
+    const packetCardStart = cards.indexOf('const CncTelegramPacketCard =');
+    const packetMinimalStart = cards.indexOf('if (minimal) {', packetCardStart);
+    const packetMinimalEnd = cards.indexOf('\n\n  return (', packetMinimalStart);
+    const packetMinimal = cards.slice(packetMinimalStart, packetMinimalEnd);
+    const bathCardStart = cards.indexOf('const CncTelegramBathCardView =');
+    const bathMinimalStart = cards.indexOf('{minimal ? (', bathCardStart);
+    const bathMinimalEnd = cards.indexOf(') : (', bathMinimalStart);
+    const bathMinimal = cards.slice(bathMinimalStart, bathMinimalEnd);
 
     expect(model).toContain("export type CncCardDisplayMode = 'standard' | 'compact' | 'minimal' | 'screenshot'");
     expect(page).toContain("cardDisplayMode === 'minimal' ? 'status-board-columns--cnc-minimal' : ''");
@@ -966,25 +1000,25 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("'var(--status-board-cnc-column-width, 132px)'");
     expect(page).toContain("'var(--status-board-cnc-column-width, 220px)'");
     expect(page).toContain("minimal={cardDisplayMode === 'minimal'}");
-    expect(page).toContain('const compactCutNumber = formatCncPacketCompactNumber(packet);');
-    expect(page).toContain('const displayCutJobNumber = cncPacketDisplayCutJobNumber(packet);');
+    expect(cards).toContain('const compactCutNumber = formatCncPacketCompactNumber(packet);');
+    expect(cards).toContain('const displayCutJobNumber = cncPacketDisplayCutJobNumber(packet);');
     expect(packetMinimal).toContain('href={cutJobPath}');
     expect(packetMinimal).toContain('cnc-compact-card__number cnc-compact-card__number--link');
-    expect(page).toContain('const cutJobPath = cncPacketCutJobPath(packet);');
-    expect(page).toContain('function cncPacketCutJobPath(packet: CncTelegramPacket): string | null');
-    expect(page).toContain('return packet.svgCutJobId != null');
-    expect(page).toContain('function cncPacketDisplayCutJobNumber(packet: CncTelegramPacket): string | null');
-    expect(page).toContain('const svgDisplayNumber = packet.svgCutJobDisplayNumber?.trim();');
-    expect(page).toContain("return cncPacketDisplayCutJobNumber(packet) ?? '—';");
-    expect(page).not.toContain('formatCncPacketBasisCutNumber');
-    expect(page).not.toContain('packet.svgCutSheets ?? []');
+    expect(cards).toContain('const cutJobPath = cncPacketCutJobPath(packet);');
+    expect(cards).toContain('function cncPacketCutJobPath(packet: CncTelegramPacket): string | null');
+    expect(cards).toContain('return packet.svgCutJobId != null');
+    expect(boardModel).toContain('function cncPacketDisplayCutJobNumber(packet: CncTelegramPacket): string | null');
+    expect(boardModel).toContain('const svgDisplayNumber = packet.svgCutJobDisplayNumber?.trim();');
+    expect(boardModel).toContain("return cncPacketDisplayCutJobNumber(packet) ?? '—';");
+    expect(board).not.toContain('formatCncPacketBasisCutNumber');
+    expect(board).not.toContain('packet.svgCutSheets ?? []');
     expect(packetMinimal).not.toContain('<span className="cnc-compact-card__ref-label">Раскрой</span>');
     expect(packetMinimal).not.toContain('<span className="cnc-compact-card__ref-label">Базис</span>');
     expect(packetMinimal).not.toContain('Базис');
     expect(bathMinimal).toContain('{bathCutNumber}');
     expect(bathMinimal).not.toContain('№');
-    expect(page).toContain("minimal ? 'cnc-bath-card--minimal cnc-compact-card' : ''");
-    expect(page).toContain("minimal ? 'cnc-bazis-cut-card--minimal cnc-compact-card' : ''");
+    expect(cards).toContain("minimal ? 'cnc-bath-card--minimal cnc-compact-card' : ''");
+    expect(cards).toContain("minimal ? 'cnc-bazis-cut-card--minimal cnc-compact-card' : ''");
     expect(page).toContain("minimal ? 'cnc-order-card--minimal cnc-compact-card' : ''");
     expect(cncOrderCard).toContain('{!minimal && (');
     expect(css).toContain('.status-board-columns--cnc-minimal .status-board-column__cards');
@@ -998,9 +1032,9 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('opens MDF machine-file sheet previews as a user-scoped display mode', () => {
-    const packetCardStart = page.indexOf('const CncTelegramPacketCard =');
-    const packetCardEnd = page.indexOf('CncTelegramPacketCard.displayName', packetCardStart);
-    const packetCard = page.slice(packetCardStart, packetCardEnd);
+    const packetCardStart = cards.indexOf('const CncTelegramPacketCard =');
+    const packetCardEnd = cards.indexOf('CncTelegramPacketCard.displayName', packetCardStart);
+    const packetCard = cards.slice(packetCardStart, packetCardEnd);
 
     expect(page).toContain("{ label: 'Скрин', value: 'screenshot' }");
     expect(page).toContain('screenshot: <PictureOutlined />');
@@ -1016,20 +1050,19 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('shows detail totals without position counts on every MDF card', () => {
-    const summaryLineStart = page.indexOf('const CncOrderSummaryLine:');
-    const summaryLineEnd = page.indexOf('interface CncTelegramPrintBoardProps', summaryLineStart);
-    const summaryLine = page.slice(summaryLineStart, summaryLineEnd);
-    const packetCardStart = page.indexOf('const CncTelegramPacketCard =');
-    const packetCardEnd = page.indexOf('const CncTelegramBathCardView =', packetCardStart);
-    const packetCard = page.slice(packetCardStart, packetCardEnd);
+    const summaryLineStart = cards.indexOf('const CncOrderSummaryLine:');
+    const summaryLineEnd = cards.indexOf('interface CncCardDisplayToggleProps', summaryLineStart);
+    const summaryLine = cards.slice(summaryLineStart, summaryLineEnd);
+    const packetCardStart = cards.indexOf('const CncTelegramPacketCard =');
+    const packetCardEnd = cards.indexOf('const CncTelegramBathCardView =', packetCardStart);
+    const packetCard = `${cards.slice(packetCardStart, packetCardEnd)}\n${sheetImagePreview}`;
     const bathCardStart = packetCardEnd;
-    const bathCardEnd = page.indexOf('interface CncBathPdfPreviewProps', bathCardStart);
-    const bathCard = page.slice(bathCardStart, bathCardEnd);
+    const bathCard = `${cards.slice(bathCardStart)}\n${bathSheetPreview}\n${bathSheetSvg}`;
     const compactMetaRule = css.match(
       /\.cnc-card--summary-only \.cnc-packet-card__summary-meta\s*\{[^}]*\}/s,
     )?.[0] ?? '';
 
-    expect(page).toContain("const CNC_ORDER_DETAILS_SEPARATOR = '\\u00A0\\u00A0-\\u00A0\\u00A0'");
+    expect(boardModel).toContain("const CNC_ORDER_DETAILS_SEPARATOR = '\\u00A0\\u00A0-\\u00A0\\u00A0'");
     expect(summaryLine).toContain('className="cnc-order-details-separator"');
     expect(summaryLine).toContain('{CNC_ORDER_DETAILS_SEPARATOR}');
     expect(summaryLine).toContain('{summary.details} дет.');
@@ -1038,8 +1071,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(packetCard).not.toContain('packet.itemCount');
     expect(bathCard).toContain('{bath.itemQuantityTotal} деталей');
     expect(bathCard).not.toContain('bath.positionCount');
-    expect(page).not.toContain('positions: number;');
-    expect(page).toContain('{summary.details} дет.');
+    expect(board).not.toContain('positions: number;');
+    expect(cards).toContain('{summary.details} дет.');
     expect(css).toMatch(
       /\.cnc-card--summary-only \.cnc-packet-card__summary-order[^}]*\{[^}]*font-size: 1\.2em;[^}]*color: var\(--app-text\);/s,
     );
@@ -1051,20 +1084,20 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('shows the bath cut-job number without a readiness check and removes terminal work', () => {
-    const actionsStart = page.indexOf('<div className="cnc-bath-card__actions">');
-    const actionsEnd = page.indexOf('</div>', actionsStart);
-    const actions = page.slice(actionsStart, actionsEnd);
-    expect(page).toContain('function formatCncBathCardCutNumber(');
-    expect(page).toContain('const displayCutNumber = bath.displayCutNumber?.trim();');
-    expect(page).toContain('if (displayCutNumber) return displayCutNumber;');
-    expect(page).toContain('return `В-${bath.cutJobId}`;');
-    expect(page).toContain('const bathCutNumber = formatCncBathCardCutNumber(bath);');
+    const actionsStart = cards.indexOf('<div className="cnc-bath-card__actions">');
+    const actionsEnd = cards.indexOf('</div>', actionsStart);
+    const actions = cards.slice(actionsStart, actionsEnd);
+    expect(boardModel).toContain('function formatCncBathCardCutNumber(');
+    expect(boardModel).toContain('const displayCutNumber = bath.displayCutNumber?.trim();');
+    expect(boardModel).toContain('if (displayCutNumber) return displayCutNumber;');
+    expect(boardModel).toContain('return `В-${bath.cutJobId}`;');
+    expect(cards).toContain('const bathCutNumber = formatCncBathCardCutNumber(bath);');
     expect(actions).toContain('className="cnc-bath-card__cut-result-badge"');
     expect(actions).toMatch(/>\s*\{bathCutNumber\}\s*<\/Tag>/);
     expect(actions).not.toContain('№{bath.cutNumber}');
-    expect(page).toContain('aria-label={`Номер карты раскроя ${bathCutNumber}`}');
-    expect(page).toMatch(/className="cnc-compact-card__number"[\s\S]*\{bathCutNumber\}/);
-    expect(page).not.toContain('aria-label={`Номер ванны ${bath.cutNumber}`}');
+    expect(cards).toContain('aria-label={`Номер карты раскроя ${bathCutNumber}`}');
+    expect(cards).toMatch(/className="cnc-compact-card__number"[\s\S]*\{bathCutNumber\}/);
+    expect(board).not.toContain('aria-label={`Номер ванны ${bath.cutNumber}`}');
     expect(actions).not.toContain('cnc-bath-card__ready-icon');
     expect(css).toMatch(
       /\.cnc-bath-card__actions\s*\{[^}]*align-items: center;/s,
@@ -1091,12 +1124,12 @@ describe('OrderStatusBoardPage UX guards', () => {
   it('writes the manual moves in one place and undoes a move in the moves of this moment', () => {
     // another card may have moved since the refused command was sent
     expect(page).toMatch(/const restoreCncManualMove = useCallback\([^\n]*=> \{\s*const next = \{ \.\.\.cncManualMovesRef\.current \};/);
-    expect(page.match(/setCncManualMoves\(/g)).toHaveLength(1);
-    expect(page.match(/cncManualMovesRef\.current = /g)).toHaveLength(1);
+    expect(board.match(/setCncManualMoves\(/g)).toHaveLength(1);
+    expect(board.match(/cncManualMovesRef\.current = /g)).toHaveLength(1);
   });
 
   it('keeps visible MDF columns fluid and switches narrow boards to order numbers only', () => {
-    expect(page).not.toContain('? buildCncDetailedDisplayColumns(columns)');
+    expect(board).not.toContain('? buildCncDetailedDisplayColumns(columns)');
     expect(css).toMatch(
       /\.status-board-columns--cnc\s*\{[^}]*display: grid;[^}]*grid-template-columns: repeat\(var\(--status-board-cnc-column-count, 5\), minmax\(0, 1fr\)\);/s,
     );
@@ -1116,9 +1149,8 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('prints the compact MDF board in landscape with repeated column headers', () => {
-    const printCardStart = page.indexOf('const CncTelegramPrintCard');
-    const printCardEnd = page.indexOf('interface CncCardDisplayToggleProps', printCardStart);
-    const printCard = page.slice(printCardStart, printCardEnd);
+    const printCardStart = printBoard.indexOf('const CncTelegramPrintCard');
+    const printCard = printBoard.slice(printCardStart);
     const toolbarPrintButtonStart = page.indexOf('className="status-board-toolbar__cnc-print"');
     const toolbarPrintButtonEnd = page.indexOf('</Tooltip>', toolbarPrintButtonStart);
     const toolbarPrintButton = page.slice(toolbarPrintButtonStart, toolbarPrintButtonEnd);
@@ -1132,22 +1164,22 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("cardDisplayMode !== 'standard' && createPortal(");
     expect(page).toContain('<CncTelegramPrintBoard');
     expect(page).toContain('displayMode={cardDisplayMode}');
-    expect(page).toContain('displayMode: CncCardDisplayMode;');
-    expect(page).toContain("className={`cnc-print-board cnc-print-board--${displayMode}`}");
-    expect(page).toContain('const cards: CncPrintCard[] = isCncOrderColumnKey(column.key)');
-    expect(page).toContain("kind: 'order' as const");
-    expect(page).toContain('order: entry.card');
+    expect(printBoard).toContain('displayMode: CncCardDisplayMode;');
+    expect(printBoard).toContain("className={`cnc-print-board cnc-print-board--${displayMode}`}");
+    expect(printBoard).toContain('const cards: CncPrintCard[] = isCncOrderColumnKey(column.key)');
+    expect(printBoard).toContain("kind: 'order' as const");
+    expect(printBoard).toContain('order: entry.card');
     expect(printCard).toContain("if (displayMode === 'minimal') {");
     expect(printCard).toContain('cnc-print-card--minimal');
     expect(printCard).toContain('cnc-print-card__minimal-number');
     expect(printCard).toContain('formatCncPacketCompactNumber(card.packet)');
     expect(printCard).toContain('formatStatusBoardOrderNumber(card.order)');
-    expect(page).toContain('card.packet.cuttingSequenceNo');
-    expect(page).toContain('cnc-print-card__sequence');
-    expect(page).toContain('cnc-print-card__sequence-sign');
-    expect(page).toContain('const rowCount = Math.max(');
-    expect(page).toContain('<thead>');
-    expect(page).toContain('<th key={column.key} scope="col">');
+    expect(printBoard).toContain('card.packet.cuttingSequenceNo');
+    expect(printBoard).toContain('cnc-print-card__sequence');
+    expect(printBoard).toContain('cnc-print-card__sequence-sign');
+    expect(printBoard).toContain('const rowCount = Math.max(');
+    expect(printBoard).toContain('<thead>');
+    expect(printBoard).toContain('<th key={column.key} scope="col">');
     expect(css).toContain('@page');
     expect(css).toContain('size: A4 landscape');
     expect(css).toContain('.cnc-print-board thead');
@@ -1176,7 +1208,7 @@ describe('OrderStatusBoardPage UX guards', () => {
   it('keeps CNC relation highlighting defaulted on and controlled by the Links switch', () => {
     expect(page).toContain('const [cncRelationsEnabled, setCncRelationsEnabled] = useState(true)');
     expect(page).toContain('const [activeCncRelation, setActiveCncRelation]');
-    expect(page).toContain("| { kind: 'order'; id: number }");
+    expect(boardModel).toContain("| { kind: 'order'; id: number }");
     expect(page).toContain('Связи');
     expect(page).toContain('checked={cncRelationsEnabled}');
     expect(page).toContain('if (!cncRelationsEnabled) setActiveCncRelation(null)');
@@ -1192,8 +1224,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('CNC_ORDER_STATUS_REFRESH_MS');
     expect(page).toContain('if (!cncStrongRefreshInFlightRef.current) startTransition(() => setCncOrderBoardLoading(false));');
     // the orders and the key of their request have one writer
-    expect(page.match(/setCncOrderBoard\(/g)).toHaveLength(1);
-    expect(page.match(/cncOrderBoardRef\.current = /g)).toHaveLength(1);
+    expect(board.match(/setCncOrderBoard\(/g)).toHaveLength(1);
+    expect(board.match(/cncOrderBoardRef\.current = /g)).toHaveLength(1);
     // returning to the persistent board keeps it on screen and refreshes in the background
     expect(page).toContain('const shownKey = mdfShownDataKey(datasetKey, authSession.getSessionGeneration());');
     expect(page).toContain('useSessionGenerationReset({ active, revisionRef: datasetRevisionRef, onReset: (shown) => {');
@@ -1201,15 +1233,15 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('    preserveInitialMdfSnapshotRef.current = false;\n    shownDatasetKeyRef.current = shown ?');
     // inline updates: unchanged cards keep their objects and shared inputs; the move entry point is stable
     expect(page).toContain('reuseUnchangedCncColumns(stableCncPeriodColumnsRef.current, columns)');
-    expect(page).not.toContain('MdfHybridMoveContext');
+    expect(board).not.toContain('MdfHybridMoveContext');
     expect(page).toContain('const hybridEntry = hybridMoveMeta?.get(cncManualMoveStorageKey(kind, id));');
     expect(page).toContain('renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies, movesBlocked]}');
     expect(page).toContain('hybridEntry={hybridEntry}');
     // a packet card navigates without subscribing to the location (no re-render of every card on a route change)
-    expect(page).toContain('const { navigator } = useContext(UNSAFE_NavigationContext);');
+    expect(cards).toContain('const { navigator } = useContext(UNSAFE_NavigationContext);');
     // a warmed snapshot shown later is refreshed in the background
     expect(page).toContain('if (initialMdfSnapshot && Date.now() - initialMdfSnapshot.createdAt > MDF_INITIAL_SNAPSHOT_FRESH_MS) {');
-    expect(page).toContain('navigator.push(cutJobPath);');
+    expect(cards).toContain('navigator.push(cutJobPath);');
     // column headers stick under the toolbar while the board scrolls (columns clip, not scroll)
     expect(css).toContain('.status-board-page--cnc .status-board-columns--cnc > .status-board-column {\n  overflow: clip;');
     expect(css).toContain('> .status-board-column > .status-board-column__header {\n  position: sticky;\n  top: 0;');
@@ -1225,35 +1257,35 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('const timer = window.setInterval(() => {');
     expect(page).toContain('}, CNC_ORDER_STATUS_REFRESH_MS);');
     expect(cncOrderCard).toContain("card.orderStatusName || 'Без статуса'");
-    expect(page).not.toContain('statusBadgeOverride={');
+    expect(board).not.toContain('statusBadgeOverride={');
     expect(page).toContain('getCncOrderRelationState');
-    expect(page).toContain('activeOrderKeys: ReadonlySet<string> | null;');
-    expect(page).toContain('activeOrderKeys: fingerprint.orderKeys,');
+    expect(boardModel).toContain('activeOrderKeys: ReadonlySet<string> | null;');
+    expect(boardModel).toContain('activeOrderKeys: fingerprint.orderKeys,');
     expect(page).toContain('const highlightedOrderKeys = relationContext?.activeOrderKeys ?? null;');
     expect(page).toContain('highlightedOrderKeys={highlightedOrderKeys}');
-    expect(page).toContain('highlightedOrderKeys.has(orderKey)');
-    expect(page).toContain('cncRelationOrderKeys(');
-    expect(page).toContain('cnc-order-number--highlighted');
+    expect(cards).toContain('highlightedOrderKeys.has(orderKey)');
+    expect(cards).toContain('cncRelationOrderKeys(');
+    expect(cards).toContain('cnc-order-number--highlighted');
     expect(page).toContain('const allBathCards = relationContext');
     expect(page).toContain('const allMachineFileCards = buildCncMachineColumnCards(');
     expect(page).toContain('machineFileCards.map((entry, cardIndex) =>');
     expect(page).toContain("kind: 'bazisCutSet',");
-    expect(page).toContain("active.kind === 'bazisCutSet'");
-    expect(page).toContain('export function cncRelationStatePriority');
+    expect(boardModel).toContain("active.kind === 'bazisCutSet'");
+    expect(boardModel).toContain('export function cncRelationStatePriority');
     expect(page).toContain('sortCncRelationCards');
-    expect(page).toContain('getCncPacketRelationState');
+    expect(boardModel).toContain('getCncPacketRelationState');
     expect(page).toContain('getCncBathRelationState');
-    expect(page).toContain("'order-mentioned'");
+    expect(boardModel).toContain("'order-mentioned'");
     expect(detailedMachine).toContain('CNC_OTHER_MATERIAL_MARKER_PATTERN');
-    expect(page).toContain('orderKeys: Set<string>');
-    expect(page).toContain('mentionedOrderKeys: Set<string>');
-    expect(page).toContain('addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId, item.matchOrderId)');
-    expect(page).toContain('addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId)');
-    expect(page).toContain('cncPacketTitleCommentOrderKeys(packet)');
-    expect(page).toContain('cncWholeOrderCommentOrderKeys');
-    expect(page).toContain('cncMentionedOrderKeysIntersect');
-    expect(page).toContain('packetMentionedOrderMatch && cncPacketHasOtherMaterialMarker(packet)');
-    expect(page).toContain('right.orderKeys.has(orderKey)');
+    expect(boardModel).toContain('orderKeys: Set<string>');
+    expect(boardModel).toContain('mentionedOrderKeys: Set<string>');
+    expect(boardModel).toContain('addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId, item.matchOrderId)');
+    expect(boardModel).toContain('addCncOrderRelationKeys(fingerprint, item.orderName, item.orderId)');
+    expect(boardModel).toContain('cncPacketTitleCommentOrderKeys(packet)');
+    expect(boardModel).toContain('cncWholeOrderCommentOrderKeys');
+    expect(boardModel).toContain('cncMentionedOrderKeysIntersect');
+    expect(boardModel).toContain('packetMentionedOrderMatch && cncPacketHasOtherMaterialMarker(packet)');
+    expect(boardModel).toContain('right.orderKeys.has(orderKey)');
     expect(page).toContain('event.stopPropagation()');
     expect(css).toContain('.cnc-relation-card--dimmed');
     expect(css).toContain('.cnc-relation-card--order-mentioned');
@@ -1275,16 +1307,16 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(model).toContain("orders_ready: { title: 'Готов к выдаче'");
     expect(model).toContain("orders_issued: { title: 'Выдан'");
     expect(page).toContain('Распилено {readiness.cutDetails}');
-    expect(page).toContain('if (packet.rework) continue;');
-    expect(page).toContain('if (!cncPacketCountsForMdfReadiness(packet)) continue;');
-    expect(page).toContain('if (!cncMaterialNameIsMdf(item.materialName)) continue;');
+    expect(boardModel).toContain('if (packet.rework) continue;');
+    expect(boardModel).toContain('if (!cncPacketCountsForMdfReadiness(packet)) continue;');
+    expect(boardModel).toContain('if (!cncMaterialNameIsMdf(item.materialName)) continue;');
     expect(page).toContain('Закатано {readiness.rolledDetails}');
     expect(page).toContain('Осталось {readiness.remainingDetails}');
-    expect(page).toContain('positionQuantities: new Map(Array.from(details,');
-    expect(page).toContain('indexCncOrderComposition(card)');
-    expect(page).toContain('cncOrderDetailSourceKeys(detail, numberCounts)');
-    expect(page).toContain('totalDetails - creditedQuantities.cut - creditedQuantities.rolled');
-    expect(page).toContain('const credited = readiness.creditedQuantities ?? { cut: 0, rolled: 0 }');
+    expect(boardModel).toContain('positionQuantities: new Map(Array.from(details,');
+    expect(boardModel).toContain('indexCncOrderComposition(card)');
+    expect(boardModel).toContain('cncOrderDetailSourceKeys(detail, numberCounts)');
+    expect(boardModel).toContain('totalDetails - creditedQuantities.cut - creditedQuantities.rolled');
+    expect(boardModel).toContain('const credited = readiness.creditedQuantities ?? { cut: 0, rolled: 0 }');
     expect(cncOrderCard).toContain('cnc-order-card__parts-total');
     expect(cncOrderCard).not.toContain('ormatPaymentSummary');
     expect(css).toMatch(/\.cnc-order-card__readiness\s*\{[^}]*display: grid;/s);
@@ -1318,7 +1350,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('if (initiallyVisible) return false;');
     expect(page).toContain('columnIndex < CNC_INITIAL_EAGER_COLUMNS');
     expect(page).toContain('cardIndex < CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN');
-    expect(page).not.toContain('}, 1_500);');
+    expect(board).not.toContain('}, 1_500);');
     expect(page).toContain('const cleanup = observeDeferredCncCard(element, () => setRevealed(true));');
     expect(page).toContain('fallbackLabel={label}');
     expect(page).toContain('onPointerEnter={() => setRevealed(true)}');
@@ -1371,9 +1403,9 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('frames non-MDF machine-file cards in brown based on file metadata and comments', () => {
-    expect(page).toContain('const otherMaterial = cncPacketHasOtherMaterialMarker(packet)');
-    expect(page).toContain("otherMaterial ? 'cnc-packet-card--other-material' : ''");
-    expect(page).toContain("data-cnc-material-kind={otherMaterial ? 'other' : undefined}");
+    expect(cards).toContain('const otherMaterial = cncPacketHasOtherMaterialMarker(packet)');
+    expect(cards).toContain("otherMaterial ? 'cnc-packet-card--other-material' : ''");
+    expect(cards).toContain("data-cnc-material-kind={otherMaterial ? 'other' : undefined}");
     expect(detailedMachine).toContain("packet.programName ?? ''");
     expect(detailedMachine).toContain('...packet.comments');
     expect(detailedMachine).toContain('CNC_OTHER_MATERIAL_MARKER_PATTERN');
@@ -1390,13 +1422,13 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(detailedMachine).toContain("export type CncDetailedMachineMatchKind = 'exact' | 'fallback' | 'whole_order' | 'order'");
     expect(detailedMachine).toContain('otherMaterial: boolean;');
     expect(detailedMachine).toContain('autoExpand: boolean;');
-    expect(page).toContain('const automaticallyExpanded = source.autoExpand && selectedDetailId !== null');
-    expect(page).toContain('const expanded = automaticallyExpanded || manuallyExpanded');
-    expect(page).toContain('setManuallyExpanded((current) => !current)');
-    expect(page).toContain("source.matchKind === 'order'");
-    expect(page).toContain('Развернуть карту файла станка');
-    expect(page).toContain('Свернуть карту файла станка');
-    expect(page).toContain('loadCncDetailedMachineSvgPreview(source, previewDetailId)');
+    expect(machineMaps).toContain('const automaticallyExpanded = source.autoExpand && selectedDetailId !== null');
+    expect(machineMaps).toContain('const expanded = automaticallyExpanded || manuallyExpanded');
+    expect(machineMaps).toContain('setManuallyExpanded((current) => !current)');
+    expect(machineMaps).toContain("source.matchKind === 'order'");
+    expect(machineMaps).toContain('Развернуть карту файла станка');
+    expect(machineMaps).toContain('Свернуть карту файла станка');
+    expect(machineMaps).toContain('loadCncDetailedMachineSvgPreview(source, previewDetailId)');
     expect(css).toContain('.cnc-detailed-machine-map--other-material');
     expect(css).toContain('.cnc-detailed-machine-map__toggle.ant-btn');
   });
@@ -1417,11 +1449,11 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('keeps Telegram import off the MDF board source', () => {
-    expect(page).not.toContain("import { CutTelegramImportModal } from '../cut/CutTelegramImportModal';");
-    expect(page).not.toContain('CutTelegramImportModal');
-    expect(page).not.toContain('Импорт из Telegram');
-    expect(page).not.toContain('telegramImportOpen');
-    expect(page).not.toContain('canImportTelegram');
+    expect(board).not.toContain("import { CutTelegramImportModal } from '../cut/CutTelegramImportModal';");
+    expect(board).not.toContain('CutTelegramImportModal');
+    expect(board).not.toContain('Импорт из Telegram');
+    expect(board).not.toContain('telegramImportOpen');
+    expect(board).not.toContain('canImportTelegram');
     expect(css).not.toContain('status-board-toolbar__telegram-import');
   });
 
@@ -1590,59 +1622,59 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('<CncDetailedMachineMaps');
     expect(page).toContain('buildCncDetailedMachineSources({');
     expect(page).toContain('detailedContext?.activeBath\n      ? buildCncDetailedMachineSources({');
-    expect(page).toContain('selectedDetailId: number | null;');
-    expect(page).toContain("source.matchKind === 'whole_order'");
-    expect(page).toContain('Выберите деталь на раскладке ванны, чтобы открыть предпросмотр');
+    expect(machineMaps).toContain('selectedDetailId: number | null;');
+    expect(machineMaps).toContain("source.matchKind === 'whole_order'");
+    expect(machineMaps).toContain('Выберите деталь на раскладке ванны, чтобы открыть предпросмотр');
     expect(page).toContain("const canViewCncCutMaps = can('cut.view')");
     expect(page).toContain('canViewCut={canViewCncCutMaps}');
-    expect(page).toContain('loadCncDetailedMachineSvgPreview(source, previewDetailId)');
-    expect(page).toContain('cncDetailedMachinePreviewsShareSheets(current, preview) ? current : preview');
-    expect(page).toContain('loadCncDetailedMachineScreenshot(imageUrl)');
-    expect(page).toContain('syncCncBathSelectedDetail(svgBodyRef.current, previewDetailId)');
-    expect(page).toContain('SVG недоступна — показан скрин');
-    expect(page).toContain('Для просмотра SVG-раскладки нужен доступ к разделу «Раскрой»');
-    expect(page).toContain('data-cnc-detailed-state');
-    expect(page).toContain('Свернуть подробный вид ванны');
-    expect(page).toContain('detailed ? false : true');
-    expect(page).toContain('buildCncBathDetailOrderFillMap');
-    expect(page).toContain('CNC_BATH_DETAIL_ORDER_FILL_COLORS');
-    expect(page).toContain("rect.setAttribute('fill', CNC_BATH_SHEET_BACKGROUND)");
-    expect(page).toContain("piece.querySelectorAll<SVGElement>('rect, path, line, polyline, polygon, circle, ellipse')");
-    expect(page).toContain("contour.setAttribute('stroke', fill)");
-    expect(page).toContain("contour.setAttribute('data-cnc-order-contour', 'true')");
-    expect(page).toContain('enlargeCncBathDetailText(piece, 2)');
-    expect(page).toContain("text.setAttribute('data-cnc-detailed-font-scale'");
-    expect(page).toContain('cncBathDetailCheckPoint');
-    expect(page).toContain('cncClampSvgCoordinate');
+    expect(machineMaps).toContain('loadCncDetailedMachineSvgPreview(source, previewDetailId)');
+    expect(machineMaps).toContain('cncDetailedMachinePreviewsShareSheets(current, preview) ? current : preview');
+    expect(machineMaps).toContain('loadCncDetailedMachineScreenshot(imageUrl)');
+    expect(machineMaps).toContain('syncCncBathSelectedDetail(svgBodyRef.current, previewDetailId)');
+    expect(machineMaps).toContain('SVG недоступна — показан скрин');
+    expect(machineMaps).toContain('Для просмотра SVG-раскладки нужен доступ к разделу «Раскрой»');
+    expect(cards).toContain('data-cnc-detailed-state');
+    expect(cards).toContain('Свернуть подробный вид ванны');
+    expect(bathSheetPreview).toContain('detailed ? false : true');
+    expect(bathSheetPreview).toContain('buildCncBathDetailOrderFillMap');
+    expect(bathSheetSvg).toContain('CNC_BATH_DETAIL_ORDER_FILL_COLORS');
+    expect(bathSheetSvg).toContain("rect.setAttribute('fill', CNC_BATH_SHEET_BACKGROUND)");
+    expect(bathSheetSvg).toContain("piece.querySelectorAll<SVGElement>('rect, path, line, polyline, polygon, circle, ellipse')");
+    expect(bathSheetSvg).toContain("contour.setAttribute('stroke', fill)");
+    expect(bathSheetSvg).toContain("contour.setAttribute('data-cnc-order-contour', 'true')");
+    expect(bathSheetSvg).toContain('enlargeCncBathDetailText(piece, 2)');
+    expect(bathSheetSvg).toContain("text.setAttribute('data-cnc-detailed-font-scale'");
+    expect(bathSheetSvg).toContain('cncBathDetailCheckPoint');
+    expect(bathSheetSvg).toContain('cncClampSvgCoordinate');
     expect(cutApi).toContain('pieceMetadata');
     expect(cutApi).toContain("params.append('pieceMetadata', 'on')");
-    expect(page).toContain('decorateCncBathSheetSvg');
-    expect(page).toContain('data-detail-id');
-    expect(page).toContain('cnc-bath-detail-check');
-    expect(page).toContain('const expanded = open;');
-    expect(page).not.toContain('const expanded = detailed || open;');
-    expect(page.match(/onClick=\{stopCncCardClickPropagation\}/g)?.length).toBeGreaterThanOrEqual(3);
-    expect(page).toContain('const interactive = relationsEnabled;');
-    expect(page).not.toContain('if (detailedEnabled) onSelectDetailedBath(bath.bathCardId);');
+    expect(bathSheetPreview).toContain('decorateCncBathSheetSvg');
+    expect(bathSheetSvg).toContain('data-detail-id');
+    expect(bathSheetSvg).toContain('cnc-bath-detail-check');
+    expect(bathSheetPreview).toContain('const expanded = open;');
+    expect(board).not.toContain('const expanded = detailed || open;');
+    expect(board.match(/onClick=\{stopCncCardClickPropagation\}/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(cards).toContain('const interactive = relationsEnabled;');
+    expect(board).not.toContain('if (detailedEnabled) onSelectDetailedBath(bath.bathCardId);');
     expect(page).toContain('onOpenDetailed={() => onSelectDetailedBath(bath.bathCardId)}');
-    expect(page).toContain('const [open, setOpen] = useState(detailed);');
-    expect(page).toContain('if (nextOpen) onOpenDetailed();');
-    expect(page).toContain('else if (detailed) onCloseDetailed();');
-    expect(page).toContain('syncCncBathSelectedDetail(sheetBodyRef.current, selectedDetailId)');
-    expect(page).toContain('loadedPreviewKeyRef.current = releaseCncPreviewLoadKey(');
-    expect(page).toContain('const loadedPdfKeyRef = useRef<string | null>(null)');
-    expect(page).toContain('loadedPdfKeyRef.current === pdfPreviewKey');
-    expect(page).toContain('loadedPdfKeyRef.current = pdfPreviewKey');
-    expect(page).toMatch(/loadedPdfKeyRef\.current = releaseCncPreviewLoadKey\(\s*loadedPdfKeyRef\.current,\s*pdfPreviewKey,\s*loaded,/);
-    expect(page).toMatch(
+    expect(bathSheetPreview).toContain('const [open, setOpen] = useState(detailed);');
+    expect(bathSheetPreview).toContain('if (nextOpen) onOpenDetailed();');
+    expect(bathSheetPreview).toContain('else if (detailed) onCloseDetailed();');
+    expect(bathSheetPreview).toContain('syncCncBathSelectedDetail(sheetBodyRef.current, selectedDetailId)');
+    expect(bathSheetPreview).toContain('loadedPreviewKeyRef.current = releaseCncPreviewLoadKey(');
+    expect(bathPdfPreview).toContain('const loadedPdfKeyRef = useRef<string | null>(null)');
+    expect(bathPdfPreview).toContain('loadedPdfKeyRef.current === pdfPreviewKey');
+    expect(bathPdfPreview).toContain('loadedPdfKeyRef.current = pdfPreviewKey');
+    expect(bathPdfPreview).toMatch(/loadedPdfKeyRef\.current = releaseCncPreviewLoadKey\(\s*loadedPdfKeyRef\.current,\s*pdfPreviewKey,\s*loaded,/);
+    expect(bathSheetPreview).toMatch(
       /const previewKey = useMemo\([\s\S]*?\[bath\.cutJobId, bath\.resultNo, bath\.sheets, completedKey, detailed, orderFillKey\],/,
     );
-    expect(page).not.toMatch(
+    expect(board).not.toMatch(
       /const previewKey = useMemo\([\s\S]*?\[[^\]]*selectedDetailId[^\]]*\],/,
     );
     expect(page).toContain('getCncPacketDisplayState');
-    expect(page).toContain('cncDetailFingerprintsIntersect');
-    expect(page).toContain('cncPacketWholeOrderIntersects');
+    expect(boardModel).toContain('cncDetailFingerprintsIntersect');
+    expect(boardModel).toContain('cncPacketWholeOrderIntersects');
     expect(css).toContain('.status-board-columns--cnc-detailed .cnc-today-column--detailed-covered');
     expect(css).toContain('visibility: hidden');
     expect(css).toContain('.cnc-detailed-workspace');
@@ -1676,14 +1708,14 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('keeps bath detail and PDF controls side by side and opens PDF only in a full preview modal', () => {
-    expect(page).toContain("useState<'items' | 'pdf' | null>(null)");
-    expect(page).toContain('className="cnc-bath-card__tabs"');
-    expect(page).toContain("activeAuxView === 'items'");
-    expect(page).toContain("activeAuxView === 'pdf'");
-    expect(page).toContain('aria-haspopup="dialog"');
-    expect(page).toContain('className="cnc-bath-card__pdf-modal"');
-    expect(page).toContain('width="min(96vw, 1440px)"');
-    expect(page).not.toContain('className="cnc-packet-card__sheet cnc-bath-card__pdf"');
+    expect(cards).toContain("useState<'items' | 'pdf' | null>(null)");
+    expect(cards).toContain('className="cnc-bath-card__tabs"');
+    expect(cards).toContain("activeAuxView === 'items'");
+    expect(cards).toContain("activeAuxView === 'pdf'");
+    expect(cards).toContain('aria-haspopup="dialog"');
+    expect(bathPdfPreview).toContain('className="cnc-bath-card__pdf-modal"');
+    expect(bathPdfPreview).toContain('width="min(96vw, 1440px)"');
+    expect(board).not.toContain('className="cnc-packet-card__sheet cnc-bath-card__pdf"');
     expect(css).toMatch(
       /\.cnc-bath-card__tabs\s*\{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/s,
     );
@@ -1694,11 +1726,9 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('keeps MDF machine file details and sheet preview as exclusive side-by-side tabs', () => {
-    const packetCardStart = page.indexOf('const CncTelegramPacketCard =');
-    const packetCardEnd = page.indexOf('interface CncTelegramSheetImagePreviewProps', packetCardStart);
-    const packetCard = page.slice(packetCardStart, packetCardEnd);
-    const sheetPreviewEnd = page.indexOf('interface CncTelegramBathCardViewProps', packetCardEnd);
-    const sheetPreview = page.slice(packetCardEnd, sheetPreviewEnd);
+    const packetCardStart = cards.indexOf('const CncTelegramPacketCard =');
+    const packetCardEnd = cards.indexOf('interface CncTelegramBathCardViewProps', packetCardStart);
+    const packetCard = cards.slice(packetCardStart, packetCardEnd);
 
     expect(packetCard).toContain("useState<'items' | 'sheet' | null>(null)");
     expect(packetCard).toContain('className="cnc-packet-card__tabs"');
@@ -1708,32 +1738,32 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(packetCard).toContain("current === 'sheet' ? null : 'sheet'");
     expect(packetCard).toContain('className="cnc-packet-card__items-panel"');
     expect(packetCard).not.toContain('className="cnc-packet-card__collapse compact-collapse"');
-    expect(sheetPreview).toContain('open: boolean;');
-    expect(sheetPreview).toContain('if (!open) return null;');
-    expect(sheetPreview).toContain('className="cnc-packet-card__sheet-panel"');
-    expect(sheetPreview).toContain('className="cnc-packet-card__sheet-actions"');
-    expect(sheetPreview).toContain('<CncPinchZoomImage');
-    expect(sheetPreview).toContain('viewportClassName="cnc-pinch-zoom--packet-sheet"');
-    expect(sheetPreview).toContain('const canGenerateLabels = labelDetailInstances.length > 0 && (hasCutSheetScope || cutMapFallbackImage !== null)');
-    expect(sheetPreview).toContain('cutMapFallbackImage={hasCutSheetScope ? null : cutMapFallbackImage}');
-    expect(sheetPreview).toContain('aria-haspopup="dialog"');
-    expect(sheetPreview).not.toContain('printSheetImage');
-    expect(sheetPreview.match(/<LazyCutSheetLabelGenerateAction/g)).toHaveLength(1);
-    expect(sheetPreview.match(/onClick=\{\(\) => setPrintPreviewOpen\(true\)\}/g)).toHaveLength(1);
-    expect(sheetPreview).not.toContain('cnc-packet-card__sheet-toolbar');
-    expect(sheetPreview).toContain('<ImagePrintPreviewModal');
-    expect(sheetPreview).toContain("status={generatedSvgPreview ? 'SVG-раскрой из задания' : 'Скрин из Telegram-чата'}");
-    expect(sheetPreview).toContain('printHeader={printHeader}');
+    expect(sheetImagePreview).toContain('open: boolean;');
+    expect(sheetImagePreview).toContain('if (!open) return null;');
+    expect(sheetImagePreview).toContain('className="cnc-packet-card__sheet-panel"');
+    expect(sheetImagePreview).toContain('className="cnc-packet-card__sheet-actions"');
+    expect(sheetImagePreview).toContain('<CncPinchZoomImage');
+    expect(sheetImagePreview).toContain('viewportClassName="cnc-pinch-zoom--packet-sheet"');
+    expect(sheetImagePreview).toContain('const canGenerateLabels = labelDetailInstances.length > 0 && (hasCutSheetScope || cutMapFallbackImage !== null)');
+    expect(sheetImagePreview).toContain('cutMapFallbackImage={hasCutSheetScope ? null : cutMapFallbackImage}');
+    expect(sheetImagePreview).toContain('aria-haspopup="dialog"');
+    expect(sheetImagePreview).not.toContain('printSheetImage');
+    expect(sheetImagePreview.match(/<LazyCutSheetLabelGenerateAction/g)).toHaveLength(1);
+    expect(sheetImagePreview.match(/onClick=\{\(\) => setPrintPreviewOpen\(true\)\}/g)).toHaveLength(1);
+    expect(sheetImagePreview).not.toContain('cnc-packet-card__sheet-toolbar');
+    expect(sheetImagePreview).toContain('<ImagePrintPreviewModal');
+    expect(sheetImagePreview).toContain("status={generatedSvgPreview ? 'SVG-раскрой из задания' : 'Скрин из Telegram-чата'}");
+    expect(sheetImagePreview).toContain('printHeader={printHeader}');
     expect(packetCard).toContain('cutJobDisplayNumber={cncPacketDisplayCutJobNumber(packet)}');
-    expect(sheetPreview).toContain('cutJobDisplayNumber,');
-    expect(sheetPreview).toContain("previewSource === 'screenshot' && printHeader");
-    expect(sheetPreview).toContain('className="cnc-packet-card__sheet-heading"');
+    expect(sheetImagePreview).toContain('cutJobDisplayNumber,');
+    expect(sheetImagePreview).toContain("previewSource === 'screenshot' && printHeader");
+    expect(sheetImagePreview).toContain('className="cnc-packet-card__sheet-heading"');
     expect(css).toMatch(/\.cnc-packet-card__sheet-heading\s*\{[^}]*font-weight:\s*400;/s);
-    expect(page).toContain('cutJobDisplayNumber: formatCncBathCardCutNumber(bath),');
-    expect(sheetPreview).toContain('printMode="stretch-page-height"');
+    expect(bathSheetPreview).toContain('cutJobDisplayNumber: formatCncBathCardCutNumber(bath),');
+    expect(sheetImagePreview).toContain('printMode="stretch-page-height"');
     expect(packetCard).toContain('const sheetPrintHeader = cncMachineFileCutPrintHeader(packet);');
-    expect(page).toContain('function cncMachineFileCutPrintHeader(packet: CncTelegramPacket)');
-    expect(page).toContain('return `Раскрой №${cardNumber}`;');
+    expect(cards).toContain('function cncMachineFileCutPrintHeader(packet: CncTelegramPacket)');
+    expect(cards).toContain('return `Раскрой №${cardNumber}`;');
     expect(imagePrintPreview).toContain('export const DEFAULT_IMAGE_PREVIEW_SCALE = 0.25;');
     expect(imagePrintPreview).toContain('printHeader?: string;');
     expect(imagePrintPreview).toContain("type ImagePrintMode = 'contain' | 'stretch-page-height';");
@@ -1761,14 +1791,14 @@ describe('OrderStatusBoardPage UX guards', () => {
   });
 
   it('shows the bath cut job name only inside detail and PDF preview headers', () => {
-    expect(page).not.toContain('className="cnc-bath-card__job"');
-    expect(page).toContain('className="cnc-bath-card__block-heading"');
-    expect(page).toContain('className="cnc-bath-card__block-heading cnc-bath-card__block-heading--modal"');
-    expect(page).toContain('className="cnc-bath-card__block-job" title={bath.cutJobName}');
-    expect(page).toContain('Список деталей');
-    expect(page).toContain('const bathDisplayCutNumber = formatCncBathCardCutNumber(bath);');
-    expect(page).toContain('Предпросмотр PDF · раскрой {bathDisplayCutNumber}');
-    expect(page).not.toContain('Предпросмотр PDF · раскрой №{bath.cutNumber}');
+    expect(board).not.toContain('className="cnc-bath-card__job"');
+    expect(cards).toContain('className="cnc-bath-card__block-heading"');
+    expect(bathPdfPreview).toContain('className="cnc-bath-card__block-heading cnc-bath-card__block-heading--modal"');
+    expect(cards).toContain('className="cnc-bath-card__block-job" title={bath.cutJobName}');
+    expect(cards).toContain('Список деталей');
+    expect(bathPdfPreview).toContain('const bathDisplayCutNumber = formatCncBathCardCutNumber(bath);');
+    expect(bathPdfPreview).toContain('Предпросмотр PDF · раскрой {bathDisplayCutNumber}');
+    expect(board).not.toContain('Предпросмотр PDF · раскрой №{bath.cutNumber}');
     expect(css).toContain('.cnc-bath-card__block-heading');
     expect(css).toContain('.cnc-bath-card__block-job');
   });
@@ -1781,13 +1811,13 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('Стандартный');
     expect(page).toContain('Средний');
     expect(page).toContain('Компактный');
-    expect(page).not.toContain('Минимальный');
+    expect(board).not.toContain('Минимальный');
     expect(page).toContain('formatStatusBoardOrderNumber(card)');
-    expect(page).toContain('trimmedText(card.orderName) || String(card.orderId)');
-    expect(page).not.toContain('card.orderName.trim() || String(card.orderId)');
-    expect(page).not.toContain('card.fullNumber');
-    expect(page).not.toContain('primaryStatusLabel');
-    expect(page).not.toContain('status-board-card__status-label');
+    expect(boardModel).toContain('trimmedText(card.orderName) || String(card.orderId)');
+    expect(board).not.toContain('card.orderName.trim() || String(card.orderId)');
+    expect(board).not.toContain('card.fullNumber');
+    expect(board).not.toContain('primaryStatusLabel');
+    expect(board).not.toContain('status-board-card__status-label');
     expect(page).toContain('status-board-card__identity');
     expect(page).toContain('status-board-card__status-badge');
     expect(page).toContain('status-board-card__standard-grid');
@@ -1953,7 +1983,7 @@ describe('hybrid MDF board wiring (engine active/read_only)', () => {
     expect(page).toContain('orderIds: mdfHybridExtraOrderIds,');
     expect(page).toContain('mdfHybridMissingPositionOrderIds(cncOrderStatusCards, mdfHybridSnapshot)');
     expect(hook).toContain('...(orderIdsRef.current.length ? { orderIds: orderIdsRef.current } : {}),');
-    expect(page).toContain('!readiness.unknown && readiness.totalDetails > 0 && readiness.remainingDetails === 0');
+    expect(boardModel).toContain('!readiness.unknown && readiness.totalDetails > 0 && readiness.remainingDetails === 0');
     expect(page).toContain('Учёт обновляется');
   });
 
@@ -1979,11 +2009,11 @@ describe('hybrid MDF board wiring (engine active/read_only)', () => {
   it('order search reaches old/completed engine cards; unknown bath coverage is not shown as zero', () => {
     expect(page).toContain('requestMdfSearchOrderNames(cncOrderFilters);');
     expect(page).toContain("mode={mdfHybridActive ? 'tags' : 'multiple'}");
-    expect(page).toContain("? 'Нет данных учёта о распиленных деталях'");
+    expect(cards).toContain("? 'Нет данных учёта о распиленных деталях'");
   });
 
   it('the card frame gates drags by the engine state and explains the block', () => {
-    const frame = slice('const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({', 'interface CncDetailedMachineMapsProps');
+    const frame = slice('const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({', 'function hybridCardMoveGate');
     expect(frame).toContain('hybridCardMoveGate(hybridEntry ?? undefined, sourceColumn)');
     expect(frame).toContain('const moveAvailable = movesEnabled && (!hybrid || hybrid.allowed) && destinations.length > 0;');
     expect(frame).toContain('|| !isMdfBackwardMove(kind, sourceColumn, destination.key)');
@@ -1995,9 +2025,9 @@ describe('hybrid MDF board wiring (engine active/read_only)', () => {
   it('shows only the searched-order totals in column headers while searching', () => {
     expect(page).toContain('const searchTotals = buildCncSearchedOrderTotals(column, searchOrderFilters);');
     expect(page).toContain('{!searchTotals ? (');
-    expect(page).not.toContain('{!searchTotals || !orderColumn ? (');
+    expect(board).not.toContain('{!searchTotals || !orderColumn ? (');
     expect(page).toContain('не МДФ: {searchTotals.otherDetails} дет.');
-    expect(page).toContain('if (isCncOrderColumnKey(column.key)) return buildCncColumnTotals(column, null);');
+    expect(boardModel).toContain('if (isCncOrderColumnKey(column.key)) return buildCncColumnTotals(column, null);');
   });
 
   it('closes the order-search dropdown after Enter or a pick', () => {

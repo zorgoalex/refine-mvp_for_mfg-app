@@ -9,7 +9,7 @@ import {
   applyMdfHiddenRulesToReadinessSources,
   resolveMdfBoardHiddenOrderStatusIds,
 } from './model';
-import { buildCncOrderReadiness, splitCncOrderCardsByManualColumn } from './OrderStatusBoardPage';
+import { buildCncOrderReadiness, splitCncOrderCardsByManualColumn } from './cncBoardModel';
 import { generateReadinessBoard, type ReadinessBoard } from './readinessGenerator.testutil';
 
 // Random companion of legacyReadinessParity.test.ts: the browser calculation and its backend port must agree

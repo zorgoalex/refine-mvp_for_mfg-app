@@ -1,7 +1,7 @@
 /**
  * Backend PORT of the MDF board's browser-side ORDER readiness.
  *
- * Source: `src/pages/orderStatusBoard/OrderStatusBoardPage.tsx`
+ * Source: `src/pages/orderStatusBoard/cncBoardModel.ts`
  *   - buildCncOrderReadiness            -> buildLegacyOrderReadiness
  *   - cncReadinessDetailKey             -> legacyReadinessDetailKey
  *   - normalizeCncOrderReadiness        -> normalizeLegacyOrderReadiness
@@ -193,7 +193,7 @@ export function legacyPacketCountsForMdfReadiness(
 }
 
 // ---------------------------------------------------------------------------
-// Small helpers (OrderStatusBoardPage.tsx / model.ts)
+// Small helpers (cncBoardModel.ts / model.ts)
 // ---------------------------------------------------------------------------
 
 function nonNegativeInteger(value: number): number {

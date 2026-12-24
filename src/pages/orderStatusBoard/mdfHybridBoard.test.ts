@@ -8,7 +8,7 @@ import {
   mdfHybridManualMoves,
   mdfHybridMissingPositionOrderIds,
 } from './mdfHybridBoard';
-import { buildCncOrderReadiness, splitCncOrderCardsByManualColumn } from './OrderStatusBoardPage';
+import { buildCncOrderReadiness, splitCncOrderCardsByManualColumn } from './cncBoardModel';
 
 const TOKEN = 'a'.repeat(64);
 const DIGEST = 'd'.repeat(64);

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCncOrderReadiness,
   splitCncOrderCardsByManualColumn,
-} from './OrderStatusBoardPage';
+} from './cncBoardModel';
 
 // Parity gate: the backend port (backend/src/modules/mdf-ledger/legacy/legacy-order-readiness.ts)
 // runs the same fixtures in legacy-order-readiness.test.ts. Both must produce `expected`.

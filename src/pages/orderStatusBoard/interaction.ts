@@ -1,3 +1,4 @@
+import type React from 'react';
 import { isApiError } from '../../api/apiError';
 import {
   isProductionActionPermissionDenied,
@@ -230,4 +231,17 @@ export function releaseCncPreviewLoadKey(
   loaded: boolean,
 ): string | null {
   return !loaded && currentKey === requestKey ? null : currentKey;
+}
+
+export function stopCncCardClickPropagation(event: React.MouseEvent<HTMLElement>): void {
+  event.stopPropagation();
+}
+
+export function stopCncCardNestedInteraction(event: React.SyntheticEvent<HTMLElement>): void {
+  event.stopPropagation();
+}
+
+export function errorMessage(error: unknown, fallback: string): string {
+  if (isApiError(error)) return error.message || fallback;
+  return error instanceof Error ? error.message : fallback;
 }

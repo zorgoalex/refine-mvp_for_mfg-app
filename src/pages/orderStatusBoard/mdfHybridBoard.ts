@@ -14,7 +14,7 @@ import type { OrderStatusBoardCard } from '../../api/types/orderStatusBoardApi.t
 import { cncMaterialNameIsMdf, cncPacketCountsForMdfReadiness } from './cncDetailedMachine';
 import { cncOrderDetailSourceKeys, indexCncOrderComposition } from './model';
 import { withLegacyBathDuplicates } from './mdfBathDuplicates';
-import type { CncBoardManualMoveState, CncOrderReadiness } from './OrderStatusBoardPage';
+import type { CncBoardManualMoveState, CncOrderReadiness } from './cncBoardModel';
 
 /**
  * Hybrid MDF board: the legacy screen on the engine's data (engine `active`/`read_only`).
