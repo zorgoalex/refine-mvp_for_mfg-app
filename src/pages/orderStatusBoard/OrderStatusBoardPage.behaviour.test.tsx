@@ -5,7 +5,9 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/apiError';
-import type { CncTelegramBathCard, CncTelegramTodayResponse } from '../../api/types/cncTelegramApi.types';
+import type {
+  CncTelegramBathCard, CncTelegramBazisCutSetCard, CncTelegramPacket, CncTelegramTodayColumn, CncTelegramTodayResponse,
+} from '../../api/types/cncTelegramApi.types';
 import type { OrderStatusBoardCard, OrderStatusBoardResponse } from '../../api/types/orderStatusBoardApi.types';
 import { subscribeReworkStart, type ReworkStartRequest } from '../orders/components/rework/reworkStartRequests';
 import { mdfPrint } from './mdfPrint/mdfPrintStore';
@@ -20,6 +22,9 @@ const api = vi.hoisted(() => ({
   prefetchMdfOrders: vi.fn(),
   orderBoard: vi.fn(),
   changeOrderStatus: vi.fn(),
+}));
+const columnPreferences = vi.hoisted(() => ({
+  settings: { hidden: [] as string[], order: [] as string[] }, saveSettings: async () => undefined,
 }));
 const rework = vi.hoisted(() => ({ ready: true, ids: new Set<number>(), explainNotReady: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }));
@@ -76,10 +81,9 @@ vi.mock('../calendar/hooks/useOrderStatuses', () => {
   return { useOrderStatuses: () => statuses };
 });
 vi.mock('../orders/components/rework/useReworkOrderStatusIds', () => ({ useReworkOrderStatusIds: () => rework }));
-vi.mock('../orders/components/tables/OrderDetailColumnSettings', () => {
-  const preferences = { settings: { hidden: [], order: [] }, saveSettings: async () => undefined };
-  return { useOrderDetailColumnPreferences: () => preferences };
-});
+vi.mock('../orders/components/tables/OrderDetailColumnSettings', () => ({
+  useOrderDetailColumnPreferences: () => columnPreferences,
+}));
 vi.mock('../../ui-variant/UiVariantProvider', () => ({ useOptionalUiVariant: () => ({ variant: 'workbench' }) }));
 vi.mock('../../ui-operational/OperationalPrimitives', () => ({
   useOperationalUi: () => false,
@@ -148,6 +152,48 @@ function today(baths: CncTelegramBathCard[], key: 'baths' | 'baths_laminated' = 
   };
 }
 
+function packet(packetId: string): CncTelegramPacket {
+  return {
+    packetId, externalPacketKey: packetId, cuttingSequenceNo: null, sourceChatId: 'test', sourceMessageId: null,
+    sourceThreadId: null, sourceVersion: 1, sourceCreatedAt: null, sourceUpdatedAt: null, workday: TODAY, machine: null,
+    programName: packetId, materialName: 'МДФ 16 мм', sheetImageUrl: null, sheetImageContentType: null,
+    sheetImageSizeBytes: null, parseStatus: 'parsed', completionStatus: 'pending', thumbsUp: false, completedAt: null,
+    rework: false, comments: [], tools: [], dowelingLinks: [], analysisWarnings: [], ocrEngine: null, parserVersion: '1',
+    cutLayout: null, allLinkedOrderDetailsPackedOrLater: false, allLinkedOrderDetailsIssuedOrLater: false,
+    itemCount: 1, itemQuantityTotal: 1, updatedAt: '2026-06-09T08:00:00.000Z',
+    items: [{
+      packetItemId: `${packetId}-1`, sourceItemKey: '1', orderName: `Т-${BATH_ORDER_ID}`, orderId: BATH_ORDER_ID,
+      detailNumber: 1, widthMm: 400, heightMm: 700, quantity: 1, source: 'vector', confidence: 1,
+      matchOrderId: BATH_ORDER_ID, matchDetailId: BATH_ORDER_ID * 10, matchDetailQuantity: 1, matchStatus: 'matched',
+      reviewNote: null, laminatedOrLater: false,
+    }],
+  };
+}
+
+function bazisCutSet(bazisCutSetId: number): CncTelegramBazisCutSetCard {
+  return {
+    bazisCutSetId, name: `БР-${bazisCutSetId}`, createdAt: '2026-06-09T08:00:00.000Z',
+    orderCount: 1, positionCount: 1, itemQuantityTotal: 1,
+    items: [{
+      orderId: BATH_ORDER_ID, orderName: `Т-${BATH_ORDER_ID}`, orderDeleted: false, detailId: BATH_ORDER_ID * 10,
+      detailNumber: 1, widthMm: 400, heightMm: 700, materialName: 'МДФ 16 мм', quantity: 1, packedOrLater: false,
+    }],
+  };
+}
+
+/** An answer with every column, as the server sends it: without manual moves of baths and Bazis sets. */
+function fullToday(cards: Partial<Record<CncTelegramTodayColumn['key'], Partial<CncTelegramTodayColumn>>>) {
+  const keys = ['parsed', 'completed', 'baths', 'baths_ready', 'completed_laminated', 'baths_laminated',
+    'completed_baths'] as const;
+  return {
+    ...today([]),
+    columns: keys.map((key): CncTelegramTodayColumn => {
+      const column = { key, title: key, total: 0, packets: [], baths: [], bazisCutSets: [], ...cards[key] };
+      return { ...column, total: column.packets.length + column.baths.length + column.bazisCutSets.length };
+    }),
+  };
+}
+
 function orderCard(orderId: number, statusId = 1, statusName = 'Новый'): OrderStatusBoardCard {
   return {
     orderId, orderName: `Т-${orderId}`, fullNumber: `Т-${orderId}`, clientId: 1, clientName: 'Тест Клиент',
@@ -175,8 +221,8 @@ function orderBoard(cards: OrderStatusBoardCard[]): OrderStatusBoardResponse {
   };
 }
 
-const manualMove = (cardId: string, targetColumn: string) => ({
-  cardKind: 'bath', cardId, targetColumn, version: 1, createdAt: '', createdByUserId: 7, updatedAt: '', updatedByUserId: 7,
+const manualMove = (cardId: string, targetColumn: string, cardKind = 'bath') => ({
+  cardKind, cardId, targetColumn, version: 1, createdAt: '', createdByUserId: 7, updatedAt: '', updatedByUserId: 7,
 });
 const movesResponse = (...moves: ReturnType<typeof manualMove>[]) => ({ generatedAt: '', moves });
 
@@ -186,7 +232,7 @@ const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const step = async (action: () => void) => { await act(async () => { action(); }); await flush(); };
 
-const mdfPage = (active = true) => <MemoryRouter initialEntries={['/mdf']}><MdfWorkBoardPage active={active} /></MemoryRouter>;
+const mdfPage = (active = true, url = '/mdf') => <MemoryRouter initialEntries={[url]}><MdfWorkBoardPage active={active} /></MemoryRouter>;
 const orderPage = () => <MemoryRouter initialEntries={['/order-board']}><OrderStatusBoardPage /></MemoryRouter>;
 
 const nodeMock = () => ({
@@ -230,6 +276,8 @@ function mdfCards(kind = 'bath'): Record<string, string[]> {
   }
   return shown;
 }
+const mdfColumn = (key: string) => host((props) => props['data-status-board-column-key'] === key)[0];
+const hideColumns = (...hidden: string[]) => { columnPreferences.settings = { hidden, order: [] }; };
 function menuOf(card: ReactTestInstance): ReactTestInstance {
   let menu: ReactTestInstance | null = card;
   while (menu && menu.type !== ('mock-dropdown' as never)) menu = menu.parent;
@@ -289,6 +337,7 @@ beforeEach(() => {
   [...Object.values(api), ...Object.values(toast), rework.explainNotReady].forEach((mock) => mock.mockReset());
   rework.ready = true;
   rework.ids.clear();
+  hideColumns();
   api.today.mockImplementation(async () => today([bath('A')]));
   api.moves.mockImplementation(async () => movesResponse());
   const ordersOf = async ({ orderIds }: { orderIds: number[] }) => orderBoard(orderIds.map((id) => orderCard(id)));
@@ -529,6 +578,73 @@ describe('MDF board: manual moves', () => {
     // then the board follows the server: a colleague has moved the second card on
     await step(() => control.resolve(movesResponse(manualMove('B', 'baths_laminated'))));
     expect(mdfCards()).toEqual({ baths: ['A'], baths_laminated: ['B'] });
+  });
+});
+
+describe('MDF board: manual moves and hidden columns', () => {
+  const cases = [
+    { kind: 'bath', id: 'A', own: 'baths', target: 'baths_ready', cards: { baths: [bath('A')] } },
+    { kind: 'bazisCutSet', id: '9001', own: 'parsed', target: 'completed', cards: { bazisCutSets: [bazisCutSet(9001)] } },
+    { kind: 'packet', id: 'P', own: 'parsed', target: 'completed', cards: { packets: [packet('P')] } },
+  ] as const;
+
+  it.each(cases)('$kind moved from a hidden column is shown and counted where it was moved', async (
+    { kind, id, own, target, cards },
+  ) => {
+    api.today.mockImplementation(async () => fullToday({ [own]: cards }));
+    api.moves.mockImplementation(async () => movesResponse(manualMove(id, target, kind)));
+    await open(mdfPage());
+    const shown = { cards: mdfCards(kind), orders: mdfCards('order'), header: textOf(mdfColumn(target).findByType('header')) };
+    expect(shown.cards).toEqual({ [target]: [id] });
+    await close();
+
+    hideColumns(own);
+    await open(mdfPage());
+    expect(mdfColumn(own)).toBeUndefined();
+    expect(mdfColumn(target).props['aria-label']).toContain(': 1 ');
+    expect({
+      cards: mdfCards(kind), orders: mdfCards('order'), header: textOf(mdfColumn(target).findByType('header')),
+    }).toEqual(shown);
+
+    await close();
+    await open(mdfPage(true, '/mdf?hideEmpty=1'));
+    expect(mdfCards(kind)).toEqual({ [target]: [id] });
+  });
+
+  it.each(cases)('$kind stays hidden when its column is hidden and it was not moved, or was moved into a hidden one', async (
+    { kind, id, own, target, cards },
+  ) => {
+    api.today.mockImplementation(async () => fullToday({ [own]: cards }));
+    hideColumns(own);
+    await open(mdfPage());
+    expect(mdfCards(kind)).toEqual({});
+    await close();
+
+    api.moves.mockImplementation(async () => movesResponse(manualMove(id, target, kind)));
+    hideColumns(target);
+    await open(mdfPage());
+    expect(mdfCards(kind)).toEqual({});
+    expect(mdfColumn(own)).toBeDefined();
+    expect(mdfColumn(target)).toBeUndefined();
+  });
+
+  it.each(cases)('$kind in a finished column appears only in a search, whatever its manual move', async (
+    { kind, id, own, target, cards },
+  ) => {
+    const terminal = kind === 'bath' ? 'completed_baths' : 'completed_laminated';
+    for (const [column, move] of [[own, terminal], [terminal, target]]) {
+      api.today.mockImplementation(async () => fullToday({ [column]: cards }));
+      api.moves.mockImplementation(async () => movesResponse(manualMove(id, move, kind)));
+      hideColumns(own);
+      await open(mdfPage());
+      expect(mdfCards(kind)).toEqual({});
+      expect(mdfColumn(terminal)).toBeUndefined();
+
+      const search = host((props) => props['aria-label'] === 'Фильтр МДФ-работ по номеру заказа')[0];
+      await step(() => { search.props.onChange([`Т-${BATH_ORDER_ID}`]); });
+      expect(mdfCards(kind)).toEqual({ [terminal]: [id] });
+      await close();
+    }
   });
 });
 

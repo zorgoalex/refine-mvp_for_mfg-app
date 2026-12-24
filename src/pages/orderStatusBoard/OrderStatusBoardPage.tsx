@@ -1976,13 +1976,17 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   );
   const cncVisibleColumns = useMemo(
     () => filterVisibleStatusBoardColumns(
-      cncShownDataColumns,
+      // before hiding: a card moved by hand out of a hidden column belongs to its target
+      applyCncManualMovesToColumns(cncShownDataColumns, cncBoardManualMoves, {
+        includeTerminalManualMoves: cncTerminalColumnsVisible || cncSearchActive,
+      }),
       cncColumnPreferences.settings.hidden,
       cncTerminalSearchVisibility.revealedColumnKeys,
     ).filter((column) =>
       isCncTerminalColumnKey(column.key) || !viewState.hideEmpty || column.total > 0,
     ),
-    [cncColumnPreferences.settings.hidden, cncShownDataColumns, cncTerminalSearchVisibility.revealedColumnKeys, viewState.hideEmpty],
+    [cncColumnPreferences.settings.hidden, cncBoardManualMoves, cncSearchActive, cncShownDataColumns,
+      cncTerminalColumnsVisible, cncTerminalSearchVisibility.revealedColumnKeys, viewState.hideEmpty],
   );
   const cncPlaceholderColumns = useMemo(
     () =>
