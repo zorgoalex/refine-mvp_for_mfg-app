@@ -33,7 +33,7 @@ import {
   type MdfHybridBoard,
   type MdfHybridCardMeta,
 } from './mdfHybridBoard';
-import { keepsShownMdfBoard, mdfShownDataKey, resetMdfBoardForNewSession } from './mdfBoardSessionData';
+import { keepsShownMdfBoard, mdfShownDataKey } from './mdfBoardSessionData';
 import {
   orderStatusOptionColumns,
   reuseIfSameData,
@@ -94,7 +94,7 @@ import { TouchBackend } from 'react-dnd-touch-backend';
 import { UNSAFE_NavigationContext, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTabStore } from '../../stores/tabStore';
 import { createMdfOpeningSearchMemory } from './mdfOpeningSearchMemory';
-import { readMdfBoardPeriod, writeMdfBoardPeriod } from '../../utils/mdfBoardDailyPeriod';
+import { mdfOpeningPeriod, readMdfBoardPeriod, writeMdfBoardPeriod } from '../../utils/mdfBoardDailyPeriod';
 import { isApiError } from '../../api/apiError';
 import { cncTelegramApi } from '../../api/cncTelegramApi';
 import { cutApi } from '../../api/cutApi';
@@ -154,7 +154,6 @@ import {
 import {
   buildCncOrderSearchDateRange,
   mdfBoardQueryPeriod,
-  mdfOpeningPeriod,
   buildCncOrderFilterOptions,
   buildOrderStatusBoardDatasetKey,
   buildCncOrderMissingDetails,
@@ -427,6 +426,11 @@ export type CncRelationCardState =
   | 'related'
   | 'order-mentioned'
   | 'dimmed';
+/** The orders of the MDF board and the request they were read with (see buildCncOrderStatusBoardRequestKey). */
+interface CncOrderBoardRecord {
+  key: string;
+  board: OrderStatusBoardResponse;
+}
 interface MdfInitialSnapshot {
   createdAt: number;
   manualMoves: CncBoardManualMoveState;
@@ -434,7 +438,7 @@ interface MdfInitialSnapshot {
   /** `dateFrom` the `today` read used: the page takes the snapshot only for its own opening range. */
   dateFrom: string;
   today: CncTelegramTodayResponse;
-  orderBoard: OrderStatusBoardResponse | null;
+  orderBoard: CncOrderBoardRecord | null;
 }
 
 const MDF_INITIAL_SNAPSHOT_MAX_AGE_MS = 30_000;
@@ -635,6 +639,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const finePointer = !touchBoardDragEnabled;
   const { canViewFinancials } = useOrderFinancialVisibility();
   const canViewCncCutMaps = can('cut.view');
+  const canViewOrderHistory = can('orders.view');
   // §5.6 finding 9: literal permission check for moving MDF published-board cards, separate from
   // engine/card readiness.
   const canMoveMdfPublishedCards = can('production.tasks.update');
@@ -760,7 +765,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const mdfHybridActive = mdfBoardRenderMode === 'published'
     && featureFlags.mdfHybridBoard
     && searchParams.get('mdfView') !== 'engine';
-  const [cncHistoryOpen, setCncHistoryOpen] = useState(false);
+  const [cncHistorySwitchedOn, setCncHistoryOpen] = useState(false);
+  const cncHistoryOpen = cncHistorySwitchedOn && canViewOrderHistory;
   const [cncHistoryCollapsed, setCncHistoryCollapsed] = useState(false);
   const [cncHistoryOrderId, setCncHistoryOrderId] = useState<number | null>(null);
   const [cncHistoryOrderNumber, setCncHistoryOrderNumber] = useState<string | null>(null);
@@ -797,8 +803,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     viewState.view,
   ]);
   const preserveInitialMdfSnapshotRef = useRef(Boolean(initialMdfSnapshot));
-  const preserveInitialMdfOrderBoardRef = useRef(Boolean(initialMdfSnapshot?.orderBoard));
-  const preserveInitialMdfManualMovesRef = useRef(Boolean(initialMdfSnapshot));
   const [searchDraft, setSearchDraft] = useState(viewState.search);
   const [board, setBoard] = useState<OrderStatusBoardResponse | null>(null);
   // written next to every setBoard: parallel column pages merge into the latest board
@@ -806,8 +810,9 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const [cncToday, setCncToday] = useState<CncTelegramTodayResponse | null>(
     initialMdfSnapshot?.today ?? null,
   );
-  const [cncOrderBoard, setCncOrderBoard] =
-    useState<OrderStatusBoardResponse | null>(initialMdfSnapshot?.orderBoard ?? null);
+  const [cncOrderBoard, setCncOrderBoard] = useState(initialMdfSnapshot?.orderBoard ?? null);
+  // the latest read orders: known here even while the render that shows them is deferred
+  const cncOrderBoardRef = useRef(cncOrderBoard);
   // the dataset the board currently shows (see the activation effect)
   const shownDatasetKeyRef = useRef<string | null>(null);
   const hasShownData = Boolean(cncToday || board);
@@ -868,9 +873,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     initialMdfSnapshot?.manualMoves ?? {},
   );
   const cncManualMovesRef = useRef(cncManualMoves);
+  // a full read of the board is running: the timers wait for it
   const cncStrongRefreshInFlightRef = useRef(false);
-  const cncAuxiliaryRefreshRevisionRef = useRef(0);
-  const cncOrderBoardRequestKeyRef = useRef<string | null>(null);
   const cncManualMoveRequestSeqRef = useRef<Record<string, number>>({});
   const [mdfReturnIntent, setMdfReturnIntent] = useState<MdfReturnIntent | null>(null);
   const [mdfCorrectionReturn, setMdfCorrectionReturn] = useState<{
@@ -889,7 +893,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const isPacker = isPackerUser(currentUser);
 
   useEffect(() => {
-    if (initialMdfSnapshot) clearMdfInitialSnapshot(initialMdfSnapshot);
+    if (initialMdfSnapshot) dropMdfEarlyReads();
   }, [initialMdfSnapshot]);
 
   // The only writer of the manual moves. Unchanged moves keep their object (every card depends on them).
@@ -904,6 +908,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     else delete next[key];
     applyCncManualMoves(next);
   }, [applyCncManualMoves]);
+
+  // The only writer of the MDF board's orders.
+  const applyCncOrderBoard = useCallback((next: CncOrderBoardRecord | null) => {
+    cncOrderBoardRef.current = next;
+    setCncOrderBoard(next);
+  }, []);
 
   const fetchCncManualMoves = useCallback(async (
     options?: RequestOptions,
@@ -1034,168 +1044,123 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setPendingOrders(new Set(next));
   }, []);
 
+  // Both loaders return whether their data was applied: a newer read (or a session change) overtakes the one in flight.
+  const loadMdfBoard = useCallback(async (revision: number, options: { preserveLoading?: boolean }) => {
+    const currentViewState = viewStateRef.current;
+    const focusBathCardId = currentViewState.cncCardKind === 'bath' && currentViewState.cncCardId
+      ? currentViewState.cncCardId : null;
+    const { dateFrom, dateTo } = buildCncOrderSearchDateRange(
+      currentViewState.cncWorkday ?? dayjs().format('YYYY-MM-DD'),
+      currentViewState.cncOrderSearchPeriod,
+    );
+    const [response, manualMoves] = await Promise.all([
+      cncTelegramApi.consumePrefetchedToday({
+        dateFrom,
+        dateTo,
+        operationalWindow: 'two_months',
+        ...(focusBathCardId ? { focusBathCardId } : {}),
+      }, { cache: 'no-store' }),
+      fetchCncManualMoves({ cache: 'no-store' }),
+      refetchMdfBoardSettings(),
+    ]);
+    const orderIds = collectCncOrderIds(response.columns);
+    const readOrderBoard = () => fetchCncOrderStatusBoard(orderIds, currentViewState, { cache: 'no-store' });
+    // orders the shell has read already are shown in one render with their cards
+    const orderBoardWasPrefetched = hasPrefetchedCncOrderStatusBoard(orderIds, currentViewState);
+    const prefetchedOrders = orderBoardWasPrefetched ? readOrderBoard() : null;
+    dropMdfEarlyReads(); // what this opening did not take is out of date for the next read
+    const prefetchedOrderBoard = prefetchedOrders && await prefetchedOrders;
+    if (datasetRevisionRef.current !== revision) return false;
+    setCncToday(response);
+    setCncTodayFocusBathCardId(focusBathCardId);
+    cncTodaySettledRevisionRef.current = revision;
+    setCncTodaySettledRevision(revision);
+    applyCncManualMoves(manualMoves);
+    if (!options.preserveLoading) applyCncOrderBoard(null);
+    setStale(false);
+    replacePending(new Set());
+    if (orderBoardWasPrefetched) applyCncOrderBoard(prefetchedOrderBoard);
+    setCncOrderBoardLoading(!orderBoardWasPrefetched);
+    setLoading(false);
+    if (orderBoardWasPrefetched) return true;
+    const orderBoardResponse = await readOrderBoard();
+    if (datasetRevisionRef.current !== revision) return false;
+    // the orders stop "loading" in the same (deferred) render that shows them
+    startTransition(() => {
+      applyCncOrderBoard(orderBoardResponse);
+      setCncOrderBoardLoading(false);
+    });
+    return true;
+  }, [applyCncManualMoves, applyCncOrderBoard, fetchCncManualMoves, refetchMdfBoardSettings, replacePending]);
+
+  const loadOrderBoard = useCallback(async (revision: number) => {
+    const response = await orderStatusBoardApi.get(toOrderStatusBoardQuery(viewStateRef.current));
+    if (datasetRevisionRef.current !== revision) return false;
+    boardRef.current = response;
+    setBoard(response);
+    setStale(false);
+    if (!commandInFlightRef.current && pendingRef.current.size > 0) {
+      replacePending(new Set());
+    }
+    setLoading(false);
+
+    const focusOrderId = focusOrderRef.current;
+    if (focusOrderId !== null) {
+      focusOrderRef.current = null;
+      const revealTouchMovedCard = revealTouchMovedCardRef.current;
+      revealTouchMovedCardRef.current = false;
+      window.requestAnimationFrame(() => {
+        const movedCard = document.querySelector<HTMLElement>(
+          `[data-status-board-order-id="${focusOrderId}"]`,
+        );
+        if (revealTouchMovedCard && movedCard) {
+          const cards = movedCard.closest<HTMLElement>('.status-board-column__cards');
+          if (
+            revealOrderStatusBoardCard(
+              movedCard,
+              boardViewportRef.current,
+              cards,
+              window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+            )
+          ) {
+            return;
+          }
+        }
+        restoreOrderStatusBoardFocus(
+          focusOrderId,
+          actionFocusRef.current,
+          () => movedCard,
+          () => document.getElementById('status-board-title'),
+        );
+      });
+    }
+    return true;
+  }, [replacePending]);
+
   const fetchInitial = useCallback(
     async (options: { mutationRefetch?: boolean; preserveLoading?: boolean } = {}) => {
       const revision = ++datasetRevisionRef.current;
+      cncStrongRefreshInFlightRef.current = true;
       if (!options.preserveLoading) setLoading(true);
       setLoadError(null);
       loadingColumnTokensRef.current.clear();
       setLoadingColumns(new Set());
       try {
-        if (
-          isPackerUser(authSession.getUser()) &&
-          viewStateRef.current.view !== 'order'
-        ) {
+        const { view } = viewStateRef.current;
+        if (isPackerUser(authSession.getUser()) && view !== 'order') {
           setLoading(false);
           return false;
         }
-        if (viewStateRef.current.view === 'cnc_today') {
-          const currentViewState = viewStateRef.current;
-          const auxiliaryRevision = ++cncAuxiliaryRefreshRevisionRef.current;
-          cncStrongRefreshInFlightRef.current = true;
-          let orderBoardApplied = false;
-          const workday = currentViewState.cncWorkday ?? dayjs().format('YYYY-MM-DD');
-          const displayRange = buildCncOrderSearchDateRange(
-            workday,
-            currentViewState.cncOrderSearchPeriod,
-          );
-          try {
-            const [response, manualMoves] = await Promise.all([
-              cncTelegramApi.consumePrefetchedToday({
-                dateFrom: displayRange.dateFrom,
-                dateTo: displayRange.dateTo,
-                operationalWindow: 'two_months',
-                ...(currentViewState.cncCardKind === 'bath' && currentViewState.cncCardId
-                  ? { focusBathCardId: currentViewState.cncCardId } : {}),
-              }, { cache: 'no-store' }),
-              fetchCncManualMoves({ cache: 'no-store' }),
-              refetchMdfBoardSettings(),
-            ]);
-            const refreshedOrderIds = collectCncOrderIds(response.columns);
-            const orderSortPreference = {
-              sortBy: currentViewState.sortBy,
-              sortOrder: currentViewState.sortOrder,
-            };
-            const orderBoardWasPrefetched = hasPrefetchedCncOrderStatusBoard(
-              refreshedOrderIds,
-              orderSortPreference,
-            );
-            const prefetchedOrderBoard = orderBoardWasPrefetched
-              ? await fetchCncOrderStatusBoard(
-                  refreshedOrderIds,
-                  orderSortPreference,
-                  { cache: 'no-store' },
-                )
-              : null;
-            if (
-              datasetRevisionRef.current !== revision
-              || cncAuxiliaryRefreshRevisionRef.current !== auxiliaryRevision
-            ) return false;
-            setCncToday(response);
-            setCncTodayFocusBathCardId(currentViewState.cncCardKind === 'bath' && currentViewState.cncCardId
-              ? currentViewState.cncCardId : null);
-            cncTodaySettledRevisionRef.current = revision;
-            setCncTodaySettledRevision(revision);
-            applyCncManualMoves(manualMoves);
-            if (!options.preserveLoading) setCncOrderBoard(null);
-            boardRef.current = null;
-            setBoard(null);
-            setStale(false);
-            replacePending(new Set());
-            if (orderBoardWasPrefetched) {
-              cncOrderBoardRequestKeyRef.current = buildCncOrderStatusBoardRequestKey(
-                refreshedOrderIds,
-                currentViewState,
-              );
-              rememberCncOrderBoardKey(prefetchedOrderBoard, cncOrderBoardRequestKeyRef.current);
-              setCncOrderBoard(prefetchedOrderBoard);
-            }
-            setCncOrderBoardLoading(!orderBoardWasPrefetched);
-            setLoading(false);
-            if (orderBoardWasPrefetched) return true;
-            const orderBoardResponse = await fetchCncOrderStatusBoard(
-              refreshedOrderIds,
-              orderSortPreference,
-              { cache: 'no-store' },
-            );
-            if (
-              datasetRevisionRef.current !== revision
-              || cncAuxiliaryRefreshRevisionRef.current !== auxiliaryRevision
-            ) {
-              return false;
-            }
-            cncOrderBoardRequestKeyRef.current = buildCncOrderStatusBoardRequestKey(
-              refreshedOrderIds,
-              currentViewState,
-            );
-            rememberCncOrderBoardKey(orderBoardResponse, cncOrderBoardRequestKeyRef.current);
-            // the orders stop "loading" in the same (deferred) render that shows them
-            startTransition(() => {
-              setCncOrderBoard(orderBoardResponse);
-              setCncOrderBoardLoading(false);
-            });
-            orderBoardApplied = true;
-            return true;
-          } finally {
-            if (cncAuxiliaryRefreshRevisionRef.current === auxiliaryRevision) {
-              cncStrongRefreshInFlightRef.current = false;
-              if (!orderBoardApplied) setCncOrderBoardLoading(false);
-            }
-          }
-        }
-
-        const response = await orderStatusBoardApi.get(
-          toOrderStatusBoardQuery(viewStateRef.current),
-        );
-        if (datasetRevisionRef.current !== revision) return false;
-        boardRef.current = response;
-        setBoard(response);
-        setCncToday(null);
-        setCncOrderBoard(null);
-        setStale(false);
-        if (!commandInFlightRef.current && pendingRef.current.size > 0) {
-          replacePending(new Set());
-        }
-        setLoading(false);
-
-        const focusOrderId = focusOrderRef.current;
-        if (focusOrderId !== null) {
-          focusOrderRef.current = null;
-          const revealTouchMovedCard = revealTouchMovedCardRef.current;
-          revealTouchMovedCardRef.current = false;
-          window.requestAnimationFrame(() => {
-            const movedCard = document.querySelector<HTMLElement>(
-              `[data-status-board-order-id="${focusOrderId}"]`,
-            );
-            if (revealTouchMovedCard && movedCard) {
-              const cards = movedCard.closest<HTMLElement>('.status-board-column__cards');
-              if (
-                revealOrderStatusBoardCard(
-                  movedCard,
-                  boardViewportRef.current,
-                  cards,
-                  window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-                )
-              ) {
-                return;
-              }
-            }
-            restoreOrderStatusBoardFocus(
-              focusOrderId,
-              actionFocusRef.current,
-              () => movedCard,
-              () => document.getElementById('status-board-title'),
-            );
-          });
-        }
-        return true;
+        return await (view === 'cnc_today' ? loadMdfBoard(revision, options) : loadOrderBoard(revision));
       } catch (error) {
+        dropMdfEarlyReads(); // a failed opening did not take them: they are out of date for the next read too
         if (datasetRevisionRef.current !== revision) return false;
         cncTodaySettledRevisionRef.current = revision;
         setCncTodaySettledRevision(revision);
         const text = errorMessage(error, 'Не удалось загрузить доску статусов.');
         setLoadError(text);
         setLoading(false);
+        setCncOrderBoardLoading(false);
         if (options.mutationRefetch) {
           setStale(true);
           setAnnouncement(
@@ -1203,15 +1168,22 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           );
         }
         return false;
+      } finally {
+        if (datasetRevisionRef.current === revision) cncStrongRefreshInFlightRef.current = false;
       }
     },
-    [applyCncManualMoves, fetchCncManualMoves, refetchMdfBoardSettings, replacePending],
+    [loadMdfBoard, loadOrderBoard],
   );
+
+  const clearShownData = () => {
+    boardRef.current = null;
+    setBoard(null);
+    setCncToday(null);
+    applyCncOrderBoard(null);
+  };
 
   // A re-login or a permission/scope change drops what the board shows at once (also while it is hidden or a
   // background read is still running); a shown board reads its dataset again under the new session.
-  const datasetKeyRef = useRef(datasetKey);
-  datasetKeyRef.current = datasetKey;
   useSessionGenerationReset({ active, revisionRef: datasetRevisionRef, onReset: (shown) => {
     // Open return dialogs, the history panel and the print preview show orders, details and baths of the old scope: they close, and a
     // return selection still resolving is superseded (its late answer would reopen it).
@@ -1224,20 +1196,11 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setCncHistoryOrderNumber(null);
     // the print preview holds a copy of the old scope's cards
     mdfPrint.close();
-    resetMdfBoardForNewSession({
-    // a hidden board mounted with a prefetched snapshot must load under the new session when it is shown
-    dropInitialSnapshot: () => {
-      preserveInitialMdfSnapshotRef.current = false;
-      preserveInitialMdfOrderBoardRef.current = false;
-      preserveInitialMdfManualMovesRef.current = false;
-    },
-    dropAuxiliaryReads: () => { cncAuxiliaryRefreshRevisionRef.current += 1; },
-    clearBoard: () => { boardRef.current = null; setBoard(null); },
-    clearToday: () => { setCncToday(null); },
-    clearOrderBoard: () => { cncOrderBoardRequestKeyRef.current = null; setCncOrderBoard(null); },
-    setShownKey: (key) => { shownDatasetKeyRef.current = key; },
-    reload: () => { void fetchInitial(); },
-  }, { shown, datasetKey: datasetKeyRef.current, sessionGeneration: authSession.getSessionGeneration() });
+    clearShownData();
+    // a board warmed hidden still holds its start snapshot: it is dropped too, the next showing reads in full
+    preserveInitialMdfSnapshotRef.current = false;
+    shownDatasetKeyRef.current = shown ? mdfShownDataKey(datasetKey, authSession.getSessionGeneration()) : null;
+    if (shown) void fetchInitial();
   } });
 
   useEffect(() => {
@@ -1265,10 +1228,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       return;
     }
     shownDatasetKeyRef.current = shownKey;
-    setBoard(null);
-    boardRef.current = null;
-    setCncToday(null);
-    setCncOrderBoard(null);
+    clearShownData();
     setStale(false);
     loadingColumnTokensRef.current.clear();
     void fetchInitial();
@@ -1736,10 +1696,10 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const stableCncOrderBoardColumnsRef = useRef<OrderStatusBoardColumn[] | null>(null);
   const cncOrderBoardColumns = useMemo(() => {
     const stable = reuseUnchangedOrderBoardColumns(stableCncOrderBoardColumnsRef.current,
-      filterBoardColumns('production', cncOrderBoard?.columns ?? [], true));
+      filterBoardColumns('production', cncOrderBoard?.board.columns ?? [], true));
     stableCncOrderBoardColumnsRef.current = stable;
     return stable;
-  }, [cncOrderBoard?.columns]);
+  }, [cncOrderBoard?.board.columns]);
   const cncOrderStatusCards = useMemo(
     () => buildCncOrderStatusCards(cncOrderBoardColumns, cncOrderIds),
     [cncOrderBoardColumns, cncOrderIds],
@@ -2036,74 +1996,52 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   useEffect(() => {
     if (!active) return undefined;
     if (!isCncToday || cncOrderIds.length === 0) {
-      cncOrderBoardRequestKeyRef.current = null;
-      setCncOrderBoard(null);
+      applyCncOrderBoard(null);
       setCncOrderBoardLoading(false);
       return undefined;
     }
 
-    const requestKey = buildCncOrderStatusBoardRequestKey(cncOrderIds, viewState);
-    if (preserveInitialMdfOrderBoardRef.current) {
-      preserveInitialMdfOrderBoardRef.current = false;
-      cncOrderBoardRequestKeyRef.current = requestKey;
-    }
-    let alreadyLoaded = cncOrderBoardRequestKeyRef.current === requestKey;
-    // The board narrowing its orders reuses the read it already has (that read's own key, not the ref's).
-    if (!alreadyLoaded && cncOrderBoard
-      && cncOrderStatusBoardKeyCovers(cncOrderBoardKeyOf(cncOrderBoard), requestKey)) {
-      const narrowed = narrowCncOrderStatusBoard(cncOrderBoard, cncOrderIds);
-      cncOrderBoardRequestKeyRef.current = requestKey;
-      rememberCncOrderBoardKey(narrowed, requestKey);
-      setCncOrderBoard(narrowed);
-      // a superseded wider read (cancelled below) no longer ends its own loading state
-      if (!cncStrongRefreshInFlightRef.current) setCncOrderBoardLoading(false);
-      alreadyLoaded = true;
-    }
+    const requestKey = buildCncOrderStatusBoardRequestKey(cncOrderIds, cncOrderSortPreference);
+    // the engine's board may show fewer orders than the full read asked for: those are loaded, no second read
+    const isLoaded = () => cncOrderStatusBoardKeyCovers(cncOrderBoardRef.current?.key, requestKey);
     let cancelled = false;
     let inFlight = false;
-    let initialLoad = !alreadyLoaded;
     let warned = false;
-    const loadOrderBoard = async () => {
+    const refreshOrders = async () => {
       if (cncStrongRefreshInFlightRef.current) return;
       if (inFlight) return;
       inFlight = true;
-      const requestRevision = cncAuxiliaryRefreshRevisionRef.current;
-      const showLoading = initialLoad;
-      initialLoad = false;
+      const requestRevision = datasetRevisionRef.current;
+      // a full read or a session change that overtook this one owns the orders, their loading state and the warning
+      const isCurrent = () => !cancelled && datasetRevisionRef.current === requestRevision;
+      const showLoading = !isLoaded();
       if (showLoading) setCncOrderBoardLoading(true);
       try {
-        const response = await fetchCncOrderStatusBoard(cncOrderIds, {
-          sortBy: viewState.sortBy,
-          sortOrder: viewState.sortOrder,
-        }, { cache: 'no-store' });
-        if (
-          !cancelled
-          && cncAuxiliaryRefreshRevisionRef.current === requestRevision
-        ) {
-          cncOrderBoardRequestKeyRef.current = requestKey;
-          rememberCncOrderBoardKey(response, requestKey);
-          setCncOrderBoard(response);
-        }
+        const response = await fetchCncOrderStatusBoard(cncOrderIds, cncOrderSortPreference, { cache: 'no-store' });
+        if (isCurrent()) applyCncOrderBoard(response);
       } catch (error) {
-        if (!cancelled && !warned) {
+        if (isCurrent() && !warned) {
           warned = true;
           message.warning(errorMessage(error, 'Не удалось загрузить статусы заказов MDF.'));
         }
       } finally {
         inFlight = false;
-        if (!cancelled && showLoading) setCncOrderBoardLoading(false);
+        if (isCurrent() && showLoading) setCncOrderBoardLoading(false);
       }
     };
 
-    if (!alreadyLoaded) void loadOrderBoard();
+    if (!isLoaded()) void refreshOrders();
+    // a read of another sort cancelled by this effect no longer ends its own loading state (loaded orders may still
+    // wait for their deferred render: the loading ends with it)
+    else if (!cncStrongRefreshInFlightRef.current) startTransition(() => setCncOrderBoardLoading(false));
     const timer = window.setInterval(() => {
-      void loadOrderBoard();
+      void refreshOrders();
     }, CNC_ORDER_STATUS_REFRESH_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [active, cncOrderIds, isCncToday, viewState.sortBy, viewState.sortOrder]);
+  }, [active, applyCncOrderBoard, cncOrderIds, cncOrderSortPreference, isCncToday]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -2119,17 +2057,13 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       if (cncStrongRefreshInFlightRef.current) return;
       if (inFlight) return;
       inFlight = true;
-      const requestRevision = cncAuxiliaryRefreshRevisionRef.current;
+      const requestRevision = datasetRevisionRef.current;
+      const isCurrent = () => !cancelled && datasetRevisionRef.current === requestRevision;
       try {
         const moves = await fetchCncManualMoves({ cache: 'no-store' });
-        if (
-          !cancelled
-          && cncAuxiliaryRefreshRevisionRef.current === requestRevision
-        ) {
-          applyCncManualMoves(moves);
-        }
+        if (isCurrent()) applyCncManualMoves(moves);
       } catch (error) {
-        if (!cancelled && !warned) {
+        if (isCurrent() && !warned) {
           warned = true;
           message.warning(errorMessage(error, 'Не удалось загрузить ручные перемещения МДФ-доски.'));
         }
@@ -2138,9 +2072,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       }
     };
 
-    const preserveInitialManualMoves = preserveInitialMdfManualMovesRef.current;
-    preserveInitialMdfManualMovesRef.current = false;
-    if (!preserveInitialManualMoves) void loadManualMoves();
+    // the first moves come with the board itself (its full read or the start snapshot)
     const timer = window.setInterval(() => {
       void loadManualMoves();
     }, CNC_ORDER_STATUS_REFRESH_MS);
@@ -2476,7 +2408,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     }
     const key = cncManualMoveStorageKey(kind, cardId);
     const previousTarget = cncManualMovesRef.current[key];
-    const moveRefreshRevision = cncAuxiliaryRefreshRevisionRef.current;
+    const moveRefreshRevision = datasetRevisionRef.current;
     const requestSeq = (cncManualMoveRequestSeqRef.current[key] ?? 0) + 1;
     cncManualMoveRequestSeqRef.current[key] = requestSeq;
     applyCncManualMoves({ ...cncManualMovesRef.current, [key]: targetColumn });
@@ -2491,7 +2423,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         if (response.jobId) {
           // A queue receipt is not an applied move. Do not retain the legacy
           // optimistic placement while the owning publication is still pending.
-          if (!cncStrongRefreshInFlightRef.current && cncAuxiliaryRefreshRevisionRef.current === moveRefreshRevision) {
+          if (!cncStrongRefreshInFlightRef.current && datasetRevisionRef.current === moveRefreshRevision) {
             restoreCncManualMove(key, previousTarget);
           }
           message.info('Перемещение принято в очередь. Ожидается пересчёт доски.');
@@ -2510,14 +2442,14 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         if (cncManualMoveRequestSeqRef.current[key] !== requestSeq) return;
         const refreshSupersededMove =
           cncStrongRefreshInFlightRef.current
-          || cncAuxiliaryRefreshRevisionRef.current !== moveRefreshRevision;
+          || datasetRevisionRef.current !== moveRefreshRevision;
         if (!refreshSupersededMove) {
           restoreCncManualMove(key, previousTarget);
           void fetchCncManualMoves({ cache: 'no-store' })
             .then((moves) => {
               if (
                 cncStrongRefreshInFlightRef.current
-                || cncAuxiliaryRefreshRevisionRef.current !== moveRefreshRevision
+                || datasetRevisionRef.current !== moveRefreshRevision
               ) return;
               applyCncManualMoves(moves);
             })
@@ -2775,6 +2707,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         <Switch
           size="small"
           checked={cncHistoryOpen}
+          disabled={!canViewOrderHistory}
           onChange={toggleMdfHistory}
         />
         История
@@ -8728,7 +8661,7 @@ async function fetchCncOrderStatusBoard(
     sortOrder: OrderStatusBoardSortOrder;
   },
   options?: RequestOptions,
-): Promise<OrderStatusBoardResponse | null> {
+): Promise<CncOrderBoardRecord | null> {
   if (orderIds.length === 0) return null;
   const responses = await Promise.all(
     chunkCncOrderIds(orderIds).map((chunk) =>
@@ -8738,7 +8671,8 @@ async function fetchCncOrderStatusBoard(
       ),
     ),
   );
-  return mergeCncOrderStatusBoardResponses(responses);
+  const board = mergeCncOrderStatusBoardResponses(responses);
+  return board && { key: buildCncOrderStatusBoardRequestKey(orderIds, sortPreference), board };
 }
 
 function hasPrefetchedCncOrderStatusBoard(
@@ -8775,16 +8709,16 @@ export async function prefetchMdfOrderStatusBoard(
   ]);
   if (authSession.getSessionGeneration() !== sessionGeneration) return false;
   const orderBoard = mergeCncOrderStatusBoardResponses(responses);
-  // the page may narrow these orders right after opening; it reuses this read (see cncOrderStatusBoardKeyCovers)
-  rememberCncOrderBoardKey(orderBoard,
-    buildCncOrderStatusBoardRequestKey(orderIds, DEFAULT_MDF_ORDER_CARD_SORT));
   mdfInitialSnapshot = {
     createdAt: Date.now(),
     manualMoves: mapMdfBoardManualMovesResponse(manualMovesResponse.moves),
     sessionGeneration,
     dateFrom,
     today: response,
-    orderBoard,
+    orderBoard: orderBoard && {
+      key: buildCncOrderStatusBoardRequestKey(orderIds, DEFAULT_MDF_ORDER_CARD_SORT),
+      board: orderBoard,
+    },
   };
   return true;
 }
@@ -8801,8 +8735,11 @@ function readMdfInitialSnapshot(): MdfInitialSnapshot | null {
   return snapshot;
 }
 
-function clearMdfInitialSnapshot(snapshot: MdfInitialSnapshot): void {
-  if (mdfInitialSnapshot === snapshot) mdfInitialSnapshot = null;
+/** The start snapshot and the shell's early reads serve one opening: no later read may get their answers again. */
+function dropMdfEarlyReads(): void {
+  mdfInitialSnapshot = null;
+  cncTelegramApi.dropPrefetchedToday();
+  orderStatusBoardApi.dropPrefetched();
 }
 
 function cncOrderStatusBoardQuery(
@@ -8823,42 +8760,14 @@ function cncOrderStatusBoardQuery(
   };
 }
 
-const cncOrderBoardKeys = new WeakMap<OrderStatusBoardResponse, string>();
-
-/** The request key an order board response was read for (null when unknown). */
-function cncOrderBoardKeyOf(board: OrderStatusBoardResponse): string | null {
-  return cncOrderBoardKeys.get(board) ?? null;
-}
-
-function rememberCncOrderBoardKey(board: OrderStatusBoardResponse | null, key: string | null): void {
-  if (board && key) cncOrderBoardKeys.set(board, key);
-}
-
-/** True when the order board loaded for `loadedKey` already holds every order of `requestKey` (same sort):
- * the board narrowing its orders (period, hidden statuses) then needs no new read. */
-export function cncOrderStatusBoardKeyCovers(loadedKey: string | null, requestKey: string): boolean {
+/** True when the orders read for `loadedKey` include every order of `requestKey` (same sort). */
+export function cncOrderStatusBoardKeyCovers(loadedKey: string | undefined, requestKey: string): boolean {
   if (!loadedKey) return false;
   const [loadedSort, loadedOrder, loadedIds = ''] = loadedKey.split('|');
   const [sort, order, ids = ''] = requestKey.split('|');
   if (loadedSort !== sort || loadedOrder !== order || !ids) return false;
   const loaded = new Set(loadedIds.split(','));
   return ids.split(',').every((id) => loaded.has(id));
-}
-
-/** The loaded order board restricted to `orderIds` — what a read of exactly those orders returns (cards are per
- * order; column totals are card counts, as in the merged chunk responses). */
-export function narrowCncOrderStatusBoard(
-  board: OrderStatusBoardResponse,
-  orderIds: readonly number[],
-): OrderStatusBoardResponse {
-  const keep = new Set(orderIds);
-  return {
-    ...board,
-    columns: board.columns.map((column) => {
-      const cards = column.cards.filter((card) => keep.has(card.orderId));
-      return { ...column, cards, total: cards.length };
-    }),
-  };
 }
 
 export function buildCncOrderStatusBoardRequestKey(

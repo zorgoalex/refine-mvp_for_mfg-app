@@ -20,6 +20,7 @@ import {
   cncPacketCountsForMdfReadiness,
   cncPacketHasOtherMaterialMarker,
 } from './cncDetailedMachine';
+import { mdfBoardPeriodDays, mdfOpeningPeriod, parseMdfBoardPeriod } from '../../utils/mdfBoardDailyPeriod';
 
 export type CncTelegramTodayDisplayColumnKey =
   | CncTelegramTodayColumn['key']
@@ -111,7 +112,6 @@ export type OrderStatusBoardVisualFlow = OrderStatusBoardType | 'cnc_today';
 export type CncOrderSearchPeriod = '1d' | '1w' | '2w' | '1m';
 export type CncCardDisplayMode = 'standard' | 'compact' | 'minimal' | 'screenshot';
 export const DEFAULT_CNC_ORDER_SEARCH_PERIOD: CncOrderSearchPeriod = '1w';
-const CNC_ORDER_SEARCH_PERIODS: ReadonlySet<string> = new Set<CncOrderSearchPeriod>(['1d', '1w', '2w', '1m']);
 export const DEFAULT_ORDER_STATUS_BOARD_SORT = {
   sortBy: 'priority',
   sortOrder: 'asc',
@@ -215,7 +215,7 @@ export function parseOrderStatusBoardViewState(
   const defaultCncOrderSearchPeriod =
     options.defaultCncOrderSearchPeriod ?? DEFAULT_CNC_ORDER_SEARCH_PERIOD;
   const cncOrderSearchPeriod = view === 'cnc_today'
-    ? parseCncOrderSearchPeriod(params.get('period')) ?? defaultCncOrderSearchPeriod
+    ? parseMdfBoardPeriod(params.get('period')) ?? defaultCncOrderSearchPeriod
     : undefined;
   const sortByRaw = params.get('sort');
   const sortOrderRaw = params.get('direction');
@@ -929,22 +929,12 @@ export function buildCncOrderSearchDateRange(
   workday: string,
   period: CncOrderSearchPeriod | undefined,
 ): { dateFrom: string; dateTo: string; days: number } {
-  const days = cncOrderSearchPeriodDays(period);
+  const days = mdfBoardPeriodDays(period ?? DEFAULT_CNC_ORDER_SEARCH_PERIOD);
   return {
     dateFrom: subtractDateOnlyDays(workday, days - 1),
     dateTo: workday,
     days,
   };
-}
-
-/** The period the MDF board settles on when it opens: the one the user left wins over the URL's, except for
- * «planned today», which keeps its own. */
-export function mdfOpeningPeriod(
-  stored: CncOrderSearchPeriod | null,
-  current: CncOrderSearchPeriod | undefined,
-  plannedTodayOnly: boolean,
-): CncOrderSearchPeriod | undefined {
-  return plannedTodayOnly ? current : stored ?? current;
 }
 
 /** The period the engine snapshot is read for. On the MDF board route (`fixedView === 'cnc_today'`), while it is
@@ -962,16 +952,6 @@ export function mdfBoardQueryPeriod(input: {
   return input.mdfBoardRoute && !input.shownAndSynced && !input.cardLink
     ? mdfOpeningPeriod(input.stored, input.current, input.plannedTodayOnly)
     : input.current;
-}
-
-export function cncOrderSearchPeriodDays(
-  period: CncOrderSearchPeriod | undefined,
-): number {
-  if (period === '1d') return 1;
-  if (period === '1w') return 7;
-  if (period === '2w') return 14;
-  if (period === '1m') return 31;
-  return 7;
 }
 
 function addCncOrderId(target: Set<number>, value: number | null | undefined): void {
@@ -1075,12 +1055,6 @@ function dateOnly(value: string | null): string | undefined {
   return Number.isFinite(timestamp) &&
     new Date(timestamp).toISOString().slice(0, 10) === value
     ? value
-    : undefined;
-}
-
-function parseCncOrderSearchPeriod(value: string | null): CncOrderSearchPeriod | undefined {
-  return value && CNC_ORDER_SEARCH_PERIODS.has(value)
-    ? value as CncOrderSearchPeriod
     : undefined;
 }
 

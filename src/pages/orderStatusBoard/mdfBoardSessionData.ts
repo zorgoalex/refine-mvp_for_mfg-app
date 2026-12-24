@@ -8,29 +8,3 @@ export const mdfShownDataKey = (datasetKey: string, sessionGeneration: number) =
 export function keepsShownMdfBoard(shownKey: string | null, currentKey: string, hasData: boolean): boolean {
   return shownKey !== null && shownKey === currentKey && hasData;
 }
-
-/** Everything the board shows from its reads — each part must be dropped on a session change. */
-export interface MdfBoardSessionData {
-  /** A prefetched initial snapshot the page has not applied yet: it belongs to the old session as well. */
-  dropInitialSnapshot(): void;
-  dropAuxiliaryReads(): void;
-  clearBoard(): void;
-  clearToday(): void;
-  clearOrderBoard(): void;
-  setShownKey(key: string | null): void;
-  reload(): void;
-}
-
-/** A re-login or a permission/scope change: drop every part at once; a shown board reads its dataset again under the
- * new session (and that becomes its shown key), a hidden one loads in full when shown again. */
-export function resetMdfBoardForNewSession(data: MdfBoardSessionData, input: {
-  shown: boolean; datasetKey: string; sessionGeneration: number;
-}): void {
-  data.dropInitialSnapshot();
-  data.dropAuxiliaryReads();
-  data.clearBoard();
-  data.clearToday();
-  data.clearOrderBoard();
-  data.setShownKey(input.shown ? mdfShownDataKey(input.datasetKey, input.sessionGeneration) : null);
-  if (input.shown) data.reload();
-}

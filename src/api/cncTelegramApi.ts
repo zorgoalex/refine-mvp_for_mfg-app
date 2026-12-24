@@ -143,6 +143,10 @@ export const cncTelegramApi = {
     cncTodayPrefetch = null;
     return entry.promise.catch(() => requestCncToday(query, options));
   },
+  /** The shell's early read serves one opening of the board; a later read must not get it. */
+  dropPrefetchedToday(): void {
+    cncTodayPrefetch = null;
+  },
   orderCuttingSequences(orderId: number): Promise<CncTelegramOrderCuttingSequencesResponse> {
     if (!Number.isInteger(orderId) || orderId <= 0) {
       throw new Error('Invalid orderId');

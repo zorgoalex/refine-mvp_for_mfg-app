@@ -74,6 +74,18 @@ describe('orderStatusBoardApi MDF manual moves', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('reads the board again once the prefetched batches are dropped', async () => {
+    const fetchMock = mockFetch({ columns: [] }, { columns: [] });
+    const query = { board: 'production' as const, orderIds: [1, 2] };
+
+    await orderStatusBoardApi.prefetchGet(query);
+    orderStatusBoardApi.dropPrefetched();
+    expect(orderStatusBoardApi.hasPrefetchedGet(query)).toBe(false);
+    await orderStatusBoardApi.consumePrefetchedGet(query, { cache: 'no-store' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('saves and clears a card move with encoded card identity', async () => {
     const upsertResponse = {
       generatedAt: '2026-08-11T00:00:00.000Z',

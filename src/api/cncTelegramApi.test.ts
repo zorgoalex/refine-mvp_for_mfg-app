@@ -139,6 +139,22 @@ describe('cncTelegramApi', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('reads the projection again once the prefetched one is dropped', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ columns: [] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const query = { dateFrom: '2026-06-24', dateTo: '2026-07-24' };
+
+    await cncTelegramApi.prefetchToday(query);
+    cncTelegramApi.dropPrefetchedToday();
+    await cncTelegramApi.consumePrefetchedToday(query, { cache: 'no-store' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('searches orders independently and loads one MDF causal history', async () => {
     const fetchMock = vi.fn().mockImplementation(async () =>
       new Response(JSON.stringify({ data: [], generatedAt: '2026-08-23T08:00:00.000Z' }), {

@@ -2,7 +2,7 @@
 // The layout, focus and drag gestures need a browser and are not checked here.
 import React from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import type {
@@ -13,16 +13,21 @@ import { subscribeReworkStart, type ReworkStartRequest } from '../orders/compone
 import { mdfPrint } from './mdfPrint/mdfPrintStore';
 import { MdfWorkBoardPage, OrderStatusBoardPage, prefetchMdfOrderStatusBoard } from './OrderStatusBoardPage';
 
-const auth = vi.hoisted(() => ({ generation: 1, listeners: new Set<() => void>() }));
+const auth = vi.hoisted(() => ({ generation: 1, listeners: new Set<() => void>(), permissions: [] as string[] }));
 const api = vi.hoisted(() => ({
   today: vi.fn(),
   moves: vi.fn(),
   upsertMove: vi.fn(),
   mdfOrders: vi.fn(),
   prefetchMdfOrders: vi.fn(),
+  hasPrefetchedOrders: vi.fn(),
   orderBoard: vi.fn(),
   changeOrderStatus: vi.fn(),
+  dropToday: vi.fn(),
+  dropOrders: vi.fn(),
+  http: vi.fn(),
 }));
+const settingsPanel = vi.hoisted(() => ({ open: false }));
 const columnPreferences = vi.hoisted(() => ({
   settings: { hidden: [] as string[], order: [] as string[] }, saveSettings: async () => undefined,
 }));
@@ -31,7 +36,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.
 
 vi.mock('../../api/authSession', () => ({
   authSession: {
-    getUser: () => ({ id: 7, role: 'admin', permissions: [] }),
+    getUser: () => ({ id: 7, role: 'admin', permissions: auth.permissions }),
     getSessionGeneration: () => auth.generation,
     subscribe: (listener: () => void) => {
       auth.listeners.add(listener);
@@ -40,7 +45,13 @@ vi.mock('../../api/authSession', () => ({
     subscribeBeforeClear: () => () => undefined,
   },
 }));
-vi.mock('../../api/cncTelegramApi', () => ({ cncTelegramApi: { consumePrefetchedToday: api.today } }));
+vi.mock('../../api/httpClient', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../api/httpClient')>();
+  return { ...original, httpClient: { ...original.httpClient, get: api.http } };
+});
+vi.mock('../../api/cncTelegramApi', () => ({
+  cncTelegramApi: { consumePrefetchedToday: api.today, dropPrefetchedToday: api.dropToday },
+}));
 // the MDF engine is switched off: the board shows the legacy cards
 vi.mock('../../api/mdfCorrectionApi', async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -52,9 +63,10 @@ vi.mock('../../api/mdfPublishedApi', () => ({
 vi.mock('../../api/orderStatusBoardApi', () => ({
   orderStatusBoardApi: {
     get: api.orderBoard,
-    hasPrefetchedGet: () => false,
+    hasPrefetchedGet: api.hasPrefetchedOrders,
     prefetchGet: api.prefetchMdfOrders,
     consumePrefetchedGet: api.mdfOrders,
+    dropPrefetched: api.dropOrders,
     listMdfManualMoves: api.moves,
     upsertMdfManualMove: api.upsertMove,
   },
@@ -94,8 +106,12 @@ vi.mock('./MdfProductionReturnDialog', async (importOriginal) => ({
   MdfProductionReturnDialog: 'mock-return-dialog',
 }));
 vi.mock('./mdfPrint/MdfPrintDialog', () => ({ MdfPrintDialog: () => null }));
-vi.mock('./MdfBoardHistoryPanel', () => ({ MdfBoardHistoryPanel: () => null }));
-vi.mock('./StatusBoardColumnSettings', () => ({ StatusBoardColumnSettingsButton: () => null }));
+vi.mock('./MdfBoardHistoryPanel', () => ({ MdfBoardHistoryPanel: 'mock-history-panel' }));
+vi.mock('./StatusBoardColumnSettings', () => ({
+  StatusBoardColumnSettingsButton: ({ extraContent }: { extraContent?: React.ReactNode }) => (
+    settingsPanel.open ? extraContent ?? null : null
+  ),
+}));
 vi.mock('../../ui/tooltipDelay', () => ({
   Tooltip: ({ children }: React.PropsWithChildren) => children,
   Popover: ({ children }: React.PropsWithChildren) => children,
@@ -233,6 +249,12 @@ const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 const step = async (action: () => void) => { await act(async () => { action(); }); await flush(); };
 
 const mdfPage = (active = true, url = '/mdf') => <MemoryRouter initialEntries={[url]}><MdfWorkBoardPage active={active} /></MemoryRouter>;
+let go: (url: string) => void = () => undefined;
+const Navigation = () => {
+  const navigate = useNavigate();
+  go = (url) => navigate(url);
+  return null;
+};
 const orderPage = () => <MemoryRouter initialEntries={['/order-board']}><OrderStatusBoardPage /></MemoryRouter>;
 
 const nodeMock = () => ({
@@ -298,6 +320,13 @@ const moveMdfCard = (id: string, column: string) => chooseInMenu(mdfCard(id), `m
 const choosePeriod = (label: string) => step(() => {
   host((props) => String(props.className).includes('cnc-period-chip')).find((node) => textOf(node) === label)!.props.onClick();
 });
+/** The reads sent so far, in their order. */
+const reads = () => Object.entries({ today: api.today, moves: api.moves, orders: api.mdfOrders, board: api.orderBoard })
+  .flatMap(([name, mock]) => mock.mock.invocationCallOrder.map((order) => ({ name, order })))
+  .sort((left, right) => left.order - right.order)
+  .map(({ name }) => name);
+const forgetReads = () => [api.today, api.moves, api.mdfOrders, api.orderBoard].forEach((mock) => mock.mockClear());
+const failedToLoad = () => host((props) => props.message === 'Не удалось загрузить доску').length > 0;
 const todayRanges = () => api.today.mock.calls.map(([query]) => `${query.dateFrom}..${query.dateTo}`);
 
 function changeSession() {
@@ -333,6 +362,8 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', requestAnimationFrame);
   vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame);
 
+  auth.permissions = [];
+  settingsPanel.open = false;
   auth.generation += 1; // a start snapshot left by another test belongs to another session
   [...Object.values(api), ...Object.values(toast), rework.explainNotReady].forEach((mock) => mock.mockReset());
   rework.ready = true;
@@ -457,6 +488,94 @@ describe('MDF board: start snapshot', () => {
   });
 });
 
+describe('MDF board: the early reads of the shell serve one opening', () => {
+  const PLANNED = '/mdf?flow=cnc&sort=plannedDate&direction=desc';
+  const NUMBER = '/mdf?flow=cnc&sort=orderNumber&direction=asc';
+  // a search left in the address: the board opens with a full read, not from the start snapshot
+  const SEARCH = `order=${encodeURIComponent(`Т-${BATH_ORDER_ID}`)}`;
+  const range = { dateFrom: '2026-05-11', dateTo: TODAY, operationalWindow: 'two_months' } as const;
+  let serverOrder = orderCard(BATH_ORDER_ID);
+  const page = (url = '/mdf') => (
+    <MemoryRouter initialEntries={[url]}><Navigation /><MdfWorkBoardPage active /></MemoryRouter>
+  );
+  const requests = () => api.http.mock.calls.map(([url]) => (String(url).includes('/cnc-telegram/today') ? 'today' : 'orders'));
+  const sentVersions = () => api.changeOrderStatus.mock.calls.map(([, command]) => command.version);
+
+  // the real caches of both API modules, filled as the shell does before the board opens
+  beforeEach(async () => {
+    const { cncTelegramApi } = await vi.importActual<typeof import('../../api/cncTelegramApi')>('../../api/cncTelegramApi');
+    const { orderStatusBoardApi } = await vi.importActual<typeof import('../../api/orderStatusBoardApi')>('../../api/orderStatusBoardApi');
+    api.today.mockImplementation(cncTelegramApi.consumePrefetchedToday);
+    api.dropToday.mockImplementation(cncTelegramApi.dropPrefetchedToday);
+    api.mdfOrders.mockImplementation(orderStatusBoardApi.consumePrefetchedGet);
+    api.prefetchMdfOrders.mockImplementation(orderStatusBoardApi.prefetchGet);
+    api.hasPrefetchedOrders.mockImplementation(orderStatusBoardApi.hasPrefetchedGet);
+    api.dropOrders.mockImplementation(orderStatusBoardApi.dropPrefetched);
+    serverOrder = orderCard(BATH_ORDER_ID);
+    api.http.mockImplementation(async (url: string) => (url.includes('/cnc-telegram/today')
+      ? { ...today([bath('A')]), operationalWindow: { dateFrom: range.dateFrom, dateTo: range.dateTo } }
+      : orderBoard([serverOrder])));
+    await prefetchMdfOrderStatusBoard(await cncTelegramApi.prefetchToday(range), range.dateFrom);
+    expect(requests()).toEqual(['today', 'orders']);
+    api.http.mockClear();
+  });
+
+  it('a sort chosen after the opening reads the orders again', async () => {
+    await open(page());
+    expect(requests()).toEqual([]);
+    serverOrder = { ...serverOrder, version: 5 };
+    await step(() => go(PLANNED));
+    expect(requests()).toEqual(['orders']);
+    await step(() => go(NUMBER));
+    expect(requests()).toEqual(['orders', 'orders']);
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+    expect(sentVersions()).toEqual([5]);
+  });
+
+  it('so does the default sort chosen after an opening in another one', async () => {
+    await open(page(PLANNED));
+    expect(requests()).toEqual(['orders']);
+    serverOrder = { ...serverOrder, version: 5 };
+    await step(() => go(NUMBER));
+    expect(requests()).toEqual(['orders', 'orders']);
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+    expect(sentVersions()).toEqual([5]);
+  });
+
+  it('a full read leaves no early orders of another sort behind', async () => {
+    await open(page(`${PLANNED}&${SEARCH}`));
+    expect(requests()).toEqual(['orders']);
+    await step(() => go(NUMBER));
+    expect(requests()).toEqual(['orders', 'orders']);
+  });
+
+  it('a command after the opening shows the state after the command', async () => {
+    api.changeOrderStatus.mockImplementation(async () => {
+      serverOrder = { ...orderCard(BATH_ORDER_ID, 3, 'Готов к выдаче'), version: 5 };
+      return {};
+    });
+    await open(page());
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+    expect(requests()).toEqual(['today', 'orders']);
+    expect(mdfCards('order')).toEqual({ orders_ready: [String(BATH_ORDER_ID)] });
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders');
+    expect(sentVersions()).toEqual([4, 5]);
+  });
+
+  it('a failed opening leaves no early orders for the next read', async () => {
+    api.moves.mockRejectedValueOnce(new Error('Нет связи'));
+    await open(page(`/mdf?${SEARCH}`));
+    expect(requests()).toEqual([]);
+    expect(mdfCards()).toEqual({});
+    serverOrder = { ...serverOrder, version: 5 };
+    await step(() => root().findAll((node) => node.props.message === 'Не удалось загрузить доску')[0].props.action.props.onClick());
+    expect(requests()).toEqual(['today', 'orders']);
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+    expect(sentVersions()).toEqual([5]);
+  });
+});
+
 describe('MDF board: opening, hiding, midnight', () => {
   it('every read of an opening and of a later refresh skips the browser cache', async () => {
     await open(mdfPage());
@@ -502,6 +621,33 @@ describe('MDF board: opening, hiding, midnight', () => {
     expect(mdfCards()).toEqual({ baths: ['NEW-DAY'] });
   });
 
+  it('a board mounted hidden shows its start snapshot at once and refreshes an older one', async () => {
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    await open(mdfPage(false));
+    forgetReads();
+    await wait(21_000);
+    expect(reads()).toEqual([]);
+    const again = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(again.promise);
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['SNAPSHOT'] });
+    await step(() => again.resolve(today([bath('A')])));
+    expect(reads()).toEqual(['today', 'moves', 'orders']);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+  });
+
+  it('a board mounted hidden before midnight reads the new day when shown', async () => {
+    vi.setSystemTime(at('23:59:50'));
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    await open(mdfPage(false));
+    forgetReads();
+    await wait(60_000);
+    api.today.mockImplementation(async () => today([bath('NEW-DAY')]));
+    await show(mdfPage());
+    expect(todayRanges()).toEqual(['2026-05-12..2026-06-11']);
+    expect(mdfCards()).toEqual({ baths: ['NEW-DAY'] });
+  });
+
   it('a render after midnight goes to the new day at once, and the minute timer does not repeat it', async () => {
     vi.setSystemTime(at('23:59:50'));
     await open(mdfPage());
@@ -531,6 +677,277 @@ describe('MDF board: opening, hiding, midnight', () => {
     sources.forEach((mock) => mock.mockClear());
     await returnToTab();
     expect(sources.map((mock) => mock.mock.calls.length)).toEqual([1, 1, 1]);
+  });
+});
+
+describe('MDF board: order of its reads', () => {
+  it('an opening reads today and the moves once, then the orders; the timers repeat the moves and the orders', async () => {
+    await open(mdfPage());
+    expect(reads()).toEqual(['today', 'moves', 'orders']);
+    await wait(14_000);
+    expect(reads()).toHaveLength(3);
+    await wait(1_000);
+    expect(reads().slice(3).sort()).toEqual(['moves', 'orders']);
+  });
+
+  it('an opening from the start snapshot reads nothing until the timers', async () => {
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    forgetReads();
+    api.moves.mockImplementation(async () => movesResponse(manualMove('SNAPSHOT', 'baths_ready')));
+    await open(mdfPage());
+    await wait(14_000);
+    expect(reads()).toEqual([]);
+    expect(mdfCards()).toEqual({ baths: ['SNAPSHOT'] });
+    await wait(1_000);
+    expect(reads().sort()).toEqual(['moves', 'orders']);
+    expect(mdfCards()).toEqual({ baths_ready: ['SNAPSHOT'] });
+  });
+
+  it('an opening from the start snapshot with another order sort reads only the orders, in that sort', async () => {
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    forgetReads();
+    await open(mdfPage(true, '/mdf?flow=cnc&sort=plannedDate&direction=desc'));
+    expect(reads()).toEqual(['orders']);
+    expect(api.mdfOrders.mock.calls[0][0]).toMatchObject({ sortBy: 'plannedDate' });
+    expect(mdfCards()).toEqual({ baths: ['SNAPSHOT'] });
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+  });
+
+  it('orders the shell has read already appear in one render with their cards', async () => {
+    api.hasPrefetchedOrders.mockReturnValue(true);
+    const orders = deferred<OrderStatusBoardResponse>();
+    api.mdfOrders.mockReturnValueOnce(orders.promise);
+    const renders: string[] = [];
+    const record = () => {
+      if (renderer) renders.push(`${Object.keys(mdfCards()).length}/${Object.keys(mdfCards('order')).length}`);
+    };
+    await open(<React.Profiler id="board" onRender={() => queueMicrotask(record)}>{mdfPage()}</React.Profiler>);
+    expect(reads().filter((name) => name === 'orders')).toHaveLength(1);
+    expect(mdfCards()).toEqual({});
+    await step(() => orders.resolve(orderBoard([orderCard(BATH_ORDER_ID)])));
+    expect([...new Set(renders)]).toEqual(['0/0', '1/1']);
+    expect(reads().filter((name) => name === 'orders')).toHaveLength(1);
+  });
+
+  it('a failed first read shows the error, and a repeated one loads the whole board', async () => {
+    api.moves.mockRejectedValue(new Error('Нет связи'));
+    await open(mdfPage());
+    expect(failedToLoad()).toBe(true);
+    expect(mdfCards()).toEqual({});
+
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_ready')));
+    forgetReads();
+    const alert = host((props) => props.message === 'Не удалось загрузить доску')[0];
+    await step(() => alert.props.action.props.onClick());
+    expect(reads()).toEqual(['today', 'moves', 'orders']);
+    expect(failedToLoad()).toBe(false);
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+  });
+
+  it('a failed read of the orders is repeated by the timer', async () => {
+    api.mdfOrders.mockRejectedValueOnce(new Error('Нет связи'));
+    await open(mdfPage());
+    expect(failedToLoad()).toBe(true);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    expect(mdfCards('order')).toEqual({});
+    expect(textOf(mdfColumn('orders'))).toContain('Заказы не найдены'); // not the placeholders of a running read
+    await wait(15_000);
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+  });
+
+  it('the timers read nothing while a full read runs, also once an overtaken one has ended', async () => {
+    await open(mdfPage());
+    const former = deferred<CncTelegramTodayResponse>();
+    const current = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(former.promise).mockReturnValueOnce(current.promise);
+    for (const active of [false, true, false, true]) await show(mdfPage(active));
+    await step(() => former.resolve(today([bath('FORMER')])));
+    forgetReads();
+    await wait(30_000);
+    expect(reads()).toEqual([]);
+    await step(() => current.resolve(today([bath('CURRENT')])));
+    expect(mdfCards()).toEqual({ baths: ['CURRENT'] });
+    forgetReads();
+    await wait(15_000);
+    expect(reads().sort()).toEqual(['moves', 'orders']);
+  });
+
+  it('an opening by the link of a bath asks today for that bath', async () => {
+    await open(mdfPage(true, '/mdf?flow=cnc&cardKind=bath&cardId=77'));
+    expect(api.today.mock.calls.map(([query]) => query.focusBathCardId)).toEqual(['77']);
+  });
+
+  describe('an order read that a refresh overtook', () => {
+    let former = deferred<OrderStatusBoardResponse>();
+    let current = deferred<OrderStatusBoardResponse>();
+    const ordersColumn = () => textOf(mdfColumn('orders'));
+    const orders = () => orderBoard([orderCard(BATH_ORDER_ID)]);
+    beforeEach(async () => {
+      former = deferred();
+      current = deferred();
+      await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+      forgetReads();
+      api.today.mockImplementation(async () => today([bath('SNAPSHOT')]));
+      api.mdfOrders.mockReturnValueOnce(former.promise).mockReturnValueOnce(current.promise);
+      await open(mdfPage(true, '/mdf?flow=cnc&sort=plannedDate&direction=desc'));
+      await step(() => host((props) => props['aria-label'] === 'Обновить доску')[0].props.onClick());
+      expect(api.mdfOrders).toHaveBeenCalledTimes(2);
+      expect(ordersColumn()).not.toContain('Заказы не найдены');
+    });
+
+    it('does not end the loading of the current one', async () => {
+      await step(() => former.resolve(orders()));
+      expect(ordersColumn()).not.toContain('Заказы не найдены');
+      expect(mdfCards('order')).toEqual({});
+      await step(() => current.resolve(orders()));
+      expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+    });
+
+    it('fails without a warning', async () => {
+      await step(() => former.reject(new Error('Нет связи')));
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(ordersColumn()).not.toContain('Заказы не найдены');
+      await step(() => current.resolve(orders()));
+      expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+    });
+  });
+
+  it('a read of the moves that a full read overtook does not bring the former moves back', async () => {
+    await open(mdfPage());
+    const former = deferred<ReturnType<typeof movesResponse>>();
+    api.moves.mockReturnValueOnce(former.promise);
+    await wait(15_000);
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_ready')));
+    await show(mdfPage(false));
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+    await step(() => former.resolve(movesResponse()));
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+  });
+});
+
+describe('MDF board: session change while it reads or is hidden', () => {
+  it('a hidden board mounted with a start snapshot drops it and loads in full when shown', async () => {
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    await open(mdfPage(false));
+    forgetReads();
+    await step(changeSession);
+    expect(reads()).toEqual([]);
+    expect(mdfCards()).toEqual({});
+    await show(mdfPage());
+    expect(reads()).toEqual(['today', 'moves', 'orders']);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+  });
+
+  it('a hidden board ignores the answer of the former session and reads only when shown', async () => {
+    await open(mdfPage());
+    const former = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(former.promise);
+    await show(mdfPage(false));
+    await show(mdfPage());
+    await show(mdfPage(false));
+    forgetReads();
+    await step(changeSession);
+    await step(() => former.resolve(today([bath('FORMER')])));
+    await wait(60_000);
+    expect(reads()).toEqual([]);
+    expect(mdfCards()).toEqual({});
+
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+    forgetReads();
+    await wait(15_000); // the overtaken read does not hold the timers
+    expect(reads().sort()).toEqual(['moves', 'orders']);
+  });
+
+  it('late order cards of the former session are ignored', async () => {
+    const former = deferred<OrderStatusBoardResponse>();
+    api.mdfOrders.mockReturnValueOnce(former.promise);
+    await open(mdfPage());
+    expect(mdfCards('order')).toEqual({});
+    api.today.mockImplementation(async () => today([bath('CURRENT', 602)]));
+    await step(changeSession);
+    await step(() => former.resolve(orderBoard([orderCard(BATH_ORDER_ID), orderCard(603)])));
+    expect(mdfCards()).toEqual({ baths: ['CURRENT'] });
+    expect(mdfCards('order')).toEqual({ orders: ['602'] });
+  });
+});
+
+describe('MDF board: order history and the session', () => {
+  it('a session change closes the order history; without orders.view it cannot be opened again', async () => {
+    auth.permissions = ['orders.view'];
+    settingsPanel.open = true;
+    await open(mdfPage());
+    const history = () => root().findAllByType('mock-history-panel' as never);
+    const historySwitch = () => host((props) => props['aria-label'] === 'Настройки отображения МДФ-доски')[0]
+      .findAllByType('mock-switch' as never)[0];
+    await step(() => historySwitch().props.onChange(true));
+    await step(() => history()[0].props.onSelectedOrderChange(BATH_ORDER_ID, `Т-${BATH_ORDER_ID}`));
+    // its orders and search belong to the former session, also when the right stays
+    await step(changeSession);
+    expect(history()).toHaveLength(0);
+    await step(() => historySwitch().props.onChange(true));
+    expect(history().map((panel) => panel.props.selectedOrderId)).toEqual([null]);
+
+    auth.permissions = [];
+    api.today.mockRejectedValue(new ApiError({ code: 'FORBIDDEN', message: 'forbidden', status: 403 }));
+    await step(changeSession);
+    expect(mdfCards()).toEqual({});
+    expect(history()).toHaveLength(0);
+    expect(historySwitch().props).toMatchObject({ checked: false, disabled: true });
+    await step(() => historySwitch().props.onChange(true));
+    expect(history()).toHaveLength(0);
+  });
+});
+
+describe('one page switched between the order board and the MDF board', () => {
+  const page = (url: string) => (
+    <MemoryRouter initialEntries={[url]}><Navigation /><OrderStatusBoardPage /></MemoryRouter>
+  );
+  const MDF = '/order-board?flow=cnc';
+  beforeEach(() => { api.orderBoard.mockImplementation(async () => orderBoard([orderCard(700)])); });
+
+  it('each board shows only its own data, and an MDF read left behind holds nothing', async () => {
+    const left = deferred<CncTelegramTodayResponse>();
+    api.today.mockReturnValueOnce(left.promise);
+    await open(page(MDF));
+    await step(() => go('/order-board'));
+    expect(boardCard(700)).toBeDefined();
+    await step(() => left.resolve(today([bath('LEFT')])));
+    expect(mdfCards()).toEqual({});
+    expect(boardCard(700)).toBeDefined();
+    forgetReads();
+    await wait(30_000);
+    expect(reads()).toEqual([]);
+
+    await step(() => go(MDF));
+    expect(boardCard(700)).toBeUndefined();
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
+    forgetReads();
+    await wait(15_000);
+    expect(reads().sort()).toEqual(['moves', 'orders']);
+  });
+
+  it('an order board read left behind does not come up on the MDF board, orders in flight neither on the order board', async () => {
+    const left = deferred<OrderStatusBoardResponse>();
+    api.orderBoard.mockReturnValueOnce(left.promise);
+    await open(page('/order-board'));
+    const mdfOrders = deferred<OrderStatusBoardResponse>();
+    api.mdfOrders.mockReturnValueOnce(mdfOrders.promise);
+    await step(() => go(MDF));
+    await step(() => left.resolve(orderBoard([orderCard(701)])));
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    expect(boardCard(701)).toBeUndefined();
+
+    await step(() => go('/order-board'));
+    await step(() => mdfOrders.resolve(orderBoard([orderCard(BATH_ORDER_ID)])));
+    expect(boardCard(700)).toBeDefined();
+    expect(mdfCards('order')).toEqual({});
+    await step(() => go(MDF));
+    expect(mdfCards('order')).toEqual({ orders: [String(BATH_ORDER_ID)] });
   });
 });
 
@@ -578,6 +995,17 @@ describe('MDF board: manual moves', () => {
     // then the board follows the server: a colleague has moved the second card on
     await step(() => control.resolve(movesResponse(manualMove('B', 'baths_laminated'))));
     expect(mdfCards()).toEqual({ baths: ['A'], baths_laminated: ['B'] });
+  });
+
+  it('a move saved while the session changed stays where the server put it', async () => {
+    const command = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths_ready');
+    await step(changeSession);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    await step(() => command.resolve({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') }));
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
   });
 });
 

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { mdfBoardPeriodDays, readMdfBoardPeriod, writeMdfBoardPeriod } from './mdfBoardDailyPeriod';
-import { cncOrderSearchPeriodDays } from '../pages/orderStatusBoard/model';
+import {
+  mdfBoardPeriodDays,
+  mdfOpeningPeriod,
+  parseMdfBoardPeriod,
+  readMdfBoardPeriod,
+  writeMdfBoardPeriod,
+} from './mdfBoardDailyPeriod';
 
 const store = new Map<string, string>();
 
@@ -35,9 +40,15 @@ describe('MDF board remembered period', () => {
     expect(readMdfBoardPeriod(9)).toBeNull();
   });
 
-  it('counts days exactly like the board', () => {
-    for (const period of ['1d', '1w', '2w', '1m'] as const) {
-      expect(mdfBoardPeriodDays(period)).toBe(cncOrderSearchPeriodDays(period));
-    }
+  it('knows the four periods of the filter and their days', () => {
+    expect((['1d', '1w', '2w', '1m'] as const).map(mdfBoardPeriodDays)).toEqual([1, 7, 14, 31]);
+    expect(['1d', '1m', '5y', 'toString', '', null, 7].map(parseMdfBoardPeriod))
+      .toEqual(['1d', '1m', undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it('opens on the period the user left', () => {
+    expect(mdfOpeningPeriod('1m', '1d', false)).toBe('1m'); // bookmark ?period=1d, 1m left
+    expect(mdfOpeningPeriod(null, '1d', false)).toBe('1d');
+    expect(mdfOpeningPeriod('1m', '1d', true)).toBe('1d'); // «planned today» keeps its own
   });
 });

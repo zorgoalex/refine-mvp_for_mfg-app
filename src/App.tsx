@@ -1,5 +1,5 @@
 import { Refine, Authenticated } from "@refinedev/core";
-import { mdfBoardPeriodDays, readMdfBoardPeriod } from './utils/mdfBoardDailyPeriod';
+import { mdfBoardPeriodDays, mdfOpeningPeriod, parseMdfBoardPeriod, readMdfBoardPeriod } from './utils/mdfBoardDailyPeriod';
 import { WhatsAppSendsProvider } from "./components/whatsapp/WhatsAppSendsProvider";
 import { BalloonCenterProvider } from "./notifications/balloons/BalloonCenter";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
@@ -243,18 +243,16 @@ const SheetMaterialShow = lazy(async () => ({ default: (await import('./pages/sh
 const API_URL = import.meta.env.VITE_HASURA_GRAPHQL_URL as string;
 const MDF_PREFETCH_COOLDOWN_MS = 25_000;
 
-function mdfDefaultDateRange(now = new Date(), period?: CncOrderSearchPeriod): {
+function mdfDefaultDateRange(now = new Date(), urlPeriod?: ReturnType<typeof parseMdfBoardPeriod>): {
   dateFrom: string; dateTo: string; operationalWindow: 'two_months';
 } {
   const dateTo = formatLocalDate(now);
-  // the board opens on the period the user picked last, a month until then
-  const days = mdfBoardPeriodDays(period ?? readMdfBoardPeriod(authSession.getUser()?.id) ?? '1m');
+  // the page's opening rule; a month until the user picks a period
+  const days = mdfBoardPeriodDays(
+    mdfOpeningPeriod(readMdfBoardPeriod(authSession.getUser()?.id), urlPeriod, false) ?? '1m');
   const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
   return { dateFrom: formatLocalDate(from), dateTo, operationalWindow: 'two_months' };
 }
-
-type CncOrderSearchPeriod = Parameters<typeof mdfBoardPeriodDays>[0];
-const MDF_BOARD_PERIODS: ReadonlySet<string> = new Set<CncOrderSearchPeriod>(['1d', '1w', '2w', '1m']);
 
 /** The board's first-load range when the current URL is a plain opening of the board for today (a reload keeps the
  * board's own `?flow=…&date=…&period=…`); null for a focused card or another day — the page reads those itself. */
@@ -264,10 +262,16 @@ function mdfBoardOpenRange(location: Location, now = new Date()): ReturnType<typ
   if (params.has('cardKind') || params.has('cardId') || params.get('plannedToday') === '1') return null;
   const date = params.get('date');
   if (date && date !== formatLocalDate(now)) return null;
-  // the page's opening rule: the period the user left wins over the URL's
-  const period = params.get('period');
-  return mdfDefaultDateRange(now, readMdfBoardPeriod(authSession.getUser()?.id)
-    ?? (period && MDF_BOARD_PERIODS.has(period) ? period as CncOrderSearchPeriod : undefined));
+  return mdfDefaultDateRange(now, parseMdfBoardPeriod(params.get('period')));
+}
+
+/** Reads the board's start snapshot for the current session; the page takes it over when it opens. */
+async function loadMdfBoardSnapshot(range: ReturnType<typeof mdfDefaultDateRange>): Promise<void> {
+  prefetchMdfBoardOpen({ dateTo: range.dateTo, displayFrom: range.dateFrom });
+  const sessionGeneration = authSession.getSessionGeneration();
+  const [module, response] = await Promise.all([loadOrderStatusBoardModule(), cncTelegramApi.prefetchToday(range)]);
+  const stored = await module.prefetchMdfOrderStatusBoard(response, range.dateFrom, sessionGeneration);
+  if (stored) markMdfBoardSnapshotReady();
 }
 
 function formatLocalDate(value: Date): string {
@@ -340,13 +344,7 @@ const ThemedApp = () => {
       if (started || !authSession.getAccessToken() || !authSession.getUser()) return;
       started = true;
       const range = mdfBoardOpenRange(window.location);
-      if (!range) return;
-      prefetchMdfBoardOpen({ dateTo: range.dateTo, displayFrom: range.dateFrom });
-      const sessionGeneration = authSession.getSessionGeneration();
-      void Promise.all([loadOrderStatusBoardModule(), cncTelegramApi.prefetchToday(range)])
-        .then(([module, response]) => module.prefetchMdfOrderStatusBoard(response, range.dateFrom, sessionGeneration))
-        .then((stored) => { if (stored) markMdfBoardSnapshotReady(); })
-        .catch(() => undefined);
+      if (range) void loadMdfBoardSnapshot(range).catch(() => undefined);
     };
     const unsubscribe = authSession.subscribe(start);
     start();
@@ -373,12 +371,7 @@ const ThemedApp = () => {
       warming = true;
       warmingGeneration = sessionGeneration;
       lastWarmStartedAt = now;
-      const range = mdfDefaultDateRange();
-      prefetchMdfBoardOpen({ dateTo: range.dateTo, displayFrom: range.dateFrom });
-      const boardPromise = cncTelegramApi.prefetchToday(range);
-      void Promise.all([loadOrderStatusBoardModule(), boardPromise])
-        .then(([module, response]) => module.prefetchMdfOrderStatusBoard(response, range.dateFrom, sessionGeneration))
-        .then((stored) => { if (stored) markMdfBoardSnapshotReady(); })
+      void loadMdfBoardSnapshot(mdfDefaultDateRange())
         .catch(() => {
           if (run === warmRun) lastWarmStartedAt = 0;
         })

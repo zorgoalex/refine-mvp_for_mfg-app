@@ -105,6 +105,10 @@ export const orderStatusBoardApi = {
     statusBoardPrefetches.delete(key);
     return entry.promise.catch(() => requestStatusBoard(query, options));
   },
+  /** The shell's early reads serve one opening of the board; a later read must not get them. */
+  dropPrefetched(): void {
+    statusBoardPrefetches.clear();
+  },
   listMdfManualMoves(options?: RequestOptions): Promise<MdfBoardManualMovesResponse> {
     return httpClient.get<MdfBoardManualMovesResponse>(
       apiRoutes.orders.statusBoardMdfManualMoves,
