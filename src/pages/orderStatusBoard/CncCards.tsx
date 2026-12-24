@@ -25,7 +25,7 @@ import type {
 import { OrderDeletedTag, ORDER_DELETED_REFERENCE_LINE_CLASS } from '../../components/OrderDeletedTag';
 import type { CutSheetLabelCoverage, CutSheetLabelDetailInstance } from '../cut/CutSheetLabelGenerateAction';
 import type { LabelCutMapFallbackImage } from '../../api/types/labelsApi.types';
-import type { CncCardDisplayMode } from './model';
+import { cncPacketDisplayCutJobNumber, type CncCardDisplayMode } from './model';
 import { useOperationalUi } from '../../ui-operational/OperationalPrimitives';
 import { cncPacketHasOtherMaterialMarker, cncBazisCutSetHasOtherMaterial } from './cncDetailedMachine';
 import {
@@ -36,7 +36,6 @@ import {
   cncRelationOrderKeys,
   cncRelationCardClassName,
   formatCncPacketCompactNumber,
-  cncPacketDisplayCutJobNumber,
   type CncRelationCardState,
   type CncOrderSummary,
 } from './cncBoardModel';

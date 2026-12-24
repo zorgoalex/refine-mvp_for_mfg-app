@@ -135,6 +135,7 @@ import {
   type ScrollTopButton,
 } from './interaction';
 import {
+  buildCncCutFilterOptions,
   buildCncOrderSearchDateRange,
   mdfBoardQueryPeriod,
   buildCncOrderFilterOptions,
@@ -154,16 +155,19 @@ import {
   filterCncOrderCardsByPlannedOrderDate,
   filterCncTodayColumnsByOrders,
   filterCncTodayColumnsByPlannedOrderDate,
+  fromCncSearchChoices,
   isCncBathColumnKey,
   isCncCardSummaryOnly,
   isCncOrderColumnKey,
   isCncOrderHiddenFromMdfBoard,
   isCncTerminalColumnKey,
+  matchesCncSearchChoice,
   mergeOrderStatusBoardColumnPage,
   parseOrderStatusBoardViewState,
   resolveMdfBoardHiddenOrderStatusIds,
   serializeOrderStatusBoardViewState,
   toggleCncCardStandardOverride,
+  toCncSearchChoices,
   toOrderStatusBoardQuery,
   type CncCardDisplayMode,
   type CncOrderMissingDetail,
@@ -657,7 +661,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   // Hybrid board: orders with MDF demand that own no engine card — their positions are requested by id.
   const [mdfHybridExtraOrderIds, setMdfHybridExtraOrderIds] = useState<number[]>([]);
   const [initialMdfSnapshot] = useState(() => {
-    if (fixedView !== 'cnc_today' || viewState.cncOrderFilters.length > 0
+    if (fixedView !== 'cnc_today' || viewState.cncOrderFilters.length > 0 || viewState.cncCutFilters.length > 0
       || (viewState.cncWorkday ?? todayCncWorkday) !== todayCncWorkday) return null;
     const snapshot = readMdfInitialSnapshot();
     // the range the opening will settle on (the period the user left wins over the URL's, as in the opening sync)
@@ -712,7 +716,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     shouldApplyMdfWorkdayTodayOnOpen &&
     !hasExplicitMdfCardDeepLink &&
     (viewState.cncWorkday !== todayCncWorkday
-      || (!mdfOpeningKeepsSearch && viewState.cncOrderFilters.length > 0)
+      || (!mdfOpeningKeepsSearch && (viewState.cncOrderFilters.length > 0 || viewState.cncCutFilters.length > 0))
       // the period stays as the user left it; only the date starts from today
       || viewState.cncOrderSearchPeriod !== mdfOpeningPeriod(readMdfBoardPeriod(currentUser?.id),
         viewState.cncOrderSearchPeriod, viewState.cncPlannedTodayOnly));
@@ -928,7 +932,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     // The persistent workspace host hides this page instead of unmounting it.
     // Rearm opening defaults without changing the URL of the other active page. Coming back to the
     // still-open board tab (e.g. from an order opened on a card) starts from today again but keeps the
-    // order-number search; a fresh opening (tab closed and reopened, a new day) clears it too.
+    // search by order and cut number; a fresh opening (tab closed and reopened, a new day) clears it too.
     if (!active) {
       openedForDayRef.current = null;
       mdfOpeningScrollPendingRef.current = true;
@@ -942,7 +946,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       openedForDayRef.current = todayCncWorkday;
       return;
     }
-    const openingSearchReset: Partial<OrderStatusBoardViewState> = mdfOpeningKeepsSearch ? {} : { cncOrderFilters: [] };
+    const openingSearchReset: Partial<OrderStatusBoardViewState> = mdfOpeningKeepsSearch
+      ? {} : { cncOrderFilters: [], cncCutFilters: [] };
     // Finish synchronization only after the router reflects the opening date.
     const openingPeriod = mdfOpeningPeriod(readMdfBoardPeriod(currentUser?.id), viewState.cncOrderSearchPeriod,
       viewState.cncPlannedTodayOnly);
@@ -1550,7 +1555,9 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [userVisibleBoardColumns, viewState.hideEmpty],
   );
   const cncOrderFilters = viewState.cncOrderFilters;
+  const cncCutFilters = viewState.cncCutFilters;
   const cncOrderFilterKey = cncOrderFilters.join('\u0000');
+  const cncSearchKey = JSON.stringify([cncOrderFilters, cncCutFilters]);
   // Hybrid board: a searched order also brings its old/completed engine cards (snapshot `searchOrderIds`), like the
   // engine's own view; clearing the selection clears them.
   const requestMdfSearchOrderNames = mdfPublishedBoard.requestSearchOrderNames;
@@ -1640,11 +1647,10 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     void fetchInitial({ mutationRefetch: true, preserveLoading: true });
   }, [fetchInitial, mdfHybridActive, mdfPublishedBoard]);
   const cncOrderFilterOptions = useMemo(
-    () =>
-      buildCncOrderFilterOptions(cncPeriodColumns).map((orderName) => ({
-        label: orderName,
-        value: orderName,
-      })),
+    () => [
+      { label: 'Заказы', options: toCncSearchChoices('order', buildCncOrderFilterOptions(cncPeriodColumns)) },
+      { label: 'Раскрои', options: toCncSearchChoices('cut', buildCncCutFilterOptions(cncPeriodColumns)) },
+    ].filter((group) => group.options.length > 0),
     [cncPeriodColumns],
   );
   // Status loading and readiness use the full period, never the visibility filters.
@@ -1700,18 +1706,19 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     ],
   );
   const cncOrderFilteredColumns = useMemo(
-    () => filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters),
-    [cncActiveColumns, cncOrderFilterKey],
+    () => filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters, cncCutFilters),
+    [cncActiveColumns, cncSearchKey],
   );
   const preservedCncBathCardId = viewState.cncCardKind === 'bath'
     ? viewState.cncCardId
     : undefined;
+  const cncMachineColumns = cncCutFilters.length > 0 ? cncActiveColumns : cncOrderFilteredColumns;
   const cncFilteredColumns = useMemo(
     () =>
       cncBathsRequireMachineFiles
-        ? filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId)
+        ? filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, cncMachineColumns)
         : cncOrderFilteredColumns,
-    [cncBathsRequireMachineFiles, cncOrderFilteredColumns, preservedCncBathCardId],
+    [cncBathsRequireMachineFiles, cncMachineColumns, cncOrderFilteredColumns, preservedCncBathCardId],
   );
   const cncVisibleOrderIds = useMemo(
     // every order with work on the board, MDF or not (a non-MDF order has a card without MDF counters)
@@ -1752,7 +1759,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       viewState.cncPlannedTodayOnly,
     ],
   );
-  const cncSearchActive = cncOrderFilters.length > 0;
+  const cncSearchActive = cncOrderFilters.length > 0 || cncCutFilters.length > 0;
   const cncTerminalSearchVisibility = useMemo(
     () => buildCncTerminalSearchVisibility(cncPlannedDateColumns, cncBoardManualMoves, {
       searchActive: cncSearchActive,
@@ -1846,8 +1853,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [cncDisplayOrderStatusCards, cncHiddenOrderStatusIds],
   );
   const cncSearchedOrderIds = useMemo(
-    () => collectCncSearchedOrderIds(cncActiveColumns, cncOrderFilters),
-    [cncActiveColumns, cncOrderFilterKey],
+    () => collectCncSearchedOrderIds(cncActiveColumns, cncOrderFilters, cncCutFilters),
+    [cncActiveColumns, cncSearchKey],
   );
   const cncOrderCards = useMemo(
     () => {
@@ -1861,7 +1868,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     [
       cncDisplayOrderStatusCards,
       cncMutedOrderIds,
-      cncOrderFilterKey,
+      cncSearchKey,
       cncSearchActive,
       cncSearchedOrderIds,
       cncTerminalColumnsVisible,
@@ -2084,7 +2091,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setActiveCncDetailedBathId(null);
     setActiveCncDetailedDetail(null);
   }, [
-    cncOrderFilterKey,
+    cncSearchKey,
     isCncToday,
     viewState.cncOrderSearchPeriod,
     viewState.cncPlannedTodayOnly,
@@ -2531,7 +2538,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const cncCanStepBack = cncSelectedDate.startOf('day').isAfter(cncMinDate);
   const cncCanStepForward = cncSelectedDate.startOf('day').isBefore(cncMaxDate);
   const updateCncWorkday = (date: Dayjs) =>
-    updateViewState({ cncWorkday: date.format('YYYY-MM-DD'), cncOrderFilters: [] });
+    updateViewState({ cncWorkday: date.format('YYYY-MM-DD'), cncOrderFilters: [], cncCutFilters: [] });
   const updateCncDisplayPeriod = (period: CncOrderSearchPeriod) => {
     // the choice is remembered for the user
     writeMdfBoardPeriod(currentUser?.id, period);
@@ -2540,6 +2547,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         cncOrderSearchPeriod: period,
         cncWorkday: dayjs().format('YYYY-MM-DD'),
         cncOrderFilters: [],
+        cncCutFilters: [],
       });
       return;
     }
@@ -2552,6 +2560,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       cncWorkday: todayCncWorkday,
       cncOrderSearchPeriod: defaultCncOrderSearchPeriod,
       cncOrderFilters: [],
+      cncCutFilters: [],
       cncPlannedTodayOnly: !viewState.cncPlannedTodayOnly,
       hideEmpty: false,
     });
@@ -3040,18 +3049,19 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
               showSearch
               className="status-board-toolbar__cnc-order-search"
               maxTagCount="responsive"
-              optionFilterProp="label"
+              filterOption={matchesCncSearchChoice}
+              labelInValue
               options={cncOrderFilterOptions}
-              placeholder="Номера заказов"
+              placeholder="Заказ или раскрой"
               suffixIcon={<SearchOutlined />}
-              value={cncOrderFilters}
-              onChange={(values) => updateViewState({ cncOrderFilters: values })}
+              value={[...toCncSearchChoices('order', cncOrderFilters), ...toCncSearchChoices('cut', cncCutFilters)]}
+              onChange={(choices) => updateViewState(fromCncSearchChoices(choices))}
               open={cncOrderSearchOpen}
               onDropdownVisibleChange={setCncOrderSearchOpen}
               onSelect={() => setCncOrderSearchOpen(false)}
               onSearch={(text) => { if (text) setCncOrderSearchOpen(true); }}
               onInputKeyDown={(event) => { if (event.key === 'Enter') setCncOrderSearchOpen(false); }}
-              aria-label="Фильтр МДФ-работ по номеру заказа"
+              aria-label="Фильтр МДФ-работ по номеру заказа или раскроя"
             />
             <div
               className="status-board-toolbar__cnc-period"
@@ -3262,8 +3272,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                     ? 'Все колонки скрыты в настройках'
                     : viewState.cncPlannedTodayOnly
                     ? 'По плановой дате сегодня МДФ-работ нет'
-                    : cncOrderFilters.length > 0
-                    ? 'По выбранному заказу МДФ-работ нет'
+                    : cncSearchActive
+                    ? 'По выбранному заказу или раскрою МДФ-работ нет'
                     : 'CNC-работ на сегодня нет'
                 }
               />
@@ -3293,6 +3303,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 pendingOrderIds={pendingOrders}
                 terminalColumnsVisible={cncTerminalColumnsVisible || cncSearchActive}
                 searchOrderFilters={cncSearchActive ? cncOrderFilters : NO_CNC_ORDER_FILTERS}
+                searchCutFilters={cncSearchActive ? cncCutFilters : NO_CNC_ORDER_FILTERS}
                 orderSort={cncOrderSortPreference}
                 relationContext={cncRelationContext}
                 relationsEnabled={cncRelationsEnabled}
@@ -3489,8 +3500,9 @@ interface CncTelegramTodayColumnsProps {
   movesBlocked: boolean;
   pendingOrderIds: ReadonlySet<number>;
   terminalColumnsVisible: boolean;
-  /** Searched order numbers; empty when no search is active. */
+  /** Searched order and cut numbers; empty when no search is active. */
   searchOrderFilters: readonly string[];
+  searchCutFilters: readonly string[];
   orderSort: {
     sortBy: OrderStatusBoardSortBy;
     sortOrder: OrderStatusBoardSortOrder;
@@ -3682,6 +3694,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   pendingOrderIds,
   terminalColumnsVisible,
   searchOrderFilters,
+  searchCutFilters,
   orderSort,
   relationContext,
   relationsEnabled,
@@ -3970,7 +3983,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
         const terminalColumn = isCncTerminalColumnKey(column.key);
         const title = cncColumnDisplayTitle(column);
         const totals = buildCncColumnTotals(column, relationContext, detailedContext);
-        const searchTotals = buildCncSearchedOrderTotals(column, searchOrderFilters);
+        const searchTotals = buildCncSearchedOrderTotals(column, searchOrderFilters, searchCutFilters);
         const loadPercent = Math.min(100, Math.round(totals.areaM2));
         const bathSourceCards = column.baths ?? [];
         const packetSourceCards = column.packets ?? [];

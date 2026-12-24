@@ -146,6 +146,7 @@ export interface OrderStatusBoardViewState {
   cncWorkday?: string;
   cncOrderSearchPeriod?: CncOrderSearchPeriod;
   cncOrderFilters: string[];
+  cncCutFilters: string[];
   cncPlannedTodayOnly: boolean;
   cncCardKind?: 'order' | 'packet' | 'bazisCutSet' | 'bath';
   cncCardId?: string;
@@ -236,6 +237,7 @@ export function parseOrderStatusBoardViewState(
     ...(cncWorkday ? { cncWorkday } : {}),
     ...(view === 'cnc_today' && cncOrderSearchPeriod ? { cncOrderSearchPeriod } : {}),
     cncOrderFilters: normalizeCncOrderFilterValues(params.getAll('order')),
+    cncCutFilters: normalizeCncOrderFilterValues(params.getAll('cut')),
     cncPlannedTodayOnly: view === 'cnc_today' && params.get('plannedToday') === '1',
     ...(view === 'cnc_today' && isCncBoardCardKind(params.get('cardKind'))
       && params.get('cardId')?.trim()
@@ -280,6 +282,9 @@ export function serializeOrderStatusBoardViewState(
   if (state.view === 'cnc_today') {
     for (const orderName of normalizeCncOrderFilterValues(state.cncOrderFilters)) {
       params.append('order', orderName);
+    }
+    for (const cutNumber of normalizeCncOrderFilterValues(state.cncCutFilters)) {
+      params.append('cut', cutNumber);
     }
   }
   if (state.view === 'cnc_today' && state.cncPlannedTodayOnly) {
@@ -377,30 +382,99 @@ export function buildCncOrderFilterOptions(
   return Array.from(orderNamesByKey.values()).sort(compareCncOrderNames);
 }
 
+type CncCutCard = CncTelegramPacket | CncTelegramBathCard | CncTelegramBazisCutSetCard;
+
+export function cncPacketDisplayCutJobNumber(packet: CncTelegramPacket): string | null {
+  const svgDisplayNumber = packet.svgCutJobDisplayNumber?.trim();
+  if (svgDisplayNumber) return svgDisplayNumber.replace(/^[№#]\s*/, '');
+  return packet.cuttingSequenceNo != null ? String(packet.cuttingSequenceNo) : null;
+}
+
+/** The cut number people read on the card; null when the card has none. */
+function cncCardCutNumber(card: CncCutCard): string | null {
+  if ('bathCardId' in card) return card.displayCutNumber?.trim() || null;
+  if ('bazisCutSetId' in card) return `БР-${card.bazisCutSetId}`;
+  return cncPacketDisplayCutJobNumber(card);
+}
+
+export function buildCncCutFilterOptions(columns: CncTelegramTodayColumn[]): string[] {
+  const cutNumbersByKey = new Map<string, string>();
+  for (const column of columns) {
+    for (const card of [
+      ...(column.packets ?? []), ...(column.baths ?? []), ...(column.bazisCutSets ?? []),
+    ]) {
+      addCncOrderFilterOption(cutNumbersByKey, cncCardCutNumber(card));
+    }
+  }
+  return Array.from(cutNumbersByKey.values()).sort(compareCncOrderNames);
+}
+
+/** A choice in the search field: the value keeps an order and a cut with the same number apart. */
+export interface CncSearchChoice {
+  value: string;
+  label: string;
+}
+
+export function toCncSearchChoices(
+  kind: 'order' | 'cut',
+  numbers: readonly string[],
+): CncSearchChoice[] {
+  return numbers.map((number) => ({ value: `${kind}:${number}`, label: number }));
+}
+
+export function fromCncSearchChoices(
+  choices: readonly CncSearchChoice[],
+): Pick<OrderStatusBoardViewState, 'cncOrderFilters' | 'cncCutFilters'> {
+  const numbers = (kind: 'order' | 'cut') => choices
+    .filter((choice) => choice.value.startsWith(`${kind}:`))
+    .map((choice) => choice.label);
+  return { cncOrderFilters: numbers('order'), cncCutFilters: numbers('cut') };
+}
+
+/** Compares the typed text with the numbers only: a matching group heading would list its whole group. */
+export function matchesCncSearchChoice(
+  text: string,
+  option?: { label: string; options?: unknown },
+): boolean {
+  return option != null && !option.options && option.label.toUpperCase().includes(text.toUpperCase());
+}
+
+/** A searched order matches its own items of a card, a searched cut matches its card with every item. */
+function cncSearchMatcher(orderFilters: readonly string[], cutFilters: readonly string[]) {
+  const orderKeys = cncOrderFilterKeys(orderFilters);
+  const cutKeys = cncOrderFilterKeys(cutFilters);
+  const cutMatches = (card: CncCutCard) =>
+    cutKeys.has(normalizeCncOrderKey(cncCardCutNumber(card)));
+  const orderMatches = (item: { orderName: string }) =>
+    orderKeys.has(normalizeCncOrderKey(item.orderName));
+  return {
+    empty: orderKeys.size === 0 && cutKeys.size === 0,
+    cutMatches,
+    itemMatcher: (card: CncCutCard) => (cutMatches(card) ? () => true : orderMatches),
+  };
+}
+
 export function filterCncTodayColumnsByOrders(
   columns: CncTelegramTodayColumn[],
   orderFilters: readonly string[],
+  cutFilters: readonly string[] = [],
 ): CncTelegramTodayColumn[] {
-  const orderKeys = cncOrderFilterKeys(orderFilters);
-  if (orderKeys.size === 0) return columns;
+  const search = cncSearchMatcher(orderFilters, cutFilters);
+  if (search.empty) return columns;
 
-  return filterCncColumnCards(columns, (item) =>
-    orderKeys.has(normalizeCncOrderKey(item.orderName)));
+  return filterCncColumnCards(columns, (card) =>
+    search.cutMatches(card) || card.items.some(search.itemMatcher(card)));
 }
 
-/** Keeps the cards with at least one matching item and recounts the columns. */
+/** Keeps the matching cards and recounts the columns. */
 function filterCncColumnCards(
   columns: CncTelegramTodayColumn[],
-  matches: (item: {
-    orderName: string;
-    orderId: number | null;
-    matchOrderId?: number | null;
-  }) => boolean,
+  matches: (card: CncCutCard) => boolean,
 ): CncTelegramTodayColumn[] {
   return columns.map((column) => {
-    const baths = (column.baths ?? []).filter((bath) => bath.items.some(matches));
-    const packets = (column.packets ?? []).filter((packet) => packet.items.some(matches));
-    const bazisCutSets = (column.bazisCutSets ?? []).filter((set) => set.items.some(matches));
+    const baths = (column.baths ?? []).filter(matches);
+    const packets = (column.packets ?? []).filter(matches);
+    const bazisCutSets = (column.bazisCutSets ?? []).filter(matches);
     const total = isCncBathColumnKey(column.key)
       ? baths.length
       : packets.length + bazisCutSets.length;
@@ -414,29 +488,29 @@ export interface CncSearchedOrderItem {
   quantity: number;
 }
 
-// Items of the searched orders only, across every card of the column; other
-// orders sharing the same bath or machine file are left out. Split by material:
-// non-MDF files (cream cards) and non-MDF Bazis-cut positions are shown on the
-// board but are not MDF work.
+// Items of the searched orders and every item of the searched cuts, across all cards of
+// the column; other orders sharing a bath or machine file with a searched order are left
+// out. Split by material: non-MDF files (cream cards) and non-MDF Bazis-cut positions
+// are shown on the board but are not MDF work.
 export function splitCncSearchedOrderItems(
   column: { key: CncTelegramTodayDisplayColumnKey } & Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>,
   orderFilters: readonly string[],
+  cutFilters: readonly string[] = [],
 ): { mdf: CncSearchedOrderItem[]; other: CncSearchedOrderItem[] } {
-  const orderKeys = cncOrderFilterKeys(orderFilters);
+  const search = cncSearchMatcher(orderFilters, cutFilters);
   const mdf: CncSearchedOrderItem[] = [];
   const other: CncSearchedOrderItem[] = [];
-  if (orderKeys.size === 0) return { mdf, other };
-  const matches = (item: { orderName: string }) =>
-    orderKeys.has(normalizeCncOrderKey(item.orderName));
+  if (search.empty) return { mdf, other };
   if (isCncBathColumnKey(column.key)) {
-    for (const bath of column.baths ?? []) mdf.push(...bath.items.filter(matches));
+    for (const bath of column.baths ?? []) mdf.push(...bath.items.filter(search.itemMatcher(bath)));
     return { mdf, other };
   }
   for (const packet of column.packets ?? []) {
-    (cncPacketHasOtherMaterialMarker(packet) ? other : mdf).push(...packet.items.filter(matches));
+    (cncPacketHasOtherMaterialMarker(packet) ? other : mdf)
+      .push(...packet.items.filter(search.itemMatcher(packet)));
   }
   for (const set of column.bazisCutSets ?? []) {
-    for (const item of set.items.filter(matches)) {
+    for (const item of set.items.filter(search.itemMatcher(set))) {
       (cncMaterialNameIsOther(item.materialName) ? other : mdf).push(item);
     }
   }
@@ -445,13 +519,13 @@ export function splitCncSearchedOrderItems(
 
 // A bath or machine file mixes details of many orders, so the order columns
 // keep only the searched orders themselves, not every order sharing their cards.
+// The orders of a searched cut come in `searchedOrderIds`; a cut without a known order has none.
 export function filterCncOrderCardsByOrders(
   cards: readonly OrderStatusBoardCard[],
   orderFilters: readonly string[],
   searchedOrderIds: ReadonlySet<number> = new Set(),
 ): OrderStatusBoardCard[] {
   const orderKeys = cncOrderFilterKeys(orderFilters);
-  if (orderKeys.size === 0) return [...cards];
   return cards.filter((card) =>
     searchedOrderIds.has(card.orderId)
     || orderKeys.has(normalizeCncOrderKey(card.orderName))
@@ -461,25 +535,26 @@ export function filterCncOrderCardsByOrders(
 // Order ids of the items whose stored order name matches the search: a card keeps the
 // order name it was made with, so a renamed order is still found by its id. Only the
 // matching items count, never the other orders sharing a bath or machine file.
+// A searched cut gives the orders of all its items.
 export function collectCncSearchedOrderIds(
   columns: readonly Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>[],
   orderFilters: readonly string[],
+  cutFilters: readonly string[] = [],
 ): Set<number> {
-  const orderKeys = cncOrderFilterKeys(orderFilters);
+  const search = cncSearchMatcher(orderFilters, cutFilters);
   const orderIds = new Set<number>();
-  if (orderKeys.size === 0) return orderIds;
-  const add = (orderName: string, orderId: number | null | undefined) => {
-    if (orderKeys.has(normalizeCncOrderKey(orderName))) addCncOrderId(orderIds, orderId);
-  };
+  if (search.empty) return orderIds;
   for (const column of columns) {
     for (const packet of column.packets ?? []) {
-      for (const item of packet.items) add(item.orderName, item.orderId ?? item.matchOrderId);
+      for (const item of packet.items.filter(search.itemMatcher(packet))) {
+        addCncOrderId(orderIds, item.orderId ?? item.matchOrderId);
+      }
     }
     for (const bath of column.baths ?? []) {
-      for (const item of bath.items) add(item.orderName, item.orderId);
+      for (const item of bath.items.filter(search.itemMatcher(bath))) addCncOrderId(orderIds, item.orderId);
     }
     for (const set of column.bazisCutSets ?? []) {
-      for (const item of set.items) add(item.orderName, item.orderId);
+      for (const item of set.items.filter(search.itemMatcher(set))) addCncOrderId(orderIds, item.orderId);
     }
   }
   return orderIds;
@@ -504,15 +579,19 @@ export function filterCncTodayColumnsByPlannedOrderDate(
   if (!plannedDateOnly) return columns;
   const matcher = buildCncPlannedOrderMatcher(orderCards, plannedDateOnly);
 
-  return filterCncColumnCards(columns, (item) =>
-    cncItemMatchesPlannedOrder(matcher, item.orderName, item.orderId, item.matchOrderId));
+  return filterCncColumnCards(columns, (card) =>
+    card.items.some((item: { orderName: string; orderId: number | null; matchOrderId?: number | null }) =>
+      cncItemMatchesPlannedOrder(matcher, item.orderName, item.orderId, item.matchOrderId)));
 }
 
+// `machineColumns`: where the machine files are looked for. A search by the cut number of a bath
+// leaves no files in `columns`, though the board has them.
 export function filterCncBathColumnsByMachineOrderMatches(
   columns: CncTelegramTodayColumn[],
   preservedBathCardId?: string,
+  machineColumns = columns,
 ): CncTelegramTodayColumn[] {
-  const machineOrderKeys = collectCncMachineOrderKeys(columns);
+  const machineOrderKeys = collectCncMachineOrderKeys(machineColumns);
 
   return columns.map((column) => {
     if (!isCncBathColumnKey(column.key)) return column;

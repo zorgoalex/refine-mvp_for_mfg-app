@@ -17,6 +17,7 @@ import {
   cncOrderDetailSourceKeys,
   CNC_COLUMN_KEYS,
   CNC_COLUMNS,
+  cncPacketDisplayCutJobNumber,
   DEFAULT_MDF_ORDER_CARD_SORT,
   splitCncSearchedOrderItems,
   isCncBathColumnKey,
@@ -795,16 +796,17 @@ export function buildCncColumnTotals(
   return sumCncMaterialTotals(items, otherItems);
 }
 
-// Header totals of the searched orders; null only when nothing is searched. While
+// Header totals of the searched orders and cuts; null only when nothing is searched. While
 // searching, the header shows these instead of the column totals (zero when the
-// column has no card of the searched orders). Order columns hold only them already.
+// column has no searched card). Order columns hold only them already.
 export function buildCncSearchedOrderTotals(
   column: CncTelegramTodayDisplayColumn,
   searchOrderFilters: readonly string[],
+  searchCutFilters: readonly string[],
 ): CncColumnTotals | null {
-  if (searchOrderFilters.length === 0) return null;
+  if (searchOrderFilters.length === 0 && searchCutFilters.length === 0) return null;
   if (isCncOrderColumnKey(column.key)) return buildCncColumnTotals(column, null);
-  const { mdf, other } = splitCncSearchedOrderItems(column, searchOrderFilters);
+  const { mdf, other } = splitCncSearchedOrderItems(column, searchOrderFilters, searchCutFilters);
   return sumCncMaterialTotals(mdf, other);
 }
 
@@ -1373,10 +1375,4 @@ export function cncRelationCardClassName(
 
 export function formatCncPacketCompactNumber(packet: CncTelegramPacket): string {
   return cncPacketDisplayCutJobNumber(packet) ?? '—';
-}
-
-export function cncPacketDisplayCutJobNumber(packet: CncTelegramPacket): string | null {
-  const svgDisplayNumber = packet.svgCutJobDisplayNumber?.trim();
-  if (svgDisplayNumber) return svgDisplayNumber.replace(/^[№#]\s*/, '');
-  return packet.cuttingSequenceNo != null ? String(packet.cuttingSequenceNo) : null;
 }

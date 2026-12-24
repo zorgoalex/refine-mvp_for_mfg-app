@@ -134,7 +134,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     const memo = (name: string) => page.match(new RegExp(`const ${name} = useMemo\\([\\s\\S]*?\\n  \\);`))?.[0] ?? '';
     expect(memo('cncOrderIds')).toContain('collectCncOrderIds(cncPeriodColumns)');
     expect(memo('cncActiveColumns')).not.toContain('cncFilteredColumns');
-    expect(memo('cncOrderFilteredColumns')).toContain('filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters)');
+    expect(memo('cncOrderFilteredColumns')).toContain('filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters, cncCutFilters)');
     expect(memo('cncVisibleOrderIds')).toContain('collectCncOrderIds(cncFilteredColumns)');
     expect(memo('cncVisibleOrderStatusCards')).toContain('cncVisibleOrderIds');
     expect(memo('cncDisplayOrderStatusCards')).toContain('cncVisibleOrderStatusCards');
@@ -280,7 +280,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('if (mdfBoardDay !== todayCncWorkday) setMdfBoardDay(todayCncWorkday);');
     expect(page).toContain('const hasExplicitMdfCardDeepLink = Boolean(');
     expect(page).toMatch(/mdfWorkdayTodayOpenPatchNeeded\s*=\s*[\s\S]*?!hasExplicitMdfCardDeepLink/);
-    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId)');
+    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, cncMachineColumns)');
     expect(page).toContain('const deepLinkFocusAppliedRef = useRef<string | null>(null);');
     expect(board).not.toContain('if (deepLinkFocusAppliedRef.current === key) return undefined;');
     expect(page).toContain('deepLinkFocusAppliedRef.current === key ? null : window.requestAnimationFrame');
@@ -288,14 +288,14 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page.indexOf('deepLinkFocusAppliedRef.current = key;')).toBeGreaterThan(page.indexOf('target.focus({ preventScroll: true });'));
     expect(page).toContain('if (mdfWorkdayTodayOpenPatchNeeded) return;');
     expect(page).toMatch(/if \(!active\) \{\s*openedForDayRef.current = null;\s*mdfOpeningScrollPendingRef.current = true;/);
-    // back to the still-open board tab (e.g. from an order): today again, the order-number search stays;
+    // back to the still-open board tab (e.g. from an order): today again, the search by order and cut number stays;
     // a fresh opening clears it — behaviour in mdfOpeningSearchMemory.test.ts
     expect(page).toContain('const [mdfOpeningSearch] = useState(createMdfOpeningSearchMemory);');
     expect(page).toContain('mdfOpeningSearch.hidden(hasMdfBoardTab(useTabStore.getState().tabs));');
     expect(page).toMatch(/return;\s*\}\s*mdfOpeningSearch\.shown\(currentUser\?\.id, todayCncWorkday\);/);
     expect(page).toContain('const mdfOpeningKeepsSearch = mdfOpeningSearch.keepsSearch(currentUser?.id, todayCncWorkday);');
-    expect(page).toContain('|| (!mdfOpeningKeepsSearch && viewState.cncOrderFilters.length > 0)');
-    expect(page).toContain("const openingSearchReset: Partial<OrderStatusBoardViewState> = mdfOpeningKeepsSearch ? {} : { cncOrderFilters: [] };");
+    expect(page).toContain('|| (!mdfOpeningKeepsSearch && (viewState.cncOrderFilters.length > 0 || viewState.cncCutFilters.length > 0))');
+    expect(page).toMatch(/openingSearchReset: Partial<OrderStatusBoardViewState> = mdfOpeningKeepsSearch\s*\? \{\} : \{ cncOrderFilters: \[\], cncCutFilters: \[\] \};/);
     expect(page).toContain('updateViewState({ cncWorkday: todayCncWorkday, ...openingSearchReset });');
     expect(page).toMatch(/if \(!hasMdfBoardTab\(previous\.tabs\) \|\| hasMdfBoardTab\(state\.tabs\)\) return;\s*mdfOpeningSearch\.tabClosed\(\);/);
     expect(page).toMatch(/useEffect\(\(\) => \{ mdfOpeningSearch\.reset\(\); \}, \[mdfBoardDay, mdfOpeningSearch\]\);/);
@@ -722,6 +722,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('CNC_HISTORY_DAYS = 7');
     expect(page).toContain('aria-label="Дата CNC-работ"');
     expect(page).toContain('buildCncOrderFilterOptions');
+    expect(page).toContain('buildCncCutFilterOptions');
+    expect(page).toContain('placeholder="Заказ или раскрой"');
     expect(page).toContain('filterCncTodayColumnsByOrders');
     expect(page).toContain('filterCncTodayColumnsByPlannedOrderDate');
     expect(page).toContain('filterCncOrderCardsByPlannedOrderDate');
@@ -731,8 +733,9 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("mode={mdfHybridActive ? 'tags' : 'multiple'}");
     expect(page).toContain('suffixIcon={<SearchOutlined />}');
     expect(page).toContain('options={cncOrderFilterOptions}');
-    expect(page).toContain('aria-label="Фильтр МДФ-работ по номеру заказа"');
-    expect(page).toContain('filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters)');
+    expect(page).toContain('filterOption={matchesCncSearchChoice}');
+    expect(page).toContain('aria-label="Фильтр МДФ-работ по номеру заказа или раскроя"');
+    expect(page).toContain('filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters, cncCutFilters)');
     expect(page).toContain('viewState.cncPlannedTodayOnly');
     expect(page).toContain('cncVisibleOrderStatusCards,\n          todayCncWorkday,');
     expect(page).toContain('cncOrderStatusCards,\n          todayCncWorkday,');
@@ -777,7 +780,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('loading && !isCncToday && !board');
     expect(page).toContain('columns={cncRenderColumns}');
     expect(page).toContain("{totals.details} дет. · {formatArea(totals.areaM2)}");
-    expect(page).toContain('По выбранному заказу МДФ-работ нет');
+    expect(page).toContain('По выбранному заказу или раскрою МДФ-работ нет');
     expect(cards).toContain('В чате {formatDateTime');
     expect(bathSheetPreview).toContain('<Collapse.Panel');
     expect(page).toContain('<details');
@@ -922,7 +925,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toContain('font-weight: 400');
     expect(css).toContain('.cnc-packet-card__program');
     expect(css).toMatch(/\.cnc-packet-card__program\s*\{[^}]*color: var\(--app-text-muted\);/);
-    expect(boardModel).toContain('packet.cuttingSequenceNo');
+    expect(model).toContain('packet.cuttingSequenceNo');
     expect(cards).toContain('Номер раскроя файла станка');
     expect(css).toContain('.cnc-packet-card__sequence');
     expect(cards).toContain('cnc-packet-card__sequence-sign');
@@ -1007,8 +1010,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(cards).toContain('const cutJobPath = cncPacketCutJobPath(packet);');
     expect(cards).toContain('function cncPacketCutJobPath(packet: CncTelegramPacket): string | null');
     expect(cards).toContain('return packet.svgCutJobId != null');
-    expect(boardModel).toContain('function cncPacketDisplayCutJobNumber(packet: CncTelegramPacket): string | null');
-    expect(boardModel).toContain('const svgDisplayNumber = packet.svgCutJobDisplayNumber?.trim();');
+    expect(model).toContain('function cncPacketDisplayCutJobNumber(packet: CncTelegramPacket): string | null');
+    expect(model).toContain('const svgDisplayNumber = packet.svgCutJobDisplayNumber?.trim();');
     expect(boardModel).toContain("return cncPacketDisplayCutJobNumber(packet) ?? '—';");
     expect(board).not.toContain('formatCncPacketBasisCutNumber');
     expect(board).not.toContain('packet.svgCutSheets ?? []');
@@ -1512,7 +1515,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(settings).not.toContain('Ванны с файлами');
     expect(cncToolbar).not.toContain('Отображать карточки ванн без связанных файлов станка');
     expect(cncToolbar).not.toContain('checked={!cncBathsRequireMachineFiles}');
-    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId)');
+    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, cncMachineColumns)');
     expect(page).toContain('const [cncTerminalColumnsVisible, setCncTerminalColumnsVisible] = useState(false)');
     expect(page).toContain('terminalColumnsVisible={cncTerminalColumnsVisible || cncSearchActive}');
     expect(page).toContain('buildCncTerminalSearchVisibility(cncPlannedDateColumns, cncBoardManualMoves, {');
@@ -1559,6 +1562,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('cncWorkday: todayCncWorkday');
     expect(page).toContain('cncOrderSearchPeriod: defaultCncOrderSearchPeriod');
     expect(page).toContain('cncOrderFilters: []');
+    expect(page).toContain('cncCutFilters: []');
     expect(page).toContain('hideEmpty: false');
     expect(page).toContain('setCncBathsRequireMachineFiles(false)');
     expect(page).toContain('setCncTerminalColumnsVisible(false)');
@@ -2023,7 +2027,7 @@ describe('hybrid MDF board wiring (engine active/read_only)', () => {
   });
 
   it('shows only the searched-order totals in column headers while searching', () => {
-    expect(page).toContain('const searchTotals = buildCncSearchedOrderTotals(column, searchOrderFilters);');
+    expect(page).toContain('const searchTotals = buildCncSearchedOrderTotals(column, searchOrderFilters, searchCutFilters);');
     expect(page).toContain('{!searchTotals ? (');
     expect(board).not.toContain('{!searchTotals || !orderColumn ? (');
     expect(page).toContain('не МДФ: {searchTotals.otherDetails} дет.');

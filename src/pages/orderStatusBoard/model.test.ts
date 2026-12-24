@@ -16,6 +16,7 @@ import {
   buildCncTerminalSearchVisibility,
   buildCncMachineColumnCards,
   buildCncOrderReadiness,
+  buildCncSearchedOrderTotals,
   cncOrderReadinessProgress,
   cncOrderReworkText,
   cncReadinessExcessText,
@@ -40,6 +41,7 @@ import {
   applyMdfBoardHiddenCardRulesToColumns,
   mdfBoardQueryPeriod,
   applyMdfHiddenRulesToReadinessSources,
+  buildCncCutFilterOptions,
   buildCncOrderSearchDateRange,
   buildCncOrderFilterOptions,
   buildCncOrderMissingDetails,
@@ -54,8 +56,10 @@ import {
   filterCncOrderCardsByPlannedOrderDate,
   filterCncTodayColumnsByOrders,
   filterCncTodayColumnsByPlannedOrderDate,
+  fromCncSearchChoices,
   splitCncSearchedOrderItems,
   isCncCardSummaryOnly,
+  matchesCncSearchChoice,
   isCncOrderHiddenFromMdfBoard,
   mergeOrderStatusBoardColumnPage,
   normalizeMdfBoardHiddenCardRules,
@@ -64,6 +68,7 @@ import {
   resolveMdfBoardHiddenOrderStatusIds,
   serializeOrderStatusBoardViewState,
   toggleCncCardStandardOverride,
+  toCncSearchChoices,
   toOrderStatusBoardQuery,
 } from './model';
 import { filterVisibleStatusBoardColumns } from './statusBoardColumnVisibility';
@@ -892,13 +897,45 @@ describe('order status board model', () => {
     expect(fixedMdfState.cncOrderFilters).toEqual(['2707']);
   });
 
+  it('keeps searched cuts in the address apart from searched orders', () => {
+    const parse = (query: string) => parseOrderStatusBoardViewState(new URLSearchParams(query), {
+      cncTelegram: true, fixedView: 'cnc_today',
+    });
+    const state = parse('order=В-1265&cut=В-1265&cut=1265&cut=в-1265');
+    expect(state.cncOrderFilters).toEqual(['В-1265']);
+    expect(state.cncCutFilters).toEqual(['В-1265', '1265']);
+    const serialized = serializeOrderStatusBoardViewState(state);
+    expect(serialized.getAll('order')).toEqual(['В-1265']);
+    expect(serialized.getAll('cut')).toEqual(['В-1265', '1265']);
+
+    // a view saved before the search by cuts
+    expect(parse('period=1m&order=2707')).toMatchObject({ cncOrderFilters: ['2707'], cncCutFilters: [] });
+    expect(serializeOrderStatusBoardViewState({ ...state, view: 'order' }).has('cut')).toBe(false);
+  });
+
+  it('keeps an order and a cut with the same number as two choices of the search field', () => {
+    const choices = [...toCncSearchChoices('order', ['В-1265']), ...toCncSearchChoices('cut', ['В-1265', '1265'])];
+    expect(choices.map((choice) => choice.label)).toEqual(['В-1265', 'В-1265', '1265']);
+    expect(new Set(choices.map((choice) => choice.value)).size).toBe(3);
+    expect(fromCncSearchChoices(choices)).toEqual({ cncOrderFilters: ['В-1265'], cncCutFilters: ['В-1265', '1265'] });
+    expect(fromCncSearchChoices([])).toEqual({ cncOrderFilters: [], cncCutFilters: [] });
+  });
+
+  it('compares the typed text with the numbers, not with the group headings', () => {
+    const [cut] = toCncSearchChoices('cut', ['В-1265']);
+    expect(matchesCncSearchChoice('1265', cut)).toBe(true);
+    expect(matchesCncSearchChoice('в-12', cut)).toBe(true);
+    expect(matchesCncSearchChoice('cut', cut)).toBe(false);
+    expect(matchesCncSearchChoice('р', { label: 'Раскрои', options: [cut] })).toBe(false);
+  });
+
   it('keeps MDF dataset reloads tied only to server-side date range inputs', () => {
     const baseParams = new URLSearchParams('flow=cnc&date=2026-08-11&period=1w');
     const baseState = parseOrderStatusBoardViewState(baseParams, {
       cncTelegram: true,
     });
     const uiParams = new URLSearchParams(
-      'flow=cnc&date=2026-08-11&period=1w&order=2707&plannedToday=1&hideEmpty=1&sort=plannedDate&direction=desc',
+      'flow=cnc&date=2026-08-11&period=1w&order=2707&cut=1265&plannedToday=1&hideEmpty=1&sort=plannedDate&direction=desc',
     );
     const uiState = parseOrderStatusBoardViewState(uiParams, {
       cncTelegram: true,
@@ -1039,6 +1076,91 @@ describe('order status board model', () => {
     expect(partial[1]?.total).toBe(0);
   });
 
+  describe('search by the cut number', () => {
+    const columns = [
+      {
+        key: 'parsed', title: 'Файлы на станке', total: 5, baths: [],
+        packets: [
+          { ...cncPacket('file', ['2706', '2707'], [2706, null], [null, 2707]), cuttingSequenceNo: 1265 },
+          { ...cncPacket('svg', ['2708'], [2708]), cuttingSequenceNo: 3, svgCutJobDisplayNumber: '№ В-1300' },
+          { ...cncPacket('unread', []), cuttingSequenceNo: 1400 },
+          cncPacket('no-number', ['2709'], [2709]),
+        ],
+        bazisCutSets: [cncBazisCutSet(137, [
+          { orderName: '3057', orderId: 3057, detailId: 1 },
+          { orderName: '3058', orderId: 3058, detailId: 2, materialName: 'ХДФ 3мм' },
+        ])],
+      },
+      {
+        key: 'baths', title: 'Ванны', total: 3, packets: [],
+        baths: [
+          { ...cncBath('bath', ['2710', '2711']), cutJobId: 9, displayCutNumber: 'В-1265' },
+          { ...cncBath('same-as-svg', ['2708']), cutJobId: 10, displayCutNumber: ' В-1300 ' },
+          { ...cncBath('no-number', ['2712']), cutJobId: 555, displayCutNumber: null },
+        ],
+      },
+    ] as unknown as CncTelegramTodayColumn[];
+    const found = (orders: string[], cuts: string[]) => filterCncTodayColumnsByOrders(columns, orders, cuts)
+      .flatMap((column) => [
+        ...column.packets.map((packet) => packet.packetId),
+        ...column.baths.map((bath) => bath.bathCardId),
+        ...(column.bazisCutSets ?? []).map((set) => set.bazisCutSetId),
+      ]);
+
+    it('offers the numbers shown on the cards once each, never an internal id', () => {
+      expect(buildCncCutFilterOptions(columns)).toEqual(['1265', '1400', 'БР-137', 'В-1265', 'В-1300']);
+    });
+
+    it('finds whole cards by the exact number: files, baths and Bazis sets', () => {
+      expect(found([], ['1265'])).toEqual(['file']);
+      expect(found([], ['в-1265'])).toEqual(['bath']);
+      expect(found([], ['В-1300'])).toEqual(['svg', 'same-as-svg']);
+      expect(found([], ['БР-137'])).toEqual([137]);
+      expect(found([], ['1400'])).toEqual(['unread']);
+      expect(found([], ['126', 'В-555'])).toEqual([]);
+      expect(filterCncTodayColumnsByOrders(columns, [], ['В-1300']).map((column) => column.total)).toEqual([1, 1]);
+      expect(filterCncTodayColumnsByOrders(columns, [], [])).toBe(columns);
+    });
+
+    it('does not mix an order number with a cut number and shows the cards of both', () => {
+      expect(found(['1265'], [])).toEqual([]);
+      expect(found([], ['2706'])).toEqual([]);
+      expect(found(['2712'], ['1265'])).toEqual(['file', 'no-number']);
+    });
+
+    it('gives the order columns every order of the found cut and only the searched order of other cards', () => {
+      expect([...collectCncSearchedOrderIds(columns, [], ['1265'])]).toEqual([2706, 2707]);
+      expect([...collectCncSearchedOrderIds(columns, ['2710'], ['1265'])]).toEqual([2706, 2707, 2710]);
+      const orderCards = [2706, 2707, 2710, 2711].map((orderId) => card(orderId));
+      const shown = (orders: string[], cuts: string[]) => filterCncOrderCardsByOrders(
+        orderCards, orders, collectCncSearchedOrderIds(columns, orders, cuts),
+      ).map((order) => order.orderId);
+      expect(shown([], ['1265'])).toEqual([2706, 2707]);
+      expect(shown(['2710'], ['1265'])).toEqual([2706, 2707, 2710]);
+    });
+
+    it('counts every item of the found cut in the column headers', () => {
+      const [machine, baths] = columns;
+      expect(buildCncSearchedOrderTotals(machine, [], ['БР-137'])).toMatchObject({ details: 1, otherDetails: 1 });
+      expect(buildCncSearchedOrderTotals(baths, [], ['В-1265'])).toMatchObject({ details: 2 });
+      expect(buildCncSearchedOrderTotals(baths, ['2712'], ['В-1265'])).toMatchObject({ details: 3 });
+      expect(buildCncSearchedOrderTotals(baths, [], ['1265'])).toMatchObject({ details: 0 });
+      expect(buildCncSearchedOrderTotals(baths, [], [])).toBeNull();
+    });
+
+    it('keeps the found bath when only baths with machine files are shown and the board has the file', () => {
+      const board = [
+        { ...columns[0], packets: [cncPacket('other-number', ['2710'], [2710])], bazisCutSets: [] },
+        columns[1],
+      ] as unknown as CncTelegramTodayColumn[];
+      const bathsOf = (cut: string) => filterCncBathColumnsByMachineOrderMatches(
+        filterCncTodayColumnsByOrders(board, [], [cut]), undefined, board,
+      )[1].baths.map((bath) => bath.bathCardId);
+      expect(bathsOf('В-1265')).toEqual(['bath']);
+      expect(bathsOf('В-1300')).toEqual([]);
+    });
+  });
+
   it('filters MDF cards by orders planned for the given date', () => {
     const columns = [
       {
@@ -1138,7 +1260,7 @@ describe('order status board model', () => {
       .toEqual([2706, 2708]);
     expect(filterCncOrderCardsByOrders(visibleCards, ['a-2707']).map((order) => order.orderId))
       .toEqual([2707]);
-    expect(filterCncOrderCardsByOrders(visibleCards, [])).toEqual(visibleCards);
+    expect(filterCncOrderCardsByOrders(visibleCards, [])).toEqual([]);
   });
 
   it('selects only searched-order items across every card of a column for the header totals', () => {

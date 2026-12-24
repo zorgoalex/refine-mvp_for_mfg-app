@@ -305,6 +305,10 @@ function mdfCards(kind = 'bath'): Record<string, string[]> {
   return shown;
 }
 const mdfColumn = (key: string) => host((props) => props['data-status-board-column-key'] === key)[0];
+const mdfSearch = () => host((props) => (
+  props['aria-label'] === 'Фильтр МДФ-работ по номеру заказа или раскроя'
+))[0].props;
+const choice = (kind: 'order' | 'cut', label: string) => ({ value: `${kind}:${label}`, label });
 const hideColumns = (...hidden: string[]) => { columnPreferences.settings = { hidden, order: [] }; };
 function menuOf(card: ReactTestInstance): ReactTestInstance {
   let menu: ReactTestInstance | null = card;
@@ -1402,11 +1406,78 @@ describe('MDF board: manual moves and hidden columns', () => {
       expect(mdfCards(kind)).toEqual({});
       expect(mdfColumn(terminal)).toBeUndefined();
 
-      const search = host((props) => props['aria-label'] === 'Фильтр МДФ-работ по номеру заказа')[0];
-      await step(() => { search.props.onChange([`Т-${BATH_ORDER_ID}`]); });
+      await step(() => { mdfSearch().onChange([choice('order', `Т-${BATH_ORDER_ID}`)]); });
       expect(mdfCards(kind)).toEqual({ [terminal]: [id] });
       await close();
     }
+  });
+});
+
+describe('MDF board: search by the cut number', () => {
+  const numbered = (id: string, displayCutNumber: string, orderId: number) => (
+    { ...bath(id, orderId), displayCutNumber }
+  );
+
+  beforeEach(() => {
+    api.today.mockImplementation(async () => fullToday({
+      parsed: { packets: [{ ...packet('P'), cuttingSequenceNo: 77 }] },
+      baths: { baths: [numbered('A', 'В-1265', 601), numbered('B', 'В-1266', 602)] },
+    }));
+  });
+
+  it('offers orders and cuts in two groups; a chosen cut keeps its card and its orders', async () => {
+    await open(mdfPage());
+    expect(mdfSearch().options).toEqual([
+      { label: 'Заказы', options: ['Т-501', 'Т-601', 'Т-602'].map((name) => choice('order', name)) },
+      { label: 'Раскрои', options: ['77', 'В-1265', 'В-1266'].map((number) => choice('cut', number)) },
+    ]);
+    expect(mdfSearch().value).toEqual([]);
+
+    await step(() => { mdfSearch().onChange([choice('cut', 'В-1265')]); });
+    expect(mdfSearch().value).toEqual([choice('cut', 'В-1265')]);
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    expect(mdfCards('packet')).toEqual({});
+    expect(mdfCards('order')).toEqual({ orders: ['601'] });
+
+    await step(() => { mdfSearch().onChange([...mdfSearch().value, choice('order', 'Т-602')]); });
+    expect(mdfSearch().value).toEqual([choice('order', 'Т-602'), choice('cut', 'В-1265')]);
+    expect(mdfCards()).toEqual({ baths: ['A', 'B'] });
+    expect(mdfCards('order')).toEqual({ orders: ['601', '602'] });
+  });
+
+  it('with only baths with machine files shown, a cut is found by a file of any of its orders, an order by its own', async () => {
+    api.today.mockImplementation(async () => fullToday({
+      parsed: { packets: [packet('P')] },
+      baths: { baths: [{ ...numbered('A', 'В-1265', 601), items: [...bath('A', 601).items, ...bath('A2').items] }] },
+    }));
+    await open(mdfPage());
+    const bathsWithoutFiles = host((props) => (
+      props['aria-label'] === 'Отображать карточки ванн без связанных файлов станка'
+    ))[0];
+    await step(() => { bathsWithoutFiles.props.onChange(false); });
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+
+    await step(() => { mdfSearch().onChange([choice('cut', 'В-1265')]); });
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    await step(() => { mdfSearch().onChange([choice('order', 'Т-601')]); });
+    expect(mdfCards()).toEqual({});
+  });
+
+  it('is reset by the one-day period, by another date and by an opening of the board, as the order search is', async () => {
+    const searchCut = () => step(() => { mdfSearch().onChange([choice('cut', 'В-1265')]); });
+    await open(mdfPage());
+    await searchCut();
+    await choosePeriod('1 день');
+    expect(mdfSearch().value).toEqual([]);
+
+    await searchCut();
+    expect(mdfSearch().value).toEqual([choice('cut', 'В-1265')]);
+    await step(() => { host((props) => props['aria-label'] === 'Предыдущий день')[0].props.onClick(); });
+    expect(mdfSearch().value).toEqual([]);
+
+    await close();
+    await open(mdfPage(true, `/mdf?flow=cnc&date=${TODAY}&cut=В-1265`));
+    expect(mdfSearch().value).toEqual([]);
   });
 });
 
