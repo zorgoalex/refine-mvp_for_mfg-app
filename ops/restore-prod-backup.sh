@@ -20,6 +20,8 @@ RESTORE_STARTED=0
 RESTORE_COMPLETED=0
 # set when the old database is dropped: from then on a failure may leave restored data (DB reader keys) behind
 DB_REPLACED=0
+# set once the database is fully restored (before services are started again)
+DB_RESTORED=0
 pre_dump=""
 pre_dump_candidate=""
 globals_log=""
@@ -121,33 +123,59 @@ running_services=()
 # failure trap does the same best-effort, so even an interrupted restore leaves no restored key working.
 # A repeated run finds nothing left to revoke.
 revoke_db_reader_keys() {
-  "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+  # in the failure trap the whole call is bounded (DBR_REVOKE_TIMEOUT, server lock/statement limits): a guard kills the
+  # process group 10 s after its first signal
+  timeout "${DBR_REVOKE_TIMEOUT:-900}" "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" -e PGOPTIONS="${DBR_REVOKE_PGOPTIONS:-}" postgresdb \
     psql -X -q -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -v restore_id="restore-$timestamp" <<'SQL'
 SELECT set_config('erp.db_reader_restore_id', :'restore_id', false);
+-- 1. pause + revoke, committed on their own (psql autocommit): a later check can never roll them back
 DO $$
 DECLARE
   r record;
   restore_id text := current_setting('erp.db_reader_restore_id');
 BEGIN
   IF to_regclass('db_reader.state') IS NOT NULL THEN
-    UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = 'restore';
+    EXECUTE 'UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = ''restore''';
+    -- a restore stopped inside the data section may not have loaded the singleton row yet: a paused one is created
+    -- (no ON CONFLICT: the primary key comes only with post-data)
+    EXECUTE 'INSERT INTO db_reader.state (singleton, operator_paused, operator_paused_reason)
+             SELECT true, true, ''restore'' WHERE NOT EXISTS (SELECT 1 FROM db_reader.state)';
   END IF;
   IF to_regclass('db_reader.agents') IS NULL THEN
     RETURN;
   END IF;
-  FOR r IN
-    UPDATE db_reader.agents SET revoked_at = now(), revoked_by = NULL, revoked_reason = 'restore'
-     WHERE revoked_at IS NULL
-     RETURNING agent_id, name
+  FOR r IN EXECUTE
+    'UPDATE db_reader.agents SET revoked_at = now(), revoked_by = NULL, revoked_reason = ''restore''
+      WHERE revoked_at IS NULL
+      RETURNING agent_id, name'
   LOOP
     IF to_regclass('public.audit_log') IS NOT NULL THEN
-      INSERT INTO audit_log (event, entity_type, entity_id, username, request_id, source, before_json, after_json)
-      VALUES ('db_reader.agent.revoked', 'db_reader_agent', r.agent_id::text, 'restore-prod-backup', restore_id, 'ops_restore',
-              jsonb_build_object('name', r.name, 'revoked', false),
-              jsonb_build_object('name', r.name, 'revoked', true, 'reason', 'restore'));
+      EXECUTE 'INSERT INTO audit_log (event, entity_type, entity_id, username, request_id, source, before_json, after_json)
+               VALUES (''db_reader.agent.revoked'', ''db_reader_agent'', $1, ''restore-prod-backup'', $2, ''ops_restore'',
+                       jsonb_build_object(''name'', $3::text, ''revoked'', false),
+                       jsonb_build_object(''name'', $3::text, ''revoked'', true, ''reason'', ''restore''))'
+        USING r.agent_id::text, restore_id, r.name;
     END IF;
   END LOOP;
 END $$;
+-- 2. verified, not assumed — a separate statement; dynamic SQL only for tables that exist (a dump older than
+-- migration 303 has none of them)
+DO $$
+DECLARE
+  n bigint;
+BEGIN
+  IF to_regclass('db_reader.state') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM db_reader.state WHERE NOT operator_paused' INTO n;
+    IF n > 0 THEN RAISE EXCEPTION 'db_reader.state: the connector pause is not in force'; END IF;
+    EXECUTE 'SELECT count(*) FROM db_reader.state WHERE singleton AND operator_paused' INTO n;
+    IF n = 0 THEN RAISE EXCEPTION 'db_reader.state: the connector pause is not in force'; END IF;
+  END IF;
+  IF to_regclass('db_reader.agents') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM db_reader.agents WHERE revoked_at IS NULL' INTO n;
+    IF n > 0 THEN RAISE EXCEPTION 'db_reader.agents: a key is still unrevoked'; END IF;
+  END IF;
+END $$;
+SELECT 'dbr-cleanup:' || CASE WHEN to_regclass('db_reader.agents') IS NULL THEN 'absent' ELSE 'confirmed' END;
 SQL
 }
 
@@ -158,11 +186,45 @@ cleanup_and_report_failure() {
     rm -f "$pre_dump_candidate"
   fi
 
-  if [[ "$RESTORE_STARTED" == "1" && "$RESTORE_COMPLETED" == "0" ]]; then
+  if [[ "$RESTORE_STARTED" == "1" && "$RESTORE_COMPLETED" == "0" && "$DB_RESTORED" == "1" ]]; then
+    printf '[%s] ERROR: the database %s IS restored, but starting the services failed — start them by hand (some may already run)\n' \
+      "$(date +'%F %T')" "$PG_DB" >&2
+  elif [[ "$RESTORE_STARTED" == "1" && "$RESTORE_COMPLETED" == "0" ]]; then
     printf '[%s] ERROR: Restore failed; database writers remain stopped\n' "$(date +'%F %T')" >&2
     if [[ "$DB_REPLACED" == "1" ]]; then
-      printf '[%s] Revoking DB reader agent keys of the partly restored database (best effort)\n' "$(date +'%F %T')" >&2
-      revoke_db_reader_keys >/dev/null 2>&1 || true
+      # An aborted script (a guard, an interrupt) may leave pg_restore running INSIDE the database container: it would
+      # keep loading data — DB reader keys too — after the revoke below. Its sessions are ended first (pg_restore
+      # connects as application «pg_restore»), then the keys of whatever got loaded are revoked.
+      printf '[%s] Stopping a pg_restore still loading into %s\n' "$(date +'%F %T')" "$PG_DB" >&2
+      # one short attempt (terminate, wait 2 s, count; 4 s in all): the trap must finish inside a guard's 10 s window
+      local restore_left="?"
+      restore_left="$(printf '%s\n' \
+          "SELECT pg_terminate_backend(pid, 2000) FROM pg_stat_activity WHERE datname = :'db' AND application_name = 'pg_restore';" \
+          "SELECT count(*) FROM pg_stat_activity WHERE datname = :'db' AND application_name = 'pg_restore';" \
+        | timeout 4 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
+            psql -X -q -At -v ON_ERROR_STOP=1 -U "$PG_USER" -d postgres -v db="$PG_DB" 2>/dev/null | tail -1)" || restore_left="?"
+      if [[ "$restore_left" == "0" ]]; then
+        printf '[%s] No pg_restore session is left in %s\n' "$(date +'%F %T')" "$PG_DB" >&2
+      else
+        printf '[%s] WARNING: pg_restore sessions in %s NOT confirmed stopped (answer: %s) — stop the restore in the postgresdb container by hand\n' \
+          "$(date +'%F %T')" "$PG_DB" "$restore_left" >&2
+      fi
+      printf '[%s] Revoking DB reader agent keys of the partly restored database\n' "$(date +'%F %T')" >&2
+      local cleanup=""
+      cleanup="$(DBR_REVOKE_TIMEOUT=5 DBR_REVOKE_PGOPTIONS='-c lock_timeout=2s -c statement_timeout=4s' revoke_db_reader_keys 2>/dev/null \
+        | grep -o 'dbr-cleanup:[a-z]*' | tail -1)" || cleanup=""
+      case "$cleanup:$restore_left" in
+        dbr-cleanup:confirmed:0)
+          printf '[%s] DB reader keys: revoked and the connector paused (verified)\n' "$(date +'%F %T')" >&2 ;;
+        dbr-cleanup:absent:0)
+          printf '[%s] DB reader tables are not restored yet — no keys to revoke\n' "$(date +'%F %T')" >&2 ;;
+        dbr-cleanup:*)
+          printf '[%s] WARNING: DB reader keys revoked for now, but pg_restore is NOT confirmed stopped — more keys may load: keep the backend stopped\n' "$(date +'%F %T')" >&2 ;;
+        *)
+          printf '[%s] WARNING: DB reader keys NOT confirmed revoked — keep the backend stopped\n' "$(date +'%F %T')" >&2 ;;
+      esac
+      printf '[%s] The database %s is INVALID (partly restored): repeat the whole restore before starting writers (marker %s)\n' \
+        "$(date +'%F %T')" "$PG_DB" "$PROJECT_DIR/RESTORE_INCOMPLETE" >&2
     fi
     if [[ -n "$pre_dump" ]]; then
       printf '[%s] Pre-restore backup: %s\n' "$(date +'%F %T')" "$pre_dump" >&2
@@ -184,6 +246,9 @@ cleanup_and_report_failure() {
   exit "$status"
 }
 trap cleanup_and_report_failure EXIT
+# a signal to the script itself (Ctrl-C, a guard's TERM) goes through the same failure path, with the usual exit codes
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 array_contains() {
   local needle="$1"
@@ -371,7 +436,20 @@ if [[ "$STOP_WRITERS" == "1" ]]; then
   fi
 fi
 
-if [[ "$SKIP_PRE_BACKUP" == "0" ]] && db_exists; then
+# A previous restore that did not finish left RESTORE_INCOMPLETE: the current database is partly restored — never dump
+# it as a rollback backup; the last known-good pre-restore backup named in the marker stays the recovery source.
+previous_good=""
+if [[ -e "$PROJECT_DIR/RESTORE_INCOMPLETE" ]]; then
+  previous_good="$(sed -n 's/^pre_restore=//p' "$PROJECT_DIR/RESTORE_INCOMPLETE" | tail -1)"
+  log "WARNING: a previous restore did not finish ($PROJECT_DIR/RESTORE_INCOMPLETE): the current database is not dumped"
+  if [[ -n "$previous_good" && -f "$previous_good" ]]; then
+    log "Last known-good pre-restore backup: $previous_good"
+    pre_dump="$previous_good"
+  else
+    previous_good=""
+    log "No known-good pre-restore backup is recorded"
+  fi
+elif [[ "$SKIP_PRE_BACKUP" == "0" ]] && db_exists; then
   pre_dump_candidate="$PROJECT_DIR/backups/pre_restore/pre_restore_${PG_DB}_${timestamp}.dump"
   log "Creating pre-restore dump: $pre_dump_candidate"
   "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
@@ -392,6 +470,9 @@ log "Ensuring the DB reader role exists (NOLOGIN) for the grants in the dump"
   psql -X -v ON_ERROR_STOP=1 -q -U "$PG_USER" -d postgres -c \
   "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'erp_db_reader') THEN CREATE ROLE erp_db_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS; END IF; END \$\$;"
 
+# A marker that survives even a SIGKILL of this script: the database is being replaced; it goes away (renamed) only
+# when the restore completes. While it exists, writers must not be started (see ops/README.md).
+printf 'restore of %s started %s (%s)\npre_restore=%s\n' "$PG_DB" "$(date -u +%FT%TZ)" "$MAIN_DUMP" "$pre_dump" > "$PROJECT_DIR/RESTORE_INCOMPLETE"
 log "Dropping and recreating database $PG_DB"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
   dropdb -U "$PG_USER" --force --if-exists "$PG_DB"
@@ -506,6 +587,12 @@ BEGIN
 END $$;
 SQL
 
+# The database itself is complete from here on: the marker goes away BEFORE writers start (a failure while starting
+# them is a service problem, not a reason to restore again).
+mv -f "$PROJECT_DIR/RESTORE_INCOMPLETE" "$PROJECT_DIR/RESTORE_INCOMPLETE.done-$(date -u +%Y%m%dT%H%M%SZ)" \
+  || fail "cannot rename $PROJECT_DIR/RESTORE_INCOMPLETE — the database is restored, but writers are not started"
+DB_RESTORED=1
+log "Database restored; starting the stopped services"
 services_to_restart=()
 for service in "${stopped_services[@]}"; do
   if [[ "$service" == "hasura" && "$START_HASURA" == "1" ]]; then

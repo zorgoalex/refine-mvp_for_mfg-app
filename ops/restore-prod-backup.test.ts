@@ -111,19 +111,63 @@ describe('restore-prod-backup safety contract', () => {
     const body = source.slice(fn, source.indexOf('\n}\n', fn));
     expect(body).toContain('ON_ERROR_STOP=1');
     expect(body).toContain("IF to_regclass('db_reader.agents') IS NULL THEN");
-    expect(body).toContain("UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = 'restore'");
-    expect(body).toContain("revoked_reason = 'restore'");
+    // dynamic SQL (a dump older than migration 303 has no such tables: a static reference would fail to plan)
+    expect(body).toContain("EXECUTE 'UPDATE db_reader.state SET operator_paused = true, operator_paused_reason = ''restore''';");
+    // a restore stopped inside the data section: the missing singleton row is created paused
+    expect(body).toContain("SELECT true, true, ''restore'' WHERE NOT EXISTS (SELECT 1 FROM db_reader.state)");
+    expect(body).toContain("revoked_reason = ''restore''");
+    // the check is a separate statement: an error there cannot roll back the revocations (psql autocommit)
+    const revokeAt = body.indexOf('FOR r IN EXECUTE');
+    const checkAt = body.indexOf("RAISE EXCEPTION 'db_reader.state: the connector pause is not in force'");
+    expect(body.slice(revokeAt, checkAt)).toMatch(/END \$\$;\n(--[^\n]*\n)*DO \$\$/);
     expect(body).toContain('WHERE revoked_at IS NULL');
-    expect(body).toContain("'db_reader.agent.revoked', 'db_reader_agent'");
+    expect(body).toContain("''db_reader.agent.revoked'', ''db_reader_agent''");
 
     const call = source.indexOf('\nrevoke_db_reader_keys\n');
     expect(call).toBeGreaterThan(source.indexOf('--section=data <'));
     expect(call).toBeLessThan(source.indexOf('--section=post-data <'));
 
     const trap = source.slice(source.indexOf('cleanup_and_report_failure() {'), source.indexOf('trap cleanup_and_report_failure EXIT'));
-    expect(trap).toContain('revoke_db_reader_keys >/dev/null 2>&1 || true');
+    expect(trap).toContain('revoke_db_reader_keys 2>/dev/null');
     // only once the old database is gone: a failure before the drop leaves the live keys alone
     expect(trap).toContain('if [[ "$DB_REPLACED" == "1" ]]; then');
+    // a pg_restore still loading inside the container is stopped BEFORE the keys are revoked — one bounded attempt
+    // (terminate with a wait, then a count; an error is not «0»), a bounded revoke: the trap fits a guard's 10 s window
+    const stop = trap.indexOf('pg_terminate_backend(pid, 2000)');
+    expect(stop).toBeGreaterThan(-1);
+    expect(trap).toContain("SELECT count(*) FROM pg_stat_activity WHERE datname = :'db' AND application_name = 'pg_restore';");
+    expect(trap).toContain('| timeout 4 "${compose[@]}" exec');
+    expect(trap).toContain('NOT confirmed stopped');
+    const revoke = trap.indexOf("DBR_REVOKE_TIMEOUT=5 DBR_REVOKE_PGOPTIONS='-c lock_timeout=2s -c statement_timeout=4s' revoke_db_reader_keys");
+    expect(revoke).toBeGreaterThan(stop);
+    expect(source).toContain('timeout "${DBR_REVOKE_TIMEOUT:-900}"');
+    expect(trap).toContain('DB reader keys NOT confirmed revoked');
+    // the cleanup is verified, not assumed: an exception when the pause is missing or a key is left; an unconfirmed
+    // termination keeps the status unconfirmed
+    expect(source).toContain("RAISE EXCEPTION 'db_reader.state: the connector pause is not in force';");
+    expect(source).toContain("RAISE EXCEPTION 'db_reader.agents: a key is still unrevoked';");
+    expect(trap).toContain('dbr-cleanup:confirmed:0)');
+    expect(trap).toContain('pg_restore is NOT confirmed stopped — more keys may load');
+    // a retry after an unfinished restore never dumps the partly restored database as a rollback backup
+    const retry = source.indexOf('if [[ -e "$PROJECT_DIR/RESTORE_INCOMPLETE" ]]; then');
+    expect(retry).toBeGreaterThan(-1);
+    expect(retry).toBeLessThan(source.indexOf('pg_dump -U "$PG_USER" -d "$PG_DB" -Fc'));
+    expect(source).toContain("sed -n 's/^pre_restore=//p' \"$PROJECT_DIR/RESTORE_INCOMPLETE\"");
+    expect(source).toContain("pre_restore=%s");
+    expect(trap).toContain('is INVALID (partly restored): repeat the whole restore before starting writers');
+    // a marker that survives even a SIGKILL: written before the drop, renamed only on completion
+    const marker = source.indexOf('> "$PROJECT_DIR/RESTORE_INCOMPLETE"');
+    expect(marker).toBeGreaterThan(-1);
+    expect(marker).toBeLessThan(source.indexOf('dropdb -U "$PG_USER" --force --if-exists "$PG_DB"'));
+    // renamed once the database is complete — BEFORE writers start; a later failure is reported as a service problem
+    const rename = source.indexOf('mv -f "$PROJECT_DIR/RESTORE_INCOMPLETE"');
+    expect(rename).toBeGreaterThan(source.indexOf('--section=post-data <'));
+    expect(rename).toBeLessThan(source.indexOf('services_to_restart=()'));
+    expect(source.indexOf('DB_RESTORED=1')).toBeLessThan(source.indexOf('services_to_restart=()'));
+    expect(trap).toContain('IS restored, but starting the services failed');
+    // a signal to the script itself runs the same failure path
+    expect(source).toContain("trap 'exit 130' INT");
+    expect(source).toContain("trap 'exit 143' TERM");
     expect(source.indexOf('DB_REPLACED=1')).toBeGreaterThan(source.indexOf('dropdb -U "$PG_USER" --force --if-exists "$PG_DB"'));
     expect(source.indexOf('DB_REPLACED=1')).toBeLessThan(source.indexOf('createdb -U "$PG_USER"'));
   });

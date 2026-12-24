@@ -25,6 +25,8 @@ db_reader_init() {
   ENV_FILE="${ENV_FILE:-$PROJECT_DIR/.env}"
   [[ -f "$ENV_FILE" ]] || fail "no .env in $PROJECT_DIR (set PROJECT_DIR)"
   load_env_file "$ENV_FILE" || fail "cannot read $ENV_FILE"
+  # a replica container named explicitly (environment or .env), before any discovery
+  READER_CONTAINER_EXPLICIT="${READER_CONTAINER:-}"
   : "${PG_USER:?PG_USER is not set in .env}"
   : "${PG_DB:?PG_DB is not set in .env}"
   PRIMARY_CONTAINER="${PRIMARY_CONTAINER:-$(docker ps --filter label=com.docker.compose.service=postgresdb \
