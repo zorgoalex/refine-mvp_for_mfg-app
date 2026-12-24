@@ -329,7 +329,7 @@ export class CncTelegramWorkerAuditService {
     reason: 'PERMISSION_DENIED' | 'CNC_TELEGRAM_CHAT_DENIED',
   ): Promise<void> {
     try {
-      await this.deniedAudit?.recordWorkerAuditWriteDenied?.({
+      await this.deniedAudit?.recordDenied({
         currentUser,
         event: 'cnc.telegram_worker.audit_write_denied',
         requestId,

@@ -50,8 +50,8 @@ describe('PgBazisCutRepository security and event contract', () => {
   });
 
   it('emits the MDF machine-files automation event from visible Basis-cut cards', () => {
-    expect(repositorySource).toContain('evaluateMdfOrderMachineFilesPresentAutomation');
-    expect(repositorySource).toContain('orderIds: set.details.map((detail) => detail.sourceOrderId)');
+    expect(repositorySource).toContain('dispatchMdfBoardEvent(tx, {');
+    expect(repositorySource).toContain("source: { kind: 'bazisCutSet', id: String(set.bazisCutSetId) }");
     expect(repositorySource).toContain('bazis-cut-set:${set.bazisCutSetId}:version-${set.version}:${eventSource}:machine-files');
     expect(repositorySource).toContain("evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'created')");
     expect(repositorySource).toContain("evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'details-added')");

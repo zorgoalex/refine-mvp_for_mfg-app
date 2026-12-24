@@ -40,8 +40,6 @@ vi.mock('../../../common/audit/audit.service', () => ({
 
 import {
   evaluateAllStatusAutomationRulesForOrder,
-  evaluateMdfBoardColumnAutomation,
-  evaluateMdfOrderMachineFilesPresentAutomation,
   evaluateStatusAutomation,
   dispatchMdfBoardEvent,
   evaluateProductionCompositionAutomation,
@@ -461,9 +459,8 @@ describe('evaluateStatusAutomation', () => {
       auditId: 'command-audit-id',
     });
 
-    await evaluateMdfOrderMachineFilesPresentAutomation(tx(), {
+    await dispatchMdfBoardEvent(tx(), {
       source: { kind: 'packet', id: 'card-1' },
-      orderIds: [200, null, 100, 100, 0],
       actor: currentUser(),
       requestId: 'request-2',
       sourceIdempotencyKey: 'cnc-card-1',
@@ -494,10 +491,8 @@ describe('evaluateStatusAutomation', () => {
       auditId: 'command-audit-id',
     });
 
-    await evaluateMdfBoardColumnAutomation(tx(), {
+    await dispatchMdfBoardEvent(tx(), {
       source: { kind: 'bath', id: 'cut-result:1' },
-      eventType: 'mdf.board.baths_ready',
-      orderIds: [300, 100, 300, null],
       actor: currentUser(),
       requestId: 'request-3',
       sourceIdempotencyKey: 'bath-card-1',

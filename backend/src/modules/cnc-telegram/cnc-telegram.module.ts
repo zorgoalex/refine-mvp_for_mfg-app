@@ -26,6 +26,9 @@ import { CncChatSignalsController } from '../cnc-chat-signals/cnc-chat-signals.c
 import { CncChatSignalsService } from '../cnc-chat-signals/cnc-chat-signals.service';
 import { PgCncChatSignalsRepository } from '../cnc-chat-signals/pg-cnc-chat-signals-repository';
 
+const CNC_TELEGRAM_REPOSITORY = Symbol('CNC_TELEGRAM_REPOSITORY');
+type CncTelegramRepository = PgCncTelegramRepository | UnavailableCncTelegramRepository;
+
 @Module({
   imports: [DatabaseModule],
   controllers: [
@@ -38,6 +41,13 @@ import { PgCncChatSignalsRepository } from '../cnc-chat-signals/pg-cnc-chat-sign
   ],
   providers: [
     CncTelegramRuntimeConfigService,
+    {
+      provide: CNC_TELEGRAM_REPOSITORY,
+      useFactory: (database: DatabaseService): CncTelegramRepository => (
+        database.isConfigured ? new PgCncTelegramRepository(database) : new UnavailableCncTelegramRepository()
+      ),
+      inject: [DatabaseService],
+    },
     {
       provide: CncChatSignalsService,
       useFactory: (
@@ -80,29 +90,25 @@ import { PgCncChatSignalsRepository } from '../cnc-chat-signals/pg-cnc-chat-sign
         database: DatabaseService,
         config: ConfigService<BackendEnv, true>,
         session: CncTelegramWorkerSessionService,
-      ) => {
-        const deniedAudit = database.isConfigured
-          ? new PgCncTelegramRepository(database)
-          : new UnavailableCncTelegramRepository();
-        return new CncTelegramWorkerAuditService(
+        repository: CncTelegramRepository,
+      ) => (
+        new CncTelegramWorkerAuditService(
           new PgCncTelegramWorkerAuditRepository(database),
           config,
-          deniedAudit,
+          repository,
           session,
-        );
-      },
-      inject: [DatabaseService, ConfigService, CncTelegramWorkerSessionService],
+        )
+      ),
+      inject: [DatabaseService, ConfigService, CncTelegramWorkerSessionService, CNC_TELEGRAM_REPOSITORY],
     },
     {
       provide: CncTelegramService,
       useFactory: (
         database: DatabaseService,
         config: ConfigService<BackendEnv, true>,
-      ) => {
-        const repository = database.isConfigured
-          ? new PgCncTelegramRepository(database)
-          : new UnavailableCncTelegramRepository();
-        return new CncTelegramService({
+        repository: CncTelegramRepository,
+      ) => (
+        new CncTelegramService({
           packets: repository,
           deniedAudit: repository,
           ...(database.isConfigured ? { database } : {}),
@@ -110,17 +116,21 @@ import { PgCncChatSignalsRepository } from '../cnc-chat-signals/pg-cnc-chat-sign
           manualSvgDestinationChatIds: (
             config.get('CNC_TELEGRAM_ALLOWED_CHAT_IDS', { infer: true }) ?? ''
           ).split(',').map((value) => value.trim()).filter(Boolean),
-        });
-      },
-      inject: [DatabaseService, ConfigService],
+        })
+      ),
+      inject: [DatabaseService, ConfigService, CNC_TELEGRAM_REPOSITORY],
     },
     {
       provide: CncTelegramImportService,
-      useFactory: (database: DatabaseService, config: ConfigService<BackendEnv, true>, session: CncTelegramWorkerSessionService) => {
-        const packetRepository = database.isConfigured ? new PgCncTelegramRepository(database) : new UnavailableCncTelegramRepository();
-        return new CncTelegramImportService(new PgCncTelegramImportRepository(database, packetRepository), config, session);
-      },
-      inject: [DatabaseService, ConfigService, CncTelegramWorkerSessionService],
+      useFactory: (
+        database: DatabaseService,
+        config: ConfigService<BackendEnv, true>,
+        session: CncTelegramWorkerSessionService,
+        repository: CncTelegramRepository,
+      ) => (
+        new CncTelegramImportService(new PgCncTelegramImportRepository(database, repository), config, session)
+      ),
+      inject: [DatabaseService, ConfigService, CncTelegramWorkerSessionService, CNC_TELEGRAM_REPOSITORY],
     },
   ],
 })

@@ -12,7 +12,6 @@ import {
   cncWholeOrderIds,
   cncWholeOrderKeys,
   completeCncTelegramPacketFromSignal,
-  loadCncTelegramPacketForSignal,
   manualSvgProgramName,
   manualSvgTelegramMessage,
   mergeCanonicalSourceFiles,
@@ -40,9 +39,9 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('emits the MDF machine-files automation event from pending board cards', () => {
-    expect(repositorySource).toContain('evaluateMdfOrderMachineFilesPresentAutomation');
+    expect(repositorySource).toContain('dispatchMdfBoardEvent(tx, {');
     expect(repositorySource).toContain("packetColumnKey(packet) === 'parsed'");
-    expect(repositorySource).toContain('orderIds: packet.items.map((item) => item.orderId)');
+    expect(repositorySource).toContain("source: { kind: 'packet', id: packet.packetId }");
     expect(repositorySource).toContain('cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files');
   });
 
@@ -482,7 +481,13 @@ describe('PgCncTelegramRepository', () => {
       }),
     };
 
-    const packet = await loadCncTelegramPacketForSignal(tx as never, '00000000-0000-0000-0000-000000000001');
+    const packet = await completeCncTelegramPacketFromSignal(tx as never, {
+      packetId: '00000000-0000-0000-0000-000000000001',
+      currentUser: user(),
+      requestId: 'request-cnc-signal',
+      auditId: 'audit-signal',
+      idempotencyKey: 'cnc:test:signal',
+    });
 
     const sql = queries.map((query) => query.text).join('\n');
     expect(packet).toMatchObject({

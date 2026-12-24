@@ -7,7 +7,7 @@ import { DatabaseService } from '../../../database/database.service';
 import { appendOrderReadScopeSql } from '../../../permissions/policies/order-read-scope-sql';
 import type { CurrentUser } from '../../../permissions/current-user';
 import { assertSetOrdersLocked, lockOrderOwners, lockOrdersOfSet, syncSawStatusForDetails, type SawSyncResult } from '../../../shared/production-status/saw-status-sync';
-import { evaluateMdfOrderMachineFilesPresentAutomation } from '../../status-automation/application/status-automation-runtime';
+import { dispatchMdfBoardEvent } from '../../status-automation/application/status-automation-runtime';
 import { buildBazisCutXls, buildBazisCutXlsFromTemplate } from '../application/bazis-xls-writer';
 import { ExportTemplatesService } from '../../export-templates/application/export-templates.service';
 import {
@@ -998,9 +998,8 @@ async function evaluateBazisCutSetMachineFilesPresentAutomation(
   set: BazisCutSetDto,
   eventSource: 'created' | 'details-added' | 'detail-updated' | 'detail-removed',
 ): Promise<void> {
-  await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
+  await dispatchMdfBoardEvent(tx, {
     source: { kind: 'bazisCutSet', id: String(set.bazisCutSetId) },
-    orderIds: set.details.map((detail) => detail.sourceOrderId),
     actor: currentUser,
     requestId: requestId ?? `bazis-cut-set-${eventSource}-${set.bazisCutSetId}`,
     sourceIdempotencyKey: `bazis-cut-set:${set.bazisCutSetId}:version-${set.version}:${eventSource}:machine-files`,

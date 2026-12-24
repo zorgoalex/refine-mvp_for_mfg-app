@@ -66,19 +66,7 @@ export class UnavailableCncTelegramRepository
     throw unavailable();
   }
 
-  async recordIngestDenied(_command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
-    // No database, no denied-audit sink.
-  }
-
-  async recordAutoCutStatusConfigureDenied(
-    _command: RecordCncTelegramDeniedAuditCommand,
-  ): Promise<void> {
-    // No database, no denied-audit sink.
-  }
-
-  async recordWorkerAuditWriteDenied(
-    _command: RecordCncTelegramDeniedAuditCommand,
-  ): Promise<void> {
+  async recordDenied(_command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
     // No database, no denied-audit sink.
   }
 }

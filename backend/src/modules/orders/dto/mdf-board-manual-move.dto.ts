@@ -1,4 +1,5 @@
 export type MdfBoardManualCardKind = 'packet' | 'bazisCutSet' | 'bath' | 'order';
+export type MdfBoardManualSourceKind = Exclude<MdfBoardManualCardKind, 'order'>;
 
 export type MdfBoardManualTargetColumn =
   | 'parsed'

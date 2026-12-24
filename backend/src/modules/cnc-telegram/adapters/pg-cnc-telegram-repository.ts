@@ -95,11 +95,9 @@ import type {
   CncTelegramToolDto,
 } from '../dto/cnc-telegram.dto';
 import {
-  evaluateMdfBoardColumnAutomation,
-  evaluateMdfOrderMachineFilesPresentAutomation,
+  dispatchMdfBoardEvent,
   evaluateProductionCompositionAutomation,
   withMdfDetailAutomationContext,
-  type MdfBoardColumnAutomationInput,
 } from '../../status-automation/application/status-automation-runtime';
 import { projectTelegramLabelMap } from './cnc-telegram-label-map-projector';
 
@@ -348,18 +346,6 @@ interface OrderCuttingSequenceRow extends QueryResultRow {
   completion_status: CncTelegramPacketDto['completionStatus'];
   source_created_at: string | Date | null;
   item_quantity_total: string | number | null;
-}
-
-interface ManualSvgCommentPresetRow extends QueryResultRow {
-  preset_id: string | number;
-  label: string;
-  comment_text: string;
-  category: CncTelegramManualSvgCommentPresetDto['category'];
-  is_active: boolean;
-  sort_order: string | number;
-  version: string | number;
-  created_at: string | Date;
-  updated_at: string | Date;
 }
 
 interface DetailMatchRow extends QueryResultRow {
@@ -756,9 +742,8 @@ export class PgCncTelegramRepository
           requestId,
         });
         if (command.dto.createMdfMachineFileCard && packetColumnKey(packet) === 'parsed') {
-          await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
+          await dispatchMdfBoardEvent(tx, {
             source: { kind: 'packet', id: packet.packetId },
-            orderIds: packet.items.map((item) => item.orderId),
             actor: command.currentUser,
             requestId,
             sourceIdempotencyKey: `cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files`,
@@ -865,9 +850,8 @@ export class PgCncTelegramRepository
         requestId,
       });
       if (command.dto.createMdfMachineFileCard && packetColumnKey(packet) === 'parsed') {
-        await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
+        await dispatchMdfBoardEvent(tx, {
           source: { kind: 'packet', id: packet.packetId },
-          orderIds: packet.items.map((item) => item.orderId),
           actor: command.currentUser,
           requestId,
           sourceIdempotencyKey: `cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files`,
@@ -1084,61 +1068,59 @@ export class PgCncTelegramRepository
     });
   }
 
-  async recordIngestDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
-    const entityType = command.event === 'cnc.manual_svg_comment_preset.create_denied'
-      ? 'cnc_manual_svg_comment_preset'
-      : command.event === 'cnc.manual_svg_upload.denied'
-        ? 'cnc_manual_svg_upload'
-        : 'cnc_telegram_packet';
+  async recordDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
+    const target = deniedAuditTarget(command);
     await auditService.recordDenied(this.database, {
       event: command.event,
-      entityType,
-      entityId: command.externalPacketKey ?? 'unknown',
+      entityType: target.entityType,
+      entityId: target.entityId,
       actorUserId: command.currentUser.id,
       actorUsername: command.currentUser.username ?? null,
       actorRole: command.currentUser.role ?? null,
-      requestId: command.requestId ?? 'cnc-telegram-ingest-denied',
-      source: command.event.startsWith('cnc.manual_svg') ? MANUAL_SVG_SOURCE : SOURCE,
+      requestId: command.requestId ?? target.defaultRequestId,
+      source: target.source,
       reason: command.reason,
       requiredPermissions: command.requiredPermissions,
-      metadata: {
-        externalPacketKey: command.externalPacketKey ?? null,
-      },
+      metadata: target.metadata,
     });
   }
+}
 
-  async recordAutoCutStatusConfigureDenied(
-    command: RecordCncTelegramDeniedAuditCommand,
-  ): Promise<void> {
-    await auditService.recordDenied(this.database, {
-      event: command.event,
-      entityType: 'app_setting',
-      entityId: CNC_AUTO_CUT_STATUS_SETTING_KEY,
-      actorUserId: command.currentUser.id,
-      actorUsername: command.currentUser.username ?? null,
-      actorRole: command.currentUser.role ?? null,
-      requestId: command.requestId ?? 'cnc-auto-cut-status-configure-denied',
-      source: SOURCE,
-      reason: command.reason,
-      requiredPermissions: command.requiredPermissions,
-      metadata: { settingKey: CNC_AUTO_CUT_STATUS_SETTING_KEY },
-    });
-  }
-
-  async recordWorkerAuditWriteDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
-    await auditService.recordDenied(this.database, {
-      event: command.event,
-      entityType: 'cnc_telegram_worker_audit',
-      entityId: 'batch',
-      actorUserId: command.currentUser.id,
-      actorUsername: command.currentUser.username ?? null,
-      actorRole: command.currentUser.role ?? null,
-      requestId: command.requestId ?? 'cnc-telegram-worker-audit-write-denied',
-      source: SOURCE,
-      reason: command.reason,
-      requiredPermissions: command.requiredPermissions,
-      metadata: {},
-    });
+function deniedAuditTarget(command: RecordCncTelegramDeniedAuditCommand): {
+  entityType: string;
+  entityId: string;
+  defaultRequestId: string;
+  source: string;
+  metadata: Record<string, unknown>;
+} {
+  const byPacketKey = {
+    entityId: command.externalPacketKey ?? 'unknown',
+    defaultRequestId: 'cnc-telegram-ingest-denied',
+    metadata: { externalPacketKey: command.externalPacketKey ?? null },
+  };
+  switch (command.event) {
+    case 'cnc.telegram_packet.ingest_denied':
+      return { ...byPacketKey, entityType: 'cnc_telegram_packet', source: SOURCE };
+    case 'cnc.manual_svg_upload.denied':
+      return { ...byPacketKey, entityType: 'cnc_manual_svg_upload', source: MANUAL_SVG_SOURCE };
+    case 'cnc.manual_svg_comment_preset.create_denied':
+      return { ...byPacketKey, entityType: 'cnc_manual_svg_comment_preset', source: MANUAL_SVG_SOURCE };
+    case 'cnc.telegram_packet.auto_cut_status_configure_denied':
+      return {
+        entityType: 'app_setting',
+        entityId: CNC_AUTO_CUT_STATUS_SETTING_KEY,
+        defaultRequestId: 'cnc-auto-cut-status-configure-denied',
+        source: SOURCE,
+        metadata: { settingKey: CNC_AUTO_CUT_STATUS_SETTING_KEY },
+      };
+    case 'cnc.telegram_worker.audit_write_denied':
+      return {
+        entityType: 'cnc_telegram_worker_audit',
+        entityId: 'batch',
+        defaultRequestId: 'cnc-telegram-worker-audit-write-denied',
+        source: SOURCE,
+        metadata: {},
+      };
   }
 }
 
@@ -1460,7 +1442,7 @@ async function loadManualSvgSelectedOrderDetails(
       orderId,
       orderName: row.order_name,
       detailId,
-      detailNumber: toNullablePositiveInteger(row.detail_number),
+      detailNumber: toPositiveInteger(row.detail_number),
       width: toNullableFiniteNumber(row.width),
       height: toNullableFiniteNumber(row.height),
       quantity: Math.max(0, Math.floor(toNullableFiniteNumber(row.quantity) ?? 0)),
@@ -1927,9 +1909,8 @@ async function reuseExistingManualSvgSourceFile(
       packet: refreshedPacket, actor: input.command.currentUser, requestId: input.requestId,
     });
     if (packetColumnKey(refreshedPacket) === 'parsed') {
-      await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
+      await dispatchMdfBoardEvent(tx, {
         source: { kind: 'packet', id: refreshedPacket.packetId },
-        orderIds: refreshedPacket.items.map((item) => item.orderId),
         actor: input.command.currentUser, requestId: input.requestId,
         sourceIdempotencyKey: `cnc-manual-svg:${refreshedPacket.packetId}:source-${refreshedPacket.sourceVersion}:machine-files`,
       });
@@ -3505,7 +3486,6 @@ interface ExistingSvgSourceFileCutJob {
   cutResultId: number | null;
   packetId: string | null;
   fileName: string | null;
-  matchedBy: 'manual_svg_upload_file' | 'cut_job_selection';
 }
 
 interface ExistingSvgSourceFileCutJobRow extends QueryResultRow {
@@ -3514,7 +3494,6 @@ interface ExistingSvgSourceFileCutJobRow extends QueryResultRow {
   cut_result_id: string | number | null;
   packet_id: string | null;
   file_name: string | null;
-  matched_by: 'manual_svg_upload_file' | 'cut_job_selection';
 }
 
 async function findExistingSvgCutJobForSourceFile(
@@ -3534,7 +3513,6 @@ async function findExistingSvgCutJobForSourceFile(
              packet.svg_cut_result_id AS cut_result_id,
              packet.packet_id::text AS packet_id,
              file.original_file_name AS file_name,
-             'manual_svg_upload_file'::text AS matched_by,
              CASE WHEN packet.mdf_board_hidden_at IS NULL THEN 0 ELSE 1 END AS hidden_priority,
              CASE WHEN $4::boolean AND COALESCE(packet.rework, false) THEN 1 ELSE 0 END AS rework_priority,
              1 AS priority,
@@ -3565,7 +3543,6 @@ async function findExistingSvgCutJobForSourceFile(
                END
              ) AS packet_id,
              source_file.value->>'fileName' AS file_name,
-             'cut_job_selection'::text AS matched_by,
              CASE WHEN packet.packet_id IS NOT NULL AND packet.mdf_board_hidden_at IS NULL THEN 0 ELSE 1 END AS hidden_priority,
              CASE WHEN $4::boolean AND COALESCE(packet.rework, false) THEN 1 ELSE 0 END AS rework_priority,
              2 AS priority,
@@ -3581,7 +3558,7 @@ async function findExistingSvgCutJobForSourceFile(
       ORDER BY rework_priority, hidden_priority, job.created_at DESC
       LIMIT 1
     )
-    SELECT cut_job_id, cut_job_display_number, cut_result_id, packet_id, file_name, matched_by
+    SELECT cut_job_id, cut_job_display_number, cut_result_id, packet_id, file_name
     FROM (
       SELECT * FROM manual_file
       UNION ALL
@@ -3602,7 +3579,6 @@ async function findExistingSvgCutJobForSourceFile(
     cutResultId: toNullableNumber(row.cut_result_id),
     packetId: row.packet_id,
     fileName: normalizeOptional(row.file_name),
-    matchedBy: row.matched_by,
   };
 }
 
@@ -5035,7 +5011,7 @@ function toDetailMatch(row: DetailMatchRow): DetailMatch | null {
     orderKey,
     orderId,
     detailId,
-    detailNumber: toNullablePositiveInteger(row.detail_number),
+    detailNumber: toPositiveInteger(row.detail_number),
     width: toNullableFiniteNumber(row.width),
     height: toNullableFiniteNumber(row.height),
   };
@@ -5095,13 +5071,9 @@ function detailLogicalDuplicateKey(detail: DetailMatch | undefined): string | nu
   return [
     detail.orderId,
     detail.detailNumber,
-    roundDimensionForKey(detail.width),
-    roundDimensionForKey(detail.height),
+    dimensionKey(detail.width),
+    dimensionKey(detail.height),
   ].join(':');
-}
-
-function roundDimensionForKey(value: number): string {
-  return String(Math.round(value * 1000) / 1000);
 }
 
 function sameItemSize(
@@ -5254,21 +5226,12 @@ async function applyPacketCompletionEffects(
     requestId: input.requestId,
     packetAuditId: input.packetAuditId,
   });
-  await evaluateMdfBoardColumnAutomation(tx, {
-    eventType: 'mdf.board.completed',
+  await dispatchMdfBoardEvent(tx, {
     source: { kind: 'packet', id: input.packet.packetId },
-    orderIds: input.packet.items.map((item) => item.orderId ?? item.matchOrderId),
     actor: input.command.currentUser,
     requestId: input.requestId,
     sourceIdempotencyKey: input.mdfBoardCompletedIdempotencyKey,
   });
-}
-
-export async function loadCncTelegramPacketForSignal(
-  tx: TransactionClient,
-  packetId: string,
-): Promise<CncTelegramPacketDto> {
-  return loadPacket(tx, packetId);
 }
 
 /**
@@ -5322,34 +5285,18 @@ async function evaluateMdfBoardBathColumnAutomationForPacket(
   if (!isPositiveNumber(cutResultId)) return;
   const state = await loadMdfBathColumnAutomationState(tx, cutResultId);
   if (state === null) return;
-  const eventType = mdfBoardBathColumnEventType(state.column);
-  await evaluateMdfBoardColumnAutomation(tx, {
-    eventType,
+  await dispatchMdfBoardEvent(tx, {
     source: { kind: 'bath', id: `cut-result:${cutResultId}` },
-    orderIds: state.orderIds,
     actor: input.actor,
     requestId: input.requestId,
     sourceIdempotencyKey: `mdf-board:auto:bath:cut-result-${cutResultId}:${state.column}`,
   });
 }
 
-function mdfBoardBathColumnEventType(
-  column: 'baths' | 'baths_ready' | 'baths_laminated',
-): MdfBoardColumnAutomationInput['eventType'] {
-  switch (column) {
-    case 'baths':
-      return 'mdf.board.baths';
-    case 'baths_ready':
-      return 'mdf.board.baths_ready';
-    case 'baths_laminated':
-      return 'mdf.board.baths_laminated';
-  }
-}
-
 export async function loadMdfBathColumnAutomationState(
   tx: TransactionClient,
   cutResultId: number,
-): Promise<{ column: 'baths' | 'baths_ready' | 'baths_laminated'; orderIds: number[] } | null> {
+): Promise<{ column: 'baths' | 'baths_ready' | 'baths_laminated' } | null> {
   // A bath with many orders/details inflates the cost estimate and PostgreSQL JIT-compiles this read for 11+ s
   // (10 ms without JIT), so a manual SVG upload hit the 10 s query timeout. Off for this transaction, as in the
   // MDF board dispatch that runs right after it.
@@ -5439,14 +5386,9 @@ export async function loadMdfBathColumnAutomationState(
   const rows = result.rows.filter((row) => row.excluded !== true);
   if (rows.length === 0) return null;
 
-  const orderIds = positiveNumberArray(rows.map((row) => row.order_id));
-  if (orderIds.length === 0) return null;
   const ready = rows.every((row) => toNumber(row.completed_quantity) >= toNumber(row.quantity));
   const laminated = ready && rows.every((row) => row.laminated_or_later === true);
-  return {
-    column: laminated ? 'baths_laminated' : ready ? 'baths_ready' : 'baths',
-    orderIds,
-  };
+  return { column: laminated ? 'baths_laminated' : ready ? 'baths_ready' : 'baths' };
 }
 
 async function applyCompletedPacketAutoCutStatus(
@@ -7741,11 +7683,6 @@ function toPositiveInteger(value: string | number | null | undefined): number | 
   return numberValue !== null && Number.isInteger(numberValue) && numberValue > 0
     ? numberValue
     : null;
-}
-
-function toNullablePositiveInteger(value: string | number | null | undefined): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  return toPositiveInteger(value);
 }
 
 function toIso(value: string | Date): string {

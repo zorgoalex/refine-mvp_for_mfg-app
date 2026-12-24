@@ -31,19 +31,6 @@ import type {
   StatusAutomationRule,
 } from './status-automation.types';
 
-export interface MdfOrderMachineFilesPresentAutomationInput extends MdfBoardEventInput {
-  /** Legacy audit hint only. Membership is always resolved from source. */
-  orderIds?: Iterable<number | null | undefined>;
-}
-
-export interface MdfBoardColumnAutomationInput extends MdfBoardEventInput {
-  eventType: Extract<
-    StatusAutomationEvent['eventType'],
-    'mdf.board.completed' | 'mdf.board.baths' | 'mdf.board.baths_ready' | 'mdf.board.baths_laminated'
-  >;
-  orderIds?: Iterable<number | null | undefined>;
-}
-
 // Only the server resolver can attach a scope. A generic event cannot opt into
 // an all-order MDF action by supplying an event name or fabricated detail IDs.
 const mdfScopes = new WeakMap<StatusAutomationEvent, MdfBoardDetailScope>();
@@ -444,20 +431,6 @@ async function evaluateAllRulesForOrderInPass(
   }
 
   return summary;
-}
-
-export async function evaluateMdfOrderMachineFilesPresentAutomation(
-  tx: TransactionClient,
-  input: MdfOrderMachineFilesPresentAutomationInput,
-): Promise<void> {
-  await dispatchMdfBoardEvent(tx, input);
-}
-
-export async function evaluateMdfBoardColumnAutomation(
-  tx: TransactionClient,
-  input: MdfBoardColumnAutomationInput,
-): Promise<void> {
-  await dispatchMdfBoardEvent(tx, input);
 }
 
 /** Single internal API for all five MDF events. Never called from board GET. */

@@ -9,18 +9,18 @@ import {
 } from './pg-production-action-repository';
 
 const evaluateStatusAutomationMock = vi.hoisted(() => vi.fn());
-const evaluateMdfBoardColumnAutomationMock = vi.hoisted(() => vi.fn());
+const dispatchMdfBoardEventMock = vi.hoisted(() => vi.fn());
 const evaluateProductionCompositionAutomationMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../status-automation/application/status-automation-runtime', () => ({
   evaluateStatusAutomation: evaluateStatusAutomationMock,
-  evaluateMdfBoardColumnAutomation: evaluateMdfBoardColumnAutomationMock,
+  dispatchMdfBoardEvent: dispatchMdfBoardEventMock,
   evaluateProductionCompositionAutomation: evaluateProductionCompositionAutomationMock,
 }));
 
 beforeEach(() => {
   evaluateStatusAutomationMock.mockReset();
-  evaluateMdfBoardColumnAutomationMock.mockReset();
+  dispatchMdfBoardEventMock.mockReset();
   evaluateProductionCompositionAutomationMock.mockReset();
 });
 
@@ -1808,22 +1808,19 @@ describe('assigned-worker audit metadata across production commands', () => {
 
       await repository.changeBatchDetailProductionStatus(cmd({ detailIds: [100] }));
 
-      const calls = evaluateMdfBoardColumnAutomationMock.mock.calls.map(([, input]) => ({
-        eventType: input.eventType,
-        orderIds: Array.from(input.orderIds as Iterable<number>),
+      const calls = dispatchMdfBoardEventMock.mock.calls.map(([, input]) => ({
+        source: input.source,
         requestId: input.requestId,
         sourceIdempotencyKey: input.sourceIdempotencyKey,
       }));
       expect(calls).toEqual([
         {
-          eventType: 'mdf.board.baths_laminated',
-          orderIds: [15, 22],
+          source: { kind: 'bath', id: 'cut-result:501' },
           requestId: 'req-batch-1',
           sourceIdempotencyKey: 'batch-key-1:mdf-board:bath:cut-result-501:baths_laminated',
         },
         {
-          eventType: 'mdf.board.baths_laminated',
-          orderIds: [15],
+          source: { kind: 'bath', id: 'cut-result:502' },
           requestId: 'req-batch-1',
           sourceIdempotencyKey: 'batch-key-1:mdf-board:bath:cut-result-502:baths_laminated',
         },

@@ -97,7 +97,5 @@ export interface RecordCncTelegramDeniedAuditCommand {
 }
 
 export interface CncTelegramDeniedAuditPort {
-  recordIngestDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
-  recordAutoCutStatusConfigureDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
-  recordWorkerAuditWriteDenied?(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
+  recordDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
 }

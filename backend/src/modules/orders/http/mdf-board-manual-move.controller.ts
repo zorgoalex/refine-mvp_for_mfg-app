@@ -15,6 +15,7 @@ import type {
   MdfBoardManualMoveDeleteResponseDto,
   MdfBoardManualMovesResponseDto,
   MdfBoardManualMoveUpsertResponseDto,
+  MdfBoardManualSourceKind,
   MdfBoardManualTargetColumn,
 } from '../dto/mdf-board-manual-move.dto';
 import { OrdersRuntimeConfigService } from './orders-runtime-config.service';
@@ -187,7 +188,7 @@ export function parseMdfManualMoveBody(body: unknown): MdfBoardManualTargetColum
 export function assertMdfManualMoveAllowed(
   cardKind: MdfBoardManualCardKind,
   targetColumn: MdfBoardManualTargetColumn,
-): void {
+): asserts cardKind is MdfBoardManualSourceKind {
   if (
     (cardKind === 'packet' || cardKind === 'bazisCutSet')
     && (targetColumn === 'parsed' || targetColumn === 'completed' || targetColumn === 'completed_laminated')
