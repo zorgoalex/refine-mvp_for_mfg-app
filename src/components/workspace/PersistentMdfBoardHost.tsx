@@ -1,4 +1,4 @@
-import React, { lazy, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { MDF_BOARD_PREFETCH_EVENT } from '../../utils/siderMenuItems';
 import { authSession } from '../../api/authSession';
@@ -14,7 +14,7 @@ const MdfWorkBoardPage = lazy(async () => ({
 
 const MDF_ROUTE = '/mdf-work-board';
 
-export const PersistentMdfBoardHost: React.FC = () => {
+export const PersistentMdfBoardHost: React.FC<{ fallback: React.ReactNode }> = ({ fallback }) => {
   const location = useLocation();
   const active = location.pathname === MDF_ROUTE;
   const [mounted, setMounted] = useState(active);
@@ -61,7 +61,10 @@ export const PersistentMdfBoardHost: React.FC = () => {
   if (!mounted) return null;
   return (
     <div ref={hostRef} hidden={!active} data-persistent-mdf-board="true">
-      <MdfWorkBoardPage active={active} />
+      {/* Its own boundary: warming the hidden board must not hide the screen the user is on. */}
+      <Suspense fallback={fallback}>
+        <MdfWorkBoardPage active={active} />
+      </Suspense>
     </div>
   );
 };

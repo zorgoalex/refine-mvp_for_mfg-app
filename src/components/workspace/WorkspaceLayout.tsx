@@ -79,7 +79,7 @@ export const WorkspaceLayout: React.FC = () => {
         <div style={{ flex: 1 }}>
           <Suspense fallback={<WorkspaceRouteSkeleton />}>
             <KeepAliveOutlet />
-            <PersistentMdfBoardHost />
+            <PersistentMdfBoardHost fallback={<WorkspaceRouteSkeleton />} />
           </Suspense>
         </div>
         <AppFooter />

@@ -31,8 +31,8 @@ describe('PersistentMdfBoardHost guards', () => {
   });
 
   it('owns the MDF route in both workspace shells without duplicate route rendering', () => {
-    expect(legacyLayout).toContain('<PersistentMdfBoardHost />');
-    expect(modernLayout).toContain('<PersistentMdfBoardHost />');
+    expect(legacyLayout).toContain('<PersistentMdfBoardHost fallback={<WorkspaceRouteSkeleton />} />');
+    expect(modernLayout).toContain('<PersistentMdfBoardHost fallback={<EvolutionRouteSkeleton />} />');
     expect(app).toContain('<Route index element={null} />');
     expect(page).toContain('<OrderStatusBoardPage');
     expect(page).toContain('active={active}');

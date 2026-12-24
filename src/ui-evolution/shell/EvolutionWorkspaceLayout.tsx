@@ -254,7 +254,7 @@ export const EvolutionWorkspaceLayout: React.FC = () => {
           <div className="evolution-screen-frame" data-modern-route={routeFamily}>
             <React.Suspense fallback={<EvolutionRouteSkeleton />}>
               <KeepAliveOutlet />
-              <PersistentMdfBoardHost />
+              <PersistentMdfBoardHost fallback={<EvolutionRouteSkeleton />} />
             </React.Suspense>
           </div>
         </Layout.Content>
