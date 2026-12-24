@@ -5,11 +5,10 @@ import { PgMdfBoardManualMoveRepository } from './pg-mdf-board-manual-move-repos
 
 const runtimeMocks = vi.hoisted(() => ({
   dispatchMdfBoardEvent: vi.fn(async () => undefined),
-  snapshot: vi.fn(async () => ({cards:[{kind:'packet',id:'packet-1',column:'parsed'}]})),
+  currentColumn: vi.fn(async () => 'parsed'),
 }));
 vi.mock('./mdf-return-snapshot', () => ({
-  returnSourceOwners: vi.fn(async () => [1001]),
-  loadReturnSnapshot: runtimeMocks.snapshot,
+  loadCurrentCardColumn: runtimeMocks.currentColumn,
 }));
 
 vi.mock('../../status-automation/application/status-automation-runtime', () => ({
@@ -19,7 +18,7 @@ vi.mock('../../status-automation/application/status-automation-runtime', () => (
 describe('PgMdfBoardManualMoveRepository', () => {
   beforeEach(() => {
     runtimeMocks.dispatchMdfBoardEvent.mockClear();
-    runtimeMocks.snapshot.mockResolvedValue({cards:[{kind:'packet',id:'packet-1',column:'parsed'}]});
+    runtimeMocks.currentColumn.mockResolvedValue('parsed');
   });
 
   it('enters the mode fence as a legacy-only writer', async () => {
@@ -148,7 +147,7 @@ describe('PgMdfBoardManualMoveRepository', () => {
   });
 
   it('rejects legacy PUT that would cosmetically reopen a completed source', async () => {
-    runtimeMocks.snapshot.mockResolvedValue({cards:[{kind:'packet',id:'packet-1',column:'completed_laminated'}]});
+    runtimeMocks.currentColumn.mockResolvedValue('completed_laminated');
     const tx=fakeTx([rows()]);
     await expect(new PgMdfBoardManualMoveRepository(fakeDatabase(tx)).upsert({
       currentUser:user(),cardKind:'packet',cardId:'packet-1',targetColumn:'parsed',requestId:'return',

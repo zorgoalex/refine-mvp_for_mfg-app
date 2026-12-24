@@ -300,11 +300,40 @@ describe.skipIf(!enabled)(
       await client.query(
         "UPDATE order_details SET quantity=12 WHERE detail_id=11"
       );
-      const before = await production();
+      const before = await facts();
       await expect(confirm(p)).rejects.toMatchObject({
         code: "MDF_RETURN_STALE",
       });
-      expect(await production()).toEqual(before);
+      expect(await facts()).toEqual(before);
+    });
+    it("confirm applies the facts exactly once", async () => {
+      const p = await repository.preview(user, source, {
+        targetColumn: "parsed",
+      });
+      const query = vi.spyOn(client, "query");
+      let texts: string[];
+      try {
+        await confirm(p);
+        texts = query.mock.calls.map((call) => String(call[0]).trim());
+      } finally {
+        query.mockRestore();
+      }
+      for (const write of [
+        "UPDATE order_details SET production_status_id",
+        "UPDATE orders SET order_status_id",
+        "SELECT recalc_order_production_status",
+        "UPDATE cnc_telegram_packets SET completion_status",
+        "INSERT INTO mdf_board_manual_moves",
+      ])
+        expect(texts.filter((t) => t.startsWith(write)), write).toHaveLength(1);
+      expect(
+        (
+          await client.query(
+            `SELECT o.version::integer AS order_version,m.version::integer AS move_version
+            FROM orders o CROSS JOIN mdf_board_manual_moves m WHERE o.order_id=1`
+          )
+        ).rows
+      ).toEqual([{ order_version: 2, move_version: 1 }]);
     });
     it("completed order blocks; missing reopen permission blocks; unresolved source blocks", async () => {
       await client.query(
@@ -613,8 +642,23 @@ describe.skipIf(!enabled)(
       expect(p.cards).toContainEqual(expect.objectContaining({kind:'bath',before:'completed_baths',after:'baths_ready'}));
     });
 
-    it('preserves forward visual movement for an unresolved packet',async()=>{
-      await client.query('DELETE FROM cnc_telegram_packet_items');
+    it('reports a blocked destination before a stale digest and leaves no changes',async()=>{
+      await addProductionSources();
+      await client.query(`INSERT INTO app_settings(setting_key,value_json,is_active)
+        VALUES('status_automation.mdf_board_hidden_production_statuses','{"cardRules":[{"cardKind":"bath","orderStatusIds":[1,3]}]}',true)`);
+      const before=await facts();
+      await expect(repository.confirm(user,{kind:'bath',id:'cut-result:101'},
+        {targetColumn:'baths_ready',expectedDigest:'0'.repeat(64),idempotencyKey:randomUUID()},'E2E'))
+        .rejects.toMatchObject({code:'MDF_RETURN_DESTINATION_BLOCKED'});
+      expect(await facts()).toEqual(before);
+    });
+
+    it.each([
+      ['a packet without orders','DELETE FROM cnc_telegram_packet_items'],
+      ['an unmatched whole-order mark',
+        `INSERT INTO cnc_telegram_packet_whole_order_keys(packet_id,order_key) VALUES('${packetId}','e2e-тест нет такого')`],
+    ])('preserves forward visual movement for %s',async(_name,setup)=>{
+      await client.query(setup);
       await client.query("UPDATE cnc_telegram_packets SET completion_status='pending',thumbs_up=false");
       const manual=new PgMdfBoardManualMoveRepository(database as ConstructorParameters<typeof PgMdfBoardManualMoveRepository>[0]);
       await expect(manual.upsert({currentUser:user,cardKind:'packet',cardId:packetId,targetColumn:'completed',requestId:'E2E'}))

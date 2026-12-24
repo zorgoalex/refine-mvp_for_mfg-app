@@ -110,6 +110,7 @@ export function flattenReturnCards(
   );
 }
 
+/** Empty for a card without a linked order. */
 export async function returnSourceOwners(
   db: DatabaseClient,
   kind: MdfReturnKind,
@@ -134,21 +135,16 @@ export async function returnSourceOwners(
   );
   const ids = result.rows.map((r) => Number(r.order_id));
   if (ids.length > 100) throw new ApiError(422,'MDF_RETURN_SCOPE_TOO_LARGE','Слишком много заказов для одного возврата');
-  if (!ids.length)
-    throw new ApiError(
-      422,
-      "MDF_RETURN_UNRESOLVED",
-      "Не удалось однозначно определить состав карточки"
-    );
   return ids;
 }
 
+/** null: the file has a «весь заказ» mark that matches no single order. */
 export async function loadReturnSnapshot(
   db: DatabaseClient,
   source: { kind: MdfReturnKind; id: string },
   ownerIds: number[],
   boardWindow?: { dateFrom: string; dateTo: string }
-): Promise<ReturnSnapshot> {
+): Promise<ReturnSnapshot | null> {
   // Include the other owners of mixed baths for correct readiness of their full membership.
   const related = await db.query<{ order_id: string }>(
     `SELECT DISTINCT sibling.order_id FROM cut_result_placement sibling
@@ -212,13 +208,8 @@ export async function loadReturnSnapshot(
       source.kind === "packet" &&
       source.id === card.id &&
       claims.some((w) => !w.order_id)
-    ) {
-      throw new ApiError(
-        422,
-        "MDF_RETURN_UNRESOLVED",
-        "Не удалось сопоставить отметку «весь заказ» в файле"
-      );
-    }
+    )
+      return null;
     card.wholeOrderIds = claims.flatMap((w) =>
       w.order_id ? [Number(w.order_id)] : []
     );
@@ -287,6 +278,37 @@ export async function loadReturnSnapshot(
     settings: [...settings.rows, ...rules.rows],
     sourceFact: fact.rows,
   };
+}
+
+/** Current column of a card; undefined when the card does not exist. */
+export async function loadCurrentCardColumn(
+  db: DatabaseClient,
+  source: { kind: MdfReturnKind; id: string }
+): Promise<string | undefined> {
+  const owners = await returnSourceOwners(db, source.kind, source.id);
+  const snapshot = owners.length
+    ? await loadReturnSnapshot(db, source, owners)
+    : null;
+  if (snapshot)
+    return snapshot.cards.find(
+      (c) => c.kind === source.kind && c.id === source.id
+    )?.column;
+  // A card without resolved orders cannot auto-complete from ERP details. Preserve its
+  // existing forward/manual workflow without weakening the correction endpoint.
+  const unresolved = await db.query<{ column: string }>(
+    `WITH source AS (
+    SELECT 'packet' AS kind,packet_id::text AS id,
+      CASE WHEN completion_status='completed' OR thumbs_up=true THEN 'completed' ELSE 'parsed' END AS automatic
+      FROM cnc_telegram_packets WHERE $1='packet' AND packet_id::text=$2
+    UNION ALL SELECT 'bazisCutSet',bazis_cut_set_id::text,'parsed' FROM bazis_cut_sets
+      WHERE $1='bazisCutSet' AND bazis_cut_set_id::text=$2
+    UNION ALL SELECT 'bath','cut-result:' || cut_result_id::text,'baths' FROM cut_result
+      WHERE $1='bath' AND ('cut-result:' || cut_result_id::text)=$2)
+    SELECT COALESCE(m.target_column,s.automatic) AS column FROM source s LEFT JOIN mdf_board_manual_moves m
+      ON m.card_kind=s.kind AND m.card_id=s.id`,
+    [source.kind, source.id]
+  );
+  return unresolved.rows[0]?.column;
 }
 
 function hiddenByOrderRule(
