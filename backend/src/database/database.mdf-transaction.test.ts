@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendEnv } from '../config/env.validation';
 import type { PerformanceQueryTelemetryService } from '../performance/performance-query-telemetry.service';
 import { DatabaseService } from './database.service';
-import { beforeTransactionCommit } from './transaction-hooks';
 import { requireMdfCommandBoundary } from '../modules/mdf-board/application/mdf-command-boundary';
 
 const state = vi.hoisted(() => ({ mode: 'legacy', calls: [] as string[], release: vi.fn() }));
@@ -27,18 +26,17 @@ const queued = { writer: 'manual-move', capability: 'queued' as const };
 
 describe('DatabaseService MDF command entry', () => {
   beforeEach(() => { state.mode = 'legacy'; state.calls = []; state.release.mockClear(); });
-  it('enters before handler locks and flushes normal transaction hooks', async () => {
+  it('enters before handler locks', async () => {
     const db = database();
     await db.transaction(async tx => {
       expect(await requireMdfCommandBoundary(tx, queued)).toEqual({ mode: 'legacy', queued: false });
       await tx.query('SELECT e2e_domain_lock');
-      beforeTransactionCommit(tx, 'e2e-hook', () => tx.query('SELECT e2e_finalizer').then(() => undefined));
     }, { mdf: queued });
     expect(state.calls[0]).toBe('BEGIN');
     expect(state.calls[1]).toBe('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     expect(state.calls[2]).toContain('pg_advisory_xact_lock_shared');
     expect(state.calls[3]).toContain('SELECT mode FROM mdf_engine_state');
-    expect(state.calls.slice(4)).toEqual(['SELECT e2e_domain_lock', 'SELECT e2e_finalizer', 'COMMIT']);
+    expect(state.calls.slice(4)).toEqual(['SELECT e2e_domain_lock', 'COMMIT']);
     expect(state.release).toHaveBeenCalledOnce();
   });
   it.each(['serializable', 'repeatable read'] as const)('rejects stale-snapshot isolation %s before MDF effects', async isolation => {

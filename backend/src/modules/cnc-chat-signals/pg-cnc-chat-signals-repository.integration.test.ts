@@ -7,7 +7,6 @@ import type { TransactionClient } from '../../database/database.types';
 import type { DatabaseTransactionOptions } from '../../database/database.service';
 import { getPermissionsForRole } from '../../permissions/permissions';
 import { enterMdfCommand, discardMdfCommandBoundary } from '../mdf-board/application/mdf-command-boundary';
-import { beginTransactionHooks, flushTransactionHooks, discardTransactionHooks } from '../../database/transaction-hooks';
 import { PgCncChatSignalsRepository, confirmResultOf } from './pg-cnc-chat-signals-repository';
 import { PgAuditLogRepository } from '../audit/adapters/pg-audit-log-repository';
 import { PgCncTelegramRepository } from '../cnc-telegram/adapters/pg-cnc-telegram-repository';
@@ -51,18 +50,15 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
     transaction: async <T>(handler: (tx: TransactionClient) => Promise<T>, options: DatabaseTransactionOptions = {}) => {
       const scoped: TransactionClient = { ...tx };
       await client.query('BEGIN');
-      beginTransactionHooks(scoped);
       try {
         if (options.mdf) await enterMdfCommand(scoped, options.mdf);
         const result = await handler(scoped);
-        await flushTransactionHooks(scoped);
         await client.query('COMMIT');
         return result;
       } catch (error) {
         await client.query('ROLLBACK');
         throw error;
       } finally {
-        discardTransactionHooks(scoped);
         discardMdfCommandBoundary(scoped);
       }
     },
@@ -80,18 +76,15 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
       const scoped: TransactionClient = { query: (text, params) => other.query(text, params ? [...params] : []),
         raw: other as unknown as PoolClient };
       await other.query('BEGIN');
-      beginTransactionHooks(scoped);
       try {
         if (options.mdf) await enterMdfCommand(scoped, options.mdf);
         const result = await handler(scoped);
-        await flushTransactionHooks(scoped);
         await other.query('COMMIT');
         return result;
       } catch (error) {
         await other.query('ROLLBACK');
         throw error;
       } finally {
-        discardTransactionHooks(scoped);
         discardMdfCommandBoundary(scoped);
       }
     },
@@ -490,17 +483,13 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
           const scoped: TransactionClient = { query: (text, params) => other.query(text, params ? [...params] : []),
             raw: other as unknown as PoolClient };
           await other.query('BEGIN');
-          beginTransactionHooks(scoped);
           try {
             const result = await handler(scoped);
-            await flushTransactionHooks(scoped);
             await other.query('COMMIT');
             return result;
           } catch (error) {
             await other.query('ROLLBACK');
             throw error;
-          } finally {
-            discardTransactionHooks(scoped);
           }
         },
       };

@@ -50,10 +50,9 @@ describe('evaluateStatusAutomation', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv('BACKEND_STATUS_AUTOMATION', 'true');
-    // These mocks cover the legacy action path. Pinned execution and shadow
-    // intake have separate integration suites; deployed env must not select them.
+    // These mocks cover the legacy action path. Pinned execution
+    // has a separate suite; deployed env must not select it.
     vi.stubEnv('BACKEND_MDF_PINNED_DISPATCH', 'false');
-    vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE', 'false');
     mocks.record.mockResolvedValue('automation-audit-id');
     mocks.loadOrderAutomationState.mockResolvedValue(makeState());
     mocks.listEnabledRulesForManualRefresh.mockResolvedValue([]);

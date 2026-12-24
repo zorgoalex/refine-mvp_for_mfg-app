@@ -3,13 +3,12 @@ import type { TransactionClient } from '../../../database/database.types';
 import type { StatusAutomationRule } from './status-automation.types';
 import type { PinnedMdfAutomationInput } from './mdf-pinned-batch';
 const mocks = vi.hoisted(() => ({ load: vi.fn(), current: vi.fn(), all: vi.fn(), state: vi.fn(),
-  details: vi.fn(), order: vi.fn(), production: vi.fn(), audit: vi.fn(), resolve: vi.fn(), shadow: vi.fn() }));
+  details: vi.fn(), order: vi.fn(), production: vi.fn(), audit: vi.fn(), resolve: vi.fn() }));
 vi.mock('../adapters/pg-status-automation-repository', () => ({
   loadRulesForPinnedExecution: mocks.load, listEnabledRulesForEvent: mocks.current,
   listEnabledRulesForManualRefresh: mocks.all, loadOrderAutomationState: mocks.state,
 }));
 vi.mock('../adapters/pg-mdf-board-event-repository', () => ({ loadMdfBoardEvents: mocks.resolve }));
-vi.mock('../../mdf-board/application/mdf-shadow', () => ({ markMdfShadowSource: mocks.shadow }));
 vi.mock('../../production-actions/adapters/pg-production-action-repository', () => ({
   changeDetailsProductionStatusFromAutomationInTransaction: mocks.details,
   changeOrderStatusFromAutomationInTransaction: mocks.order,
@@ -63,7 +62,7 @@ describe('pinned MDF execution boundary', () => {
       metadata: expect.objectContaining({ ruleVersion: 2 }),
     }));
     expect(mocks.current).not.toHaveBeenCalled(); expect(mocks.all).not.toHaveBeenCalled();
-    expect(mocks.resolve).not.toHaveBeenCalled(); expect(mocks.shadow).not.toHaveBeenCalled();
+    expect(mocks.resolve).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -180,7 +179,6 @@ describe('pinned MDF execution boundary', () => {
     });
     await expect(executePinnedMdfAutomation(transaction, batch)).rejects.toThrow('MDF_PINNED_');
     expect(mocks.all).not.toHaveBeenCalled(); expect(mocks.resolve).not.toHaveBeenCalled();
-    expect(mocks.shadow).not.toHaveBeenCalled();
   });
   it('snapshots scope, pins and actor before awaited definition loading', async () => {
     const batch = input();
@@ -229,7 +227,6 @@ describe('pinned MDF execution boundary', () => {
       expect(mocks.resolve).toHaveBeenCalledExactlyOnceWith(transaction, command.source);
       expect(mocks.load).toHaveBeenCalledExactlyOnceWith(transaction, [17]);
       expect(mocks.details).toHaveBeenCalledOnce(); expect(mocks.current).not.toHaveBeenCalled();
-      expect(mocks.shadow).toHaveBeenCalledExactlyOnceWith(transaction, command);
       expect(mocks.audit.mock.calls.at(-1)?.[1].metadata).toMatchObject({ executionMode: 'live_command', ruleVersion: 2 });
     });
 
@@ -240,10 +237,10 @@ describe('pinned MDF execution boundary', () => {
       expect(mocks.audit.mock.calls.at(-1)?.[1].metadata.executionMode).toBeUndefined();
     });
 
-    it('disabled automation still observes shadows but does not resolve or write', async () => {
+    it('disabled automation does not resolve or write', async () => {
       vi.stubEnv('BACKEND_STATUS_AUTOMATION', 'false');
       await dispatchMdfBoardEvent(tx(), liveInput());
-      expect(mocks.shadow).toHaveBeenCalledOnce(); expect(mocks.all).not.toHaveBeenCalled();
+      expect(mocks.all).not.toHaveBeenCalled();
       expect(mocks.resolve).not.toHaveBeenCalled(); expect(mocks.details).not.toHaveBeenCalled();
     });
 

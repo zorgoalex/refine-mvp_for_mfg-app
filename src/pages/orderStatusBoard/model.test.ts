@@ -72,7 +72,7 @@ import {
   toOrderStatusBoardQuery,
 } from './model';
 import { filterVisibleStatusBoardColumns } from './statusBoardColumnVisibility';
-import { legacyShadowQuantities } from '../../../backend/src/modules/mdf-board/domain/mdf-shadow-comparison';
+import { legacyShadowQuantities } from '../../../backend/src/modules/mdf-ledger/domain/mdf-ledger-legacy-quantities';
 
 describe('MDF order quantity accounting regressions', () => {
   const historical = (kind: CncHistoricalReadinessSource['kind'], id: string, quantity: number,

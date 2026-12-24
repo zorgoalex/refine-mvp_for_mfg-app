@@ -12,7 +12,6 @@ import {
 } from '../../production-actions/adapters/pg-production-action-repository';
 import { ProductionActionStatusNotFoundError } from '../../production-actions/errors/production-action.errors';
 import { loadMdfBoardEvents } from '../adapters/pg-mdf-board-event-repository';
-import { markMdfShadowSource } from '../../mdf-board/application/mdf-shadow';
 import { isMdfBoardEvent, type MdfBoardDetailScope, type MdfBoardEventInput, type MdfBoardResolvedEvent } from './mdf-board-event.types';
 import { snapshotPinnedMdfBatch, type MdfAutomationRulePin, type PinnedMdfAutomationInput } from './mdf-pinned-batch';
 import {
@@ -436,7 +435,6 @@ async function evaluateAllRulesForOrderInPass(
 /** Single internal API for all five MDF events. Never called from board GET. */
 export async function dispatchMdfBoardEvent(tx: TransactionClient, input: MdfBoardEventInput): Promise<void> {
   if (pinnedRules.has(tx)) throw new Error('MDF_PINNED_LEGACY_DISPATCH_FORBIDDEN');
-  if (input.source) markMdfShadowSource(tx, input);
   if (!isStatusAutomationEnabled() || !input.source) return;
   const usePins = process.env.BACKEND_MDF_PINNED_DISPATCH === 'true';
   let pins = liveMdfPins.get(tx);

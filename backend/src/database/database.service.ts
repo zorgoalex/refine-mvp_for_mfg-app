@@ -6,7 +6,6 @@ import type { BackendEnv } from '../config/env.validation';
 import type { DatabaseClient, DatabaseQueryOptions, TransactionClient } from './database.types';
 import { PerformanceQueryTelemetryService } from '../performance/performance-query-telemetry.service';
 import { RequestContextService } from '../common/request-context/request-context.service';
-import { beginTransactionHooks, flushTransactionHooks, discardTransactionHooks } from './transaction-hooks';
 import { enterMdfCommand, discardMdfCommandBoundary, type MdfCommandWriter } from '../modules/mdf-board/application/mdf-command-boundary';
 
 export interface DatabaseTransactionOptions {
@@ -154,7 +153,6 @@ export class DatabaseService implements OnModuleDestroy, DatabaseClient {
       // Explicit RC also protects against a stricter server/pool default.
       if (isolation) await client.query(`SET TRANSACTION ISOLATION LEVEL ${isolation.toUpperCase()}`);
       if (options.mdf) await enterMdfCommand(client, options.mdf);
-      beginTransactionHooks(client);
       // Transaction-local: database triggers that write audit (migration 266)
       // correlate it with the HTTP request; pooled connections never keep it.
       const requestId = this.requestContexts?.get()?.requestId;
@@ -162,7 +160,6 @@ export class DatabaseService implements OnModuleDestroy, DatabaseClient {
         client.deferUntilFirstQuery("SELECT set_config('erp.request_id', $1, true)", [requestId]);
       }
       const result = await handler(client);
-      await flushTransactionHooks(client);
       await client.query('COMMIT');
       return result;
     } catch (error) {
@@ -173,7 +170,6 @@ export class DatabaseService implements OnModuleDestroy, DatabaseClient {
       }
       throw error;
     } finally {
-      discardTransactionHooks(client);
       discardMdfCommandBoundary(client);
       rawClient.release();
     }

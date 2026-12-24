@@ -6,7 +6,6 @@ import type { TransactionClient } from '../../database/database.types';
 import type { DatabaseTransactionOptions } from '../../database/database.service';
 import { getPermissionsForRole } from '../../permissions/permissions';
 import { enterMdfCommand, discardMdfCommandBoundary } from '../mdf-board/application/mdf-command-boundary';
-import { beginTransactionHooks, flushTransactionHooks, discardTransactionHooks } from '../../database/transaction-hooks';
 import { PgCncChatSignalsRepository } from './pg-cnc-chat-signals-repository';
 
 /**
@@ -40,18 +39,15 @@ describe.skipIf(!enabled)('«Распилено» on production tables and trigg
       const name = `sawn_sp_${++savepoint}`;
       const scoped: TransactionClient = { ...base };
       await client.query(`SAVEPOINT ${name}`);
-      beginTransactionHooks(scoped);
       try {
         if (options.mdf) await enterMdfCommand(scoped, options.mdf);
         const result = await handler(scoped);
-        await flushTransactionHooks(scoped);
         await client.query(`RELEASE SAVEPOINT ${name}`);
         return result;
       } catch (error) {
         await client.query(`ROLLBACK TO SAVEPOINT ${name}`);
         throw error;
       } finally {
-        discardTransactionHooks(scoped);
         discardMdfCommandBoundary(scoped);
       }
     },

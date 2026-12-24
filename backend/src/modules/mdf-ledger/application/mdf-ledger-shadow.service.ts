@@ -7,7 +7,7 @@ import { Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common'
 import type { PoolClient } from 'pg';
 import type { DatabaseService } from '../../../database/database.service';
 import type { DatabaseClient } from '../../../database/database.types';
-import { legacyShadowQuantities } from '../../mdf-board/domain/mdf-shadow-comparison';
+import { legacyShadowQuantities } from '../domain/mdf-ledger-legacy-quantities';
 import { loadShadowLedger, ledgerEdges, shadowCursor, type ShadowLedgerState } from '../adapters/mdf-ledger-shadow-ledger';
 import { loadShadowLegacy, type ShadowLegacyModel } from '../adapters/mdf-ledger-shadow-legacy';
 import { loadShadowSnapshot } from '../adapters/mdf-ledger-shadow-snapshot';

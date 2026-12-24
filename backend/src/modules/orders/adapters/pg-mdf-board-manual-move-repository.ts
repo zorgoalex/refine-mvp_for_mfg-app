@@ -5,7 +5,6 @@ import { auditService } from '../../../common/audit/audit.service';
 import type { AuditRelatedEntity } from '../../../common/audit/audit-event.types';
 import { DatabaseService } from '../../../database/database.service';
 import type { TransactionClient } from '../../../database/database.types';
-import { observeMdfShadowCommand } from '../../mdf-board/application/mdf-shadow';
 import type { MdfBoardEventInput, MdfBoardEventType } from '../../status-automation/application/mdf-board-event.types';
 import { dispatchMdfBoardEvent } from '../../status-automation/application/status-automation-runtime';
 import type {
@@ -149,7 +148,6 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
         requestId: command.requestId ?? 'mdf-board-manual-move',
         sourceIdempotencyKey: `mdf-board:manual:${command.cardKind}:${command.cardId}:version-${saved.version}:${command.targetColumn}:audit-${auditId}`,
       };
-      await observeMdfShadowCommand(tx, event, { kind: 'manual_move', targetColumn: command.targetColumn, auditId });
       await dispatchMdfBoardEvent(tx, event);
       return {
         generatedAt: new Date().toISOString(),
@@ -215,7 +213,6 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
           requestId: command.requestId ?? 'mdf-board-manual-move',
           sourceIdempotencyKey: `mdf-board:manual-delete:${command.cardKind}:${command.cardId}:${auditId}`,
         };
-        await observeMdfShadowCommand(tx, event, { kind: 'manual_clear', targetColumn: null, auditId });
         await dispatchMdfBoardEvent(tx, event);
       }
       return {

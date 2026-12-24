@@ -264,8 +264,6 @@ export const envSchema = z
     BACKEND_DEADLINE_NOTIFICATIONS_ENABLED: booleanFromEnv.default(false),
     BACKEND_ENABLE_CUT_JOBS: booleanFromEnv.default(false),
     BACKEND_ENABLE_CNC_TELEGRAM: booleanFromEnv.default(false),
-    BACKEND_MDF_SHADOW_INTAKE: booleanFromEnv.default(false),
-    BACKEND_MDF_SHADOW_COMPARE: booleanFromEnv.default(false),
     BACKEND_MDF_PINNED_DISPATCH: booleanFromEnv.default(false),
     BACKEND_MDF_PUBLISHED_READS: booleanFromEnv.default(false),
     /** МДФ-учёт, этап 3: реконструктор сравнения (миграции 315, 316). Пишет учёт только при режиме `shadow`. */
