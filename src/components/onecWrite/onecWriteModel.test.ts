@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
-import { counterpartyName, onecWriteErrorMessage, onecWriteStateText, onecWriteWillCreate } from './onecWriteModel';
+import { counterpartyName, onecWriteErrorMessage, onecWriteExistsText, onecWriteStateText, onecWriteWillCreate } from './onecWriteModel';
 
 const REF = '0a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b';
 
@@ -27,6 +27,12 @@ describe('ERP → 1C write: what people see', () => {
     for (const type of ['client', 'film'] as const) {
       expect(onecWriteErrorMessage(new ApiError({ code: 'ONEC_WRITE_EXISTS_REFUSED', message: 'm', status: 409 } as never), type)).toContain('повторить нельзя');
     }
+  });
+
+  it('«свяжите» is offered only while a found object is free', () => {
+    expect(onecWriteExistsText('film', [{ linkedFilmName: 'Другая' }, { linkedFilmName: null }])).toContain('свяжите плёнку с ней');
+    expect(onecWriteExistsText('film', [{ linkedFilmName: 'Другая' }])).toContain('две одинаковые плёнки');
+    expect(onecWriteExistsText('client', [{ linkedClientName: 'Другой' }])).toContain('два одинаковых клиента');
   });
 
   it('every kind has its own words for the same refusal; an unknown one is general', () => {

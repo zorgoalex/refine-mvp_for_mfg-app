@@ -65,6 +65,7 @@ export function onecWriteErrorMessage(error: unknown, type: OnecWriteEntityType 
 export const ONEC_WRITE_TEXTS = {
   client: {
     exists: 'В 1С уже есть похожий контрагент — создать нового нельзя, свяжите клиента с ним',
+    existsTaken: 'В 1С уже есть похожий контрагент, и он связан с другим клиентом — создать нового нельзя. Возможно, в ERP два одинаковых клиента',
     existsHidden: 'В 1С уже есть похожий контрагент — создать нового нельзя. Связать клиента с ним может сотрудник с правом «Клиенты: данные контрагента 1С».',
     retryRefused: '1С уже ответила, что такой контрагент есть, поэтому повторить нельзя. Завершите эту запись и создайте новую — ERP ещё раз проверит дубли.',
     refused: '1С нашла похожего контрагента. Найдите его ниже и свяжите клиента с ним.',
@@ -85,6 +86,7 @@ export const ONEC_WRITE_TEXTS = {
   },
   film: {
     exists: 'В 1С уже есть номенклатура с таким названием — создать новую нельзя, свяжите плёнку с ней',
+    existsTaken: 'В 1С уже есть номенклатура с таким названием, и она связана с другой плёнкой — создать новую нельзя. Возможно, в ERP две одинаковые плёнки',
     existsHidden: 'В 1С уже есть номенклатура с таким названием — создать новую нельзя.',
     retryRefused: '1С уже ответила, что номенклатура с таким названием есть, поэтому повторить нельзя. Завершите эту запись и создайте новую — ERP ещё раз проверит дубли.',
     refused: 'В 1С уже есть номенклатура с таким названием. Найдите её ниже и свяжите плёнку с ней.',
@@ -134,6 +136,12 @@ const RESULT_TEXT: Record<string, string> = {
   OVERDUE: 'агент 1С давно не отвечает',
   CANCELLED: 'отменено',
 };
+
+/** The header of the found duplicates: «свяжите» only while at least one of them is free. */
+export function onecWriteExistsText(type: OnecWriteEntityType, found: ReadonlyArray<{ linkedClientName?: string | null; linkedFilmName?: string | null }>): string {
+  const texts = ONEC_WRITE_TEXTS[type];
+  return found.every((item) => item.linkedClientName || item.linkedFilmName) ? texts.existsTaken : texts.exists;
+}
 
 /** The state of a write in words (no ids). */
 export function onecWriteStateText(intent: Pick<OnecWriteIntent, 'state' | 'resultCode' | 'attemptStatus' | 'objectCode' | 'existsRefused'>): string {

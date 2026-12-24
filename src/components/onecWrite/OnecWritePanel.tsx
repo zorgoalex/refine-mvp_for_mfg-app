@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, List, Popconfirm, Select, Space, Tag, Typograp
 import { isApiError } from '../../api/apiError';
 import { onecWriteApi, type OnecWriteCandidate, type OnecWriteEntityState, type OnecWriteEntityType, type OnecWriteIntent } from '../../api/onecWriteApi';
 import { partyContactsApi } from '../../api/partyContactsApi';
-import { counterpartyName, newWriteKey, onecWriteErrorMessage, onecWriteStateText, onecWriteWillCreate, MATCHED_BY_TEXT, ONEC_WRITE_TEXTS } from './onecWriteModel';
+import { counterpartyName, newWriteKey, onecWriteErrorMessage, onecWriteStateText, onecWriteWillCreate, MATCHED_BY_TEXT, ONEC_WRITE_TEXTS, onecWriteExistsText } from './onecWriteModel';
 
 interface Props {
   entityType: OnecWriteEntityType;
@@ -122,6 +122,8 @@ export const OnecWritePanel: React.FC<Props> = ({ entityType, entityId, linkedRe
   const intent: OnecWriteIntent | null = state.intent;
   const preview = state.preview;
   const disabled = busy || sending;
+  // The object is already in 1C (by the copy or by its own answer): the found list or the notice says what to do, not «будет создана».
+  const alreadyThere = Boolean(preview && (preview.duplicateFound || preview.issues.some((issue) => issue.code === 'ONEC_WRITE_EXISTS_PENDING')));
   const similarConfirmed = !preview || preview.similarHash === null || confirmedSimilar === preview.similarHash;
   const objectList = (items: OnecWriteCandidate[], header: React.ReactNode) => (
     <List size="small" bordered header={header} dataSource={items} rowKey={(item) => item.refKey1c}
@@ -153,7 +155,7 @@ export const OnecWritePanel: React.FC<Props> = ({ entityType, entityId, linkedRe
             </Tag>
             {intent.attemptNo > 1 ? <Typography.Text type="secondary">попытка {intent.attemptNo}</Typography.Text> : null}
           </Space>
-          {intent.state === 'failed_final' && (intent.resultCode === 'COUNTERPARTY_EXISTS' || intent.resultCode === 'NAME_EXISTS') ? (
+          {!alreadyThere && intent.state === 'failed_final' && (intent.resultCode === 'COUNTERPARTY_EXISTS' || intent.resultCode === 'NAME_EXISTS') ? (
             <Typography.Text type="secondary">{texts.refused}</Typography.Text>
           ) : null}
           {intent.existsRefused ? <Alert type="warning" showIcon message={texts.retryRefused} /> : null}
@@ -207,15 +209,13 @@ export const OnecWritePanel: React.FC<Props> = ({ entityType, entityId, linkedRe
       ) : null}
       {preview ? (
         <Space direction="vertical" size={6} style={{ width: '100%' }}>
-          <Typography.Text type="secondary">
-            {onecWriteWillCreate(preview)}
-          </Typography.Text>
+          {alreadyThere ? null : <Typography.Text type="secondary">{onecWriteWillCreate(preview)}</Typography.Text>}
           {preview.stale ? <Alert type="warning" showIcon message={texts.stale} /> : null}
           {preview.issues.map((issue) => <Alert key={issue.code} type="warning" showIcon message={issue.message} />)}
           {preview.duplicateFound && preview.candidates.length === 0 ? (
             <Alert type="warning" showIcon message={texts.existsHidden} />
           ) : null}
-          {preview.candidates.length > 0 ? objectList(preview.candidates, <Typography.Text type="warning">{texts.exists}</Typography.Text>) : null}
+          {preview.candidates.length > 0 ? objectList(preview.candidates, <Typography.Text type="warning">{onecWriteExistsText(entityType, preview.candidates)}</Typography.Text>) : null}
           {preview.similar.length > 0 && !preview.duplicateFound ? (
             <>
               {objectList(preview.similar, <Typography.Text>{texts.similar}</Typography.Text>)}
