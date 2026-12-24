@@ -54,6 +54,13 @@ export interface TouchBoardDragHandleProps {
 }
 
 const TOUCH_CLICK_SUPPRESSION_MS = 420;
+const TOUCH_SCROLL_LISTENER_OPTIONS = { capture: true, passive: false };
+
+// The card allows scrolling with a finger. Without this the browser takes the first move
+// of a lifted card for a scroll and cancels the pointer.
+function preventTouchScroll(event: TouchEvent): void {
+  if (event.cancelable) event.preventDefault();
+}
 
 function columnKeyAtPoint(point: TouchBoardPoint): string | null {
   const element = document.elementFromPoint(point.x, point.y);
@@ -106,6 +113,7 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
     gestureRef.current = null;
     if (gesture.timer !== null) window.clearTimeout(gesture.timer);
     if (gesture.frame !== null) window.cancelAnimationFrame(gesture.frame);
+    document.removeEventListener('touchmove', preventTouchScroll, TOUCH_SCROLL_LISTENER_OPTIONS);
     document.removeEventListener('keydown', gesture.keydown);
     window.removeEventListener('orientationchange', gesture.orientationChange);
     window.removeEventListener('resize', gesture.orientationChange);
@@ -201,6 +209,7 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
         return;
       }
       markTouchBoardDestinations(gesture.viewport, gesture.destinations);
+      document.addEventListener('touchmove', preventTouchScroll, TOUCH_SCROLL_LISTENER_OPTIONS);
       document.addEventListener('keydown', gesture.keydown);
       window.addEventListener('orientationchange', gesture.orientationChange);
       window.addEventListener('resize', gesture.orientationChange);

@@ -38,6 +38,14 @@ const handle = {
   closest: () => viewport, setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
 };
 
+const documentListeners = new Map<string, (event: unknown) => void>();
+/** True when the browser may scroll with this move of the finger. */
+const browserMayScroll = () => {
+  const preventDefault = vi.fn();
+  documentListeners.get('touchmove')?.({ cancelable: true, preventDefault });
+  return preventDefault.mock.calls.length === 0;
+};
+
 const pointer = (type: keyof TouchBoardDragHandleProps, clientX: number, clientY = 250) => act(() => {
   drag.handleProps[type]({
     pointerType: 'touch', isPrimary: true, button: 0, pointerId: 1, clientX, clientY, currentTarget: handle,
@@ -56,8 +64,11 @@ beforeEach(() => {
     requestAnimationFrame: (run: () => void) => setTimeout(run, 16), cancelAnimationFrame: clearTimeout,
   });
   // columns stand side by side: new 0..200, done 200..400, closed 400..600
+  documentListeners.clear();
   vi.stubGlobal('document', {
-    ...events, elementFromPoint: (x: number) => Object.values(columns)[Math.floor(x / 200)] ?? null,
+    addEventListener: (type: string, listener: (event: unknown) => void) => documentListeners.set(type, listener),
+    removeEventListener: (type: string) => documentListeners.delete(type),
+    elementFromPoint: (x: number) => Object.values(columns)[Math.floor(x / 200)] ?? null,
   });
   viewport.scrollLeft = 0;
   Object.values(columns).forEach((node) => { node.cards.scrollTop = 0; node.attributes.clear(); });
@@ -102,6 +113,18 @@ describe('touch drag of a status board card', () => {
     expect(drag.active).toBe(false);
     expect(onAnnounce).not.toHaveBeenCalled();
     expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it('keeps the browser from scrolling only while the card is lifted', () => {
+    pointer('onPointerDown', 100);
+    wait(419);
+    expect(browserMayScroll()).toBe(true);
+    wait(1);
+    expect(browserMayScroll()).toBe(false);
+    pointer('onPointerMove', 300);
+    expect(browserMayScroll()).toBe(false);
+    pointer('onPointerUp', 300);
+    expect(browserMayScroll()).toBe(true);
   });
 
   it.each([['its own column', 100], ['a column it may not go to', 500], ['no column', 700]])('released over %s: cancelled', (_, x) => {

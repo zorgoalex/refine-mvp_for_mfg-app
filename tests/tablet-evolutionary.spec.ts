@@ -428,18 +428,20 @@ test.describe('Evolutionary tablet UI', () => {
         await expectTabletShell(page, 'status-board');
         await expect(page.locator('.evolution-shell__content')).toHaveAttribute('data-tablet-header-compact', 'true');
         await expect(page.locator('.status-board-page__header')).toBeHidden();
+        const cncSettings = page.getByRole('button', { name: /^Настройки МДФ/ });
+        await expect(cncSettings).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.status-board-toolbar__tablet-refresh')).toBeHidden();
+        await cncSettings.click();
         await expect(page.locator('.status-board-toolbar__tablet-refresh')).toBeVisible();
-        await expectSingleLineBoardToolbar(page);
-        await expect(page.locator('.status-board-toolbar__cnc-card-mode-text').first()).toBeHidden();
-        await expect(page.locator('.status-board-columns--cnc .status-board-column')).toHaveCount(5);
-        await expect(page.locator('.status-board-card__drag--touch')).toHaveCount(0);
+        await cncSettings.click();
+        await expect(page.locator('.status-board-toolbar__tablet-refresh')).toBeHidden();
+        await expect(page.locator('.status-board-columns--cnc .status-board-column')).toHaveCount(7);
         await captureTabletState(page, testInfo, '05-cnc-board');
 
         await page.setViewportSize(REAL_87_TABLET_CSS_VIEWPORT);
         await page.goto('/mdf-work-board?date=2026-08-05');
         await expectTabletShell(page, 'status-board');
-        await expectSingleLineBoardToolbar(page);
-        await expectFullHeightBoardViewport(page);
+        await expectFullHeightBoardViewport(page, '.status-board-toolbar-disclosure--cnc');
         await expectNoDocumentOverflow(page);
         const cncColumnBoxes = await page.locator('.status-board-columns--cnc .status-board-column').evaluateAll((columns) =>
             columns.map((column) => {
@@ -447,7 +449,7 @@ test.describe('Evolutionary tablet UI', () => {
                 return { left: box.left, right: box.right, width: box.width };
             }),
         );
-        expect(cncColumnBoxes).toHaveLength(5);
+        expect(cncColumnBoxes).toHaveLength(7);
         for (let index = 1; index < cncColumnBoxes.length; index += 1) {
             expect(cncColumnBoxes[index].left).toBeGreaterThanOrEqual(cncColumnBoxes[index - 1].right - 1);
             expect(cncColumnBoxes[index].width).toBeGreaterThanOrEqual(239);
@@ -469,7 +471,7 @@ test.describe('Evolutionary tablet UI', () => {
         await page.goto('/order-status-board');
         await expect(page.locator('.evolution-shell')).toHaveCount(0);
         await expect(page.locator('[data-status-board-order-id="15"]')).toBeVisible({ timeout: 30_000 });
-        await expect(page.locator('.status-board-card__drag--touch')).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Меню перемещения заказа Tablet QA 015' })).toBeVisible();
     });
 
     test('opens MDF machine-file preview without runtime errors', async ({ page }) => {
@@ -1278,7 +1280,7 @@ function buildBoardResponse(board: 'order' | 'production', orderStatusId: number
     const initialCards = paginatedColumn
         ? [
             card,
-            ...Array.from({ length: 18 }, (_, index) => ({
+            ...Array.from({ length: 36 }, (_, index) => ({
                 ...card,
                 orderId: 100 + index,
                 orderName: `Lazy QA ${100 + index}`,
@@ -1330,7 +1332,7 @@ function buildBoardColumnPage(
 }
 
 async function touchDragCard(context: BrowserContext, page: Page, orderNumber: string, targetColumnKey: string) {
-    const handle = page.getByRole('button', { name: `Удерживайте и перетащите заказ ${orderNumber}` });
+    const handle = page.getByRole('button', { name: `Меню перемещения заказа ${orderNumber}` });
     const target = page.locator(`[data-status-board-column-key="${targetColumnKey}"]`);
     await expect(handle).toBeVisible();
     await expect(target).toBeVisible();
@@ -1345,7 +1347,7 @@ async function touchDragCard(context: BrowserContext, page: Page, orderNumber: s
         type: 'touchStart',
         touchPoints: [{ ...start, id: 1, radiusX: 8, radiusY: 8, force: 1 }],
     });
-    await page.waitForTimeout(330);
+    await page.waitForTimeout(520);
     await expect(page.getByTestId('status-board-touch-ghost')).toBeVisible();
     await cdp.send('Input.dispatchTouchEvent', {
         type: 'touchMove',
@@ -1553,18 +1555,20 @@ async function touchPanBoardFromMiddle(context: BrowserContext, page: Page) {
     await expect.poll(() => viewport.evaluate((element) => element.scrollLeft)).toBeGreaterThan(120);
 }
 
-async function expectFullHeightBoardViewport(page: Page) {
-    const dimensions = await page.locator('.status-board-viewport').evaluate((element) => {
+async function expectFullHeightBoardViewport(page: Page, toolbarSelector = '.status-board-toolbar') {
+    const dimensions = await page.locator('.status-board-viewport').evaluate((element, selector) => {
         const viewport = element.getBoundingClientRect();
-        const toolbar = document.querySelector<HTMLElement>('.status-board-toolbar');
+        const toolbar = document.querySelector<HTMLElement>(selector);
         const toolbarBox = toolbar?.getBoundingClientRect();
+        const toolbarStyle = toolbar ? getComputedStyle(toolbar) : null;
+        const margins = toolbarStyle ? parseFloat(toolbarStyle.marginTop) + parseFloat(toolbarStyle.marginBottom) : 0;
         return {
             viewportHeight: viewport.height,
             viewportBottom: viewport.bottom,
-            toolbarHeight: toolbarBox?.height ?? 0,
+            toolbarHeight: (toolbarBox?.height ?? 0) + margins,
             windowHeight: window.innerHeight,
         };
-    });
+    }, toolbarSelector);
     expect(Math.abs(dimensions.viewportBottom - dimensions.windowHeight)).toBeLessThanOrEqual(1);
     expect(Math.abs(
         dimensions.viewportHeight - (dimensions.windowHeight - dimensions.toolbarHeight),
