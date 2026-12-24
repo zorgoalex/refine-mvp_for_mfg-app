@@ -115,7 +115,8 @@ export const OnecWritePanel: React.FC<Props> = ({ entityType, entityId, linkedRe
   };
 
   if (error) return <Alert type="error" showIcon message={error} />;
-  if (!state) return null;
+  // The backend compares the entity with the whole 1C copy: say so instead of an empty place. A linked one has nothing to wait for.
+  if (!state) return linkedRefKey1c ? null : <Typography.Text type="secondary">Проверяем данные 1С…</Typography.Text>;
   // A linked entity shows the block only when its write still needs a person (e.g. two attempts created two objects).
   if (state.linked && !(state.intent && (state.intent.state === 'needs_reconciliation' || state.intent.state === 'outcome_unknown'))) return null;
   const intent: OnecWriteIntent | null = state.intent;

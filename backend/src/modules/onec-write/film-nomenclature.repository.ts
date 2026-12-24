@@ -20,13 +20,15 @@ export interface NomenclatureItem {
   linkedFilmName: string | null;
 }
 
+const UUID_KEY = `lower(m.source_key) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`;
 /** Nomenclature of the 1C copy that may be linked: not a folder, not marked for deletion, still in the source. */
 const LIVE_ITEM = `m.entity_code = 'items' AND NOT m.deleted AND m.missing_in_source_at IS NULL
   AND COALESCE(m.data->>'IsFolder', 'false') <> 'true' AND COALESCE(m.data->>'DeletionMark', 'false') <> 'true'
-  AND lower(m.source_key) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`;
+  AND ${UUID_KEY}`;
+// The film is found by its unique index: a comparison as text reads every film for every item (3 s for the film group).
 const ITEM_COLUMNS = `lower(m.source_key) AS ref, COALESCE(NULLIF(btrim(m.data->>'Description'), ''), '—') AS name,
   NULLIF(btrim(m.data->>'Code'), '') AS code,
-  (SELECT f.film_name FROM films f WHERE f.ref_key_1c::text = lower(m.source_key) LIMIT 1) AS film_name`;
+  (SELECT f.film_name FROM films f WHERE f.ref_key_1c = CASE WHEN ${UUID_KEY} THEN m.source_key::uuid END) AS film_name`;
 /** The comparison of 1C (`NAME_EXISTS`): the case and extra spaces do not matter. */
 const plainName = (expr: string) => `lower(btrim(regexp_replace(coalesce(${expr}, ''), '\\s+', ' ', 'g')))`;
 
