@@ -5066,7 +5066,7 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
           'cnc-board-card-shell',
           moveAvailable ? 'cnc-board-card-shell--draggable' : '',
           isDragging ? 'cnc-board-card-shell--dragging' : '',
-          touchReady ? 'cnc-board-card-shell--touch-ready cnc-board-card-shell--touch-locked' : '',
+          touchReady ? 'cnc-board-card-shell--touch-ready' : '',
         ].filter(Boolean).join(' ')}
         data-cnc-card-kind={kind}
         data-cnc-card-id={cardId}

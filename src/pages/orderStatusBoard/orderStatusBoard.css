@@ -198,7 +198,6 @@
   padding: 0;
   margin-left: auto;
   flex: 0 0 auto;
-  min-width: 40px;
   min-height: 40px;
 }
 
@@ -779,13 +778,6 @@
   background: #fff;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed,
-.status-board-columns--cnc-detailed .cnc-today-column--completed {
-  width: auto;
-  min-width: 0;
-  max-width: none;
-}
-
 .status-board-column {
   --status-color: #8c8c8c;
   width: 304px;
@@ -1349,15 +1341,6 @@
   gap: 6px;
 }
 
-.status-board-card__identity {
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .status-board-card--compact .status-board-card__top,
 .status-board-card--minimal .status-board-card__top {
   min-height: 32px;
@@ -1646,7 +1629,7 @@
 }
 
 .cnc-board-card-shell {
-  display: block;
+  flex: 0 0 auto;
 }
 
 /* Hybrid MDF board: why an engine card is not final or not movable (pending / check / not registered). */
@@ -1686,8 +1669,8 @@
   -webkit-touch-callout: none;
 }
 
-.cnc-board-card-shell--touch-locked,
-.cnc-board-card-shell--touch-locked * {
+.cnc-board-card-shell--touch-ready,
+.cnc-board-card-shell--touch-ready * {
   touch-action: none !important;
 }
 
@@ -1695,6 +1678,7 @@
   cursor: grabbing;
 }
 
+/* an order card is not a direct child of the shell: it only fades, the other cards also tilt (see below) */
 .cnc-board-card-shell--dragging .status-board-card {
   opacity: 0.42;
 }
@@ -1711,9 +1695,6 @@
 
 .status-board-card__standard-tags {
   grid-column: 1 / -1;
-}
-
-.status-board-card__standard-tags {
   margin-bottom: 0;
 }
 
@@ -1739,10 +1720,6 @@
   font-weight: 600;
 }
 
-.cnc-board-card-shell {
-  flex: 0 0 auto;
-}
-
 .cnc-board-card-shell--deep-linked > .status-board-card {
   box-shadow:
     0 0 0 3px color-mix(in srgb, #7c3aed 76%, transparent),
@@ -1759,149 +1736,58 @@
   min-width: 150px;
 }
 
-.status-board-columns--cnc-minimal .status-board-column__cards {
-  padding: 6px;
-  gap: 5px;
-}
-
-.cnc-compact-card {
-  min-height: 34px;
-  padding: 5px 7px;
-  border-radius: 7px;
-}
-
-.cnc-compact-card__number,
-.cnc-compact-card__number.ant-btn {
-  width: 100%;
-  height: auto;
-  min-height: 24px;
-  padding: 0;
-  color: var(--app-text);
-  font-size: 14px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-  text-align: left;
-  white-space: normal;
-}
-
-.cnc-order-card__readiness {
-  display: block;
-  margin-top: 6px;
-  color: var(--app-text);
-  font-size: 12px;
-  line-height: 1.35;
-  font-variant-numeric: tabular-nums;
-  text-wrap: pretty;
-}
-
-.cnc-order-card__footer {
-  margin-top: 9px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.cnc-order-card__progress {
-  height: 8px;
-  min-width: 0;
-  flex: 1 1 auto;
-  display: flex;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--app-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--app-border-soft);
-}
-
-.cnc-order-card__progress-segment {
-  height: 100%;
-  flex: 0 0 auto;
-  transition:
-    width 160ms ease,
-    background-color 160ms ease;
-}
-
-.cnc-order-card__progress-segment--cut {
-  background: #1677ff;
-}
-
-.cnc-order-card__progress-segment--rolled {
-  background: #531dab;
-}
-
 .cnc-packet-card__title {
   min-width: 0;
   display: grid;
   gap: 2px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .status-board-column__header,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .status-board-column__header {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .status-board-column__header {
   min-height: 52px;
   padding: 7px 8px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .status-board-column__cards,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .status-board-column__cards {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .status-board-column__cards {
   padding: 7px;
   gap: 6px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .status-board-column__title,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .status-board-column__title {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .status-board-column__title {
   gap: 5px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .status-board-column__title .ant-typography,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .status-board-column__title .ant-typography {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .status-board-column__title .ant-typography {
   font-size: 12px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-today-column__totals,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-today-column__totals,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-today-column__totals-placeholder,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-today-column__totals-placeholder {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-today-column__totals,
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-today-column__totals-placeholder {
   padding-left: 13px;
   font-size: 10px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .ant-badge-count,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .ant-badge-count {
-  transform: scale(0.86);
-  transform-origin: right center;
-}
-
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card {
   padding: 7px 8px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card .status-board-card__top,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card .status-board-card__top {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card .status-board-card__top {
   min-height: 28px;
   gap: 4px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__program,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__program {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__program {
   font-size: 10px;
   line-height: 1.2;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__status-icons,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__status-icons {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__status-icons {
   min-width: 28px;
   min-height: 28px;
   gap: 5px;
   font-size: 13px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sequence,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sequence {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__sequence {
   min-height: 18px;
   padding: 2px 5px;
   font-size: 10px;
@@ -2100,6 +1986,7 @@
   font-size: 12px;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
 }
 
 /* The open «Переделка» round of the order: its own line, apart from the round-1 counters. */
@@ -2185,20 +2072,32 @@
 
 .cnc-order-card__footer {
   margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--app-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .cnc-order-card__progress {
   width: 100%;
   height: 6px;
-  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
   display: flex;
+  overflow: hidden;
   border-radius: 999px;
   background: var(--app-border-soft);
+  box-shadow: inset 0 0 0 1px var(--app-border-soft);
 }
 
 .cnc-order-card__progress-segment {
   height: 100%;
   flex: 0 0 auto;
+  transition:
+    width 160ms ease,
+    background-color 160ms ease;
 }
 
 .cnc-order-card__progress-segment--cut {
@@ -2331,37 +2230,27 @@
   font-weight: 400;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__summaries,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__summaries,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__summary-order.ant-btn,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__summary-order.ant-btn,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__summary-meta,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__summary-meta {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__summaries,
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__summary-order.ant-btn,
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__summary-meta {
   font-size: 12.5px;
   line-height: 1.18;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__summaries,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__summaries {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__summaries {
   margin-bottom: 9px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__notes,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__notes {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__notes {
   gap: 2px;
   margin: 5px 0;
   font-size: 10px;
   line-height: 1.2;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__tabs,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__tabs,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__items-panel,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__items-panel,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sheet-panel,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sheet-panel,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sheet,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sheet {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__tabs,
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__items-panel,
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__sheet-panel {
   margin-top: 5px;
 }
 
@@ -2374,7 +2263,9 @@
 
 .cnc-packet-card__sheet {
   margin-top: 8px;
+  margin-bottom: 4px;
   border-top: 1px solid var(--app-border-soft);
+  font-size: 12px;
 }
 
 .cnc-packet-card__sheet.ant-collapse {
@@ -2410,7 +2301,12 @@
   border-top: 1px solid var(--app-border-soft);
 }
 
-.cnc-packet-card__tab.ant-btn {
+.cnc-packet-card__tab.ant-btn,
+.cnc-bath-card__tab.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   min-width: 0;
   height: 22px;
   min-height: 22px;
@@ -2425,20 +2321,13 @@
   line-height: 1;
 }
 
-.cnc-packet-card__tab.ant-btn,
-.cnc-bath-card__tab.ant-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-}
-
 .cnc-packet-card__tab.ant-btn > .ant-btn-icon,
 .cnc-bath-card__tab.ant-btn > .ant-btn-icon {
   line-height: 0;
 }
 
-.cnc-packet-card__tab.ant-btn[aria-pressed="true"] {
+.cnc-packet-card__tab.ant-btn[aria-pressed="true"],
+.cnc-bath-card__tab.ant-btn[aria-pressed="true"] {
   border-color: #1677ff;
   color: #0958d9;
   background: #e6f4ff;
@@ -2481,33 +2370,15 @@
   flex: 0 0 auto;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__sheet .ant-collapse-header,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__sheet .ant-collapse-header {
-  min-height: 30px;
-  padding: 4px 0 !important;
-}
-
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__collapse-label,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__collapse-label {
-  gap: 4px;
-  font-size: 10px;
-}
-
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__tabs,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__tabs {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__tabs {
   padding-top: 3px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__tab.ant-btn,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__tab.ant-btn {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__tab.ant-btn {
   height: 20px;
   min-height: 20px;
   padding-inline: 3px;
   font-size: 9px;
-}
-
-.cnc-packet-card__note-file {
-  color: var(--app-text-muted);
 }
 
 .cnc-packet-card__items {
@@ -2594,46 +2465,36 @@
   font-weight: 700;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__items,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__items {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__items {
   font-size: 10px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__item,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__item {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__item {
   min-height: 27px;
   grid-template-columns: minmax(34px, 0.8fr) minmax(62px, 1.25fr) minmax(26px, max-content);
   gap: 4px;
   padding: 3px 0;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__item--head,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__item--head {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__item--head {
   min-height: 24px;
   font-size: 9px;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__order-link,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__order-link {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__order-link {
   min-height: 24px;
   font-size: 10px;
   line-height: 1.15;
 }
 
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .cnc-packet-card__size,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .cnc-packet-card__size,
-.status-board-columns--cnc-detailed .cnc-today-column--parsed .status-board-card__footer,
-.status-board-columns--cnc-detailed .cnc-today-column--completed .status-board-card__footer {
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .cnc-packet-card__size,
+.status-board-columns--cnc-detailed :is(.cnc-today-column--parsed, .cnc-today-column--completed) .status-board-card__footer {
   font-size: 9px;
   line-height: 1.15;
 }
 
-.cnc-packet-card__sheet {
-  margin-bottom: 4px;
-  font-size: 12px;
-}
-
-.cnc-packet-card__sheet-body {
+.cnc-packet-card__sheet-body,
+.cnc-bath-card__pdf-body {
   min-width: 0;
   display: grid;
   gap: 8px;
@@ -2649,7 +2510,8 @@
   text-align: center;
 }
 
-.cnc-packet-card__sheet-loading {
+.cnc-packet-card__sheet-loading,
+.cnc-bath-card__pdf-loading {
   min-height: 80px;
   display: grid;
   place-items: center;
@@ -2862,27 +2724,6 @@
   margin-bottom: 4px;
 }
 
-.cnc-bath-card__tab.ant-btn {
-  min-width: 0;
-  height: 22px;
-  min-height: 22px;
-  padding-block: 0;
-  padding-inline: 6px;
-  border: 1px solid var(--app-border-soft);
-  border-radius: 6px;
-  color: var(--app-text-muted);
-  background: var(--app-surface-muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-
-.cnc-bath-card__tab.ant-btn[aria-pressed="true"] {
-  border-color: #1677ff;
-  color: #0958d9;
-  background: #e6f4ff;
-}
-
 .cnc-bath-card__items-panel {
   margin-bottom: 4px;
   overflow-x: auto;
@@ -2921,12 +2762,6 @@
   text-wrap: pretty;
 }
 
-.cnc-bath-card__pdf-body {
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-}
-
 .cnc-bath-card__pdf-modal {
   top: 16px;
   padding-bottom: 16px;
@@ -2946,14 +2781,6 @@
 
 .cnc-bath-card__pdf-toolbar .ant-select {
   width: min(190px, 100%);
-}
-
-.cnc-bath-card__pdf-loading {
-  min-height: 80px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--app-border-soft);
-  background: var(--app-surface-muted);
 }
 
 .cnc-bath-card__pdf-pages {
@@ -3044,24 +2871,29 @@
   padding-bottom: calc(clamp(3px, 0.65vw, 10px) + 52px);
 }
 
-.cnc-order-column-scroll-top.ant-btn {
+.cnc-order-column-scroll-top.ant-btn,
+.cnc-board-scroll-edge.ant-btn,
+.cnc-board-scroll-top.ant-btn {
   position: fixed;
+  border-radius: 999px;
+  color: #fff;
+  transition-property: opacity, transform, background-color, box-shadow;
+  transition-duration: 140ms;
+  transition-timing-function: ease;
+  backdrop-filter: blur(8px);
+}
+
+.cnc-order-column-scroll-top.ant-btn {
   inset-block-end: calc(14px + env(safe-area-inset-bottom, 0px));
   z-index: 38;
   min-width: 104px;
   height: 40px;
   min-height: 40px;
   border-color: rgba(17, 24, 39, 0.28);
-  border-radius: 999px;
   background: rgba(17, 24, 39, 0.66);
-  color: #fff;
   box-shadow: 0 10px 22px rgba(17, 24, 39, 0.2);
   opacity: 0.78;
   transform: translateX(-50%);
-  transition-property: opacity, transform, background-color, box-shadow;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-  backdrop-filter: blur(8px);
   pointer-events: auto;
 }
 
@@ -3079,23 +2911,16 @@
 }
 
 .cnc-board-scroll-edge.ant-btn {
-  position: fixed;
   inset-block-start: 50dvh;
   z-index: 36;
   width: 44px;
   min-width: 44px;
   height: 56px;
   border-color: rgba(17, 24, 39, 0.26);
-  border-radius: 999px;
   background: rgba(17, 24, 39, 0.58);
-  color: #fff;
   box-shadow: 0 12px 28px rgba(17, 24, 39, 0.22);
   opacity: 0.76;
   transform: translateY(-50%);
-  transition-property: opacity, transform, background-color, box-shadow;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-  backdrop-filter: blur(8px);
 }
 
 .cnc-board-scroll-edge--right.ant-btn {
@@ -3122,23 +2947,16 @@
 }
 
 .cnc-board-scroll-top.ant-btn {
-  position: fixed;
   inset-block-end: calc(64px + env(safe-area-inset-bottom, 0px));
   z-index: 39;
   width: 46px;
   min-width: 46px;
   height: 46px;
   border-color: rgba(17, 24, 39, 0.28);
-  border-radius: 999px;
   background: rgba(17, 24, 39, 0.6);
-  color: #fff;
   box-shadow: 0 12px 28px rgba(17, 24, 39, 0.22);
   opacity: 0.78;
   transform: translateX(-50%);
-  transition-property: opacity, transform, background-color, box-shadow;
-  transition-duration: 140ms;
-  transition-timing-function: ease;
-  backdrop-filter: blur(8px);
 }
 
 .cnc-board-scroll-top.ant-btn:hover,
@@ -3472,9 +3290,7 @@
   }
 
   .status-board-toolbar__tablet-refresh.ant-btn,
-  .status-board-toolbar__mobile-add-bath.ant-btn,
-
-  .status-board-toolbar__tablet-refresh.ant-btn {
+  .status-board-toolbar__mobile-add-bath.ant-btn {
     width: 44px;
     min-width: 44px;
     height: 44px;

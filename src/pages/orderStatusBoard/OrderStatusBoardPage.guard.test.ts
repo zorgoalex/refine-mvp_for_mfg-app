@@ -226,8 +226,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(preventTouchScroll).toContain('event.preventDefault()');
     expect(lockedTouchMove).not.toContain('event.stopPropagation()');
     expect(preventTouchScroll).not.toContain('event.stopPropagation()');
-    expect(page).toContain("touchReady ? 'cnc-board-card-shell--touch-ready cnc-board-card-shell--touch-locked' : ''");
-    expect(css).toMatch(/\.cnc-board-card-shell--touch-locked,[\s\S]*?touch-action: none !important;/);
+    expect(page).toContain("touchReady ? 'cnc-board-card-shell--touch-ready' : ''");
+    expect(css).toMatch(/\.cnc-board-card-shell--touch-ready,[\s\S]*?touch-action: none !important;/);
     expect(css).toContain('.status-board-viewport--touch-dragging');
     expect(css).toContain('scroll-snap-type: none');
     expect(css).toMatch(/\.status-board-viewport--touch-dragging\s*\{[^}]*touch-action: none !important;/s);
@@ -1752,7 +1752,7 @@ describe('OrderStatusBoardPage UX guards', () => {
       /\.cnc-packet-card__tabs\s*\{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/s,
     );
     expect(css).toMatch(
-      /\.cnc-packet-card__tab\.ant-btn\s*\{[^}]*height: 22px;[^}]*min-height: 22px;[^}]*font-size: 10px;/s,
+      /\.cnc-packet-card__tab\.ant-btn,\s*\.cnc-bath-card__tab\.ant-btn\s*\{[^}]*height: 22px;[^}]*min-height: 22px;[^}]*font-size: 10px;/s,
     );
     expect(css).toContain('.cnc-packet-card__tab.ant-btn[aria-pressed="true"]');
     expect(css).toContain('.cnc-packet-card__items-panel');
