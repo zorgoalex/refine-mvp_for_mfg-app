@@ -171,18 +171,26 @@ function errorDetails(envelope: ResultEnvelope | null): Record<string, unknown> 
   return details && typeof details === 'object' && !Array.isArray(details) ? details as Record<string, unknown> : {};
 }
 
+/** What differs between commands in the reading of their result. */
+interface AttemptReading {
+  document(document: unknown, erpKey: string): { ref: string; code: string } | null;
+  /** The objects 1C named when it refused because it already has one; null — not such a refusal. */
+  existing(code: string, details: Record<string, unknown>): Array<{ ref: string; matchedBy: string | null }> | null;
+}
+
 /**
- * What a finished attempt of `counterparty.ensure` means (plan R4 §1, §2.2; rc4). `approvedHash` — the hash of the
- * frozen payload: `DUPLICATE_ERP_KEY` is accepted as success only when 1C reports the same hash.
+ * What a finished attempt means (plan R4 §1, §2.2; rc4), the same for every command that creates an object.
+ * `approvedHash` — the hash of the frozen payload: `DUPLICATE_ERP_KEY` is accepted as success only when 1C reports the
+ * same hash.
  */
-export function decideCounterpartyAttempt(
-  commandStatus: TerminalCommandStatus, resultBody: string | null, erpKey: string, approvedHash: string,
+function decideAttempt(
+  reading: AttemptReading, commandStatus: TerminalCommandStatus, resultBody: string | null, erpKey: string, approvedHash: string,
 ): AttemptDecision {
   const envelope = parseResultEnvelope(resultBody);
   const code = typeof envelope?.error?.code === 'string' ? envelope.error.code : null;
   switch (commandStatus) {
     case 'succeeded': {
-      const document = counterpartyDocument(envelope?.document, erpKey);
+      const document = reading.document(envelope?.document, erpKey);
       if (!document) return { kind: 'needs_reconciliation', code: 'RESULT_DOCUMENT_INVALID', ref: null };
       return { kind: 'succeeded', ref: document.ref, code: document.code, via: 'created' };
     }
@@ -194,17 +202,7 @@ export function decideCounterpartyAttempt(
         if (ref && UUID.test(ref) && details.payloadHash === approvedHash) return { kind: 'succeeded', ref, code: null, via: 'duplicate_key' };
         return { kind: 'needs_reconciliation', code: 'DUPLICATE_ERP_KEY', ref: ref && UUID.test(ref) ? ref : null };
       }
-      if (code === 'COUNTERPARTY_EXISTS') {
-        const refs = Array.isArray(details.refs) ? details.refs : [];
-        const candidates = refs.flatMap((entry) => {
-          if (!entry || typeof entry !== 'object') return [];
-          const item = entry as Record<string, unknown>;
-          const ref = typeof item.ref === 'string' ? item.ref.toLowerCase() : '';
-          return UUID.test(ref) ? [{ ref, matchedBy: typeof item.matchedBy === 'string' ? item.matchedBy : null }] : [];
-        }).slice(0, 10);
-        return { kind: 'failed_final', code, candidates };
-      }
-      return { kind: 'failed_final', code: code ?? 'BUSINESS_ERROR', candidates: [] };
+      return { kind: 'failed_final', code: code ?? 'BUSINESS_ERROR', candidates: (code ? reading.existing(code, details) : null) ?? [] };
     }
     case 'dead_letter':
       // Only a refusal known to happen before 1C is touched proves «no effect»; an unknown or unnamed dead letter does not.
@@ -215,4 +213,62 @@ export function decideCounterpartyAttempt(
     case 'expired_undelivered':
       return { kind: 'retryable', code: commandStatus.toUpperCase() };
   }
+}
+
+export function decideCounterpartyAttempt(
+  commandStatus: TerminalCommandStatus, resultBody: string | null, erpKey: string, approvedHash: string,
+): AttemptDecision {
+  return decideAttempt({
+    document: counterpartyDocument,
+    existing: (code, details) => {
+      if (code !== 'COUNTERPARTY_EXISTS') return null;
+      return (Array.isArray(details.refs) ? details.refs : []).flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return [];
+        const item = entry as Record<string, unknown>;
+        const ref = typeof item.ref === 'string' ? item.ref.toLowerCase() : '';
+        return UUID.test(ref) ? [{ ref, matchedBy: typeof item.matchedBy === 'string' ? item.matchedBy : null }] : [];
+      }).slice(0, 10);
+    },
+  }, commandStatus, resultBody, erpKey, approvedHash);
+}
+
+// ------------------------------------------------------------------ nomenclature.create (film)
+
+export const FILM_NAME_MAX = 100;
+
+export interface FilmPayload {
+  erpKey: string;
+  kind: 'film';
+  name: string;
+}
+
+/** The payload of `nomenclature.create` (schema rc4 `nomenclatureCreatePayload`): the film name as people see it in ERP. */
+export function filmPayload(film: { filmId: number; name: string }): { payload: FilmPayload; issues: WriteIssue[] } {
+  const issues: WriteIssue[] = [];
+  const name = film.name.replace(/\s+/g, ' ').trim();
+  if (!name) issues.push({ code: 'NAME_EMPTY', message: 'У плёнки нет названия' });
+  if (name.length > FILM_NAME_MAX) issues.push({ code: 'NAME_TOO_LONG', message: `Название длиннее ${FILM_NAME_MAX} символов — сократите его в карточке плёнки` });
+  return { payload: { erpKey: `film:${film.filmId}`, kind: 'film', name }, issues };
+}
+
+/** The `document` of a successful `nomenclature.create` (schema rc4 `nomenclatureCreateDocument`), or null if it is not one. */
+export function nomenclatureDocument(document: unknown, erpKey: string): { ref: string; code: string } | null {
+  if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
+  const doc = document as Record<string, unknown>;
+  const ref = typeof doc.ref === 'string' ? doc.ref.toLowerCase() : '';
+  if (doc.type !== 'nomenclature' || doc.erpKey !== erpKey || !UUID.test(ref) || typeof doc.code !== 'string' || doc.unit !== 'пог. м') return null;
+  return { ref, code: doc.code };
+}
+
+export function decideNomenclatureAttempt(
+  commandStatus: TerminalCommandStatus, resultBody: string | null, erpKey: string, approvedHash: string,
+): AttemptDecision {
+  return decideAttempt({
+    document: nomenclatureDocument,
+    existing: (code, details) => {
+      if (code !== 'NAME_EXISTS') return null;
+      const ref = typeof details.ref === 'string' ? details.ref.toLowerCase() : '';
+      return UUID.test(ref) ? [{ ref, matchedBy: 'name' }] : [];
+    },
+  }, commandStatus, resultBody, erpKey, approvedHash);
 }

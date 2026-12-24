@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, List, Popconfirm, Select, Space, Tag, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, List, Popconfirm, Select, Space, Tag, Typography, message } from 'antd';
 import { isApiError } from '../../api/apiError';
-import { onecWriteApi, type OnecWriteCounterpartyState, type OnecWriteIntent } from '../../api/onecWriteApi';
-import { partyContactsApi, type ClientCounterparty } from '../../api/partyContactsApi';
-import { counterpartyName, onecWriteErrorMessage, onecWriteStateText, newWriteKey, MATCHED_BY_TEXT } from './clientOnecWriteModel';
+import { onecWriteApi, type OnecWriteCandidate, type OnecWriteEntityState, type OnecWriteEntityType, type OnecWriteIntent } from '../../api/onecWriteApi';
+import { partyContactsApi } from '../../api/partyContactsApi';
+import { counterpartyName, newWriteKey, onecWriteErrorMessage, onecWriteStateText, onecWriteWillCreate, MATCHED_BY_TEXT, ONEC_WRITE_TEXTS } from './onecWriteModel';
 
 interface Props {
-  clientId: number;
-  /** The counterparty the card shows now: a change made by the card (link, unlink) makes the panel look again. */
+  entityType: OnecWriteEntityType;
+  entityId: number;
+  /** The 1C object the card shows now: a change made by the card (link, unlink) makes the panel look again. */
   linkedRefKey1c: string | null;
-  /** The client got a link (created in 1C or chosen): the card reloads its link. */
+  /** The entity got a link (created in 1C or chosen): the card reloads its link. */
   onLinked: () => void;
-  /** «Связать» with a counterparty found in 1C — the ordinary link command of the card. */
+  /** «Связать» with an object found in 1C — the ordinary link command of the card. */
   onLink: (refKey1c: string) => void;
-  /** clients.onec_data.view: may search counterparties for «Разрешить». */
+  /** May search the 1C objects for «Разрешить» (a client — clients.onec_data.view). */
   canSearch: boolean;
   busy: boolean;
 }
@@ -21,18 +22,22 @@ interface Props {
 const POLL_MS = 5000;
 
 /**
- * «Создать в 1С» of a client without a counterparty (plan 1c-agent 2026-12-21, slice C3): what will be sent, whether
- * 1C already has a similar counterparty (then only «Связать»), the state of the write, «Повторить» and «Разрешить».
+ * «Создать в 1С» of an entity without a 1C object (plans 1c-agent slices C3 — a client, C4 — a film): what will be sent,
+ * whether 1C already has it (then only «Связать»), similar objects a person must look through and confirm, the state of
+ * the write, «Повторить» and «Разрешить».
  * Only names and numbers are shown — no ids of 1C or of commands.
  */
-export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c, onLinked, onLink, canSearch, busy }) => {
-  const [state, setState] = useState<OnecWriteCounterpartyState | null>(null);
+export const OnecWritePanel: React.FC<Props> = ({ entityType, entityId, linkedRefKey1c, onLinked, onLink, canSearch, busy }) => {
+  const [state, setState] = useState<OnecWriteEntityState | null>(null);
+  /** The list of similar objects the person confirmed: another list needs another confirmation. */
+  const [confirmedSimilar, setConfirmedSimilar] = useState<string | null>(null);
+  const texts = ONEC_WRITE_TEXTS[entityType];
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [found, setFound] = useState<ClientCounterparty[]>([]);
+  const [found, setFound] = useState<OnecWriteCandidate[]>([]);
   const [choice, setChoice] = useState<string | null>(null);
   const keyRef = useRef<string | null>(null);
-  // Whether the client was linked when the panel last looked: the card is told only about a change seen here (unlinked →
+  // Whether the entity was linked when the panel last looked: the card is told only about a change seen here (unlinked →
   // linked), never on the first look at an already linked client — and the callback is read from a ref, so a new identity
   // of it from a re-render never starts another load.
   const wasLinkedRef = useRef<boolean | null>(null);
@@ -41,7 +46,7 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
 
   const load = useCallback(async () => {
     try {
-      const next = await onecWriteApi.counterpartyState(clientId);
+      const next = await onecWriteApi.state(entityType, entityId);
       setState(next);
       setError(null);
       // What the backend shows now settles any click whose answer was lost: the next click is a new action with a new key.
@@ -49,9 +54,9 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
       if (wasLinkedRef.current === false && next.linked) onLinkedRef.current();
       wasLinkedRef.current = next.linked;
     } catch (failure) {
-      setError(onecWriteErrorMessage(failure));
+      setError(onecWriteErrorMessage(failure, entityType));
     }
-  }, [clientId]);
+  }, [entityType, entityId]);
 
   useEffect(() => { wasLinkedRef.current = null; setFound([]); setChoice(null); void load(); }, [load]);
   // The card changed the link itself: look again without telling the card back (it already knows).
@@ -79,8 +84,8 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
       const replayed = (answer as { created?: boolean } | undefined)?.created === false;
       message.success(replayed ? 'Эта запись уже была отправлена — показано её состояние' : done);
     } catch (failure) {
-      if (isApiError(failure, 'ONEC_WRITE_CANDIDATES_FOUND')) message.warning('В 1С уже есть похожий контрагент — свяжите клиента с ним');
-      else message.error(onecWriteErrorMessage(failure));
+      if (isApiError(failure, 'ONEC_WRITE_CANDIDATES_FOUND')) message.warning(onecWriteErrorMessage(failure, entityType));
+      else message.error(onecWriteErrorMessage(failure, entityType));
     } finally {
       setSending(false);
       await load();
@@ -91,14 +96,18 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
     const hash = state?.preview?.payloadHash;
     if (!hash) return;
     keyRef.current = keyRef.current ?? newWriteKey();
-    void run(() => onecWriteApi.createCounterparty(clientId, hash, keyRef.current!), 'Отправлено в 1С');
+    const similarHash = state?.preview?.similarHash ?? null;
+    const body = { expectedPayloadHash: hash, ...(similarHash !== null && similarHash === confirmedSimilar ? { confirmedSimilarHash: similarHash } : {}) };
+    void run(() => onecWriteApi.create(entityType, entityId, body, keyRef.current!), 'Отправлено в 1С');
   };
 
   const search = async (text: string) => {
     const epoch = ++searchEpoch.current; // only the latest search may fill the list
     if (!text.trim()) { setFound([]); return; }
     try {
-      const items = (await partyContactsApi.clientCounterpartyCandidates(clientId, text)).items;
+      const items: OnecWriteCandidate[] = entityType === 'client'
+        ? (await partyContactsApi.clientCounterpartyCandidates(entityId, text)).items
+        : (await onecWriteApi.filmNomenclature(text)).items;
       if (epoch === searchEpoch.current) setFound(items);
     } catch {
       if (epoch === searchEpoch.current) setFound([]);
@@ -107,11 +116,30 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
 
   if (error) return <Alert type="error" showIcon message={error} />;
   if (!state) return null;
-  // A linked client shows the block only when its write still needs a person (e.g. two attempts created two objects).
+  // A linked entity shows the block only when its write still needs a person (e.g. two attempts created two objects).
   if (state.linked && !(state.intent && (state.intent.state === 'needs_reconciliation' || state.intent.state === 'outcome_unknown'))) return null;
   const intent: OnecWriteIntent | null = state.intent;
   const preview = state.preview;
   const disabled = busy || sending;
+  const similarConfirmed = !preview || preview.similarHash === null || confirmedSimilar === preview.similarHash;
+  const objectList = (items: OnecWriteCandidate[], header: React.ReactNode) => (
+    <List size="small" bordered header={header} dataSource={items} rowKey={(item) => item.refKey1c}
+      renderItem={(item) => {
+        const taken = item.linkedClientName ?? item.linkedFilmName ?? null;
+        return (
+          <List.Item actions={[taken ? (
+            <Typography.Text key="taken" type="secondary">{texts.takenBy} «{taken}»</Typography.Text>
+          ) : (
+            <Popconfirm key="link" title={texts.linkConfirm} okText="Связать" cancelText="Отмена" disabled={disabled} onConfirm={() => onLink(item.refKey1c)}>
+              <Button size="small" type="primary" disabled={disabled}>Связать</Button>
+            </Popconfirm>
+          )]}>
+            <List.Item.Meta title={<Space size={8} wrap><span>{counterpartyName(item.name, item.refKey1c)}</span>{item.code ? <Typography.Text type="secondary">{item.code}</Typography.Text> : null}
+              {item.matchedBy?.length ? <Tag color="blue">{item.matchedBy.map((reason) => MATCHED_BY_TEXT[reason] ?? reason).join(', ')}</Tag> : null}</Space>} />
+          </List.Item>
+        );
+      }} />
+  );
 
   return (
     <Space direction="vertical" size={8} style={{ width: '100%' }}>
@@ -124,9 +152,10 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
             </Tag>
             {intent.attemptNo > 1 ? <Typography.Text type="secondary">попытка {intent.attemptNo}</Typography.Text> : null}
           </Space>
-          {intent.state === 'failed_final' && intent.resultCode === 'COUNTERPARTY_EXISTS' ? (
-            <Typography.Text type="secondary">1С нашла похожего контрагента. Найдите его ниже и свяжите клиента с ним.</Typography.Text>
+          {intent.state === 'failed_final' && (intent.resultCode === 'COUNTERPARTY_EXISTS' || intent.resultCode === 'NAME_EXISTS') ? (
+            <Typography.Text type="secondary">{texts.refused}</Typography.Text>
           ) : null}
+          {intent.existsRefused ? <Alert type="warning" showIcon message={texts.retryRefused} /> : null}
           {intent.canCancel ? (
             <Popconfirm title="Отменить запись? В 1С ничего не создавалось." okText="Отменить запись" cancelText="Нет"
               onConfirm={() => { void run(() => onecWriteApi.resolve(intent.intentId, { ...expected(intent), action: 'cancel' }), 'Запись отменена'); }}>
@@ -141,31 +170,31 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
           ) : null}
           {intent.canResolve && (intent.state === 'needs_reconciliation' || intent.state === 'outcome_unknown') ? (
             <Space direction="vertical" size={4} style={{ width: '100%' }}>
-              <Typography.Text type="secondary">Проверьте в 1С, создан ли контрагент этого клиента. Если создан — выберите его и свяжите; если нет — отметьте это.</Typography.Text>
+              <Typography.Text type="secondary">{texts.check}</Typography.Text>
               {canSearch ? null : (
-                <Typography.Text type="secondary">Выбрать контрагента 1С может сотрудник с правом «Клиенты: данные контрагента 1С».</Typography.Text>
+                <Typography.Text type="secondary">{texts.searchDenied}</Typography.Text>
               )}
               <Space wrap>
                 {canSearch ? (
                   <Select showSearch allowClear filterOption={false} style={{ minWidth: 360 }} value={choice} disabled={disabled}
-                    placeholder="Найти контрагента 1С: название, код или телефон"
+                    placeholder={texts.searchHint}
                     options={found.map((item) => ({ value: item.refKey1c, label: `${counterpartyName(item.name, item.refKey1c)}${item.code ? ` (${item.code})` : ''}` }))}
                     onSearch={(text) => { void search(text); }} onChange={(value) => setChoice(value ?? null)} />
                 ) : null}
                 {canSearch ? (
-                  <Popconfirm title="Связать клиента с этим контрагентом 1С?" okText="Связать" cancelText="Отмена" disabled={!choice || disabled}
-                    onConfirm={() => { void run(() => onecWriteApi.resolve(intent.intentId, { ...expected(intent), action: 'link', refKey1c: choice! }).then((answer) => { onLinkedRef.current(); return answer; }), 'Клиент связан'); }}>
+                  <Popconfirm title={texts.linkConfirm} okText="Связать" cancelText="Отмена" disabled={!choice || disabled}
+                    onConfirm={() => { void run(() => onecWriteApi.resolve(intent.intentId, { ...expected(intent), action: 'link', refKey1c: choice!, ...(state.linked ? { replaceLink: true as const } : {}) }).then((answer) => { onLinkedRef.current(); return answer; }), texts.linked); }}>
                     <Button size="small" type="primary" disabled={!choice || disabled}>Связать</Button>
                   </Popconfirm>
                 ) : null}
-                {state.linked && linkedRefKey1c ? (
-                  <Popconfirm title="Оставить клиенту текущего контрагента 1С?" okText="Оставить" cancelText="Отмена" disabled={disabled}
-                    onConfirm={() => { void run(() => onecWriteApi.resolve(intent.intentId, { ...expected(intent), action: 'link', refKey1c: linkedRefKey1c }), 'Оставлен текущий контрагент'); }}>
-                    <Button size="small" disabled={disabled}>Оставить текущего</Button>
+                {state.linked ? (
+                  <Popconfirm title={texts.keepConfirm} okText="Оставить" cancelText="Отмена" disabled={disabled}
+                    onConfirm={() => { void run(() => onecWriteApi.resolve(intent.intentId, { ...expected(intent), action: 'keep' }).then((answer) => { onLinkedRef.current(); return answer; }), texts.kept); }}>
+                    <Button size="small" disabled={disabled}>{texts.keep}</Button>
                   </Popconfirm>
                 ) : null}
                 {state.linked ? null : (
-                  <Popconfirm title="В 1С контрагента этого клиента нет?" okText="Нет в 1С" cancelText="Отмена"
+                  <Popconfirm title={texts.absentConfirm} okText="Нет в 1С" cancelText="Отмена"
                     onConfirm={() => { void run(() => onecWriteApi.resolve(intent.intentId, { ...expected(intent), action: 'absent' }), 'Отмечено: в 1С нет'); }}>
                     <Button size="small" disabled={disabled}>В 1С нет</Button>
                   </Popconfirm>
@@ -178,34 +207,24 @@ export const ClientOnecWritePanel: React.FC<Props> = ({ clientId, linkedRefKey1c
       {preview ? (
         <Space direction="vertical" size={6} style={{ width: '100%' }}>
           <Typography.Text type="secondary">
-            Будет создан контрагент «{preview.payload.name}» ({preview.payload.kind === 'legal' ? 'юрлицо' : 'физлицо'})
-            {preview.payload.phones?.length ? `, телефоны: ${preview.payload.phones.join(', ')}` : ', без телефона'}.
+            {onecWriteWillCreate(preview)}
           </Typography.Text>
-          {preview.stale ? <Alert type="warning" showIcon message="Данные контрагентов 1С устарели — проверить дубли нельзя. Дождитесь очередной выгрузки 1С." /> : null}
+          {preview.stale ? <Alert type="warning" showIcon message={texts.stale} /> : null}
           {preview.issues.map((issue) => <Alert key={issue.code} type="warning" showIcon message={issue.message} />)}
           {preview.duplicateFound && preview.candidates.length === 0 ? (
-            <Alert type="warning" showIcon message="В 1С уже есть похожий контрагент — создать нового нельзя. Связать клиента с ним может сотрудник с правом «Клиенты: данные контрагента 1С»." />
+            <Alert type="warning" showIcon message={texts.existsHidden} />
           ) : null}
-          {preview.candidates.length > 0 ? (
-            <List size="small" bordered
-              header={<Typography.Text type="warning">В 1С уже есть похожий контрагент — создать нового нельзя, свяжите клиента с ним</Typography.Text>}
-              dataSource={preview.candidates} rowKey={(item) => item.refKey1c}
-              renderItem={(item) => (
-                <List.Item actions={[item.linkedClientName ? (
-                  <Typography.Text key="taken" type="secondary">у клиента «{item.linkedClientName}»</Typography.Text>
-                ) : (
-                  <Popconfirm key="link" title="Сопоставить клиента с этим контрагентом 1С?" okText="Сопоставить" cancelText="Отмена" disabled={disabled}
-                    onConfirm={() => onLink(item.refKey1c)}>
-                    <Button size="small" type="primary" disabled={disabled}>Связать</Button>
-                  </Popconfirm>
-                )]}>
-                  <List.Item.Meta title={<Space size={8} wrap><span>{counterpartyName(item.name, item.refKey1c)}</span>{item.code ? <Typography.Text type="secondary">{item.code}</Typography.Text> : null}
-                    <Tag color="blue">{item.matchedBy.map((reason) => MATCHED_BY_TEXT[reason] ?? reason).join(', ')}</Tag></Space>} />
-                </List.Item>
-              )} />
+          {preview.candidates.length > 0 ? objectList(preview.candidates, <Typography.Text type="warning">{texts.exists}</Typography.Text>) : null}
+          {preview.similar.length > 0 && !preview.duplicateFound ? (
+            <>
+              {objectList(preview.similar, <Typography.Text>{texts.similar}</Typography.Text>)}
+              <Checkbox checked={similarConfirmed} disabled={disabled} onChange={(event) => setConfirmedSimilar(event.target.checked ? preview.similarHash : null)}>
+                {texts.similarConfirm}
+              </Checkbox>
+            </>
           ) : null}
-          <Popconfirm title="Создать этого контрагента в 1С?" okText="Создать" cancelText="Отмена" disabled={!preview.ready || disabled} onConfirm={create}>
-            <Button type="primary" disabled={!preview.ready || disabled} loading={sending}>Создать в 1С</Button>
+          <Popconfirm title={texts.createConfirm} okText="Создать" cancelText="Отмена" disabled={!preview.ready || !similarConfirmed || disabled} onConfirm={create}>
+            <Button type="primary" disabled={!preview.ready || !similarConfirmed || disabled} loading={sending}>Создать в 1С</Button>
           </Popconfirm>
         </Space>
       ) : null}

@@ -597,12 +597,16 @@ export class OnecCommandsService {
   /** The name of the written entity instead of its id (rules of the UI), only for a reader with the right to see it. */
   private async entityLabels(rows: readonly CommandRow[], permissions: readonly string[]): Promise<Map<string, string>> {
     const labels = new Map<string, string>();
-    const clientRows = rows.filter((row) => isErpWrite(row) && row.sourceEntityType === 'client' && row.sourceEntityId);
-    if (clientRows.length === 0 || !permissions.includes('clients.view')) return labels;
-    const names = await this.commands.clientNames(clientRows.map((row) => Number(row.sourceEntityId)));
-    for (const row of clientRows) {
-      const name = names.get(Number(row.sourceEntityId));
-      if (name) labels.set(row.commandId, name);
+    for (const entityType of ['client', 'film'] as const) {
+      const own = rows.filter((row) => isErpWrite(row) && row.sourceEntityType === entityType && row.sourceEntityId);
+      const mayView = entityType === 'client' ? permissions.includes('clients.view')
+        : permissions.includes('references.view') || permissions.includes('references.manage');
+      if (own.length === 0 || !mayView) continue;
+      const names = await this.commands.entityNames(entityType, own.map((row) => Number(row.sourceEntityId)));
+      for (const row of own) {
+        const name = names.get(Number(row.sourceEntityId));
+        if (name) labels.set(row.commandId, name);
+      }
     }
     return labels;
   }
@@ -620,6 +624,7 @@ export function erpWriteBodiesAllowed(row: Pick<CommandRow, 'sourceEntityType'>,
   switch (row.sourceEntityType) {
     // The result names 1C counterparties (refs of similar ones): 1C data of the client — «данные контрагента 1С».
     case 'client': return permissions.includes('clients.view') && permissions.includes('clients.update') && permissions.includes('clients.onec_data.view');
+    case 'film': return permissions.includes('references.manage');
     default: return false;
   }
 }

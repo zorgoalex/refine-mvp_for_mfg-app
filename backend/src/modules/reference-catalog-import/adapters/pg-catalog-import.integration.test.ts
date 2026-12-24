@@ -386,6 +386,65 @@ describe.skipIf(!url)('film catalog import PostgreSQL transactions', () => {
     });
   });
 
+  it('a film whose write into 1C is live is a conflict of the apply and of the revert; nothing is changed', async () => {
+    const name = `${prefix} запись в 1С`;
+    const first = await draft(name);
+    await service.apply(first.id, [], 1, actorId, randomUUID(), key());
+    const read = async () => (await query<{ film_id: string; film_name: string; ref: string | null; canonical_film_id: string | null; is_active: boolean }>(
+      `SELECT film_id, film_name, ref_key_1c::text AS ref, canonical_film_id, is_active FROM films WHERE vendor_id=$1 ORDER BY film_id`, [vendorId])).rows;
+    const before = await read();
+    const filmId = Number(before[0]!.film_id);
+    const source = await query<{ source_id: string }>(
+      `INSERT INTO onec_sources (code, display_name) VALUES ($1, 'Тест') RETURNING source_id`, [`it-${randomUUID().slice(0, 8)}`]);
+    const intentId = randomUUID();
+    await query(
+      `INSERT INTO onec_write_intents (intent_id, source_id, agent_id, entity_type, entity_id, command_family, command_type, erp_key,
+                                       approved_payload, approved_payload_hash, state, client_request_key, approved_by)
+       VALUES ($1, $2, 'it-agent', 'film', $3, 'nomenclature', 'nomenclature.create', $4, '{}'::jsonb, 'h', 'in_flight', $5, $6)`,
+      [intentId, source.rows[0]!.source_id, filmId, `film:${filmId}`, key(), actorId]);
+    const held = (code: string) => ({ code, details: { conflicts: expect.arrayContaining([{ filmId, filmName: before[0]!.film_name, reason: 'onec_write_in_progress' }]) } });
+
+    const second = await draft(name);
+    await expect(service.apply(second.id, [], 1, actorId, randomUUID(), key())).rejects.toMatchObject(held('CATALOG_IMPORT_CONFLICT'));
+    expect(await read()).toEqual(before);
+    await expect(service.revert(first.id, [], actorId, randomUUID(), key())).rejects.toMatchObject(held('CATALOG_IMPORT_REVERT_BLOCKED'));
+    expect(await read()).toEqual(before);
+
+    // the write is over: the same package goes through
+    await query(`UPDATE onec_write_intents SET state = 'cancelled' WHERE intent_id = $1`, [intentId]);
+    await service.apply(second.id, [], 1, actorId, randomUUID(), key());
+  });
+
+  it('nomenclature linked to another film while the package is being applied is a conflict of the package, not a failure', async () => {
+    const other = await createFilm(`${prefix} чужая`);
+    await newSupplier(); // the other film must not be offered as a match of the package
+    const name = `${prefix} занятый ключ`;
+    const batch = await draft(name);
+    const ref = randomUUID();
+    await query(`UPDATE catalog_import_rows SET ref_key_1c=$2 WHERE batch_id=$1`, [batch.id, ref]);
+    const cards = new Pool({ connectionString: url, max: 2 });
+    const card = await cards.connect();
+    try {
+      // The card of another film has linked the nomenclature and has not committed yet: the check of the package cannot see it.
+      await card.query('BEGIN');
+      await card.query(`SELECT set_config('app.user_id',$1,true)`, [String(actorId)]);
+      await card.query(`UPDATE films SET ref_key_1c=$2 WHERE film_id=$1`, [other, ref]);
+      let ended: unknown = null; // an answer before the wait is shown by the check below instead of a timeout
+      const applied = service.apply(batch.id, [], 1, actorId, randomUUID(), key()).then(() => null, (error: unknown) => error);
+      void applied.then((answer) => { ended = JSON.stringify(answer ?? 'applied'); });
+      await expect.poll(async () => ended ?? (await cards.query(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO films(%'`)).rows[0].n, { timeout: 4_000 }).toBe(1);
+      await card.query('COMMIT');
+      expect(await applied).toMatchObject({ statusCode: 409, code: 'CATALOG_IMPORT_CONFLICT', details: { conflicts: [{ rowNo: 2, reason: 'ref_key_taken' }] } });
+    } finally {
+      await card.query('ROLLBACK');
+      card.release();
+      await cards.end();
+    }
+    expect((await query(`SELECT 1 FROM films WHERE film_name=$1`, [`${name}; ${supplierName}`])).rows).toHaveLength(0);
+    expect((await query(`SELECT status FROM catalog_import_batches WHERE batch_id=$1`, [batch.id])).rows[0]).toEqual({ status: 'draft' });
+  });
+
   it('links repeated catalog import without adding same-name history', async () => {
     const name = `${prefix} повторный импорт`;
     const first = await draft(name);

@@ -78,7 +78,9 @@ function formatDetail(value: unknown): string {
   if (typeof value === 'string') return value;
   if (!value || typeof value !== 'object') return String(value);
   const item = value as Record<string, unknown>;
-  return [item.reason, item.message, item.filmId && `Плёнка ${item.filmId}`, item.rowId && `Строка ${item.rowId}`].filter(Boolean).join(' — ');
+  const reason = item.reason === 'onec_write_in_progress' ? 'Идёт создание плёнки в 1С — дождитесь ответа 1С'
+    : item.reason === 'ref_key_taken' ? 'Номенклатуру 1С только что связали с другой плёнкой' : item.reason;
+  return [reason, item.message, item.filmName && `Плёнка «${String(item.filmName)}»`, item.rowNo && `Строка ${String(item.rowNo)}`].filter(Boolean).join(' — ');
 }
 
 export async function sha256File(file: Pick<File, 'arrayBuffer'>): Promise<string> {

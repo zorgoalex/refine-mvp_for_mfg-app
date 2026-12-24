@@ -1,3 +1,4 @@
+import { heldByOnecWrite } from '../../onec-agent/onec-write-reservation';
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import * as XLSX from 'xlsx';
@@ -1113,6 +1114,8 @@ export class CatalogImportService {
         rowId?: number;
         reason: string;
       }> = [];
+      // A film whose write into 1C is live keeps its name and link until 1C answers (plan 1c-agent R8 §13.6).
+      for (const filmId of await heldByOnecWrite(tx, 'film', impacted)) conflicts.push({ filmId, reason: 'onec_write_in_progress' });
       for (const m of matches.filter((x) => byId.has(x.filmId))) {
         if (
           filmFingerprint(this.filmRecord(byId.get(m.filmId)!)) !==
@@ -1201,7 +1204,7 @@ export class CatalogImportService {
           409,
           'CATALOG_IMPORT_CONFLICT',
           'Записи изменились или нарушают ограничения',
-          { conflicts }
+          { conflicts: await this.namedConflicts(tx, conflicts) }
         );
       const createdVendorIds: number[] = [];
       const createdFilmIds: number[] = [];
@@ -1276,7 +1279,7 @@ export class CatalogImportService {
           409,
           'CATALOG_IMPORT_CONFLICT',
           'Записи изменились или нарушают ограничения',
-          { conflicts }
+          { conflicts: await this.namedConflicts(tx, conflicts) }
         );
       for (const row of rows.filter((r) => r.rowStatus === 'ok')) {
         const group = matches.filter(
@@ -1301,7 +1304,7 @@ export class CatalogImportService {
               'Не найден тип плёнки «нд»',
               { conflicts: [{ rowId: row.rowId, reason: 'no_type_missing' }] }
             );
-          const inserted = await tx.query<{ film_id: string }>(
+          const inserted = await this.writeFilm<{ film_id: string }>(tx, row,
             `INSERT INTO films(film_name,vendor_id,film_type_id,film_texture,is_active,sort_order,created_by,edited_by,nomenclature_type,nomenclature_category,catalog_key,ref_key_1c) VALUES($1,$2,$3,false,true,100,$4,$4,$5,$6,$7,$8) RETURNING film_id`,
             [
               row.targetName,
@@ -1372,7 +1375,7 @@ export class CatalogImportService {
           const noteAfter = before.film_name !== row.targetName
             ? noteWithPreviousName(noteBefore, String(before.film_name))
             : noteBefore;
-          await tx.query(
+          await this.writeFilm(tx, row,
             `UPDATE films SET film_name=$2,vendor_id=$3,nomenclature_type=$4,nomenclature_category=$5,canonical_film_id=$6,is_active=$7,catalog_key=$8,ref_key_1c=$9,film_texture=$10,film_type_id=$11,edited_by=$12,note=$13 WHERE film_id=$1`,
             [
               match.filmId,
@@ -1544,6 +1547,8 @@ export class CatalogImportService {
         [id]
       );
       const conflicts: Array<{ filmId: number; reason: string }> = [];
+      const heldFilms = await heldByOnecWrite(tx, 'film', matches.rows.filter((m) => m.before !== null || m.after !== null).map((m) => Number(m.film_id)));
+      for (const filmId of heldFilms) conflicts.push({ filmId, reason: 'onec_write_in_progress' });
       for (const m of matches.rows) {
         if (m.before === null && m.after === null) continue;
         const created = m.after?.created === true;
@@ -1614,7 +1619,7 @@ export class CatalogImportService {
           409,
           'CATALOG_IMPORT_REVERT_BLOCKED',
           'Откат заблокирован',
-          { conflicts }
+          { conflicts: await this.namedConflicts(tx, conflicts) }
         );
       await this.setChangeSettings(tx, userId, id, 'catalog_import_revert');
       // Порядок без промежуточных коллизий уникальных индексов: сначала записи, которые сейчас
@@ -2013,6 +2018,35 @@ export class CatalogImportService {
         'Версия черновика устарела'
       );
     return b;
+  }
+  /** People see names and row numbers of the file, not ids: each conflict carries them. */
+  /**
+   * Запись плёнки пакета. Ключ 1С могла занять другая плёнка между проверкой пакета и записью (ручная связь и создание в 1С
+   * пакет не ждут) — это конфликт пакета с понятной причиной, а не 500; вся транзакция откатывается.
+   */
+  private async writeFilm<Row extends Record<string, unknown>>(tx: TransactionClient, row: { rowId: number; rowNo: number }, sql: string, params: unknown[]) {
+    try {
+      return await tx.query<Row>(sql, params);
+    } catch (error) {
+      const failure = error as { code?: string; constraint?: string };
+      if (failure.code !== '23505' || failure.constraint !== 'idx_films__ref_key_1c') throw error;
+      throw new ApiError(409, 'CATALOG_IMPORT_CONFLICT', 'Записи изменились или нарушают ограничения', {
+        conflicts: [{ rowId: row.rowId, rowNo: row.rowNo, reason: 'ref_key_taken' }],
+      });
+    }
+  }
+  private async namedConflicts(tx: TransactionClient, conflicts: ReadonlyArray<{ filmId?: number; rowId?: number; reason: string }>) {
+    const films = await tx.query<{ id: string; name: string }>(`SELECT film_id AS id, film_name AS name FROM films WHERE film_id = ANY($1::bigint[])`,
+      [conflicts.flatMap((conflict) => conflict.filmId ?? [])]);
+    const rows = await tx.query<{ id: string; no: number }>(`SELECT row_id AS id, row_no AS no FROM catalog_import_rows WHERE row_id = ANY($1::bigint[])`,
+      [conflicts.flatMap((conflict) => conflict.rowId ?? [])]);
+    const names = new Map(films.rows.map((film) => [Number(film.id), film.name]));
+    const numbers = new Map(rows.rows.map((row) => [Number(row.id), Number(row.no)]));
+    return conflicts.map((conflict) => ({
+      ...conflict,
+      ...(conflict.filmId !== undefined && names.has(conflict.filmId) ? { filmName: names.get(conflict.filmId) } : {}),
+      ...(conflict.rowId !== undefined && numbers.has(conflict.rowId) ? { rowNo: numbers.get(conflict.rowId) } : {}),
+    }));
   }
   private async claim(
     tx: TransactionClient,

@@ -266,6 +266,37 @@ suite('1C agent E3a ETL — isolated PostgreSQL + real spool', () => {
     expect((await mirror()).map((r) => [r.source_key, r.missing])).toEqual([['k1', false], ['k2', false], ['k3', true]]);
   });
 
+  it('the moment of the copy is the moment of a published read: a failed read or a read without a time never moves it', async () => {
+    const moment = async () => ((await pool.query(`SELECT last_snapshot_at AS at FROM onec_etl_entity_state WHERE entity_code = 'items'`)).rows[0].at as Date | null)?.toISOString() ?? null;
+    const read = async (extra: Record<string, unknown>, rows = [row('k1', {})]) => {
+      const run = randomUUID();
+      await upload({ runId: run, lines: rows });
+      await parser.drainQueue();
+      const failed = extra.status === 'failed';
+      await complete(run, v2(run, [entityV2('items', extra)], { mode: 'incremental', ...(failed ? { status: 'partial_success', entitiesFailed: 1 } : {}) }));
+    };
+    await read({ snapshotAtUtc: '2026-09-28T10:00:00.000Z' });
+    expect(await moment()).toBe('2026-09-28T10:00:00.000Z');
+    await read({ status: 'failed', errorCode: 'ODATA_HTTP_500', snapshotAtUtc: '2026-09-28T11:00:00.000Z' });
+    expect(await moment()).toBe('2026-09-28T10:00:00.000Z');
+    await read({ readScope: 'delta' }, [row('k2', {})]);
+    expect(await moment()).toBe('2026-09-28T10:00:00.000Z');
+    await read({ readScope: 'delta', snapshotAtUtc: '2026-09-28T12:00:00.000Z' }, [row('k3', {})]);
+    expect(await moment()).toBe('2026-09-28T12:00:00.000Z');
+    // no batch of the set: only a read of the changes that says it found none counts
+    const without = async (extra: Record<string, unknown>) => {
+      const run = randomUUID();
+      await upload({ runId: run, entity: 'warehouses', lines: [row('w1', {})] });
+      await parser.drainQueue();
+      await complete(run, v2(run, [entityV2('warehouses'), entityV2('items', { batchesCreated: 0, ...extra })], { mode: 'incremental', batchesCreated: 1, batchesAcknowledged: 1 }));
+    };
+    await without({ readScope: 'delta', rowsRead: 1, snapshotAtUtc: '2026-09-28T13:00:00.000Z' });
+    await without({ snapshotAtUtc: '2026-09-28T14:00:00.000Z' });
+    expect(await moment()).toBe('2026-09-28T12:00:00.000Z');
+    await without({ readScope: 'delta', snapshotAtUtc: '2026-09-28T15:00:00.000Z' });
+    expect(await moment()).toBe('2026-09-28T15:00:00.000Z');
+  });
+
   it('keeps the newer 1C version: an older sourceUpdatedAt never overwrites, NULL loses to a value', async () => {
     const run1 = randomUUID();
     await upload({ runId: run1, lines: [row('k1', { v: 'new' }, '2026-09-28T10:00:00Z'), row('k2', { v: 'dated' }, '2026-09-28T10:00:00')] });

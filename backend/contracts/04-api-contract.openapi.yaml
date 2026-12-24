@@ -2680,16 +2680,102 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'CLIENT_NOT_FOUND'}
-        '409': {description: 'ONEC_WRITE_IN_PROGRESS, ONEC_WRITE_ALREADY_LINKED, ONEC_WRITE_ALREADY_CREATED, ONEC_MIRROR_STALE, ONEC_WRITE_PAYLOAD_CHANGED, ONEC_WRITE_CANDIDATES_FOUND, ONEC_WRITE_IDEMPOTENCY_CONFLICT'}
+        '409': {description: 'ONEC_WRITE_IN_PROGRESS, ONEC_WRITE_ALREADY_LINKED, ONEC_WRITE_ALREADY_CREATED, ONEC_MIRROR_STALE, ONEC_WRITE_PAYLOAD_CHANGED, ONEC_WRITE_CANDIDATES_FOUND, ONEC_WRITE_IDEMPOTENCY_CONFLICT, ONEC_WRITE_CHANGED'}
         '422': {description: 'VALIDATION_ERROR, IDEMPOTENCY_KEY_REQUIRED, ONEC_WRITE_NOT_READY, ONEC_WRITE_NOT_ENABLED, ONEC_WRITE_AGENT_AMBIGUOUS, ONEC_INTEGRATION_DISABLED'}
+  /api/v1/films/{id}/onec-write/nomenclature:
+    get:
+      tags: [1C writes]
+      operationId: getFilmOnecWriteNomenclature
+      summary: 'The write of a film into 1C as nomenclature: the current one and a preview of a new one'
+      description: 'The same shape as the write of a client. preview.candidates — nomenclature with the same name in any group (creation is refused); preview.similar — nomenclature that may be the same film written another way, with similarHash to send back as the confirmation that the film is not in this list. Nothing is changed.'
+      security: [{bearerAuth: []}]
+      x-permissions: [references.manage, onec.write.request]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: State and preview, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'FILM_NOT_FOUND'}
+    post:
+      tags: [1C writes]
+      operationId: createFilmOnecWriteNomenclature
+      summary: 'Create the nomenclature of a film in 1C (nomenclature.create)'
+      description: 'Idempotency-Key required. Under the lock of the film the backend checks again the rights, that the film is active, canonical, not linked and has no live write, that the 1C copy is fresh, that 1C has no nomenclature with the same name and that the payload equals the one the user saw. When 1C has similar names, confirmedSimilarHash must equal similarHash of the current list (409 ONEC_WRITE_SIMILAR_UNCONFIRMED with details.similar and details.similarHash); the confirmed list is kept with the approval and audited.'
+      security: [{bearerAuth: []}]
+      x-permissions: [references.manage, onec.write.request]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedPayloadHash]
+              properties:
+                expectedPayloadHash: {type: string, minLength: 1, maxLength: 128}
+                confirmedSimilarHash: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '201': {description: The write, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'FILM_NOT_FOUND'}
+        '409': {description: 'ONEC_WRITE_IN_PROGRESS, ONEC_WRITE_ALREADY_LINKED, ONEC_WRITE_ALREADY_CREATED, ONEC_MIRROR_STALE, ONEC_WRITE_PAYLOAD_CHANGED, ONEC_WRITE_CANDIDATES_FOUND, ONEC_WRITE_SIMILAR_UNCONFIRMED, ONEC_WRITE_IDEMPOTENCY_CONFLICT, ONEC_WRITE_CHANGED'}
+        '422': {description: 'VALIDATION_ERROR, IDEMPOTENCY_KEY_REQUIRED, ONEC_WRITE_NOT_READY, ONEC_WRITE_NOT_ENABLED, ONEC_WRITE_AGENT_AMBIGUOUS, ONEC_INTEGRATION_DISABLED'}
+  /api/v1/films/{id}/onec-nomenclature:
+    put:
+      tags: [1C writes]
+      operationId: setFilmOnecNomenclature
+      summary: 'Link a film to 1C nomenclature'
+      description: 'One nomenclature for a film and one film for a nomenclature. Compare-and-swap on the link the caller saw. The nomenclature must be in the loaded data of an active 1C agent, not a folder and not marked for deletion. The link already being the new one is a silent repeat. Idempotency-Key required: a repeat with the same key returns the first answer and changes nothing. The right is read again in the transaction. Audited, with one outbox event per change (film.nomenclature_linked).'
+      security: [{bearerAuth: []}]
+      x-permissions: [references.manage]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [refKey1c, expectedRefKey1c]
+              properties:
+                refKey1c: {type: string, format: uuid}
+                expectedRefKey1c: {type: string, format: uuid, nullable: true}
+      responses:
+        '200': {description: The link, content: {application/json: {schema: {type: object, required: [filmId, refKey1c], properties: {filmId: {type: integer}, refKey1c: {type: string, format: uuid}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: 'FILM_NOT_FOUND'}
+        '409': {description: 'FILM_NOMENCLATURE_CONFLICT, FILM_NOMENCLATURE_TAKEN, FILM_IS_ALIAS, ONEC_WRITE_IN_PROGRESS (a write of the film into 1C holds its link)'}
+        '422': {description: 'VALIDATION_ERROR, IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSED, FILM_IS_ALIAS, FILM_NOMENCLATURE_UNKNOWN'}
+  /api/v1/film-nomenclature:
+    get:
+      tags: [1C writes]
+      operationId: searchFilmNomenclature
+      summary: 'Search the 1C nomenclature a film may be linked to'
+      description: 'By a part of the name or the code (at least 2 characters, otherwise an empty list), at most 30, from the loaded data of the active 1C agents. linkedFilmName — the film that already holds it.'
+      security: [{bearerAuth: []}]
+      x-permissions: [references.manage]
+      parameters:
+        - {name: search, in: query, required: false, schema: {type: string, maxLength: 100}}
+      responses:
+        '200': {description: Nomenclature, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {type: object, required: [refKey1c, name], properties: {refKey1c: {type: string, format: uuid}, name: {type: string}, code: {type: string, nullable: true}, linkedFilmName: {type: string, nullable: true}}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /api/v1/onec-write/intents/{intentId}/retry:
     post:
       tags: [1C writes]
       operationId: retryOnecWriteIntent
       summary: 'Send the same approved write again'
-      description: 'Only while the write is in flight or its outcome is unknown and its last attempt ended without an answer of 1C. expectedAttemptNo — the last attempt the user saw; the same click again returns the attempt it created.'
+      description: 'Also needs the rights on the written entity (a client: clients.view, clients.update; a film: references.manage); without them the write is not found. Only while the write is in flight or its outcome is unknown and its last attempt ended without an answer of 1C. expectedAttemptNo — the last attempt the user saw; the same click again returns the attempt it created. Refused once 1C has answered that the object is already there (to any write of the entity for the same object): cancel or resolve this write and create a new one, which checks for duplicates again.'
       security: [{bearerAuth: []}]
-      x-permissions: [clients.view, clients.update, onec.write.request]
+      x-permissions: [onec.write.request]
       parameters:
         - {name: intentId, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -2707,16 +2793,16 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'ONEC_WRITE_NOT_FOUND'}
-        '409': {description: 'ONEC_WRITE_CHANGED, ONEC_WRITE_NOT_RETRYABLE, ONEC_WRITE_ATTEMPT_OPEN, ONEC_WRITE_AGENT_BLOCKED'}
+        '409': {description: 'ONEC_WRITE_CHANGED, ONEC_WRITE_NOT_RETRYABLE, ONEC_WRITE_EXISTS_REFUSED, ONEC_WRITE_ATTEMPT_OPEN, ONEC_WRITE_AGENT_BLOCKED'}
         '422': {description: 'VALIDATION_ERROR, ONEC_INTEGRATION_DISABLED, ONEC_COMMAND_TYPE_NOT_ENABLED'}
   /api/v1/onec-write/intents/{intentId}/resolve:
     post:
       tags: [1C writes]
       operationId: resolveOnecWriteIntent
-      summary: '«Разрешить»: link the counterparty found in 1C, state that 1C has none, or cancel a write that never reached 1C'
-      description: 'No attempt may be open; expectedState, expectedAttemptNo and expectedEvidenceSeq name what the person saw (any newer evidence → 409 ONEC_WRITE_CHANGED). For outcome_unknown / needs_reconciliation — link: a counterparty of the source of the write in the loaded 1C data (not marked for deletion) or the one the client already holds; it replaces the client''s current link; the write becomes succeeded. absent: only for an unlinked client; the write becomes failed_final (a new write may be created). For in_flight — cancel: only when every attempt ended with proof of no effect (none was received by the agent without an answer); the write becomes cancelled. Audited.'
+      summary: '«Разрешить»: link the object found in 1C, keep the current link, state that 1C has none, or cancel a write that never reached 1C'
+      description: 'Also needs the rights on the written entity, as retry. No attempt may be open; expectedState, expectedAttemptNo and expectedEvidenceSeq name what the person saw (any newer evidence → 409 ONEC_WRITE_CHANGED). For outcome_unknown / needs_reconciliation — link: an object of the source of the write in the loaded 1C data (not marked for deletion) or the one the entity already holds; another current link is replaced only with replaceLink (without it → 409 ONEC_WRITE_CHANGED); the write becomes succeeded. keep: only for a linked entity; the link it has at this moment stays, whatever the card was showing; the write becomes succeeded. absent: only for an unlinked entity; the write becomes failed_final (a new write may be created). For in_flight — cancel: only when every attempt ended with proof of no effect (none was received by the agent without an answer); the write becomes cancelled. Audited.'
       security: [{bearerAuth: []}]
-      x-permissions: [clients.view, clients.update, onec.write.request]
+      x-permissions: [onec.write.request]
       parameters:
         - {name: intentId, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -2731,15 +2817,16 @@ paths:
                 expectedState: {type: string, enum: [needs_reconciliation, outcome_unknown, in_flight]}
                 expectedAttemptNo: {type: integer, minimum: 1, maximum: 1000}
                 expectedEvidenceSeq: {type: integer, minimum: 0, maximum: 1000000}
-                action: {type: string, enum: [link, absent, cancel]}
+                action: {type: string, enum: [link, keep, absent, cancel]}
                 refKey1c: {type: string, format: uuid, description: 'Only with action link'}
+                replaceLink: {type: boolean, enum: [true], description: 'Only with action link: the person saw that the entity is linked and replaces that link'}
       responses:
         '200': {description: The write, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {description: 'ONEC_WRITE_NOT_FOUND'}
-        '409': {description: 'ONEC_WRITE_CHANGED, ONEC_WRITE_NOT_RESOLVABLE, ONEC_WRITE_ATTEMPT_OPEN, ONEC_WRITE_OUTCOME_UNKNOWN, ONEC_WRITE_CLIENT_LINKED, CLIENT_COUNTERPARTY_CONFLICT, CLIENT_MERGED'}
-        '422': {description: 'VALIDATION_ERROR, CLIENT_COUNTERPARTY_UNKNOWN'}
+        '409': {description: 'ONEC_WRITE_CHANGED, ONEC_WRITE_NOT_RESOLVABLE, ONEC_WRITE_ATTEMPT_OPEN, ONEC_WRITE_OUTCOME_UNKNOWN, ONEC_WRITE_CLIENT_LINKED, ONEC_WRITE_FILM_LINKED, CLIENT_COUNTERPARTY_CONFLICT, CLIENT_MERGED, FILM_NOMENCLATURE_TAKEN, FILM_NOMENCLATURE_CONFLICT, FILM_IS_ALIAS'}
+        '422': {description: 'VALIDATION_ERROR, CLIENT_COUNTERPARTY_UNKNOWN, FILM_NOMENCLATURE_UNKNOWN'}
   /api/v1/clients/{id}/counterparty-candidates:
     get:
       tags: [Party contacts]
@@ -23478,7 +23565,7 @@ paths:
         - 1C integration
       operationId: getOnecCommand
       summary: "Get a 1C agent command; bodies with onec.manage or onec.commands.send, of an ERP write — only with the rights on its entity"
-      description: "Admin commands and the probe: payload and result with onec.manage or onec.commands.send. An ERP write (sourceModule onec-write): payload and result only with onec.write.request + clients.view + clients.update + clients.onec_data.view (the result names 1C counterparties), otherwise {redacted: true} (result null while there is none). entityLabel — the name of the written client with clients.view, else null (the UI shows it instead of ids)."
+      description: "Admin commands and the probe: payload and result with onec.manage or onec.commands.send. An ERP write (sourceModule onec-write): payload and result only with onec.write.request and the rights on the entity (a client: clients.view + clients.update + clients.onec_data.view, the result names 1C counterparties; a film: references.manage), otherwise {redacted: true} (result null while there is none). entityLabel — the name of the written client (clients.view) or film (references.view or references.manage), else null (the UI shows it instead of ids)."
       security:
         - {bearerAuth: []}
       x-permission: onec.view

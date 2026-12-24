@@ -1070,7 +1070,7 @@ export function erpWriteRows(payload: unknown, result: unknown): Array<[string, 
   if (r && !isRedacted(r)) {
     const document = (r.document && typeof r.document === 'object' ? r.document : {}) as Record<string, unknown>;
     const error = (r.error && typeof r.error === 'object' ? r.error : {}) as Record<string, unknown>;
-    if (typeof document.code === 'string') rows.push(['Код контрагента в 1С', document.code]);
+    if (typeof document.code === 'string') rows.push([p.kind === 'film' ? 'Код номенклатуры в 1С' : 'Код контрагента в 1С', document.code]);
     // The message comes from 1C: keys and UUIDs inside it are never shown.
     const said = typeof error.message === 'string' ? error.message.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '—')
       .replace(/\b(client|film|order|payment):\d+/g, '—') : '';

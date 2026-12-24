@@ -12,6 +12,8 @@ describe('film catalog screens guard', () => {
     expect(create).not.toMatch(/Form\.Item[^]*name="ref_key_1c"/);
     expect(edit).not.toMatch(/Form\.Item[^]*name="ref_key_1c"/);
     expect(edit).toContain('current?.ref_key_1c');
+    // a refetch of the record resets the unsaved fields of the form
+    expect(edit).not.toMatch(/queryResult\??\.refetch/);
     expect(show).toContain('record?.ref_key_1c');
     expect(create).toContain('Максимум 50 символов');
     expect(create).toContain('Максимум 150 символов');

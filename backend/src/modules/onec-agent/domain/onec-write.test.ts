@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { counterpartyDocument, counterpartyPayload, decideCounterpartyAttempt, phoneForOnec } from './onec-write';
+import { counterpartyDocument, counterpartyPayload, decideCounterpartyAttempt, decideNomenclatureAttempt, filmPayload, phoneForOnec } from './onec-write';
 
 const REF = '0a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b';
 const CONTRACT = '1a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b';
@@ -89,5 +89,27 @@ describe('result of counterparty.ensure', () => {
     expect(decideCounterpartyAttempt('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code: 'SOMETHING_ELSE' } }), 'client:42', 'h').kind).toBe('outcome_unknown');
     expect(decideCounterpartyAttempt('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code: 'ADMINISTRATIVE_EXECUTION_UNKNOWN', details: { outcomeUnknown: true } } }), 'client:42', 'h').kind)
       .toBe('outcome_unknown');
+  });
+});
+
+describe('nomenclature.create (film)', () => {
+  const document = { type: 'nomenclature', erpKey: 'film:7', ref: REF, code: 'НФ-1', unit: 'пог. м' };
+
+  it('payload: the name as people see it, extra spaces collapsed; empty and long names are issues', () => {
+    expect(filmPayload({ filmId: 7, name: ' Лен  светлый ' })).toEqual({ payload: { erpKey: 'film:7', kind: 'film', name: 'Лен светлый' }, issues: [] });
+    expect(filmPayload({ filmId: 7, name: '  ' }).issues.map((issue) => issue.code)).toEqual(['NAME_EMPTY']);
+    expect(filmPayload({ filmId: 7, name: 'я'.repeat(101) }).issues.map((issue) => issue.code)).toEqual(['NAME_TOO_LONG']);
+  });
+
+  it('result: own document, NAME_EXISTS with its nomenclature, the shared rules for keys and unknown outcomes', () => {
+    expect(decideNomenclatureAttempt('succeeded', success(document), 'film:7', 'h')).toEqual({ kind: 'succeeded', ref: REF, code: 'НФ-1', via: 'created' });
+    for (const wrong of [{ ...document, unit: 'шт' }, { ...document, erpKey: 'film:8' }, { ...document, type: 'counterparty' }]) {
+      expect(decideNomenclatureAttempt('succeeded', success(wrong), 'film:7', 'h').kind).toBe('needs_reconciliation');
+    }
+    expect(decideNomenclatureAttempt('business_error', businessError('NAME_EXISTS', { ref: REF }), 'film:7', 'h'))
+      .toEqual({ kind: 'failed_final', code: 'NAME_EXISTS', candidates: [{ ref: REF, matchedBy: 'name' }] });
+    expect(decideNomenclatureAttempt('business_error', businessError('DUPLICATE_ERP_KEY', { ref: REF, payloadHash: 'h' }), 'film:7', 'h').kind).toBe('succeeded');
+    expect(decideNomenclatureAttempt('business_error', businessError('DUPLICATE_ERP_KEY', { ref: REF, payloadHash: 'x' }), 'film:7', 'h').kind).toBe('needs_reconciliation');
+    expect(decideNomenclatureAttempt('dead_letter', null, 'film:7', 'h').kind).toBe('outcome_unknown');
   });
 });

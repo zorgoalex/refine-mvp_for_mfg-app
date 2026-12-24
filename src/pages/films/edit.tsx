@@ -5,6 +5,8 @@ import { Form, Input, Switch, Select, Checkbox, Typography } from "antd";
 import { useFormWithHighlight } from "../../hooks/useFormWithHighlight";
 import { ReferenceSortOrderFormItem } from "../../components/ReferenceSortOrder";
 import { FilmSuppliersBlock } from "../../components/materialSuppliers/FilmSuppliersBlock";
+import { FilmNomenclatureBlock } from "./FilmNomenclatureBlock";
+import { useFilmOnecLink } from "./useFilmOnecLink";
 
 export const FilmEdit: React.FC<IResourceComponentsProps> = () => {
   const { formProps, saveButtonProps, queryResult } = useFormWithHighlight({
@@ -13,6 +15,8 @@ export const FilmEdit: React.FC<IResourceComponentsProps> = () => {
     action: "edit",
   });
   const current = queryResult?.data?.data;
+  // Связь с 1С обновляется отдельно от записи формы: перечитывание записи сбросило бы несохранённые правки.
+  const onecLink = useFilmOnecLink(current?.film_id, current?.ref_key_1c);
   const { selectProps: typeSelectProps } = useSelect({
     resource: "film_types",
     optionLabel: "film_type_name",
@@ -52,7 +56,7 @@ export const FilmEdit: React.FC<IResourceComponentsProps> = () => {
         <Form.Item label="Texture" name="film_texture" valuePropName="checked">
           <Switch />
         </Form.Item>
-        <Form.Item label="Ref Key 1C"><Typography.Text copyable>{current?.ref_key_1c ?? '—'}</Typography.Text></Form.Item>
+        <Form.Item label="Ref Key 1C"><Typography.Text copyable>{onecLink.ref ?? '—'}</Typography.Text></Form.Item>
         <Form.Item label="Активен" name="is_active" valuePropName="checked">
           <Checkbox>Активен</Checkbox>
         </Form.Item>
@@ -60,6 +64,9 @@ export const FilmEdit: React.FC<IResourceComponentsProps> = () => {
       </Form>
       {/* Поставщики — своя команда и своя кнопка, не часть формы плёнки. */}
       <FilmSuppliersBlock filmId={current?.film_id} />
+      {/* Связь с 1С — тоже своими командами, вне формы. */}
+      <FilmNomenclatureBlock key={current?.film_id} filmId={current?.film_id} refKey1c={onecLink.ref} isAlias={Boolean(current?.canonical_film_id)}
+        onChanged={(ref) => { void onecLink.refresh(ref); }} />
     </Edit>
   );
 };

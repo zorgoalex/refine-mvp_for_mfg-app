@@ -3296,6 +3296,9 @@ probe_file() {
       "$(q_tbl ldsp_board_rule_runs)" \
       "$(q_idx idx_ldsp_board_rule_runs_rule)" ;;
     # 319: «Агенты чтения БД: ключи» — the explicit-grant-only permission, dangerous, granted to no role by the migration.
+    # 322: a client or a film cannot be deleted while its write into 1C is live.
+    322_onec_write_delete_guard*) probe_all \
+      "$(q_trg trg_clients_onec_write_delete_guard)" "$(q_trg trg_films_onec_write_delete_guard)" ;;
     # 321: ERP → 1C write intents and attempts, permission onec.write.request.
     321_onec_write_intents*) probe_all \
       "$(q_tbl onec_write_intents)" "$(q_tbl onec_write_attempts)" \
@@ -3754,6 +3757,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     311_ldsp_board_automation*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    322_onec_write_delete_guard*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     321_onec_write_intents*)

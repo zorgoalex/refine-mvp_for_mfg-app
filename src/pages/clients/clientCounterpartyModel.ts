@@ -1,5 +1,5 @@
 import { ApiError } from '../../api/apiError';
-import { counterpartyName } from './clientOnecWriteModel';
+import { counterpartyName } from '../../components/onecWrite/onecWriteModel';
 import type {
   ClientConfirmResult, ClientConfirmStatus, ClientCounterparty, ClientCounterpartyMatch, ClientCounterpartyReason, ClientMatchStrength, CounterpartyCard,
 } from '../../api/partyContactsApi';

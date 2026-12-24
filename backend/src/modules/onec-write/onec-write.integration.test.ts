@@ -23,12 +23,16 @@ import { OnecMonitorService } from '../onec-agent/application/onec-monitor.servi
 import type { OnecRuntimeConfig, OnecRuntimeConfigService } from '../onec-agent/onec-runtime-config.service';
 import { ClientCounterpartyRepository } from '../party-contacts/client-counterparty.repository';
 import type { SupplierOnecContactsService } from '../party-contacts/supplier-onec-contacts.service';
+import { ClientWriteKind } from './client-write.kind';
+import { FilmNomenclatureRepository } from './film-nomenclature.repository';
+import { FilmWriteKind } from './film-write.kind';
 import { OnecWriteService } from './onec-write.service';
 
 /** Same switch as the other 1C suites: needs the stage PostgreSQL container (an isolated schema in it). */
 const suite = process.env.ONEC_AGENT_DOCKER_TEST === 'true' ? describe : describe.skip;
 
 const PERMISSIONS = ['clients.view', 'clients.update', 'onec.write.request'] as const;
+const FILM_PERMISSIONS = ['references.manage', 'onec.write.request'] as const;
 const user: CurrentUser = { id: '7', username: 'E2E-Тест', role: 'admin', roleId: 1, permissions: [...PERMISSIONS] };
 const ctx = (requestId = `r-${randomUUID()}`) => ({ requestId, correlationId: null });
 const runtimeConfig: { -readonly [K in keyof OnecRuntimeConfig]: OnecRuntimeConfig[K] } = {
@@ -36,11 +40,13 @@ const runtimeConfig: { -readonly [K in keyof OnecRuntimeConfig]: OnecRuntimeConf
   sessionTtlMs: 600000, heartbeatIntervalMs: 60000, monitorOwner: 'none', monitorIntervalMs: 60000,
 };
 const runtime = { get: () => runtimeConfig, requireEnabled: () => undefined } as unknown as OnecRuntimeConfigService;
+const CLEARED = ['onec_write_attempts', 'onec_write_intents', 'onec_agent_commands', 'onec_alerts', 'onec_alert_episodes', 'onec_outbox_events', 'onec_audit_links', 'onec_agent_incidents', 'onec_agent_certificates', 'onec_etl_mirror_rows', 'onec_etl_entity_state', 'onec_agent_config_versions', 'onec_agent_config_drafts', 'onec_agent_status', 'onec_agent_status_history', 'onec_agent_sessions', 'onec_agents', 'onec_sources', 'clients', 'client_phones', 'films', 'onec_write_mappings', 'outbox_events', 'command_idempotency_keys',
+  'audit_log_related_entity', 'audit_log'];
 const REF = '0a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b';
 const OTHER_REF = '1b2c3d4e-5f60-4172-9b8c-0d1e2f3a4b5c';
 const CONTRACT = '2c3d4e5f-6071-4283-8c9d-1e2f3a4b5c6d';
 
-suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () => {
+suite('ERP → 1C writes: a client and a film — isolated PostgreSQL', () => {
   const schema = `e2e_onec_write_${randomUUID().replaceAll('-', '')}`;
   let pool: Pool;
   let db: DatabaseService;
@@ -48,6 +54,7 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
   let monitor: OnecMonitorService;
   let writes: OnecWriteService;
   let links: ClientCounterpartyRepository;
+  let films: FilmNomenclatureRepository;
   let wakeups: OnecCommandWakeups;
   let rights: string[] = [...PERMISSIONS];
   const synced: number[] = [];
@@ -72,9 +79,13 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
       CREATE TABLE audit_log(LIKE public.audit_log INCLUDING ALL);
       CREATE TABLE audit_log_related_entity(LIKE public.audit_log_related_entity INCLUDING ALL);
       CREATE TABLE outbox_events(LIKE public.outbox_events INCLUDING ALL);
+      CREATE TABLE command_idempotency_keys(LIKE public.command_idempotency_keys INCLUDING ALL);
       CREATE TABLE clients(client_id bigint PRIMARY KEY, client_name citext NOT NULL, ref_key_1c uuid, edited_by bigint, is_active boolean NOT NULL DEFAULT true, person_type text);
       CREATE UNIQUE INDEX idx_clients__ref_key_1c ON clients(ref_key_1c) WHERE ref_key_1c IS NOT NULL;
-      CREATE TABLE client_phones(phone_id bigserial PRIMARY KEY, client_id bigint NOT NULL, phone_number text NOT NULL, phone_type text, is_primary boolean);`);
+      CREATE TABLE client_phones(phone_id bigserial PRIMARY KEY, client_id bigint NOT NULL, phone_number text NOT NULL, phone_type text, is_primary boolean);
+      CREATE TABLE films(film_id bigint PRIMARY KEY, film_name varchar NOT NULL, vendor_id smallint, ref_key_1c uuid, canonical_film_id bigint, is_active boolean NOT NULL DEFAULT true, edited_by bigint);
+      CREATE UNIQUE INDEX idx_films__ref_key_1c ON films(ref_key_1c) WHERE ref_key_1c IS NOT NULL;
+      CREATE TABLE onec_write_mappings(source_id bigint, kind text, erp_key text, onec_ref uuid);`);
     for (const file of ['193_onec_agent_foundation.sql', '196_onec_agent_commands.sql', '198_onec_etl.sql', '200_onec_etl_snapshots_revocation.sql',
       '247_onec_agent_expected_silence.sql', '250_onec_stock_snapshots.sql', '262_onec_alert_episodes.sql']) {
       await q(`SET search_path=${schema},public; ${readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), 'utf8')}`);
@@ -84,6 +95,8 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     await q(`SET search_path=${schema},public; ${queuePart.replaceAll('public.onec_agent_commands', 'onec_agent_commands')}`);
     // Migration 321 as it is, inside the schema (its permission row goes to the local catalog).
     await q(`SET search_path=${schema},public; ${readFileSync(new URL('../../../db/migrations/321_onec_write_intents.sql', import.meta.url), 'utf8')
+      .replaceAll('public.', '')}`);
+    await q(`SET search_path=${schema},public; ${readFileSync(new URL('../../../db/migrations/322_onec_write_delete_guard.sql', import.meta.url), 'utf8')
       .replaceAll('public.', '')}`);
     const values: Partial<BackendEnv> = { DATABASE_URL: url.toString(), DATABASE_QUERY_TIMEOUT_MS: 15000, DATABASE_POOL_MIN: 0, DATABASE_POOL_MAX: 6, DATABASE_SSL: false };
     db = new DatabaseService(
@@ -101,8 +114,9 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     const permissions = {
       loadUserAuthorization: async () => ({ userId: '7', username: 'E2E-Тест', isActive: true, permissions: rights }),
     } as unknown as PermissionsService;
+    films = new FilmNomenclatureRepository(db, permissions);
     const contacts = { syncClientsSoon: (ids: readonly number[]) => { synced.push(...ids); } } as unknown as SupplierOnecContactsService;
-    writes = new OnecWriteService(db, commands, repo, hooks, links, permissions, contacts, runtime);
+    writes = new OnecWriteService(db, commands, repo, hooks, [new ClientWriteKind(links, contacts), new FilmWriteKind(films)], permissions, runtime);
     writes.onModuleInit();
   }, 60000);
 
@@ -129,27 +143,32 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
   beforeEach(async () => {
     rights = [...PERMISSIONS];
     runtimeConfig.enabled = true;
-    await q(`TRUNCATE onec_write_attempts, onec_write_intents, onec_agent_commands, onec_alerts, onec_alert_episodes, onec_outbox_events,
-        onec_audit_links, onec_agent_incidents, onec_agent_certificates, onec_etl_mirror_rows, onec_etl_entity_state, onec_agents, onec_sources,
-        clients, client_phones, outbox_events RESTART IDENTITY CASCADE;
-      DELETE FROM audit_log_related_entity; DELETE FROM audit_log;
+    // Plain deletes, not TRUNCATE: a truncate of two dozen tables per test makes PostgreSQL wait for the disk of the shared
+    // host. `replica` — the guards of the module refuse these deletes on purpose; only this local transaction skips them.
+    await q(`BEGIN; SET LOCAL session_replication_role = replica;
+      ${CLEARED.map((table) => `DELETE FROM ${table};`).join(' ')}
+      SELECT setval(pg_get_serial_sequence('onec_sources', 'source_id'), 1, false); COMMIT;
       INSERT INTO onec_sources (code, display_name) VALUES ('unf', 'Тест');
       INSERT INTO onec_agents (agent_id, source_id, site_id, display_name) VALUES ('agent-w', 1, 's', 'E2E');
       INSERT INTO onec_agent_config_versions (agent_id, config_version, status, configuration_canonical, config_hash, published_from_revision)
-        VALUES ('agent-w', 1, 'published', '{"commandTypes":["counterparty.ensure"]}', 'h', 1);
+        VALUES ('agent-w', 1, 'published', '{"commandTypes":["counterparty.ensure","nomenclature.create"]}', 'h', 1);
       INSERT INTO onec_etl_entity_state (source_id, entity_code, last_status, last_snapshot_at, snapshot_version)
-        VALUES (1, 'counterparties', 'done', now(), NULL), (1, 'counterparty_phones', 'done', now(), now());
+        VALUES (1, 'counterparties', 'done', now(), NULL), (1, 'counterparty_phones', 'done', now(), now()), (1, 'items', 'done', now(), NULL);
+      INSERT INTO films (film_id, film_name) VALUES (7, 'Лен светлый Алер'), (8, 'Крем Брюле');
       INSERT INTO clients (client_id, client_name, person_type) VALUES (42, 'Тест Клиент Записи', 'individual'), (43, 'Тест Другой', 'legal');
       INSERT INTO client_phones (client_id, phone_number, phone_type, is_primary) VALUES (42, '8 701 555 44 33', 'mobile', true);`);
   });
 
+  /** A new accepted snapshot of every 1C set. */
+  const snapshotNow = () => q(`UPDATE onec_etl_entity_state SET last_snapshot_at = clock_timestamp(),
+    snapshot_version = CASE WHEN snapshot_version IS NOT NULL THEN clock_timestamp() END`);
   const code = async (fn: () => Promise<unknown>) => {
     try { await fn(); return 'ok'; } catch (error) { if (error instanceof ApiError) return `${error.statusCode} ${error.code}`; throw error; }
   };
   const create = async (clientId = 42, key = `k-${randomUUID()}`) => {
-    const state = await writes.counterpartyState(clientId, user);
+    const state = await writes.state('client', clientId, user);
     // No preview while a write holds the client: the backend must refuse whatever hash is sent.
-    return writes.createCounterparty(clientId, { expectedPayloadHash: state.preview?.payloadHash ?? 'none' }, key, user, ctx());
+    return writes.create('client', clientId, { expectedPayloadHash: state.preview?.payloadHash ?? 'none' }, key, user, ctx());
   };
   const commandOf = async (intentId: string) =>
     (await q(`SELECT a.command_id FROM onec_write_attempts a WHERE a.intent_id = $1 ORDER BY attempt_no DESC LIMIT 1`, [intentId])).rows[0].command_id as string;
@@ -163,7 +182,7 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
   const clientRef = async (clientId = 42) => (await q('SELECT lower(ref_key_1c::text) AS ref FROM clients WHERE client_id = $1', [clientId])).rows[0].ref as string | null;
 
   it('creates: frozen payload = queued command, success links the client through the relay, audited as erp_created', async () => {
-    const state = await writes.counterpartyState(42, user);
+    const state = await writes.state('client', 42, user);
     expect(state.preview).toMatchObject({ ready: true, candidates: [], stale: null,
       payload: { erpKey: 'client:42', name: 'Тест Клиент Записи', kind: 'individual', phone: '+77015554433', phones: ['8 701 555 44 33'] } });
     const created = await create();
@@ -177,7 +196,7 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     expect(await code(() => create())).toBe('409 ONEC_WRITE_IN_PROGRESS');
 
     await answer(commandId, { status: 'succeeded', document: { type: 'counterparty', erpKey: 'client:42', ref: REF, code: '00-77', contractRef: CONTRACT } });
-    expect(await intent(created.intentId)).toMatchObject({ state: 'succeeded', counterpartyCode: '00-77', attemptStatus: 'finished' });
+    expect(await intent(created.intentId)).toMatchObject({ state: 'succeeded', objectCode: '00-77', attemptStatus: 'finished' });
     expect(await clientRef()).toBe(REF);
     const audit = (await q(`SELECT user_id AS actor_user_id, related_user_id, metadata_json->>'via' AS via FROM audit_log WHERE event = 'client.counterparty_linked'`)).rows;
     expect(audit).toEqual([{ actor_user_id: null, related_user_id: '7', via: 'erp_created' }]);
@@ -194,18 +213,18 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
 
   it('a repeat with the same Idempotency-Key returns the same write; another payload under it is a conflict', async () => {
     const key = `k-${randomUUID()}`;
-    const hash = (await writes.counterpartyState(42, user)).preview!.payloadHash!;
-    const first = await writes.createCounterparty(42, { expectedPayloadHash: hash }, key, user, ctx());
+    const hash = (await writes.state('client', 42, user)).preview!.payloadHash!;
+    const first = await writes.create('client', 42, { expectedPayloadHash: hash }, key, user, ctx());
     // the answer was lost: the same click (same key, same payload the user saw) again
-    const again = await writes.createCounterparty(42, { expectedPayloadHash: hash }, key, user, ctx());
+    const again = await writes.create('client', 42, { expectedPayloadHash: hash }, key, user, ctx());
     expect(again.intentId).toBe(first.intentId);
     expect(again.created).toBe(false);
-    expect(await code(() => writes.createCounterparty(42, { expectedPayloadHash: 'other' }, key, user, ctx()))).toBe('409 ONEC_WRITE_IDEMPOTENCY_CONFLICT');
+    expect(await code(() => writes.create('client', 42, { expectedPayloadHash: 'other' }, key, user, ctx()))).toBe('409 ONEC_WRITE_IDEMPOTENCY_CONFLICT');
   });
 
   it('refuses before sending: a similar counterparty in 1C, a stale copy, a changed payload, not enabled, no right', async () => {
     await mirror(REF, 'Совсем другое имя', ['+7 (701) 555-44-33']);
-    const state = await writes.counterpartyState(42, { ...user, permissions: [...PERMISSIONS, 'clients.onec_data.view'] });
+    const state = await writes.state('client', 42, { ...user, permissions: [...PERMISSIONS, 'clients.onec_data.view'] });
     expect(state.preview!.candidates).toEqual([expect.objectContaining({ refKey1c: REF, matchedBy: ['phone'], linkedClientName: null })]);
     expect(await code(() => create())).toBe('409 ONEC_WRITE_CANDIDATES_FOUND');
     await q('DELETE FROM onec_etl_mirror_rows');
@@ -217,16 +236,16 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     expect(await code(() => create())).toBe('409 ONEC_MIRROR_STALE');
     await q(`UPDATE onec_etl_entity_state SET revoked_at = NULL`);
 
-    const hash = (await writes.counterpartyState(42, user)).preview!.payloadHash!;
+    const hash = (await writes.state('client', 42, user)).preview!.payloadHash!;
     await q(`INSERT INTO client_phones (client_id, phone_number) VALUES (42, '8 702 000 00 00')`);
-    expect(await code(() => writes.createCounterparty(42, { expectedPayloadHash: hash }, `k-${randomUUID()}`, user, ctx()))).toBe('409 ONEC_WRITE_PAYLOAD_CHANGED');
+    expect(await code(() => writes.create('client', 42, { expectedPayloadHash: hash }, `k-${randomUUID()}`, user, ctx()))).toBe('409 ONEC_WRITE_PAYLOAD_CHANGED');
 
     rights = ['clients.view', 'clients.update'];
     expect(await code(() => create())).toBe('403 FORBIDDEN');
     rights = [...PERMISSIONS];
     runtimeConfig.enabled = false;
-    expect((await writes.counterpartyState(42, user)).preview!.issues.map((issue) => issue.code)).toContain('ONEC_INTEGRATION_DISABLED');
-    expect(await code(() => writes.createCounterparty(42, { expectedPayloadHash: 'x' }, `k-${randomUUID()}`, user, ctx()))).toBe('422 ONEC_INTEGRATION_DISABLED');
+    expect((await writes.state('client', 42, user)).preview!.issues.map((issue) => issue.code)).toContain('ONEC_INTEGRATION_DISABLED');
+    expect(await code(() => writes.create('client', 42, { expectedPayloadHash: 'x' }, `k-${randomUUID()}`, user, ctx()))).toBe('422 ONEC_INTEGRATION_DISABLED');
     runtimeConfig.enabled = true;
     rights = [...PERMISSIONS];
     await q(`UPDATE onec_agent_config_versions SET status = 'superseded'`); // nothing published: the command is not enabled
@@ -242,6 +261,9 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     expect(await intent(first.intentId)).toMatchObject({ state: 'failed_final', resultCode: 'COUNTERPARTY_EXISTS', candidates: [] });
     expect((await writes.intentById(db, first.intentId, true)).intent.candidates).toEqual([{ ref: REF, matchedBy: 'name' }]);
     expect(await clientRef()).toBeNull();
+    // the copy is not newer than the answer of 1C: the same payload is not sent again
+    expect(await code(() => create())).toBe('422 ONEC_WRITE_NOT_READY');
+    await snapshotNow();
     const second = await create();
     expect((await q('SELECT generation FROM onec_write_intents WHERE intent_id = $1', [second.intentId])).rows[0].generation).toBe(2);
   });
@@ -336,11 +358,11 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
   });
 
   it('the same key sent twice at the same moment: one write, the other request replays it', async () => {
-    const hash = (await writes.counterpartyState(42, user)).preview!.payloadHash!;
+    const hash = (await writes.state('client', 42, user)).preview!.payloadHash!;
     const key = `k-${randomUUID()}`;
     const [a, b] = await Promise.all([
-      writes.createCounterparty(42, { expectedPayloadHash: hash }, key, user, ctx()),
-      writes.createCounterparty(42, { expectedPayloadHash: hash }, key, user, ctx()),
+      writes.create('client', 42, { expectedPayloadHash: hash }, key, user, ctx()),
+      writes.create('client', 42, { expectedPayloadHash: hash }, key, user, ctx()),
     ]);
     expect(a.intentId).toBe(b.intentId);
     expect([a.created, b.created].sort()).toEqual([false, true]);
@@ -367,7 +389,10 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     await commands.result(agent, first, Buffer.from(JSON.stringify({ commandId: first, resultVersion: 1, status: 'succeeded',
       document: { type: 'counterparty', erpKey: 'client:42', ref: REF, code: '00-1', contractRef: CONTRACT } })));
     const preparedBefore = await seen(created.intentId, 'needs_reconciliation', 2);
-    await monitor.relayOutbox();
+    // the relay does not promise the order of events: here it is the refusal first, on purpose
+    for (const [commandId, status] of [[second, 'business_error'], [first, 'succeeded']] as const) {
+      await db.transaction((tx) => writes.onCompleted(tx, { commandId, commandType: 'counterparty.ensure', status, sourceModule: 'onec-write' }));
+    }
     expect(await intent(created.intentId)).toMatchObject({ state: 'succeeded', resultCode: 'LATE_SUCCESS' });
     expect(await clientRef()).toBe(REF);
     // a decision prepared before the late success is stale
@@ -379,9 +404,9 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     await q(`INSERT INTO onec_etl_mirror_rows (source_id, entity_code, source_key, deleted, data, row_hash, first_seen_run, last_run_id)
              VALUES (2, 'counterparties', $1, false, $2::jsonb, 'h', gen_random_uuid(), gen_random_uuid())`,
       [REF, JSON.stringify({ Ref_Key: REF, Description: 'Тест Клиент Записи', IsFolder: false, DeletionMark: false })]);
-    expect((await writes.counterpartyState(42, user)).preview).toMatchObject({ candidates: [], ready: true });
+    expect((await writes.state('client', 42, user)).preview).toMatchObject({ candidates: [], ready: true });
     await mirror(OTHER_REF, 'Тест Клиент Записи');
-    expect((await writes.counterpartyState(42, { ...user, permissions: [...PERMISSIONS, 'clients.onec_data.view'] })).preview!.candidates.map((candidate) => candidate.refKey1c)).toEqual([OTHER_REF]);
+    expect((await writes.state('client', 42, { ...user, permissions: [...PERMISSIONS, 'clients.onec_data.view'] })).preview!.candidates.map((candidate) => candidate.refKey1c)).toEqual([OTHER_REF]);
   });
 
   it('a write that never reached 1C may be cancelled; one the agent received without an answer may not; «В 1С нет» is refused for a linked client', async () => {
@@ -451,9 +476,9 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
 
   it('without «данные контрагента 1С» the preview says a duplicate exists but not which one', async () => {
     await mirror(REF, 'Совсем другое имя', ['+7 (701) 555-44-33']);
-    const state = await writes.counterpartyState(42, { ...user, permissions: [...PERMISSIONS] });
+    const state = await writes.state('client', 42, { ...user, permissions: [...PERMISSIONS] });
     expect(state.preview).toMatchObject({ candidates: [], duplicateFound: true, ready: false });
-    const withData = await writes.counterpartyState(42, { ...user, permissions: [...PERMISSIONS, 'clients.onec_data.view'] });
+    const withData = await writes.state('client', 42, { ...user, permissions: [...PERMISSIONS, 'clients.onec_data.view'] });
     expect(withData.preview!.candidates).toHaveLength(1);
   });
 
@@ -567,5 +592,371 @@ suite('ERP → 1C writes: counterparty of a client — isolated PostgreSQL', () 
     expect(owner).toMatchObject({ payload: { erpKey: 'client:42', name: 'Тест Клиент Записи' }, result: { status: 'succeeded' }, entityLabel: 'Тест Клиент Записи' });
     const listed = await commands.list({ agentId: 'agent-w' }, ['onec.view']);
     expect(listed[0]).not.toHaveProperty('payload');
+  });
+
+  // ------------------------------------------------------------------ films (slice C4)
+
+  const filmUser: CurrentUser = { ...user, permissions: [...FILM_PERMISSIONS] };
+  const item = (ref: string, name: string, extra: Record<string, unknown> = {}) =>
+    q(`INSERT INTO onec_etl_mirror_rows (source_id, entity_code, source_key, deleted, data, row_hash, first_seen_run, last_run_id)
+       VALUES (1, 'items', $1, false, $2::jsonb, 'h', gen_random_uuid(), gen_random_uuid())`,
+    [ref, JSON.stringify({ Ref_Key: ref, Description: name, Code: '00-9', IsFolder: 'false', DeletionMark: 'false', ...extra })]);
+  const filmRef = async (filmId = 7) => (await q('SELECT lower(ref_key_1c::text) AS ref FROM films WHERE film_id = $1', [filmId])).rows[0].ref as string | null;
+  const createFilm = async (filmId = 7, confirm = false) => {
+    rights = [...FILM_PERMISSIONS];
+    const { preview } = await writes.state('film', filmId, filmUser);
+    return writes.create('film', filmId, { expectedPayloadHash: preview?.payloadHash ?? 'none', ...(confirm && preview?.similarHash ? { confirmedSimilarHash: preview.similarHash } : {}) },
+      `k-${randomUUID()}`, filmUser, ctx());
+  };
+  const filmDocument = (ref: string) => ({ type: 'nomenclature', erpKey: 'film:7', ref, code: 'НФ-1', unit: 'пог. м' });
+
+  it('film: created and linked by the result; the client commands and rights stay apart', async () => {
+    rights = [...PERMISSIONS];
+    expect(await code(async () => writes.create('film', 7, { expectedPayloadHash: 'x' }, `k-${randomUUID()}`, filmUser, ctx()))).toBe('403 FORBIDDEN');
+    const created = await createFilm();
+    const command = await commandOf(created.intentId);
+    expect((await q('SELECT command_type, payload_canonical::jsonb AS p, ordering_key, source_entity_type FROM onec_agent_commands WHERE command_id = $1', [command])).rows[0])
+      .toEqual({ command_type: 'nomenclature.create', p: { erpKey: 'film:7', kind: 'film', name: 'Лен светлый Алер' }, ordering_key: 'film:7', source_entity_type: 'film' });
+    await answer(command, { status: 'succeeded', document: filmDocument(REF) });
+    expect(await filmRef()).toBe(REF);
+    const audit = (await q(`SELECT a.event, a.related_client_id, r.entity_type, r.entity_id::int AS id FROM audit_log a JOIN audit_log_related_entity r USING (audit_id)
+                             WHERE a.event IN ('film.nomenclature_linked', 'onec.write.succeeded') ORDER BY a.event`)).rows;
+    expect(audit).toEqual([
+      { event: 'film.nomenclature_linked', related_client_id: null, entity_type: 'film', id: 7 },
+      { event: 'onec.write.succeeded', related_client_id: null, entity_type: 'film', id: 7 }]);
+    // a document that is not a film nomenclature is never linked
+    const second = await createFilm(8);
+    await answer(await commandOf(second.intentId), { status: 'succeeded', document: { ...filmDocument(OTHER_REF), erpKey: 'film:8', unit: 'шт' } });
+    expect(await intent(second.intentId)).toMatchObject({ state: 'needs_reconciliation', resultCode: 'RESULT_DOCUMENT_INVALID' });
+    expect(await filmRef(8)).toBeNull();
+  });
+
+  it('film: the same name in 1C refuses the creation (any case and spaces), whoever confirms', async () => {
+    await item(REF, 'ЛЕН  светлый алер');
+    rights = [...FILM_PERMISSIONS];
+    expect((await writes.state('film', 7, filmUser)).preview).toMatchObject({ duplicateFound: true, ready: false, candidates: [{ refKey1c: REF }], similar: [] });
+    expect(await code(() => createFilm(7, true))).toBe('409 ONEC_WRITE_CANDIDATES_FOUND');
+    // a folder or a marked one is not a duplicate
+    await q(`UPDATE onec_etl_mirror_rows SET data = data || '{"DeletionMark":"true"}' WHERE entity_code = 'items'`);
+    expect((await createFilm()).created).toBe(true);
+  });
+
+  it('film: similar names need the confirmation of exactly the list the person saw; it is kept with the approval', async () => {
+    await item(REF, 'Лен светлый AL55 пленка ; Алер');
+    await item(OTHER_REF, 'Бетон графит ; Kira');
+    rights = [...FILM_PERMISSIONS];
+    const { preview } = await writes.state('film', 7, filmUser);
+    expect(preview).toMatchObject({ duplicateFound: false, ready: true, similar: [{ refKey1c: REF, name: 'Лен светлый AL55 пленка ; Алер', linkedFilmName: null }] });
+    expect(await code(() => createFilm())).toBe('409 ONEC_WRITE_SIMILAR_UNCONFIRMED');
+    // the list changed after the person looked: the old confirmation is about another list
+    await item(CONTRACT, 'Лен светлый матовый ; Алер');
+    expect(await code(() => writes.create('film', 7, { expectedPayloadHash: preview!.payloadHash!, confirmedSimilarHash: preview!.similarHash! }, `k-${randomUUID()}`, filmUser, ctx())))
+      .toBe('409 ONEC_WRITE_SIMILAR_UNCONFIRMED');
+    // the same object, but its name in 1C is another one now: the person has not seen it
+    const seenNow = (await writes.state('film', 7, filmUser)).preview!;
+    await q(`UPDATE onec_etl_mirror_rows SET data = data || '{"Description":"Лен светлый AL77 пленка ; Алер"}' WHERE entity_code = 'items' AND source_key = $1`, [REF]);
+    expect(await code(() => writes.create('film', 7, { expectedPayloadHash: seenNow.payloadHash!, confirmedSimilarHash: seenNow.similarHash! }, `k-${randomUUID()}`, filmUser, ctx())))
+      .toBe('409 ONEC_WRITE_SIMILAR_UNCONFIRMED');
+    // another name of the film (here only another case, so the list is the same): the confirmation was about the other one
+    const before = (await writes.state('film', 7, filmUser)).preview!;
+    await q(`UPDATE films SET film_name = 'Лен СВЕТЛЫЙ Алер' WHERE film_id = 7`);
+    const renamed = (await writes.state('film', 7, filmUser)).preview!;
+    expect(renamed.similar).toEqual(before.similar);
+    expect(await code(() => writes.create('film', 7, { expectedPayloadHash: renamed.payloadHash!, confirmedSimilarHash: before.similarHash! }, `k-${randomUUID()}`, filmUser, ctx())))
+      .toBe('409 ONEC_WRITE_SIMILAR_UNCONFIRMED');
+    const created = await createFilm(7, true);
+    const kept = (await q(`SELECT cross_check->'confirmedSimilar' AS list FROM onec_write_intents WHERE intent_id = $1`, [created.intentId])).rows[0].list as Array<{ refKey1c: string }>;
+    expect(kept.map((entry) => entry.refKey1c).sort()).toEqual([REF, CONTRACT].sort());
+    const approved = (await q(`SELECT after_json->'confirmedSimilar' AS list FROM audit_log WHERE event = 'onec.write.approved'`)).rows[0].list as string[];
+    expect([...approved].sort()).toEqual([REF, CONTRACT].sort());
+  });
+
+  it('film: NAME_EXISTS of 1C is final with the named nomenclature; «Связать» then links it', async () => {
+    const created = await createFilm();
+    await answer(await commandOf(created.intentId), { status: 'business_error', error: { code: 'NAME_EXISTS', message: 'm', retryable: false, details: { ref: REF } } });
+    expect((await writes.intentById(db, created.intentId, true)).intent).toMatchObject({ state: 'failed_final', resultCode: 'NAME_EXISTS', candidates: [{ ref: REF, matchedBy: 'name' }] });
+    expect(await code(() => films.setLink(7, REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null }))).toBe('422 FILM_NOMENCLATURE_UNKNOWN');
+    // until the copy is newer than that answer nothing is sent again; a renamed film is another request
+    const commandsSent = async () => (await q('SELECT count(*)::int AS n FROM onec_agent_commands')).rows[0].n as number;
+    expect((await writes.state('film', 7, filmUser)).preview).toMatchObject({ ready: false, issues: [{ code: 'ONEC_WRITE_EXISTS_PENDING' }] });
+    expect(await code(() => createFilm())).toBe('422 ONEC_WRITE_NOT_READY');
+    expect(await commandsSent()).toBe(1);
+    await q(`UPDATE films SET film_name = 'Лен тёмный Алер' WHERE film_id = 7`);
+    expect((await writes.state('film', 7, filmUser)).preview).toMatchObject({ ready: true });
+    await q(`UPDATE films SET film_name = 'Лен светлый Алер' WHERE film_id = 7`);
+    await item(REF, 'Лен светлый Алер');
+    await snapshotNow();
+    expect(await code(() => createFilm())).toBe('409 ONEC_WRITE_CANDIDATES_FOUND');
+    await films.setLink(7, REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null });
+    expect(await filmRef()).toBe(REF);
+    expect(await code(() => films.setLink(8, REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null }))).toBe('409 FILM_NOMENCLATURE_TAKEN');
+    expect(await code(() => films.setLink(7, OTHER_REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null }))).toBe('409 FILM_NOMENCLATURE_CONFLICT');
+  });
+
+  it('film: nomenclature taken by another film needs a person; the film is held and cannot be linked or deleted meanwhile', async () => {
+    await q('UPDATE films SET ref_key_1c = $1 WHERE film_id = 8', [REF]);
+    await item(OTHER_REF, 'Совсем другая');
+    const created = await createFilm();
+    expect(await code(() => films.setLink(7, OTHER_REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null }))).toBe('409 ONEC_WRITE_IN_PROGRESS');
+    await expect(q('DELETE FROM films WHERE film_id = 7')).rejects.toMatchObject({ code: '23503', constraint: 'onec_write_delete_guard' });
+    await answer(await commandOf(created.intentId), { status: 'succeeded', document: filmDocument(REF) });
+    expect(await intent(created.intentId)).toMatchObject({ state: 'needs_reconciliation', resultCode: 'LINK_REF_TAKEN' });
+    expect(await filmRef()).toBeNull();
+    // a person of the other kind of right cannot decide it
+    rights = [...PERMISSIONS];
+    expect(await code(async () => writes.resolve(created.intentId, { action: 'absent' }, await seen(created.intentId, 'needs_reconciliation', 1), user, ctx()))).toBe('403 FORBIDDEN');
+    rights = [...FILM_PERMISSIONS];
+    await writes.resolve(created.intentId, { action: 'link', refKey1c: OTHER_REF }, await seen(created.intentId, 'needs_reconciliation', 1), filmUser, ctx());
+    expect(await filmRef()).toBe(OTHER_REF);
+    await q('DELETE FROM films WHERE film_id = 7'); // a finished write does not hold
+  });
+
+  it('film: an alias or an inactive film is not written; a client with a live write cannot be deleted either', async () => {
+    await q('UPDATE films SET canonical_film_id = 8 WHERE film_id = 7');
+    expect(await code(() => createFilm())).toBe('422 ONEC_WRITE_NOT_READY');
+    await q('UPDATE films SET canonical_film_id = NULL, is_active = false WHERE film_id = 7');
+    expect(await code(() => createFilm())).toBe('422 ONEC_WRITE_NOT_READY');
+    rights = [...PERMISSIONS];
+    await create();
+    await expect(q('DELETE FROM clients WHERE client_id = 42')).rejects.toMatchObject({ code: '23503', constraint: 'onec_write_delete_guard' });
+    await q('DELETE FROM clients WHERE client_id = 43');
+  });
+
+  it('film: a manual link is one command per key: one event and one audit; the right is read again in the transaction', async () => {
+    rights = [...FILM_PERMISSIONS];
+    await item(REF, 'Лен светлый');
+    await item(OTHER_REF, 'Лен другой');
+    const key = `k-${randomUUID()}`;
+    const events = async () => (await q(`SELECT payload_json->>'refKey1c' AS ref, payload_json->>'via' AS via FROM outbox_events WHERE event_type = 'film.nomenclature_linked' ORDER BY created_at`)).rows;
+    await Promise.all([films.setLink(7, REF, null, key, filmUser, { requestId: 'r1', correlationId: null }), films.setLink(7, REF, null, key, filmUser, { requestId: 'r2', correlationId: null })]);
+    expect(await events()).toEqual([{ ref: REF, via: 'card' }]);
+    // relinked meanwhile: the old click repeated changes nothing back
+    await films.setLink(7, OTHER_REF, REF, `k-${randomUUID()}`, filmUser, { requestId: 'r3', correlationId: null });
+    expect(await films.setLink(7, REF, null, key, filmUser, { requestId: 'r4', correlationId: null })).toEqual({ filmId: 7, refKey1c: REF });
+    expect(await filmRef()).toBe(OTHER_REF);
+    expect(await events()).toHaveLength(2);
+    expect((await q(`SELECT count(*)::int AS n FROM audit_log WHERE event = 'film.nomenclature_linked'`)).rows[0].n).toBe(2);
+    expect(await code(() => films.setLink(8, REF, null, key, filmUser, { requestId: 'r5', correlationId: null }))).toBe('422 IDEMPOTENCY_KEY_REUSED');
+    // revoked after the route let the request in
+    rights = ['onec.write.request'];
+    expect(await code(() => films.setLink(8, REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r6', correlationId: null }))).toBe('403 FORBIDDEN');
+    expect(await filmRef(8)).toBeNull();
+  });
+
+  it('film: 1C answers after the write was resolved and the film deleted: the answer is kept, nothing is retried for ever', async () => {
+    const created = await createFilm();
+    const command = await commandOf(created.intentId);
+    await q(`UPDATE onec_agent_commands SET status = 'received', lease_count = 1, received_at = now() - interval '3 hours' WHERE command_id = $1`, [command]);
+    await writes.sweep();
+    await writes.resolve(created.intentId, { action: 'absent' }, await seen(created.intentId, 'outcome_unknown', 1), filmUser, ctx());
+    await q('DELETE FROM films WHERE film_id = 7');
+    await answer(command, { status: 'succeeded', document: filmDocument(REF) });
+    expect((await q('SELECT state, result_code, result_ref::text AS ref FROM onec_write_intents WHERE intent_id = $1', [created.intentId])).rows[0])
+      .toEqual({ state: 'failed_final', result_code: 'LATE_EVIDENCE_ENTITY_DELETED', ref: REF });
+    expect((await q(`SELECT count(*)::int AS n FROM onec_agent_incidents WHERE kind = 'onec_write_late_success'`)).rows[0].n).toBe(1);
+    expect((await q('SELECT count(*)::int AS n FROM onec_outbox_events WHERE processed_at IS NULL')).rows[0].n).toBe(0);
+    await q(`UPDATE onec_agent_commands SET updated_at = now() - interval '5 minutes' WHERE command_id = $1`, [command]);
+    expect(await writes.sweep()).toBe(0);
+  });
+
+  /** An overdue film write a person has decided on; its command may still be answered. */
+  const decidedOverdue = async (decision: { action: 'absent' } | { action: 'link'; refKey1c: string }) => {
+    const created = await createFilm();
+    const command = await commandOf(created.intentId);
+    await q(`UPDATE onec_agent_commands SET status = 'received', lease_count = 1, received_at = now() - interval '3 hours' WHERE command_id = $1`, [command]);
+    await writes.sweep();
+    await writes.resolve(created.intentId, decision, await seen(created.intentId, 'outcome_unknown', 1), filmUser, ctx());
+    return { intentId: created.intentId, command };
+  };
+  const row = async (intentId: string) =>
+    (await q(`SELECT state, result_code, result_ref::text AS ref, result_facts->>'otherRef' AS other FROM onec_write_intents WHERE intent_id = $1`, [intentId])).rows[0];
+  const nameExists = { status: 'business_error', error: { code: 'NAME_EXISTS', message: 'm', retryable: false, details: { ref: REF } } };
+
+  it('film: a late NAME_EXISTS after «в 1С нет» keeps the creation refused until a newer copy, also over a cancelled generation', async () => {
+    const first = await decidedOverdue({ action: 'absent' });
+    await snapshotNow();
+    // a newer generation, dropped before 1C got it
+    const second = await createFilm();
+    await q(`UPDATE onec_agent_commands SET status = 'expired_undelivered', updated_at = now() - interval '5 minutes' WHERE command_id = $1`, [await commandOf(second.intentId)]);
+    await writes.sweep();
+    await writes.resolve(second.intentId, { action: 'cancel' }, await seen(second.intentId, 'in_flight', 1), filmUser, ctx());
+    await answer(first.command, nameExists);
+    expect(await row(first.intentId)).toMatchObject({ state: 'failed_final', result_code: 'RESOLVED_ABSENT' });
+    expect(await code(() => createFilm())).toBe('422 ONEC_WRITE_NOT_READY');
+    expect((await q('SELECT count(*)::int AS n FROM onec_agent_commands')).rows[0].n).toBe(2);
+    await snapshotNow();
+    expect((await createFilm()).created).toBe(true);
+  });
+
+  it.each(['client', 'film'] as const)('%s: a late «already there» of an earlier write ends «Повторить» of the next one; a new write passes every check again', async (type) => {
+    const who = type === 'film' ? filmUser : user;
+    const make = () => (type === 'film' ? createFilm() : create());
+    const first = await make();
+    const command = await commandOf(first.intentId);
+    await q(`UPDATE onec_agent_commands SET status = 'received', lease_count = 1, received_at = now() - interval '3 hours' WHERE command_id = $1`, [command]);
+    await writes.sweep();
+    await writes.resolve(first.intentId, { action: 'absent' }, await seen(first.intentId, 'outcome_unknown', 1), who, ctx());
+    // the next generation did not reach 1C and may be repeated
+    const second = await make();
+    await q(`UPDATE onec_agent_commands SET status = 'expired_undelivered', updated_at = now() - interval '5 minutes' WHERE command_id = $1`, [await commandOf(second.intentId)]);
+    await writes.sweep();
+    expect(await intent(second.intentId)).toMatchObject({ state: 'in_flight', attemptStatus: 'finished' });
+    await answer(command, type === 'film' ? nameExists
+      : { status: 'business_error', error: { code: 'COUNTERPARTY_EXISTS', retryable: false, details: { refs: [{ ref: REF, matchedBy: 'name' }] } } });
+    const sent = async () => (await q('SELECT count(*)::int AS n FROM onec_agent_commands')).rows[0].n as number;
+    expect(await code(() => writes.retry(second.intentId, 1, who, ctx()))).toBe('409 ONEC_WRITE_EXISTS_REFUSED');
+    expect(await intent(second.intentId)).toMatchObject({ state: 'in_flight', canRetry: false, existsRefused: true, canCancel: true });
+    // a newer copy does not bring the retry back, whether it has the object or not: the retry would not look into it
+    await snapshotNow();
+    await (type === 'film' ? item(REF, 'Лен светлый Алер') : mirror(REF, 'Тест Клиент Записи'));
+    expect(await code(() => writes.retry(second.intentId, 1, who, ctx()))).toBe('409 ONEC_WRITE_EXISTS_REFUSED');
+    await writes.resolve(second.intentId, { action: 'cancel' }, await seen(second.intentId, 'in_flight', 1), who, ctx());
+    expect(await code(make)).toBe('409 ONEC_WRITE_CANDIDATES_FOUND');
+    expect(await sent()).toBe(2);
+    await q('DELETE FROM onec_etl_mirror_rows');
+    expect((await make()).created).toBe(true);
+    expect(await sent()).toBe(3);
+  });
+
+  it('client: a snapshot that was tried but not published does not release the answer «already there»', async () => {
+    const created = await create();
+    await answer(await commandOf(created.intentId), { status: 'business_error', error: { code: 'COUNTERPARTY_EXISTS', retryable: false, details: { refs: [{ ref: REF, matchedBy: 'phone' }] } } });
+    const issues = async () => (await writes.state('client', 42, user)).preview!.issues.map((issue) => issue.code);
+    // the counterparties came, the phones were rejected: the copy still has the old phones
+    await q(`UPDATE onec_etl_entity_state SET last_snapshot_at = clock_timestamp(), snapshot_rejected_reason = CASE WHEN entity_code = 'counterparty_phones' THEN 'ROWS_MISMATCH' END`);
+    expect(await issues()).toEqual(['ONEC_WRITE_EXISTS_PENDING']);
+    expect(await code(() => create())).toBe('409 ONEC_MIRROR_STALE');
+    // a read of an ordinary set that failed has a newer moment too
+    await snapshotNow();
+    await q(`UPDATE onec_etl_entity_state SET snapshot_rejected_reason = NULL, last_status = CASE WHEN entity_code = 'counterparties' THEN 'failed' ELSE last_status END`);
+    expect(await issues()).toEqual(['ONEC_WRITE_EXISTS_PENDING']);
+    await q(`UPDATE onec_etl_entity_state SET last_status = 'done'`);
+    expect(await issues()).toEqual([]);
+    expect((await create()).created).toBe(true);
+  });
+
+  it.each(['client', 'film'] as const)('%s: «Оставить» keeps the link of this moment, not the one the card was showing', async (type) => {
+    const who = type === 'film' ? filmUser : user;
+    const THIRD = '3d4e5f60-7182-4394-9dae-2f3a4b5c6d7e';
+    const created = await (type === 'film' ? createFilm() : create());
+    const command = await commandOf(created.intentId);
+    const refNow = () => (type === 'film' ? filmRef() : clientRef());
+    for (const [ref, name] of [[REF, 'Первая'], [OTHER_REF, 'Вторая']] as const) await (type === 'film' ? item(ref, name) : mirror(ref, name));
+    await q(`UPDATE onec_agent_commands SET status = 'received', lease_count = 1, received_at = now() - interval '3 hours' WHERE command_id = $1`, [command]);
+    await writes.sweep();
+    // «Оставить» needs a link
+    expect(await code(async () => writes.resolve(created.intentId, { action: 'keep' }, await seen(created.intentId, 'outcome_unknown', 1), who, ctx()))).toBe('409 ONEC_WRITE_CHANGED');
+    // the card is opened with the first link; somebody relinks; then 1C names a third object
+    await writes.resolve(created.intentId, { action: 'link', refKey1c: REF }, await seen(created.intentId, 'outcome_unknown', 1), who, ctx());
+    if (type === 'film') await films.setLink(7, OTHER_REF, REF, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null });
+    else await links.setLink(42, OTHER_REF, REF, user, 'r-manual');
+    await answer(command, { status: 'succeeded', document: type === 'film' ? filmDocument(THIRD)
+      : { type: 'counterparty', erpKey: 'client:42', ref: THIRD, code: '00-78', contractRef: CONTRACT } });
+    expect(await intent(created.intentId)).toMatchObject({ state: 'needs_reconciliation', resultCode: 'TWO_SUCCESSES' });
+    // the panel of the previous version sends the ref it was showing as an ordinary link: refused, not brought back
+    expect(await code(async () => writes.resolve(created.intentId, { action: 'link', refKey1c: REF }, await seen(created.intentId, 'needs_reconciliation', 1), who, ctx()))).toBe('409 ONEC_WRITE_CHANGED');
+    await writes.resolve(created.intentId, { action: 'keep' }, await seen(created.intentId, 'needs_reconciliation', 1), who, ctx());
+    expect(await refNow()).toBe(OTHER_REF);
+    expect(await row(created.intentId)).toEqual({ state: 'succeeded', result_code: 'RESOLVED_LINKED', ref: OTHER_REF, other: null });
+    expect((await q(`SELECT after_json AS after FROM audit_log WHERE event = 'onec.write.resolved' ORDER BY created_at DESC LIMIT 1`)).rows[0].after)
+      .toMatchObject({ action: 'keep', refKey1c: OTHER_REF });
+  });
+
+  it('film: an attempt repeated in the same write is refused too when 1C names the object by the earlier one', async () => {
+    const created = await createFilm();
+    const command = await commandOf(created.intentId);
+    await q(`UPDATE onec_agent_commands SET status = 'received', lease_count = 1, received_at = now() - interval '3 hours' WHERE command_id = $1`, [command]);
+    await writes.sweep();
+    await writes.retry(created.intentId, 1, filmUser, ctx());
+    await q(`UPDATE onec_agent_commands SET status = 'expired_undelivered', updated_at = now() - interval '5 minutes' WHERE command_id = $1`, [await commandOf(created.intentId)]);
+    await writes.sweep();
+    await answer(command, nameExists);
+    expect(await code(() => writes.retry(created.intentId, 2, filmUser, ctx()))).toBe('409 ONEC_WRITE_EXISTS_REFUSED');
+    expect(await intent(created.intentId)).toMatchObject({ state: 'outcome_unknown', canRetry: false, existsRefused: true, canResolve: true });
+  });
+
+  it('film: a refused name written in another case is the same request to 1C; another name is not', async () => {
+    const created = await createFilm();
+    await answer(await commandOf(created.intentId), nameExists);
+    await q(`UPDATE films SET film_name = 'ЛЕН  светлый АЛЕР' WHERE film_id = 7`);
+    expect((await writes.state('film', 7, filmUser)).preview).toMatchObject({ ready: false, issues: [{ code: 'ONEC_WRITE_EXISTS_PENDING' }] });
+    expect(await code(() => createFilm())).toBe('422 ONEC_WRITE_NOT_READY');
+    await q(`UPDATE films SET film_name = 'Лен светлый Алер 2' WHERE film_id = 7`);
+    expect((await createFilm()).created).toBe(true);
+  });
+
+  it('client: the refused name and phones written another way are the same request; another number is another one', async () => {
+    const created = await create();
+    await answer(await commandOf(created.intentId), { status: 'business_error', error: { code: 'COUNTERPARTY_EXISTS', retryable: false, details: { refs: [{ ref: REF, matchedBy: 'phone' }] } } });
+    const pending = async () => expect((await writes.state('client', 42, user)).preview).toMatchObject({ ready: false, issues: [{ code: 'ONEC_WRITE_EXISTS_PENDING' }] });
+    await q(`UPDATE clients SET client_name = 'ТЕСТ клиент записи' WHERE client_id = 42`);
+    await pending();
+    await q(`UPDATE client_phones SET phone_number = '+7 (701) 555-44-33' WHERE client_id = 42`);
+    await pending();
+    await q(`INSERT INTO client_phones (client_id, phone_number, phone_type, is_primary) VALUES (42, '87015554433', 'work', false)`);
+    await pending();
+    await q(`UPDATE client_phones SET phone_number = '8 701 555 44 34' WHERE client_id = 42`);
+    expect((await create()).created).toBe(true);
+  });
+
+  it('film: the link by a result keeps the correlation of the person who asked for the write', async () => {
+    const correlationId = randomUUID();
+    rights = [...FILM_PERMISSIONS];
+    const { preview } = await writes.state('film', 7, filmUser);
+    const created = await writes.create('film', 7, { expectedPayloadHash: preview!.payloadHash! }, `k-${randomUUID()}`, filmUser, { requestId: 'r-ask', correlationId });
+    await answer(await commandOf(created.intentId), { status: 'succeeded', document: filmDocument(REF) });
+    const event = (await q(`SELECT payload_json->>'correlationId' AS c, payload_json->>'requestId' AS r FROM outbox_events WHERE event_type = 'film.nomenclature_linked'`)).rows;
+    expect(event).toEqual([{ c: correlationId, r: expect.stringMatching(/^onec-write:/) }]);
+    expect((await q(`SELECT metadata_json->>'correlationId' AS c FROM audit_log WHERE event = 'film.nomenclature_linked'`)).rows).toEqual([{ c: correlationId }]);
+  });
+
+  it('film: a manual link that meets the catalog import on the same nomenclature is a conflict, not a failure', async () => {
+    rights = [...FILM_PERMISSIONS];
+    await item(REF, 'Лен светлый');
+    const importer = await pool.connect();
+    try {
+      // the import has written the key to its film and has not committed yet
+      await importer.query('BEGIN');
+      await importer.query('UPDATE films SET ref_key_1c = $1 WHERE film_id = 8', [REF]);
+      const linking = code(() => films.setLink(7, REF, null, `k-${randomUUID()}`, filmUser, { requestId: 'r', correlationId: null }));
+      await expect.poll(async () => (await q(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE films SET ref_key_1c%'`)).rows[0].n, { timeout: 10_000 }).toBeGreaterThan(0);
+      await importer.query('COMMIT');
+      expect(await linking).toBe('409 FILM_NOMENCLATURE_TAKEN');
+    } finally {
+      await importer.query('ROLLBACK');
+      importer.release();
+    }
+    expect(await filmRef()).toBeNull();
+  });
+
+  it('film: a second object of 1C for a deleted film does not reopen its finished write', async () => {
+    await item(OTHER_REF, 'Бетон графит');
+    const write = await decidedOverdue({ action: 'link', refKey1c: OTHER_REF });
+    await q('DELETE FROM films WHERE film_id = 7');
+    await answer(write.command, { status: 'succeeded', document: filmDocument(REF) });
+    expect(await row(write.intentId)).toEqual({ state: 'succeeded', result_code: 'TWO_SUCCESSES_ENTITY_DELETED', ref: OTHER_REF, other: REF });
+    expect((await q(`SELECT count(*)::int AS n FROM onec_agent_incidents WHERE kind = 'onec_write_two_successes'`)).rows[0].n).toBe(1);
+  });
+
+  it('film: a late success after the film was merged holds nothing; unmerged, the film gets its object by its key', async () => {
+    const write = await decidedOverdue({ action: 'absent' });
+    await q('UPDATE films SET canonical_film_id = 8, is_active = false WHERE film_id = 7');
+    await answer(write.command, { status: 'succeeded', document: filmDocument(REF) });
+    expect(await row(write.intentId)).toMatchObject({ state: 'failed_final', result_code: 'LATE_EVIDENCE_ENTITY_MERGED', ref: REF });
+    expect((await q(`SELECT count(*)::int AS n FROM onec_agent_incidents WHERE kind = 'onec_write_late_success'`)).rows[0].n).toBe(1);
+    // the merge is reverted (nothing reserves the film); the same key finds the object 1C has already created
+    await q('UPDATE films SET canonical_film_id = NULL, is_active = true WHERE film_id = 7');
+    const again = await createFilm();
+    const hash = (await q('SELECT approved_payload_hash AS h FROM onec_write_intents WHERE intent_id = $1', [again.intentId])).rows[0].h;
+    await answer(await commandOf(again.intentId), { status: 'business_error', error: { code: 'DUPLICATE_ERP_KEY', retryable: false, details: { ref: REF, payloadHash: hash } } });
+    expect(await filmRef()).toBe(REF);
+  });
+
+  it('film: the journal shows the bodies only with the rights on films; the rights on clients do not help', async () => {
+    const created = await createFilm();
+    const command = await commandOf(created.intentId);
+    expect(await commands.get(command, ['onec.view', ...PERMISSIONS, 'clients.onec_data.view'])).toMatchObject({ payload: { redacted: true }, entityLabel: null });
+    expect(await commands.get(command, ['onec.view', 'references.manage'])).toMatchObject({ payload: { redacted: true }, entityLabel: 'Лен светлый Алер' });
+    expect(await commands.get(command, ['onec.view', ...FILM_PERMISSIONS])).toMatchObject({ payload: { erpKey: 'film:7', name: 'Лен светлый Алер' } });
   });
 });

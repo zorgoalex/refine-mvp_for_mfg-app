@@ -6,8 +6,8 @@ import {
   CLIENT_COUNTERPARTY_CONFLICT, clientLinkErrorMessage, counterpartyDetails, counterpartyOptions, isCounterpartyApiMissing,
   matchReasons, takenBy,
 } from './clientCounterpartyModel';
-import { ClientOnecWritePanel } from './ClientOnecWritePanel';
-import { counterpartyName } from './clientOnecWriteModel';
+import { OnecWritePanel } from '../../components/onecWrite/OnecWritePanel';
+import { counterpartyName } from '../../components/onecWrite/onecWriteModel';
 
 interface Props {
   clientId: number | null | undefined;
@@ -221,7 +221,7 @@ export const ClientCounterpartyCard: React.FC<Props> = ({ clientId, editable, ca
           </Space>
         ) : null}
         {editable && canWriteToOnec && link ? (
-          <ClientOnecWritePanel key={clientId} clientId={clientId} linkedRefKey1c={link.refKey1c} busy={saving || contactsDirty} canSearch={canChoose}
+          <OnecWritePanel key={clientId} entityType="client" entityId={clientId} linkedRefKey1c={link.refKey1c} busy={saving || contactsDirty} canSearch={canChoose}
             onLinked={() => { void load(); if (!contactsDirty) onContactsChanged?.(); }} onLink={(refKey1c) => { void change(refKey1c); }} />
         ) : null}
         {editable && contactsDirty ? (

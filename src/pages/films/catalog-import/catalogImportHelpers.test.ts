@@ -54,7 +54,13 @@ describe('film catalog import helpers', () => {
 
   it('formats stale, conflict and unresolved errors with structured details', () => {
     expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_STALE' })).toMatchObject({ reload: true });
-    expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_CONFLICT', details: { conflicts: [{ filmId: 4, reason: 'changed' }] } })).toMatchObject({ reload: false, details: ['changed — Плёнка 4'] });
+    expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_CONFLICT', details: { conflicts: [{ filmId: 4, filmName: 'Лен', rowId: 91, rowNo: 3, reason: 'changed' }] } })).toMatchObject({ reload: false, details: ['changed — Плёнка «Лен» — Строка 3'] });
+    expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_CONFLICT', details: { conflicts: [{ rowId: 91, rowNo: 5, reason: 'ref_key_taken' }] } }).details)
+      .toEqual(['Номенклатуру 1С только что связали с другой плёнкой — Строка 5']);
+    expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_CONFLICT', details: { conflicts: [{ filmId: 7, filmName: 'Лен', reason: 'onec_write_in_progress' }] } }).details)
+      .toEqual(['Идёт создание плёнки в 1С — дождитесь ответа 1С — Плёнка «Лен»']);
+    // an older backend sends no name: the id is never shown instead
+    expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_CONFLICT', details: { conflicts: [{ filmId: 7, rowId: 9, reason: 'changed' }] } }).details).toEqual(['changed']);
     expect(catalogImportErrorMessage({ code: 'CATALOG_IMPORT_UNRESOLVED', details: { blockers: ['vendor required'] } }).details).toEqual(['vendor required']);
   });
 });

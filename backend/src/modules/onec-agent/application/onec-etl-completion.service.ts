@@ -154,9 +154,13 @@ export class OnecEtlCompletionService {
       }
       const snapshot = SNAPSHOT_ENTITIES.has(entity.entity);
       const fullRead = entity.status === 'done' && hasBatches && readInFull(entity, resolved.mode);
+      // The copy is as of this read: its rows are published, or a read of the changes found none. The moment of any other read
+      // (failed, rejected) must not pass for the moment of the copy — duplicate checks trust it (onec-write).
+      let published = false;
       if (snapshot) {
         const receivedRows = batches.filter((b) => b.entityCode === entity.entity).reduce((sum, b) => sum + b.rowCount, 0);
         const reason = snapshotRejection(entity, hasBatches, state.snapshotVersion, receivedRows);
+        published = reason === null;
         if (reason === null) {
           await this.etl.replaceSnapshot(tx, run, entity.entity);
           await this.etl.setSnapshotOutcome(tx, run.sourceId, entity.entity, { version: entity.snapshotAtUtc, rejectedReason: null });
@@ -177,6 +181,9 @@ export class OnecEtlCompletionService {
       } else if (entity.status === 'done' && hasBatches) {
         await this.etl.publishEntity(tx, run, entity.entity);
         if (fullRead) await this.etl.markMissing(tx, run, entity.entity);
+        published = true;
+      } else {
+        published = entity.status === 'done' && entity.readScope === 'delta' && entity.rowsRead === 0;
       }
       const outcome: EntityOutcome = {
         entityCode: entity.entity,
@@ -184,7 +191,7 @@ export class OnecEtlCompletionService {
         readScope: entity.readScope,
         completeness: entity.completeness,
         completenessReason: entity.completenessReason,
-        snapshotAt: entity.snapshotAtUtc,
+        snapshotAt: published ? entity.snapshotAtUtc : null,
         errorCode: entity.errorCode,
         errorMessage: entity.errorMessage,
         fullRead: fullRead && !snapshot,

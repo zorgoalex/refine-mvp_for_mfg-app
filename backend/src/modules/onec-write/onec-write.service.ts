@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { auditService } from '../../common/audit/audit.service';
 import { ApiError } from '../../common/errors/api-error';
@@ -13,17 +13,13 @@ import { checkCommandPayload } from '../onec-agent/domain/onec-commands';
 import { OnecRuntimeConfigService } from '../onec-agent/onec-runtime-config.service';
 import { PERSONAL_DATA_TTL_MS } from '../onec-agent/domain/onec-etl';
 import {
-  ONEC_WRITE_ACTIVE_STATES, ONEC_WRITE_SOURCE_MODULE, TERMINAL_COMMAND_STATUSES, counterpartyPayload, decideCounterpartyAttempt,
-  type AttemptDecision, type CounterpartyPayload, type OnecWriteIntentState, type TerminalCommandStatus, type WriteIssue,
+  ONEC_WRITE_ACTIVE_STATES, ONEC_WRITE_SOURCE_MODULE, TERMINAL_COMMAND_STATUSES,
+  type AttemptDecision, type OnecWriteIntentState, type TerminalCommandStatus, type WriteIssue,
 } from '../onec-agent/domain/onec-write';
-import { ClientCounterpartyRepository } from '../party-contacts/client-counterparty.repository';
-import { CLIENT_ONEC_DATA_VIEW } from '../party-contacts/client-onec-visibility';
-import { SupplierOnecContactsService } from '../party-contacts/supplier-onec-contacts.service';
+import { ONEC_WRITE_KINDS, type OnecWriteKind, type WriteDuplicates, type WritePayload } from './onec-write-kind';
 
 const SOURCE = 'erp_onec_write';
-const COMMAND_TYPE = 'counterparty.ensure';
-const FAMILY = 'counterparty';
-/** The counterparties of the 1C copy must have been accepted within this time (plan R8 §3.1, §13.10). */
+/** The 1C sets of the duplicate check must have been accepted within this time (plan R8 §3.1, §13.10). */
 export const ONEC_WRITE_MIRROR_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 60_000;
 /** A terminal command the relay has not handled within this time is handled by the sweeper (plan R4 §5 N5). */
@@ -31,8 +27,6 @@ const SWEEP_GRACE_MS = 60_000;
 const SWEEP_BATCH = 50;
 /** An attempt the agent received (or leased) and has not answered for this long is closed with an unknown outcome. */
 export const ONEC_WRITE_OVERDUE_MS = 2 * 60 * 60 * 1000;
-/** Rights of the write of a client (plan R4 §6): the right on the client plus the right to write into 1C. */
-export const COUNTERPARTY_WRITE_PERMISSIONS = ['clients.view', 'clients.update', 'onec.write.request'] as const;
 
 const RETRYABLE_RESULTS = new Set(['dead_letter', 'expired', 'cancelled', 'expired_undelivered']);
 
@@ -42,10 +36,11 @@ interface IntentRow {
   agent_id: string;
   entity_type: string;
   entity_id: string;
+  command_family: string;
   command_type: string;
   erp_key: string;
   generation: number;
-  approved_payload: CounterpartyPayload;
+  approved_payload: WritePayload;
   approved_payload_hash: string;
   state: OnecWriteIntentState;
   result_ref: string | null;
@@ -76,25 +71,16 @@ interface AttemptRow {
   finished_at: Date | null;
 }
 
-export interface CounterpartyCandidateView {
-  refKey1c: string;
-  name: string;
-  code: string | null;
-  matchedBy: string[];
-  /** Another ERP client already linked to this counterparty (its name), or null. */
-  linkedClientName: string | null;
-}
-
 export interface WriteContext { requestId: string; correlationId?: string | null }
 
 /**
- * ERP → 1C writes, slice C3 (plan spec_erp/plans/1c-agent/2026-12-21-onec-write-c3-counterparty-slice.md): the intent and
- * attempt model of plan R4 §1 and its first command — «create the counterparty of this client in 1C».
+ * ERP → 1C writes (plans spec_erp/plans/1c-agent/2026-12-21-…-c3 and 2026-12-23-…-c4): the intent and attempt model of plan
+ * R4 §1, common to every kind of written entity (`OnecWriteKind`: a client → its counterparty, a film → its nomenclature).
  *
- * Lock order everywhere: the intent row, then the advisory key of a counterparty, then the client row. The commands that
- * do not touch an intent (manual link, autolink, merge) take the key and the row and only READ the intent, so no cycle.
- * The creation itself locks the client row before it inserts its intent; a manual link locks the same row before it reads
- * the intents — the two are serialized by that row.
+ * Lock order everywhere: the intent row, then the advisory key of the 1C object, then the entity row. The commands that do
+ * not touch an intent (manual link, autolink, merge, catalog import) take the key and the row and only READ the intent, so
+ * no cycle. The creation itself locks the entity row before it inserts its intent; a manual link locks the same row before
+ * it reads the intents — the two are serialized by that row.
  */
 @Injectable()
 export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
@@ -107,9 +93,8 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
     @Inject(OnecCommandsService) private readonly commands: OnecCommandsService,
     @Inject(PgOnecRepository) private readonly onec: PgOnecRepository,
     @Inject(OnecCommandCompletionHooks) private readonly hooks: OnecCommandCompletionHooks,
-    @Inject(ClientCounterpartyRepository) private readonly clientLinks: ClientCounterpartyRepository,
+    @Inject(ONEC_WRITE_KINDS) private readonly kinds: readonly OnecWriteKind[],
     @Inject(PermissionsService) private readonly permissions: PermissionsService,
-    @Inject(SupplierOnecContactsService) private readonly onecContacts: SupplierOnecContactsService,
     @Inject(OnecRuntimeConfigService) private readonly runtime: OnecRuntimeConfigService,
   ) {}
 
@@ -125,26 +110,34 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
     this.sweepTimer = null;
   }
 
-  // ------------------------------------------------------------------ read
-
-  /** The card of a client: its current write into 1C (if any) and what a new one would send — nothing is changed. */
-  async counterpartyState(clientId: number, user: CurrentUser) {
-    // One snapshot: the client, the write, its attempts and the flags never come from different moments.
-    return this.database.transaction((tx) => this.stateIn(tx, clientId, user), { isolation: 'repeatable read' });
+  kindOf(entityType: string): OnecWriteKind {
+    const kind = this.kinds.find((candidate) => candidate.entityType === entityType);
+    if (!kind) throw new ApiError(404, 'ONEC_WRITE_NOT_FOUND', 'Запись в 1С не найдена');
+    return kind;
   }
 
-  private async stateIn(db: DatabaseClient, clientId: number, user: CurrentUser) {
-    const client = await this.readClient(db, clientId, false);
-    const intent = await this.latestIntent(db, clientId);
+  // ------------------------------------------------------------------ read
+
+  /** The card of an entity: its current write into 1C (if any) and what a new one would send — nothing is changed. */
+  async state(entityType: string, entityId: number, user: CurrentUser) {
+    const kind = this.kindOf(entityType);
+    // One snapshot: the entity, the write, its attempts and the flags never come from different moments.
+    return this.database.transaction((tx) => this.stateIn(tx, kind, entityId, user), { isolation: 'repeatable read' });
+  }
+
+  private async stateIn(db: DatabaseClient, kind: OnecWriteKind, entityId: number, user: CurrentUser) {
+    const entity = await kind.read(db, entityId, false);
+    const intent = await this.latestIntent(db, kind, entityId);
     const attempts = intent ? await this.attempts(db, intent.intent_id) : [];
-    // No preview while a write holds the client or after 1C created its counterparty (a second one is never sent).
+    // No preview while a write holds the entity or after 1C created its object (a second one is never sent).
     const blocked = intent !== null && ((ONEC_WRITE_ACTIVE_STATES as readonly string[]).includes(intent.state) || intent.state === 'succeeded');
-    const preview = client.ref === null && !blocked ? await this.preview(db, clientId, user, await this.findWriteAgent(db)) : null;
+    const preview = entity.ref === null && !blocked ? await this.preview(db, kind, entityId, user, await this.findWriteAgent(db, kind)) : null;
     return {
-      clientId,
-      clientName: client.name,
-      linked: client.ref !== null,
-      intent: intent ? this.intentView(intent, attempts, await this.unprovenAttempts(db, intent.intent_id, null), withDataOf(user)) : null,
+      entityType: kind.entityType,
+      entityId,
+      entityName: entity.name,
+      linked: entity.ref !== null,
+      intent: intent ? await this.intentView(db, intent, attempts, withDataOf(kind, user)) : null,
       preview,
     };
   }
@@ -152,90 +145,100 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   // ------------------------------------------------------------------ create
 
   /**
-   * Creates the intent and its first attempt in one transaction, after every check repeated under the lock of the client:
-   * the rights, no link, no live intent, a fresh 1C copy, no candidate in 1C, the payload the user saw (its hash).
+   * Creates the intent and its first attempt in one transaction, after every check repeated under the lock of the entity:
+   * the rights, no link, no live intent, a fresh 1C copy, no such object in 1C, the payload the user saw (its hash) and,
+   * when 1C has similar objects, the person's confirmation of exactly that list (`confirmedSimilarHash`).
    */
-  async createCounterparty(clientId: number, body: { expectedPayloadHash: string }, idempotencyKey: string, user: CurrentUser, given: WriteContext) {
+  async create(
+    entityType: string, entityId: number, body: { expectedPayloadHash: string; confirmedSimilarHash?: string }, idempotencyKey: string,
+    user: CurrentUser, given: WriteContext,
+  ) {
+    const kind = this.kindOf(entityType);
     const userId = Number(user.id);
     // One correlation from the request through the command to its result (a caller without one gets a new one).
     const ctx: WriteContext = { ...given, correlationId: uuidOrNull(given.correlationId) ?? randomUUID() };
     const replay = (repeat: IntentRow) => {
-      if (repeat.entity_type !== 'client' || Number(repeat.entity_id) !== clientId || repeat.command_type !== COMMAND_TYPE
+      if (repeat.entity_type !== kind.entityType || Number(repeat.entity_id) !== entityId || repeat.command_type !== kind.commandType
           || repeat.approved_payload_hash !== body.expectedPayloadHash) {
         throw new ApiError(409, 'ONEC_WRITE_IDEMPOTENCY_CONFLICT', 'Ключ запроса уже использован для другой записи в 1С');
       }
       return { intentId: repeat.intent_id, created: false };
     };
     const result = await this.database.transaction(async (tx) => {
-      await this.requireRights(tx, userId);
+      await this.requireRights(tx, kind, userId);
       const earlier = await this.intentByRequestKey(tx, userId, idempotencyKey);
       if (earlier) return replay(earlier);
-      const client = await this.readClient(tx, clientId, true);
-      // A concurrent request with the same key committed while this one waited for the client: replay it.
+      const entity = await kind.read(tx, entityId, true);
+      // A concurrent request with the same key committed while this one waited for the entity: replay it.
       const raced = await this.intentByRequestKey(tx, userId, idempotencyKey);
       if (raced) return replay(raced);
-      if (!client.active) throw new ApiError(422, 'ONEC_WRITE_NOT_READY', 'Клиент неактивен', { issues: [{ code: 'CLIENT_INACTIVE', message: 'Клиент неактивен' }] });
-      if (client.ref !== null) throw new ApiError(409, 'ONEC_WRITE_ALREADY_LINKED', 'Клиент уже связан с контрагентом 1С');
-      const previous = await this.latestIntent(tx, clientId);
+      if (entity.issues.length > 0) throw new ApiError(422, 'ONEC_WRITE_NOT_READY', entity.issues[0]!.message, { issues: entity.issues });
+      if (entity.ref !== null) throw new ApiError(409, 'ONEC_WRITE_ALREADY_LINKED', kind.texts.alreadyLinked);
+      const previous = await this.latestIntent(tx, kind, entityId);
       if (previous && (ONEC_WRITE_ACTIVE_STATES as readonly string[]).includes(previous.state)) {
-        throw new ApiError(409, 'ONEC_WRITE_IN_PROGRESS', 'Создание этого клиента в 1С уже идёт');
+        throw new ApiError(409, 'ONEC_WRITE_IN_PROGRESS', kind.texts.inProgress);
       }
       if (previous?.state === 'succeeded') {
-        // 1C has a counterparty with the key of this client: a second one is never created; link it by hand instead.
-        throw new ApiError(409, 'ONEC_WRITE_ALREADY_CREATED', 'Контрагент этого клиента уже создан в 1С — свяжите его вручную', { refKey1c: previous.result_ref });
+        // 1C has an object with the key of this entity: a second one is never created; link it by hand instead.
+        throw new ApiError(409, 'ONEC_WRITE_ALREADY_CREATED', kind.texts.alreadyCreated, { refKey1c: previous.result_ref });
       }
       this.requireIntegrationEnabled();
-      const agent = await this.writeAgent(tx);
+      const agent = await this.writeAgent(tx, kind);
       if (previous) await this.refuseUnappliedEvidence(tx, previous.intent_id);
       // The states of the 1C sets the duplicate check relies on stay as read until the commit (a revocation or a new
       // snapshot waits for us) — the order of the autolink.
-      await tx.query(`SELECT 1 FROM onec_etl_entity_state WHERE source_id = $1 AND entity_code IN ('counterparties', 'counterparty_phones')
-                       ORDER BY source_id, entity_code FOR SHARE`, [agent.sourceId]);
-      const preview = await this.preview(tx, clientId, user, agent);
-      if (preview.stale) throw new ApiError(409, 'ONEC_MIRROR_STALE', 'Данные контрагентов 1С устарели — дождитесь очередной выгрузки 1С', { stale: preview.stale });
+      await tx.query(`SELECT 1 FROM onec_etl_entity_state WHERE source_id = $1 AND entity_code = ANY($2::text[])
+                       ORDER BY source_id, entity_code FOR SHARE`, [agent.sourceId, kind.mirrorSets.map((set) => set.code)]);
+      const preview = await this.preview(tx, kind, entityId, user, agent);
+      if (preview.stale) throw new ApiError(409, 'ONEC_MIRROR_STALE', kind.texts.mirrorStale, { stale: preview.stale });
       if (preview.issues.length > 0) throw new ApiError(422, 'ONEC_WRITE_NOT_READY', preview.issues[0]!.message, { issues: preview.issues });
       if (preview.payloadHash !== body.expectedPayloadHash) {
-        throw new ApiError(409, 'ONEC_WRITE_PAYLOAD_CHANGED', 'Данные клиента изменились — проверьте их ещё раз', { payloadHash: preview.payloadHash });
+        throw new ApiError(409, 'ONEC_WRITE_PAYLOAD_CHANGED', kind.texts.payloadChanged, { payloadHash: preview.payloadHash });
       }
       if (preview.duplicateFound) {
-        throw new ApiError(409, 'ONEC_WRITE_CANDIDATES_FOUND', 'В 1С уже есть похожий контрагент — свяжите клиента с ним', { candidates: preview.candidates });
+        throw new ApiError(409, 'ONEC_WRITE_CANDIDATES_FOUND', kind.texts.duplicateFound, { candidates: preview.candidates });
+      }
+      // The confirmation is about the list the person saw: another list (a new 1C object meanwhile) asks again.
+      if (preview.similarHash !== null && preview.similarHash !== body.confirmedSimilarHash) {
+        throw new ApiError(409, 'ONEC_WRITE_SIMILAR_UNCONFIRMED', kind.texts.similarUnconfirmed, { similar: preview.similar, similarHash: preview.similarHash });
       }
       const intentId = randomUUID();
       const generation = (await tx.query<{ g: number }>(
-        `SELECT COALESCE(max(generation), 0)::int AS g FROM onec_write_intents WHERE entity_type = 'client' AND entity_id = $1 AND command_family = $2`,
-        [clientId, FAMILY])).rows[0]!.g + 1;
+        `SELECT COALESCE(max(generation), 0)::int AS g FROM onec_write_intents WHERE entity_type = $3 AND entity_id = $1 AND command_family = $2`,
+        [entityId, kind.family, kind.entityType])).rows[0]!.g + 1;
       await tx.query('SAVEPOINT onec_write_intent');
       try {
         await tx.query(
           `INSERT INTO onec_write_intents (intent_id, source_id, agent_id, entity_type, entity_id, command_family, command_type, erp_key, generation,
                                            approved_payload, approved_payload_hash, entity_snapshot, cross_check, state, client_request_key, approved_by)
-           VALUES ($1, $2, $3, 'client', $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12::jsonb, 'in_flight', $13, $14)`,
-          [intentId, agent.sourceId, agent.agentId, clientId, FAMILY, COMMAND_TYPE, preview.payload.erpKey, generation,
-            JSON.stringify(preview.payload), preview.payloadHash, JSON.stringify({ clientName: client.name, personType: client.personType }),
-            JSON.stringify({ checkedAt: new Date().toISOString(), candidates: 0, mirror: 'fresh' }), idempotencyKey, userId],
+           VALUES ($1, $2, $3, $15, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb, $12::jsonb, 'in_flight', $13, $14)`,
+          [intentId, agent.sourceId, agent.agentId, entityId, kind.family, kind.commandType, preview.payload.erpKey, generation,
+            JSON.stringify(preview.payload), preview.payloadHash, JSON.stringify(entity.snapshot),
+            JSON.stringify({ checkedAt: new Date().toISOString(), candidates: 0, mirror: 'fresh', confirmedSimilar: preview.similar }), idempotencyKey, userId,
+            kind.entityType],
         );
       } catch (error) {
-        // The same key used at the same moment for another client of this user: never a 500, never a second write.
+        // The same key used at the same moment for another entity of this user: never a 500, never a second write.
         const failure = error as { code?: string; constraint?: string };
         if (failure.code === '23505' && failure.constraint === 'ux_onec_write_intents_request_key') {
           await tx.query('ROLLBACK TO SAVEPOINT onec_write_intent');
           throw new ApiError(409, 'ONEC_WRITE_IDEMPOTENCY_CONFLICT', 'Ключ запроса уже использован для другой записи в 1С');
         }
-        // A late answer of 1C revived the previous write of this client meanwhile.
+        // A late answer of 1C revived the previous write of this entity meanwhile.
         if (failure.code === '23505' && (failure.constraint === 'ux_onec_write_intents_live_key' || failure.constraint === 'ux_onec_write_intents_operation')) {
           await tx.query('ROLLBACK TO SAVEPOINT onec_write_intent');
-          throw new ApiError(409, 'ONEC_WRITE_IN_PROGRESS', 'Создание этого клиента в 1С уже идёт');
+          throw new ApiError(409, 'ONEC_WRITE_IN_PROGRESS', kind.texts.inProgress);
         }
         throw error;
       }
-      const attempt = await this.queueAttempt(tx, { intentId, agentId: agent.agentId, payload: preview.payload, hash: preview.payloadHash, clientId, attemptNo: 1, user, ctx });
+      const attempt = await this.queueAttempt(tx, { intentId, agentId: agent.agentId, payload: preview.payload, hash: preview.payloadHash, kind, entityId, attemptNo: 1, user, ctx });
       const where = { agentId: agent.agentId, sourceId: agent.sourceId };
-      await this.audit(tx, 'onec.write.approved', { intentId, clientId, user, ctx, where, commandId: attempt.commandId, state: 'in_flight',
-        after: { commandType: COMMAND_TYPE, generation, kind: preview.payload.kind, phones: preview.payload.phones?.length ?? 0 } });
-      await this.audit(tx, 'onec.write.attempt_queued', { intentId, clientId, user, ctx, where, commandId: attempt.commandId, state: 'in_flight', after: { attemptNo: 1 } });
+      await this.audit(tx, 'onec.write.approved', { intentId, kind, entityId, user, ctx, where, commandId: attempt.commandId, state: 'in_flight',
+        after: { commandType: kind.commandType, generation, ...kind.approvalFacts(preview.payload), confirmedSimilar: preview.similar.map((item) => item.refKey1c) } });
+      await this.audit(tx, 'onec.write.attempt_queued', { intentId, kind, entityId, user, ctx, where, commandId: attempt.commandId, state: 'in_flight', after: { attemptNo: 1 } });
       return { intentId, created: true };
     });
-    return { ...result, ...(await this.intentById(this.database, result.intentId, withDataOf(user))) };
+    return { ...result, ...(await this.intentById(this.database, result.intentId, withDataOf(kind, user))) };
   }
 
   // ------------------------------------------------------------------ retry / resolve
@@ -246,10 +249,11 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
    * click finds the attempt it created and returns it.
    */
   async retry(intentId: string, expectedAttemptNo: number, user: CurrentUser, given: WriteContext) {
+    const kind = await this.kindOfIntent(intentId);
     const userId = Number(user.id);
     const ctx: WriteContext = { ...given, correlationId: uuidOrNull(given.correlationId) ?? randomUUID() };
     await this.database.transaction(async (tx) => {
-      await this.requireRights(tx, userId);
+      await this.requireRights(tx, kind, userId);
       const intent = await this.lockIntent(tx, intentId);
       const attempts = await this.attempts(tx, intentId);
       const last = attempts[attempts.length - 1];
@@ -265,36 +269,42 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
         throw new ApiError(409, 'ONEC_WRITE_NOT_RETRYABLE', 'Эту запись нельзя повторить');
       }
       await this.refuseUnappliedEvidence(tx, intentId);
+      // 1C has already said that the object is there (to an earlier attempt or to an earlier write). A retry repeats the approval
+      // without looking for duplicates again, so it is never the way on from such an answer: the write is cancelled or resolved
+      // and a new one passes every check of a creation. The commands of the entity are held by the check above.
+      if ((await this.existsRefusals(tx, kind, intent)).length > 0) throw new ApiError(409, 'ONEC_WRITE_EXISTS_REFUSED', kind.texts.existsRefused);
       this.requireIntegrationEnabled();
       // Only the agent of the intent may execute it (the 1C key lives in its base); a blocked one would hold the attempt.
       const active = (await tx.query("SELECT 1 FROM onec_agents WHERE agent_id = $1 AND status = 'active'", [intent.agent_id])).rows.length > 0;
       if (!active) throw new ApiError(409, 'ONEC_WRITE_AGENT_BLOCKED', 'Агент 1С этой записи заблокирован — повтор невозможен');
       const attempt = await this.queueAttempt(tx, {
         intentId, agentId: intent.agent_id, payload: intent.approved_payload, hash: intent.approved_payload_hash,
-        clientId: Number(intent.entity_id), attemptNo: last.attempt_no + 1, user, ctx,
+        kind, entityId: Number(intent.entity_id), attemptNo: last.attempt_no + 1, user, ctx,
       });
       await tx.query(`UPDATE onec_write_intents SET state = 'in_flight', updated_at = now() WHERE intent_id = $1`, [intentId]);
       await this.audit(tx, 'onec.write.retried', {
-        intentId, clientId: Number(intent.entity_id), user, ctx, where: whereOf(intent), commandId: attempt.commandId, state: 'in_flight',
+        intentId, kind, entityId: Number(intent.entity_id), user, ctx, where: whereOf(intent), commandId: attempt.commandId, state: 'in_flight',
         before: { state: intent.state }, after: { attemptNo: last.attempt_no + 1 },
       });
     });
-    return this.intentById(this.database, intentId, withDataOf(user));
+    return this.intentById(this.database, intentId, withDataOf(kind, user));
   }
 
   /**
    * «Разрешить» (plan R8 §13.8): a person who looked into 1C decides an intent whose outcome is unknown or needs
-   * reconciliation — link the counterparty they found (it must be in the 1C copy and free) or state that 1C has nothing.
-   * The only command the reservation of the client lets through. One transaction: the decision, the link, the audit.
+   * reconciliation — link the object they found (it must be in the 1C copy and free), keep the link the entity has, or
+   * state that 1C has nothing.
+   * The only command the reservation of the entity lets through. One transaction: the decision, the link, the audit.
    */
   async resolve(
-    intentId: string, body: { action: 'link'; refKey1c: string } | { action: 'absent' } | { action: 'cancel' },
+    intentId: string, body: { action: 'link'; refKey1c: string; replaceLink?: true } | { action: 'keep' } | { action: 'absent' } | { action: 'cancel' },
     expected: { state: string; attemptNo: number; evidenceSeq: number }, user: CurrentUser, given: WriteContext,
   ) {
+    const kind = await this.kindOfIntent(intentId);
     const userId = Number(user.id);
     const ctx: WriteContext = { ...given, correlationId: uuidOrNull(given.correlationId) ?? randomUUID() };
-    const linkedClient = await this.database.transaction(async (tx): Promise<number | null> => {
-      await this.requireRights(tx, userId);
+    const linkedEntity = await this.database.transaction(async (tx): Promise<number | null> => {
+      await this.requireRights(tx, kind, userId);
       const intent = await this.lockIntent(tx, intentId);
       const attempts = await this.attempts(tx, intentId);
       // The decision is about what the person saw: the same state AND the same last attempt (a retry in between that
@@ -308,7 +318,7 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
       // An answer of 1C stored but not applied yet is evidence the person has not seen: the commands are held (a result
       // being stored waits for this decision) and any unapplied answer refuses it.
       await this.refuseUnappliedEvidence(tx, intentId);
-      const clientId = Number(intent.entity_id);
+      const entityId = Number(intent.entity_id);
       if (body.action === 'cancel') {
         // A write that never reached 1C may be dropped: in flight, every attempt ended with proof of no effect (none was
         // received by the agent without an answer). Anything else is a decision about 1C — «link» or «absent».
@@ -318,52 +328,56 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
         }
         await tx.query(`UPDATE onec_write_intents SET state = 'cancelled', result_code = 'CANCELLED', resolved_by = $2, resolved_at = now(), updated_at = now()
                          WHERE intent_id = $1`, [intentId, userId]);
-        await this.audit(tx, 'onec.write.cancelled', { intentId, clientId, user, ctx, where: whereOf(intent), state: 'cancelled', before: { state: intent.state } });
+        await this.audit(tx, 'onec.write.cancelled', { intentId, kind, entityId, user, ctx, where: whereOf(intent), state: 'cancelled', before: { state: intent.state } });
         return null;
       }
       if (intent.state !== 'needs_reconciliation' && intent.state !== 'outcome_unknown') {
         throw new ApiError(409, 'ONEC_WRITE_NOT_RESOLVABLE', 'Эту запись не нужно разрешать');
       }
       if (body.action === 'absent') {
-        // «1C has nothing» cannot stand next to a link of the client to a 1C counterparty.
-        if ((await this.readClient(tx, clientId, true)).ref !== null) {
-          throw new ApiError(409, 'ONEC_WRITE_CLIENT_LINKED', 'Клиент связан с контрагентом 1С — выберите, с каким контрагентом его оставить');
-        }
+        // «1C has nothing» cannot stand next to a link of the entity to a 1C object.
+        if ((await kind.read(tx, entityId, true)).ref !== null) throw new ApiError(409, kind.linkedCode, kind.texts.linkedNow);
         await tx.query(
           `UPDATE onec_write_intents SET state = 'failed_final', result_code = 'RESOLVED_ABSENT', result_ref = NULL, result_facts = NULL,
                   resolved_by = $2, resolved_at = now(), updated_at = now()
             WHERE intent_id = $1`, [intentId, userId]);
-        await this.audit(tx, 'onec.write.resolved', { intentId, clientId, user, ctx, where: whereOf(intent), state: 'failed_final', before: { state: intent.state }, after: { action: 'absent' } });
+        await this.audit(tx, 'onec.write.resolved', { intentId, kind, entityId, user, ctx, where: whereOf(intent), state: 'failed_final', before: { state: intent.state }, after: { action: 'absent' } });
+        return null;
+      }
+      const close = async (ref: string, action: 'link' | 'keep') => {
+        await tx.query(
+          `UPDATE onec_write_intents SET state = 'succeeded', result_ref = $2::uuid, result_code = 'RESOLVED_LINKED', result_facts = NULL, resolved_by = $3, resolved_at = now(),
+                  updated_at = now() WHERE intent_id = $1`, [intentId, ref, userId]);
+        await this.audit(tx, 'onec.write.resolved', { intentId, kind, entityId, user, ctx, where: whereOf(intent), state: 'succeeded', before: { state: intent.state }, after: { action, refKey1c: ref } });
+      };
+      if (body.action === 'keep') {
+        // The link the entity has at this moment, under its row lock — never the one the card was showing: somebody may have
+        // changed it meanwhile, and «keep» must not bring the old one back.
+        const current = (await kind.read(tx, entityId, true)).ref;
+        if (current === null) throw new ApiError(409, 'ONEC_WRITE_CHANGED', 'Связи с 1С уже нет — обновите страницу');
+        await close(current, 'keep');
         return null;
       }
       const ref = body.refKey1c.toLowerCase();
-      // The rule of an ordinary link: a counterparty of the source of this write, in the copy, not a folder, not marked
-      // for deletion — and it stays so until the commit (the row is held).
-      const known = (await tx.query(
-        `SELECT 1 FROM onec_etl_mirror_rows WHERE source_id = $2 AND entity_code = 'counterparties' AND lower(source_key) = $1 AND NOT deleted
-            AND missing_in_source_at IS NULL AND COALESCE(data->>'IsFolder', 'false') <> 'true' AND COALESCE(data->>'DeletionMark', 'false') <> 'true'
-          FOR SHARE`, [ref, Number(intent.source_id)])).rows.length > 0;
-      // The counterparty the client already holds may be kept even if the copy no longer offers it.
-      const held = (await this.readClient(tx, clientId, false)).ref === ref;
-      if (!known && !held) throw new ApiError(422, 'CLIENT_COUNTERPARTY_UNKNOWN', 'Такого контрагента 1С нет в загруженных данных');
-      const linked = await this.clientLinks.linkCreatedInTx(tx, {
-        clientId, refKey1c: ref, counterpartyCode: null, requestedBy: userId, intentId, commandId: null, requestId: ctx.requestId,
+      // The rule of an ordinary link, and it stays so until the commit (the row of the copy is held).
+      const known = await kind.offersRef(tx, Number(intent.source_id), ref);
+      // The object the entity already holds may be kept even if the copy no longer offers it.
+      const current = (await kind.read(tx, entityId, false)).ref;
+      const held = current === ref;
+      if (!known && !held) throw kind.unknownRefError();
+      // Another object in place of the current link is said in so many words: a card that has not seen the current link (or an
+      // earlier version of it, whose «Оставить» sent the ref it was showing) looks again instead of bringing an old link back.
+      if (current !== null && !held && body.replaceLink !== true) throw new ApiError(409, 'ONEC_WRITE_CHANGED', 'Связь с 1С изменилась — обновите страницу');
+      const linked = await kind.link(tx, {
+        id: entityId, refKey1c: ref, code: null, requestedBy: userId, intentId, commandId: null, requestId: ctx.requestId, correlationId: ctx.correlationId ?? null,
         actor: { id: user.id, username: user.username, role: user.role }, allowReplace: true,
       });
-      if (typeof linked === 'object') {
-        if (linked.conflict === 'client_merged') throw new ApiError(409, 'CLIENT_MERGED', 'Клиент объединён с другим клиентом — связь не меняется');
-        throw new ApiError(409, 'CLIENT_COUNTERPARTY_CONFLICT', linked.conflict === 'ref_taken'
-          ? 'Этот контрагент 1С уже связан с другим клиентом' : 'Клиент уже связан с другим контрагентом 1С', linked);
-      }
-      await tx.query(
-        `UPDATE onec_write_intents SET state = 'succeeded', result_ref = $2::uuid, result_code = 'RESOLVED_LINKED', result_facts = NULL, resolved_by = $3, resolved_at = now(),
-                updated_at = now() WHERE intent_id = $1`, [intentId, ref, userId]);
-      await this.audit(tx, 'onec.write.resolved', { intentId, clientId, user, ctx, where: whereOf(intent), state: 'succeeded', before: { state: intent.state }, after: { action: 'link', refKey1c: ref } });
-      return linked === 'linked' ? clientId : null;
+      if (typeof linked === 'object') throw kind.conflictError(linked.conflict);
+      await close(ref, 'link');
+      return linked === 'linked' ? entityId : null;
     });
-    // Committed: the contacts of the counterparty follow in the background, as after an ordinary link.
-    if (linkedClient !== null) this.onecContacts.syncClientsSoon([linkedClient], user, ctx.requestId);
-    return this.intentById(this.database, intentId, withDataOf(user));
+    if (linkedEntity !== null) kind.afterLinked(linkedEntity, user, ctx.requestId); // committed
+    return this.intentById(this.database, intentId, withDataOf(kind, user));
   }
 
   // ------------------------------------------------------------------ results
@@ -441,7 +455,7 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
     if (!bodyStatus && !localTerminal) return; // still with the agent (the overdue rule handles a silent one)
     if (attempt.status === 'finished' && attempt.result_sha256 === evidence && attempt.result_status !== 'overdue') return; // applied already
     const effective = bodyStatus ?? (command.status as TerminalCommandStatus);
-    const decision = decideCounterpartyAttempt(effective, evidence ? command.result_body : null, intent.erp_key, intent.approved_payload_hash);
+    const decision = this.kindOf(intent.entity_type).decide(effective, evidence ? command.result_body : null, intent.erp_key, intent.approved_payload_hash);
     await this.recordEvidence(tx, intent, attempt.attempt_id, {
       resultStatus: effective, code: decisionCode(decision), decision: decision.kind, sha: evidence,
     });
@@ -476,17 +490,18 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   private async applyDecision(
     tx: DatabaseClient, intent: IntentRow, attempt: AttemptRow, decision: AttemptDecision, agentId: string, commandId: string, ctx: WriteContext,
   ): Promise<void> {
-    const clientId = Number(intent.entity_id);
+    const kind = this.kindOf(intent.entity_type);
+    const entityId = Number(intent.entity_id);
     const requestedBy = Number(intent.approved_by);
     const intentId = intent.intent_id;
     const move = (state: OnecWriteIntentState, result: { code: string | null; ref: string | null; facts: Record<string, unknown> | null }) =>
-      this.transition(tx, intent, state, result, clientId, requestedBy, commandId, ctx);
+      this.transition(tx, intent, state, result, commandId, ctx);
 
     if (intent.state === 'succeeded' || intent.state === 'needs_reconciliation') {
       if (decision.kind !== 'succeeded') return; // recorded on the attempt; a person already decides or 1C already created
       if (intent.result_ref !== null && intent.result_ref !== decision.ref) {
-        await move('needs_reconciliation', { code: 'TWO_SUCCESSES', ref: intent.result_ref, facts: { otherRef: decision.ref } });
-        await this.onec.recordIncident(tx, { agentId, kind: 'onec_write_two_successes', dedupeKey: `onec_write_two_successes:${commandId}`, details: { state: 'needs_reconciliation' } });
+        await this.reopenForSecondObject(tx, kind, intent, decision.ref, commandId, ctx);
+        await this.onec.recordIncident(tx, { agentId, kind: 'onec_write_two_successes', dedupeKey: `onec_write_two_successes:${commandId}`, details: { state: intent.state } });
         return;
       }
       // Only the reconciliation that waited for exactly this unknown attempt closes by itself — and only when no other answer
@@ -496,7 +511,7 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
           await tx.query(
             `UPDATE onec_write_intents SET result_code = 'LATE_EVIDENCE', result_ref = $2::uuid,
                     result_facts = COALESCE(result_facts, '{}'::jsonb) || $3::jsonb, updated_at = now() WHERE intent_id = $1`,
-            [intentId, decision.ref, JSON.stringify({ counterpartyCode: decision.code, otherAnswersPending: true })]);
+            [intentId, decision.ref, JSON.stringify({ objectCode: decision.code, otherAnswersPending: true })]);
           return;
         }
         await this.linkOrReconcile(tx, intent, decision, move, 'LATE_SUCCESS', commandId, ctx);
@@ -510,13 +525,21 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
       // the same key in 1C (`DUPLICATE_ERP_KEY`) — it carries the matter; otherwise this write holds the client again.
       await this.onec.recordIncident(tx, { agentId, kind: 'onec_write_late_success', dedupeKey: `onec_write_late_evidence:${commandId}`, details: { state: intent.state } });
       const lateRef = decision.kind === 'succeeded' ? decision.ref : null;
-      const facts = decision.kind === 'succeeded' ? { counterpartyCode: decision.code } : { evidence: decision.kind };
+      const facts = decision.kind === 'succeeded' ? { objectCode: decision.code } : { evidence: decision.kind };
       // The client is held by exactly one live write (the live-key index): a newer live write carries this evidence, so a
       // person decides with it in view — it can no longer be cancelled or released as if 1C had nothing.
-      let live = await this.liveIntentOf(tx, clientId, intentId);
+      let live = await this.liveIntentOf(tx, intent);
       if (!live) {
-        await tx.query('SELECT 1 FROM clients WHERE client_id = $1 FOR NO KEY UPDATE', [clientId]); // a new generation is inserted under it
-        live = await this.liveIntentOf(tx, clientId, intentId);
+        // a new generation is inserted under this row lock
+        const gone = await this.lockEntity(tx, kind, entityId);
+        if (gone) {
+          // The entity was deleted or merged into another one after the write had ended: there is nothing to hold or to link
+          // (and no card to decide on). The answer stays on the write (its ref and code), with the incident above for a
+          // person — never a failure repeated by the relay, never a reservation nobody can release.
+          await move('failed_final', { code: `LATE_EVIDENCE_ENTITY_${gone.toUpperCase()}`, ref: lateRef, facts });
+          return;
+        }
+        live = await this.liveIntentOf(tx, intent);
       }
       if (!live) {
         await move('needs_reconciliation', { code: 'LATE_EVIDENCE', ref: lateRef, facts });
@@ -556,10 +579,9 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
         const auditId = await auditService.record(tx, {
           event: 'onec.write.attempt_ended', entityType: 'onec_write_intent', entityId: intentId,
           actorUserId: null, actorUsername: 'system:onec-write', actorRole: 'system', requestId: ctx.requestId, source: SOURCE,
-          relatedClientId: clientId, relatedUserId: requestedBy,
-          relatedEntities: [{ entityType: 'client', entityId: clientId }],
+          ...relatedOf(kind.entityType, entityId), relatedUserId: requestedBy,
           after: { attemptNo: attempt.attempt_no, resultCode: decision.code, state: intent.state },
-          metadata: { intentId, commandId, commandType: COMMAND_TYPE, correlationId: ctx.correlationId ?? null },
+          metadata: { intentId, commandId, commandType: intent.command_type, correlationId: ctx.correlationId ?? null },
         });
         await this.onec.insertAuditLink(tx, auditId, { actorKind: 'system', ...whereOf(intent), commandId, requestId: ctx.requestId, correlationId: uuidOrNull(ctx.correlationId) });
         return;
@@ -588,10 +610,32 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
     return pending;
   }
 
-  private async liveIntentOf(tx: DatabaseClient, clientId: number, exceptIntentId: string): Promise<IntentRow | null> {
+  /** The row lock of the entity; not null — it is gone for writes: deleted, or merged into another one. */
+  private async lockEntity(tx: DatabaseClient, kind: OnecWriteKind, entityId: number): Promise<'deleted' | 'merged' | null> {
+    try {
+      return (await kind.read(tx, entityId, true)).merged ? 'merged' : null;
+    } catch (error) {
+      if (error instanceof ApiError && error.statusCode === 404) return 'deleted';
+      throw error;
+    }
+  }
+
+  /**
+   * 1C has a second object for a write that already has one: a person decides. When the write had succeeded and its entity
+   * is gone meanwhile, there is nobody to decide for — the write stays finished and keeps both refs.
+   */
+  private async reopenForSecondObject(tx: DatabaseClient, kind: OnecWriteKind, intent: IntentRow, otherRef: string, commandId: string, ctx: WriteContext): Promise<void> {
+    const gone = intent.state === 'succeeded' ? await this.lockEntity(tx, kind, Number(intent.entity_id)) : null;
+    await this.transition(tx, intent, gone ? 'succeeded' : 'needs_reconciliation',
+      { code: gone ? `TWO_SUCCESSES_ENTITY_${gone.toUpperCase()}` : 'TWO_SUCCESSES', ref: intent.result_ref, facts: { otherRef } }, commandId, ctx);
+  }
+
+  /** Another live write of the same entity and family. */
+  private async liveIntentOf(tx: DatabaseClient, intent: IntentRow): Promise<IntentRow | null> {
     return (await tx.query<IntentRow>(
-      `SELECT * FROM onec_write_intents WHERE entity_type = 'client' AND entity_id = $1 AND command_family = $2 AND intent_id <> $3
-          AND state NOT IN ('failed_final', 'cancelled') ORDER BY generation DESC LIMIT 1 FOR UPDATE`, [clientId, FAMILY, exceptIntentId])).rows[0] ?? null;
+      `SELECT * FROM onec_write_intents WHERE entity_type = $4 AND entity_id = $1 AND command_family = $2 AND intent_id <> $3
+          AND state NOT IN ('failed_final', 'cancelled') ORDER BY generation DESC LIMIT 1 FOR UPDATE`,
+      [intent.entity_id, intent.command_family, intent.intent_id, intent.entity_type])).rows[0] ?? null;
   }
 
   /** A live write learns of evidence of an earlier generation (1C has, or may have, an object for the same key). */
@@ -600,11 +644,9 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     await tx.query('UPDATE onec_write_intents SET evidence_seq = evidence_seq + 1, updated_at = now() WHERE intent_id = $1', [live.intent_id]);
     live.evidence_seq += 1;
-    const clientId = Number(live.entity_id);
-    const requestedBy = Number(live.approved_by);
     if (live.state === 'succeeded') {
       if (lateRef !== null && live.result_ref !== lateRef) {
-        await this.transition(tx, live, 'needs_reconciliation', { code: 'TWO_SUCCESSES', ref: live.result_ref, facts: { otherRef: lateRef } }, clientId, requestedBy, commandId, ctx);
+        await this.reopenForSecondObject(tx, this.kindOf(live.entity_type), live, lateRef, commandId, ctx);
       }
       return;
     }
@@ -618,7 +660,7 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
         [live.intent_id, code, lateRef, JSON.stringify({ earlierGeneration: true, otherRef: lateRef })]);
       return;
     }
-    await this.transition(tx, live, 'needs_reconciliation', { code: 'LATE_EVIDENCE', ref: lateRef, facts: { ...facts, earlierGeneration: true } }, clientId, requestedBy, commandId, ctx);
+    await this.transition(tx, live, 'needs_reconciliation', { code: 'LATE_EVIDENCE', ref: lateRef, facts: { ...facts, earlierGeneration: true } }, commandId, ctx);
   }
 
   private async linkOrReconcile(
@@ -626,15 +668,15 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
     move: (state: OnecWriteIntentState, result: { code: string | null; ref: string | null; facts: Record<string, unknown> | null }) => Promise<void>,
     code: string | null, commandId: string, ctx: WriteContext,
   ): Promise<void> {
-    const linked = await this.clientLinks.linkCreatedInTx(tx as TransactionClient, {
-      clientId: Number(intent.entity_id), refKey1c: decision.ref, counterpartyCode: decision.code, requestedBy: Number(intent.approved_by),
-      intentId: intent.intent_id, commandId, requestId: ctx.requestId,
+    const linked = await this.kindOf(intent.entity_type).link(tx as TransactionClient, {
+      id: Number(intent.entity_id), refKey1c: decision.ref, code: decision.code, requestedBy: Number(intent.approved_by),
+      intentId: intent.intent_id, commandId, requestId: ctx.requestId, correlationId: ctx.correlationId ?? null,
     });
     if (typeof linked === 'object') {
       await move('needs_reconciliation', { code: `LINK_${linked.conflict.toUpperCase()}`, ref: decision.ref, facts: { via: decision.via } });
       return;
     }
-    await move('succeeded', { code, ref: decision.ref, facts: { counterpartyCode: decision.code, via: decision.via } });
+    await move('succeeded', { code, ref: decision.ref, facts: { objectCode: decision.code, via: decision.via } });
   }
 
   /**
@@ -682,8 +724,10 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   private async transition(
     tx: DatabaseClient, intent: IntentRow, state: OnecWriteIntentState,
     result: { code: string | null; ref: string | null; facts: Record<string, unknown> | null },
-    clientId: number, requestedBy: number, commandId: string, ctx: WriteContext,
+    commandId: string, ctx: WriteContext,
   ): Promise<void> {
+    const entityId = Number(intent.entity_id);
+    const requestedBy = Number(intent.approved_by);
     await tx.query(
       `UPDATE onec_write_intents SET state = $2, result_code = $3, result_ref = COALESCE($4::uuid, result_ref),
               result_facts = COALESCE($5::jsonb, result_facts), updated_at = now() WHERE intent_id = $1`,
@@ -694,12 +738,11 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
     const auditId = await auditService.record(tx, {
       event, entityType: 'onec_write_intent', entityId: intent.intent_id,
       actorUserId: null, actorUsername: 'system:onec-write', actorRole: 'system', requestId: ctx.requestId, source: SOURCE,
-      relatedClientId: clientId, relatedUserId: requestedBy,
-      relatedEntities: [{ entityType: 'client', entityId: clientId }],
+      ...relatedOf(intent.entity_type, entityId), relatedUserId: requestedBy,
       statusField: 'state', statusCode: state,
       before: { state: intent.state },
       after: { state, resultCode: result.code, refKey1c: result.ref },
-      metadata: { intentId: intent.intent_id, commandId, commandType: COMMAND_TYPE, correlationId: ctx.correlationId ?? null },
+      metadata: { intentId: intent.intent_id, commandId, commandType: intent.command_type, correlationId: ctx.correlationId ?? null },
     });
     await this.onec.insertAuditLink(tx, auditId, {
       actorKind: 'system', ...whereOf(intent), commandId, requestId: ctx.requestId, correlationId: uuidOrNull(ctx.correlationId),
@@ -710,8 +753,8 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
         `INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload_json, idempotency_key)
          VALUES ('onec.write.attention', 'onec_write_intent', $1, $2::jsonb, $3) ON CONFLICT DO NOTHING`,
         [intent.intent_id, JSON.stringify({
-          eventId: randomUUID(), eventType: 'onec.write.attention', intentId: intent.intent_id, commandType: COMMAND_TYPE,
-          entityType: 'client', clientId, state, resultCode: result.code, requestedBy,
+          eventId: randomUUID(), eventType: 'onec.write.attention', intentId: intent.intent_id, commandType: intent.command_type,
+          entityType: intent.entity_type, entityId, ...(intent.entity_type === 'client' ? { clientId: entityId } : { filmId: entityId }), state, resultCode: result.code, requestedBy,
           actor: 'system', actorUserId: null, requestId: ctx.requestId, correlationId: ctx.correlationId ?? null, source: SOURCE,
         }), `onec-write:${intent.intent_id}:${state}`],
       );
@@ -722,18 +765,18 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
 
   private async queueAttempt(
     tx: DatabaseClient,
-    input: { intentId: string; agentId: string; payload: CounterpartyPayload; hash: string; clientId: number; attemptNo: number; user: CurrentUser; ctx: WriteContext },
+    input: { intentId: string; agentId: string; payload: WritePayload; hash: string; kind: OnecWriteKind; entityId: number; attemptNo: number; user: CurrentUser; ctx: WriteContext },
   ): Promise<{ attemptId: string; commandId: string }> {
     const { command } = await this.commands.enqueue(tx, {
       agentId: input.agentId,
-      commandType: COMMAND_TYPE,
-      payload: input.payload as unknown as Record<string, unknown>,
-      orderingKey: `client:${input.clientId}`,
+      commandType: input.kind.commandType,
+      payload: input.payload,
+      orderingKey: `${input.kind.entityType}:${input.entityId}`,
       correlationId: isUuid(input.ctx.correlationId) ? input.ctx.correlationId : null,
       requestedBy: { userId: input.user.id, displayName: input.user.username },
       sourceModule: ONEC_WRITE_SOURCE_MODULE,
-      sourceEntityType: 'client',
-      sourceEntityId: String(input.clientId),
+      sourceEntityType: input.kind.entityType,
+      sourceEntityId: String(input.entityId),
       idempotencyKey: `onec-write:${input.intentId}:${input.attemptNo}`,
     });
     if (command.payloadHash !== input.hash) throw new Error('1C write: the queued payload differs from the approved one');
@@ -753,109 +796,116 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Rights read again in the transaction (a revocation either waits for the commit or is seen here). */
-  private async requireRights(tx: DatabaseClient, userId: number): Promise<void> {
+  private async requireRights(tx: DatabaseClient, kind: OnecWriteKind, userId: number): Promise<void> {
     await tx.query('SELECT version FROM permissions_state WHERE id = true FOR SHARE');
     const snapshot = await this.permissions.loadUserAuthorization(userId, tx);
-    if (!snapshot || !snapshot.isActive || !COUNTERPARTY_WRITE_PERMISSIONS.every((permission) => snapshot.permissions.includes(permission))) {
+    if (!snapshot || !snapshot.isActive || !kind.permissions.every((permission) => snapshot.permissions.includes(permission))) {
       throw new ApiError(403, 'FORBIDDEN', 'Недостаточно прав для записи в 1С');
     }
   }
 
-  /** The agent that executes ERP writes: the only active agent with `counterparty.ensure` in its published configuration. */
-  private async writeAgent(client: DatabaseClient): Promise<{ agentId: string; sourceId: number }> {
-    const found = await this.findWriteAgent(client);
-    if (found === 'none') throw new ApiError(422, 'ONEC_WRITE_NOT_ENABLED', 'Создание контрагентов в 1С ещё не включено');
-    if (found === 'ambiguous') throw new ApiError(422, 'ONEC_WRITE_AGENT_AMBIGUOUS', 'Создание контрагентов включено у нескольких агентов 1С');
+  /** The agent that executes ERP writes: the only active agent with the command of the kind in its published configuration. */
+  private async writeAgent(client: DatabaseClient, kind: OnecWriteKind): Promise<{ agentId: string; sourceId: number }> {
+    const found = await this.findWriteAgent(client, kind);
+    if (found === 'none') throw new ApiError(422, 'ONEC_WRITE_NOT_ENABLED', kind.texts.notEnabled);
+    if (found === 'ambiguous') throw new ApiError(422, 'ONEC_WRITE_AGENT_AMBIGUOUS', kind.texts.agentAmbiguous);
     return found;
   }
 
-  private async findWriteAgent(client: DatabaseClient): Promise<{ agentId: string; sourceId: number } | 'none' | 'ambiguous'> {
+  private async findWriteAgent(client: DatabaseClient, kind: OnecWriteKind): Promise<{ agentId: string; sourceId: number } | 'none' | 'ambiguous'> {
     const rows = (await client.query<{ agent_id: string; source_id: string }>(
       `SELECT a.agent_id, a.source_id FROM onec_agents a
          JOIN onec_agent_config_versions v ON v.agent_id = a.agent_id AND v.status = 'published'
         WHERE a.status = 'active' AND (v.configuration_canonical::jsonb -> 'commandTypes') ? $1
-        ORDER BY a.agent_id`, [COMMAND_TYPE])).rows;
+        ORDER BY a.agent_id`, [kind.commandType])).rows;
     if (rows.length === 0) return 'none';
     if (rows.length > 1) return 'ambiguous';
     return { agentId: rows[0]!.agent_id, sourceId: Number(rows[0]!.source_id) };
   }
 
   /**
-   * What would be sent, whether the 1C copy is fresh enough to look for duplicates (R8 §3.1, §13.10) and the candidates
-   * (R8 §3.2): an equal phone or an equal normalized name of a counterparty that is not a folder nor marked for deletion.
+   * What would be sent, whether the 1C copy is fresh enough to look for duplicates (R8 §3.1, §13.10), the objects 1C already
+   * has (they refuse the creation, R8 §3.2) and the similar ones (they need the person's confirmation).
    */
-  private async preview(client: DatabaseClient, clientId: number, user: CurrentUser, agent: { agentId: string; sourceId: number } | 'none' | 'ambiguous') {
-    const row = await this.readClient(client, clientId, false);
-    const phones = (await client.query<{ phone_number: string; is_primary: boolean | null; phone_type: string | null }>(
-      'SELECT phone_number, is_primary, phone_type FROM client_phones WHERE client_id = $1 ORDER BY is_primary DESC NULLS LAST, phone_id', [clientId])).rows;
-    const built = counterpartyPayload(
-      { clientId, name: row.name, personType: row.personType },
-      phones.map((phone) => ({ number: phone.phone_number, isPrimary: phone.is_primary === true, type: phone.phone_type })),
-    );
+  private async preview(
+    client: DatabaseClient, kind: OnecWriteKind, entityId: number, user: CurrentUser, agent: { agentId: string; sourceId: number } | 'none' | 'ambiguous',
+  ) {
+    const entity = await kind.read(client, entityId, false);
+    const built = await kind.payload(client, entity);
     const issues: WriteIssue[] = [...built.issues];
     const checked = checkCommandPayload(built.payload);
     if (!checked.ok) issues.push({ code: checked.code, message: checked.message });
-    if (!row.active) issues.push({ code: 'CLIENT_INACTIVE', message: 'Клиент неактивен' });
+    issues.push(...entity.issues);
     if (!this.runtime.get().enabled) issues.push({ code: 'ONEC_INTEGRATION_DISABLED', message: 'Интеграция с 1С выключена' });
-    if (agent === 'none') issues.push({ code: 'ONEC_WRITE_NOT_ENABLED', message: 'Создание контрагентов в 1С ещё не включено' });
-    if (agent === 'ambiguous') issues.push({ code: 'ONEC_WRITE_AGENT_AMBIGUOUS', message: 'Создание контрагентов включено у нескольких агентов 1С' });
+    if (agent === 'none') issues.push({ code: 'ONEC_WRITE_NOT_ENABLED', message: kind.texts.notEnabled });
+    if (agent === 'ambiguous') issues.push({ code: 'ONEC_WRITE_AGENT_AMBIGUOUS', message: kind.texts.agentAmbiguous });
     // The copy of the source the write would go to; without an agent there is nothing to compare with.
-    const stale = typeof agent === 'object' ? await this.mirrorStale(client, agent.sourceId) : null;
-    // Which counterparty of 1C matches the client (and by which phone) is 1C data: shown only with «данные контрагента 1С».
-    const withData = user.permissions.includes(CLIENT_ONEC_DATA_VIEW);
-    // Only the copy of the base the write goes to (another base's counterparty is not a duplicate there).
-    const candidates = (typeof agent === 'object' ? await this.clientLinks.candidates(clientId, null, client, agent.sourceId) : [])
-      .filter((candidate) => candidate.matchedBy.includes('name') || candidate.matchedBy.includes('phone'))
-      .map((candidate): CounterpartyCandidateView => ({
-        // An empty name of 1C falls back to the key in the copy: never shown — «—» instead (rules of the UI).
-        refKey1c: candidate.refKey1c, name: candidate.name.toLowerCase() === candidate.refKey1c.toLowerCase() ? '—' : candidate.name, code: candidate.code,
-        matchedBy: candidate.matchedBy.filter((reason) => reason === 'name' || reason === 'phone'),
-        linkedClientName: candidate.clientId !== null && candidate.clientId !== clientId ? candidate.clientName : null,
-      }));
+    const stale = typeof agent === 'object' ? await this.mirrorStale(client, kind, agent.sourceId) : null;
+    if (typeof agent === 'object' && checked.ok && (await this.existsRefusals(client, kind, { entity_id: entityId, source_id: agent.sourceId, approved_payload: built.payload, approved_payload_hash: checked.hash })).some((refusal) => refusal.pending)) {
+      issues.push({ code: 'ONEC_WRITE_EXISTS_PENDING', message: kind.texts.existsPending });
+    }
+    const found = typeof agent === 'object' ? await kind.duplicates(client, entity, agent.sourceId) : { blocking: [], similar: [] };
+    // Which object of 1C matches the entity is 1C data: shown only with the data right of the kind.
+    const withData = withDataOf(kind, user);
     return {
       payload: built.payload,
       payloadHash: checked.ok ? checked.hash : null,
-      // The phones are personal data of the client: shown to whoever may edit the client; never logged.
       issues,
       stale,
-      // Without the right to see 1C data: only that a similar counterparty exists, never which one.
-      candidates: withData ? candidates : [],
-      duplicateFound: candidates.length > 0,
-      ready: issues.length === 0 && stale === null && candidates.length === 0,
+      // Without the right to see 1C data: only that such an object exists, never which one.
+      candidates: withData ? found.blocking : [],
+      duplicateFound: found.blocking.length > 0,
+      similar: withData ? found.similar : [],
+      /** Null — nothing similar; otherwise the creation must send it back as the confirmation of this list. */
+      similarHash: found.similar.length > 0 ? similarHashOf(found.similar, checked.ok ? checked.hash : '') : null,
+      ready: issues.length === 0 && stale === null && found.blocking.length === 0,
     };
   }
 
+  /**
+   * The refusals of 1C «the object is already there» for this payload or one it would not tell apart (`sameObject`), from any
+   * attempt of any write of the entity: a late refusal changes no finished write, and a later generation may have been
+   * cancelled. `pending` — the 1C copy is not newer than the answer, so the duplicate check cannot see the object yet and the
+   * answer itself keeps a creation refused (R8 §3.2). Newer is what was published, not what was tried: a personal set by its
+   * accepted `snapshot_version`, another one by a read that ended well.
+   */
+  private async existsRefusals(
+    client: DatabaseClient, kind: OnecWriteKind, request: { entity_id: string | number; source_id: string | number; approved_payload: WritePayload; approved_payload_hash: string },
+  ): Promise<Array<{ pending: boolean }>> {
+    const refused = (await client.query<{ payload: WritePayload; hash: string; pending: boolean }>(
+      `SELECT i.approved_payload AS payload, i.approved_payload_hash AS hash,
+              EXISTS (SELECT 1 FROM unnest($6::text[], $7::boolean[]) AS need(code, personal)
+                       WHERE NOT EXISTS (SELECT 1 FROM onec_etl_entity_state s WHERE s.source_id = i.source_id AND s.entity_code = need.code
+                                            AND CASE WHEN need.personal THEN s.revoked_at IS NULL AND s.snapshot_version > COALESCE(c.result_received_at, a.finished_at)
+                                                     ELSE s.last_status = 'done' AND s.last_snapshot_at > COALESCE(c.result_received_at, a.finished_at) END)) AS pending
+         FROM onec_write_intents i JOIN onec_write_attempts a ON a.intent_id = i.intent_id JOIN onec_agent_commands c ON c.command_id = a.command_id
+        WHERE i.entity_type = $1 AND i.entity_id = $2 AND i.command_family = $3 AND i.source_id = $4 AND a.result_code = $5`,
+      [kind.entityType, request.entity_id, kind.family, request.source_id, kind.existsCode, kind.mirrorSets.map((set) => set.code), kind.mirrorSets.map((set) => set.personal)])).rows;
+    return refused.filter((row) => row.hash === request.approved_payload_hash || kind.sameObject(row.payload, request.approved_payload));
+  }
+
   /** Null when fresh; otherwise which set is stale. */
-  private async mirrorStale(client: DatabaseClient, sourceId: number): Promise<string | null> {
-    const rows = (await client.query<{ entity_code: string; fresh: boolean }>(
+  private async mirrorStale(client: DatabaseClient, kind: OnecWriteKind, sourceId: number): Promise<string | null> {
+    const rows = (await client.query<{ entity_code: string; accepted: boolean; live: boolean }>(
       `SELECT s.entity_code,
-              CASE WHEN s.entity_code = 'counterparties'
-                   THEN s.last_status = 'done' AND s.last_snapshot_at >= now() - ($2::bigint * interval '1 millisecond')
-                   ELSE s.revoked_at IS NULL AND s.snapshot_rejected_reason IS NULL AND s.snapshot_version IS NOT NULL
-                        AND s.snapshot_version >= now() - ($3::bigint * interval '1 millisecond')
-                        AND s.last_snapshot_at >= now() - ($2::bigint * interval '1 millisecond') END AS fresh
+              COALESCE(s.last_status = 'done' AND s.last_snapshot_at >= now() - ($2::bigint * interval '1 millisecond'), false) AS accepted,
+              COALESCE(s.revoked_at IS NULL AND s.snapshot_rejected_reason IS NULL AND s.snapshot_version IS NOT NULL
+                       AND s.snapshot_version >= now() - ($3::bigint * interval '1 millisecond')
+                       AND s.last_snapshot_at >= now() - ($2::bigint * interval '1 millisecond'), false) AS live
          FROM onec_etl_entity_state s
-        WHERE s.entity_code IN ('counterparties', 'counterparty_phones') AND s.source_id = $1`,
-      [sourceId, ONEC_WRITE_MIRROR_MAX_AGE_MS, PERSONAL_DATA_TTL_MS])).rows;
-    for (const code of ['counterparties', 'counterparty_phones']) {
-      const own = rows.filter((row) => row.entity_code === code);
-      if (own.length === 0 || own.some((row) => !row.fresh)) return code;
+        WHERE s.entity_code = ANY($4::text[]) AND s.source_id = $1`,
+      [sourceId, ONEC_WRITE_MIRROR_MAX_AGE_MS, PERSONAL_DATA_TTL_MS, kind.mirrorSets.map((set) => set.code)])).rows;
+    for (const set of kind.mirrorSets) {
+      const row = rows.find((candidate) => candidate.entity_code === set.code);
+      if (!row || !(set.personal ? row.live : row.accepted)) return set.code;
     }
     return null;
   }
 
-  private async readClient(client: DatabaseClient, clientId: number, lock: boolean) {
-    const row = (await client.query<{ client_name: string; ref: string | null; is_active: boolean; person_type: string | null }>(
-      `SELECT client_name::text AS client_name, lower(ref_key_1c::text) AS ref, is_active, person_type FROM clients WHERE client_id = $1
-       ${lock ? 'FOR NO KEY UPDATE' : ''}`, [clientId])).rows[0];
-    if (!row) throw new ApiError(404, 'CLIENT_NOT_FOUND', 'Клиент не найден');
-    return { name: row.client_name, ref: row.ref, active: row.is_active, personType: row.person_type };
-  }
-
-  private async latestIntent(client: DatabaseClient, clientId: number): Promise<IntentRow | null> {
+  private async latestIntent(client: DatabaseClient, kind: OnecWriteKind, entityId: number): Promise<IntentRow | null> {
     return (await client.query<IntentRow>(
-      `SELECT * FROM onec_write_intents WHERE entity_type = 'client' AND entity_id = $1 AND command_family = $2
-        ORDER BY (state NOT IN ('failed_final', 'cancelled')) DESC, generation DESC LIMIT 1`, [clientId, FAMILY])).rows[0] ?? null;
+      `SELECT * FROM onec_write_intents WHERE entity_type = $3 AND entity_id = $1 AND command_family = $2
+        ORDER BY (state NOT IN ('failed_final', 'cancelled')) DESC, generation DESC LIMIT 1`, [entityId, kind.family, kind.entityType])).rows[0] ?? null;
   }
 
   private async intentByRequestKey(client: DatabaseClient, userId: number, key: string): Promise<IntentRow | null> {
@@ -875,10 +925,15 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   async intentById(client: DatabaseClient, intentId: string, withData = false) {
     const intent = (await client.query<IntentRow>('SELECT * FROM onec_write_intents WHERE intent_id = $1', [intentId])).rows[0];
     if (!intent) throw new ApiError(404, 'ONEC_WRITE_NOT_FOUND', 'Запись в 1С не найдена');
-    return { intent: this.intentView(intent, await this.attempts(client, intentId), await this.unprovenAttempts(client, intentId, null), withData) };
+    return { intent: await this.intentView(client, intent, await this.attempts(client, intentId), withData) };
   }
 
-  /** The entity of an intent, for the route's rights check (only clients in this slice). */
+  /** The kind never changes for an intent: read without a lock, the rights are checked by it inside the transaction. */
+  private async kindOfIntent(intentId: string): Promise<OnecWriteKind> {
+    return this.kindOf((await this.intentEntity(intentId))?.entityType ?? '');
+  }
+
+  /** The entity of an intent, for the route's rights check. */
   async intentEntity(intentId: string): Promise<{ entityType: string; entityId: number } | null> {
     const row = (await this.database.query<{ entity_type: string; entity_id: string }>(
       'SELECT entity_type, entity_id FROM onec_write_intents WHERE intent_id = $1', [intentId])).rows[0];
@@ -886,18 +941,21 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** No internal ids of 1C or commands for people: the intent id stays only as the key of the actions (rules of the UI). */
-  private intentView(intent: IntentRow, attempts: AttemptRow[], unproven: number, withData: boolean) {
+  private async intentView(client: DatabaseClient, intent: IntentRow, attempts: AttemptRow[], withData: boolean) {
+    const unproven = await this.unprovenAttempts(client, intent.intent_id, null);
     const last = attempts[attempts.length - 1] ?? null;
     const retryable = (intent.state === 'in_flight' || intent.state === 'outcome_unknown') && last !== null && last.status === 'finished'
       && (last.outcome_unknown || (last.result_status !== null && RETRYABLE_RESULTS.has(last.result_status)));
+    const existsRefused = retryable && (await this.existsRefusals(client, this.kindOf(intent.entity_type), intent)).length > 0;
     const facts = intent.result_facts ?? {};
     return {
       intentId: intent.intent_id,
       commandType: intent.command_type,
       state: intent.state,
       resultCode: intent.result_code,
-      counterpartyCode: typeof facts.counterpartyCode === 'string' ? facts.counterpartyCode : null,
-      // Which 1C counterparty 1C named as similar is 1C data: only with «данные контрагента 1С».
+      // `counterpartyCode` — the writes of slice C3 before the second kind.
+      objectCode: typeof facts.objectCode === 'string' ? facts.objectCode : typeof facts.counterpartyCode === 'string' ? facts.counterpartyCode : null,
+      // Which object 1C named as existing is 1C data: only with the data right of the kind.
       candidates: withData && Array.isArray(facts.candidates) ? facts.candidates : [],
       approvedAt: intent.approved_at,
       updatedAt: intent.updated_at,
@@ -905,7 +963,9 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
       attemptStatus: last?.status ?? null,
       attemptResult: last?.result_status ?? null,
       attemptCode: last?.result_code ?? null,
-      canRetry: retryable,
+      canRetry: retryable && !existsRefused,
+      // «Повторить» would be offered but for the answer of 1C «the object is already there» (the rule of `retry`).
+      existsRefused,
       canResolve: (intent.state === 'needs_reconciliation' || intent.state === 'outcome_unknown') && last?.status !== 'queued',
       // «Отменить»: in flight, nothing open, every attempt proven to have created nothing (the rule of `resolve`).
       canCancel: intent.state === 'in_flight' && last !== null && last.status === 'finished' && unproven === 0,
@@ -915,18 +975,17 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
 
   private async audit(
     tx: DatabaseClient, event: string,
-    input: { intentId: string; clientId: number; user: CurrentUser; ctx: WriteContext; where: { agentId: string; sourceId: number };
+    input: { intentId: string; kind: OnecWriteKind; entityId: number; user: CurrentUser; ctx: WriteContext; where: { agentId: string; sourceId: number };
       commandId?: string; state: OnecWriteIntentState; before?: Record<string, unknown>; after?: Record<string, unknown> },
   ): Promise<void> {
     const auditId = await auditService.record(tx, {
       event, entityType: 'onec_write_intent', entityId: input.intentId,
       actorUserId: Number(input.user.id), actorUsername: input.user.username, actorRole: input.user.role,
       requestId: input.ctx.requestId, source: SOURCE,
-      relatedClientId: input.clientId,
-      relatedEntities: [{ entityType: 'client', entityId: input.clientId }],
+      ...relatedOf(input.kind.entityType, input.entityId),
       statusField: 'state', statusCode: input.state,
       before: input.before ?? null, after: input.after ?? null,
-      metadata: { intentId: input.intentId, commandId: input.commandId ?? null, commandType: COMMAND_TYPE, correlationId: input.ctx.correlationId ?? null },
+      metadata: { intentId: input.intentId, commandId: input.commandId ?? null, commandType: input.kind.commandType, correlationId: input.ctx.correlationId ?? null },
     });
     // Normalized links of the 1C module: the audit of a write is found by its command, agent and correlation.
     await this.onec.insertAuditLink(tx, auditId, {
@@ -935,7 +994,18 @@ export class OnecWriteService implements OnModuleInit, OnModuleDestroy {
   }
 }
 
-const withDataOf = (user: CurrentUser) => user.permissions.includes(CLIENT_ONEC_DATA_VIEW);
+const withDataOf = (kind: OnecWriteKind, user: CurrentUser) => user.permissions.includes(kind.dataPermission);
+/** Normalized audit dimensions of the written entity. */
+const relatedOf = (entityType: string, entityId: number) => ({
+  ...(entityType === 'client' ? { relatedClientId: entityId } : {}),
+  relatedEntities: [{ entityType, entityId }],
+});
+/**
+ * The confirmation «none of these is it» binds to what is being created and to what the person saw of every object (name, code,
+ * who holds it), whatever the order of the list: another name of the entity is another question about the same list.
+ */
+const similarHashOf = (similar: WriteDuplicates['similar'], payloadHash: string) =>
+  createHash('sha256').update(`${payloadHash}\n`).update(similar.map((item) => JSON.stringify(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)))).sort().join('\n')).digest('hex');
 const whereOf = (intent: Pick<IntentRow, 'agent_id' | 'source_id'>) => ({ agentId: intent.agent_id, sourceId: Number(intent.source_id) });
 const uuidOrNull = (value: string | null | undefined): string | null => (isUuid(value) ? value : null);
 

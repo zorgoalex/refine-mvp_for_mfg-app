@@ -321,7 +321,7 @@ function CommandDetailsDrawer({
       {detail && (
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
           {erpWrite && isRedacted(detail.payload) ? (
-            <Alert type="info" showIcon message="Данные команды скрыты: нужны права на клиента (просмотр и правка), «Клиенты: данные контрагента 1С» и «1С: создавать документы и справочники»" />
+            <Alert type="info" showIcon message="Данные команды скрыты: нужны право «1С: создавать документы и справочники» и права на саму запись: для клиента — просмотр, правка и «Клиенты: данные контрагента 1С», для плёнки — управление справочниками" />
           ) : null}
           <Descriptions column={1} size="small" bordered>
             {erpWrite ? null : (
@@ -341,7 +341,7 @@ function CommandDetailsDrawer({
             <Descriptions.Item label="Источник">{onecCommandSourceLabel(detail)}</Descriptions.Item>
             {erpWrite ? (
               // A write of an ERP entity into 1C: its name, never ids (plan 1c-agent R8 §9).
-              <Descriptions.Item label="Клиент">{detail.entityLabel ?? '—'}</Descriptions.Item>
+              <Descriptions.Item label={detail.sourceEntityType === 'film' ? 'Плёнка' : 'Клиент'}>{detail.entityLabel ?? '—'}</Descriptions.Item>
             ) : (
               <>
                 <Descriptions.Item label="Ключ упорядочивания">{detail.orderingKey ?? '—'}</Descriptions.Item>
