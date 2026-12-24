@@ -79,16 +79,21 @@ export interface ReportedReactor {
   displayName: string | null;
   username: string | null;
   reactedAt: string | null;
+  /** Reactions of the set this person left, as reported; absent = unknown. */
+  reactions?: string[];
 }
 
 export interface OpenEpisode {
   signalId: number;
   peerType: PeerType | 'anonymous';
   peerId: string;
+  /** Stored reactions; null = unknown. */
+  reactions?: string[] | null;
 }
 
 export interface EpisodeDiff {
-  open: Array<ReportedReactor | { peerType: 'anonymous'; peerId: '0'; displayName: null; username: null; reactedAt: null }>;
+  open: Array<ReportedReactor | { peerType: 'anonymous'; peerId: '0'; displayName: null; username: null; reactedAt: null;
+    reactions?: undefined }>;
   close: number[];
 }
 
@@ -129,6 +134,46 @@ function uniqueReactors(reactors: readonly ReportedReactor[]): ReportedReactor[]
     seen.add(key);
     return true;
   });
+}
+
+/** Reported reactions → those of the set, canonical, in the set's order, without repeats; nothing left = unknown. */
+export function knownReactions(values: readonly string[] | undefined, set: readonly string[]): string[] | null {
+  const seen = new Set((values ?? []).map(canonicalReaction));
+  const known = set.filter((reaction) => seen.has(reaction));
+  return known.length > 0 ? known : null;
+}
+
+export interface EpisodeReactionChange { signalId: number; before: string[] | null; after: string[] }
+
+/**
+ * Which open episodes get another «какая реакция» value. Descriptive only: episodes, origin and packet signals never
+ * depend on it. Only what one reading really showed for the person is stored — nothing is merged across readings or
+ * inferred from the message — and unknown never replaces known. A cut-off list may miss the person's second reaction,
+ * so it only fills an unknown value, unless a single reaction of the set stands on the message.
+ */
+export function episodeReactionChanges(input: {
+  authors: { state: AuthorsState; reactors: ReportedReactor[] } | null;
+  messageReactions: string[] | null;
+  open: readonly OpenEpisode[];
+  closed: readonly number[];
+  set: readonly string[];
+}): EpisodeReactionChange[] {
+  const reactors = input.authors?.state === 'unavailable' ? [] : uniqueReactors(input.authors?.reactors ?? []);
+  const observed = new Map(reactors.map((reactor) => [`${reactor.peerType}:${reactor.peerId}`,
+    knownReactions(reactor.reactions, input.set)]));
+  const fullReading = input.authors?.state === 'complete' || input.messageReactions?.length === 1;
+  const changes: EpisodeReactionChange[] = [];
+  for (const episode of input.open) {
+    if (input.closed.includes(episode.signalId)) continue;
+    const before = episode.reactions ?? null;
+    const after = episode.peerType === 'anonymous'
+      ? input.messageReactions : observed.get(`${episode.peerType}:${episode.peerId}`) ?? null;
+    if (!after || (before && episode.peerType !== 'anonymous' && !fullReading)) continue;
+    // Compared as a set: reordering the set in the settings is not a change of the reaction.
+    if (before && sameReactionSet(before, after)) continue;
+    changes.push({ signalId: episode.signalId, before, after });
+  }
+  return changes;
 }
 
 /**

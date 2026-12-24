@@ -13,7 +13,7 @@ import {
 } from '../cnc-telegram/adapters/pg-cnc-telegram-repository';
 import {
   AUTHORS_RECHECK_MS, AUTO_APPLY_STATES, MANUAL_APPLY_STATES, POSITIVE_OBSERVATION_MAX_AGE_MS, MAX_APPLY_ATTEMPTS, MDF_RETRY_LATER_CODES, OBSERVATION_WINDOW_DAYS,
-  DEFAULT_SAWN_REACTIONS, decideApply, diffEpisodes, initialApplyState, nextPollDelayMs, normalizeSawnReactions,
+  DEFAULT_SAWN_REACTIONS, decideApply, diffEpisodes, episodeReactionChanges, initialApplyState, knownReactions, nextPollDelayMs, normalizeSawnReactions,
   parseSawnReactionsSetting, resolveMessageRoles, retryDelayMs, roleOpensPacketSignal, sameReactionSet,
   signalFreshness, signalOrigin,
   type ApplyState, type BlockedReason, type MessageRole, type OpenEpisode, type ReportedReactor,
@@ -196,6 +196,7 @@ export class PgCncChatSignalsRepository {
           })),
           reactions: set.reactions,
           reactionsRevision: set.revision,
+          reactionDetails: true,
         },
       };
     });
@@ -383,11 +384,12 @@ export class PgCncChatSignalsRepository {
           continue;
         }
         const openEpisodes = (await tx.query<{ signal_id: string; reactor_peer_type: OpenEpisode['peerType'];
-          reactor_peer_id: string }>(`
-          SELECT signal_id::text, reactor_peer_type, reactor_peer_id FROM cnc_chat_sawn_signals
-           WHERE chat_id=$1 AND message_id=$2 AND cleared_observed_at IS NULL AND message_missing_observed_at IS NULL
-           FOR UPDATE`, [chatId, entry.messageId])).rows
-          .map((row) => ({ signalId: Number(row.signal_id), peerType: row.reactor_peer_type, peerId: row.reactor_peer_id }));
+          reactor_peer_id: string; reactions: string[] | null }>(`
+          SELECT s.signal_id::text, s.reactor_peer_type, s.reactor_peer_id, s.reactions FROM cnc_chat_sawn_signals s
+           WHERE s.chat_id=$1 AND s.message_id=$2 AND s.cleared_observed_at IS NULL AND s.message_missing_observed_at IS NULL
+           ORDER BY s.signal_id FOR UPDATE`, [chatId, entry.messageId])).rows
+          .map((row) => ({ signalId: Number(row.signal_id), peerType: row.reactor_peer_type, peerId: row.reactor_peer_id,
+            reactions: row.reactions }));
         if (firstUnderRevision && message.packet_id && roleOpensPacketSignal(message.message_role)) {
           packetsFirstUnderRevision.add(message.packet_id);
         }
@@ -433,6 +435,22 @@ export class PgCncChatSignalsRepository {
               signalIds: diff.close, thumbsCount: entry.thumbsCount, authorsState: entry.authors?.state ?? null },
           });
         }
+        const messageReactions = knownReactions(entry.reactions, reactionSet.reactions);
+        const reactionChanges = episodeReactionChanges({ authors: entry.authors, messageReactions, open: openEpisodes,
+          closed: diff.close, set: reactionSet.reactions });
+        if (reactionChanges.length > 0) {
+          for (const change of reactionChanges) {
+            await tx.query('UPDATE cnc_chat_sawn_signals SET reactions=$2::text[], updated_at=now() WHERE signal_id=$1',
+              [change.signalId, change.after]);
+          }
+          await auditService.record(tx, {
+            event: 'cnc.chat_signal.reaction_changed_observed', entityType: 'cnc_chat_message',
+            entityId: `${chatId}:${entry.messageId}`, ...actorFields(input.currentUser), requestId, source: AUDIT_SOURCE,
+            metadata: { chatId, messageId: entry.messageId, packetId: message.packet_id, claimId: report.claimId,
+              changes: reactionChanges },
+            relatedEntities: reactionChanges.map((change) => ({ entityType: 'cnc_chat_sawn_signal', entityId: change.signalId })),
+          });
+        }
         const firstPoll = message.observation_state === 'never_polled';
         // An author found later for a reaction that is baseline on its file keeps the baseline provenance (R5 #4).
         const origin = signalOrigin({ sendFinishedAt, activatedAt, firstPoll,
@@ -440,22 +458,25 @@ export class PgCncChatSignalsRepository {
           reactionsChangedAt: reactionSet.changedAt });
         for (const reactor of diff.open) {
           const reactedAt = reactor.reactedAt ? new Date(reactor.reactedAt) : null;
+          const reactions = reactor.peerType === 'anonymous'
+            ? messageReactions : knownReactions(reactor.reactions, reactionSet.reactions);
           const inserted = await tx.query<{ signal_id: string }>(`
             INSERT INTO cnc_chat_sawn_signals (chat_id, message_id, packet_id, send_request_id, cutting_sequence_no,
               message_role, reactor_peer_type, reactor_peer_id, reactor_display_name, reactor_username, reacted_at,
-              first_observed_at, first_claim_id, origin, request_id)
-            VALUES ($1,$2,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11,$12,$13::uuid,$14,$15)
+              first_observed_at, first_claim_id, origin, request_id, reactions)
+            VALUES ($1,$2,$3::uuid,$4::uuid,$5,$6,$7,$8,$9,$10,$11,$12,$13::uuid,$14,$15,$16::text[])
             RETURNING signal_id::text`,
           [chatId, entry.messageId, message.packet_id, message.send_request_id, message.cutting_sequence_no,
             message.message_role, reactor.peerType, reactor.peerId, reactor.displayName, reactor.username,
-            reactedAt?.toISOString() ?? null, observedAt.toISOString(), report.claimId, origin, requestId]);
+            reactedAt?.toISOString() ?? null, observedAt.toISOString(), report.claimId, origin, requestId, reactions]);
           const auditId = await auditService.record(tx, {
             event: 'cnc.chat_signal.reaction_observed', entityType: 'cnc_chat_message',
             entityId: `${chatId}:${entry.messageId}`, ...actorFields(input.currentUser), requestId, source: AUDIT_SOURCE,
             metadata: { chatId, messageId: entry.messageId, messageRole: message.message_role, packetId: message.packet_id,
               cuttingSequenceNo: message.cutting_sequence_no, signalId: Number(inserted.rows[0]!.signal_id),
               reactorPeerType: reactor.peerType, reactorPeerId: reactor.peerId, reactorName: reactor.displayName,
-              reactorUsername: reactor.username, reactedAt: reactor.reactedAt, origin, claimId: report.claimId },
+              reactorUsername: reactor.username, reactedAt: reactor.reactedAt, reactions, origin, claimId: report.claimId },
+            relatedEntities: [{ entityType: 'cnc_chat_sawn_signal', entityId: Number(inserted.rows[0]!.signal_id) }],
           });
           await tx.query('UPDATE cnc_chat_sawn_signals SET audit_id=$2 WHERE signal_id=$1',
             [inserted.rows[0]!.signal_id, auditId]);
@@ -1062,6 +1083,9 @@ export class PgCncChatSignalsRepository {
     if (query.from) add('s.first_observed_at >= $?', query.from);
     if (query.to) add('s.first_observed_at <= $?', query.to);
     if (query.cuttingSequenceNo) add('s.cutting_sequence_no = $?', query.cuttingSequenceNo);
+    if (query.cutJobDisplayNumber) {
+      add("NULLIF(btrim(job.source_display_number::text), '') = $?", query.cutJobDisplayNumber);
+    }
     if (query.applyState) add('ps.apply_state = $?', query.applyState);
     if (query.openOnly) where.push('s.cleared_observed_at IS NULL AND s.message_missing_observed_at IS NULL');
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -1069,19 +1093,23 @@ export class PgCncChatSignalsRepository {
       SELECT count(*)::text AS total FROM cnc_chat_sawn_signals s
         LEFT JOIN cnc_chat_sawn_packet_signals ps ON ps.packet_signal_id = COALESCE(s.packet_signal_id,
           (SELECT o.packet_signal_id FROM cnc_chat_sawn_packet_signals o WHERE o.packet_id=s.packet_id AND o.closed_observed_at IS NULL))
+        LEFT JOIN cnc_telegram_packets p ON p.packet_id=s.packet_id
+        LEFT JOIN cut_job job ON job.cut_job_id=p.svg_cut_job_id
       ${whereSql}`, params);
     const offset = (query.page - 1) * query.pageSize;
     const rows = await this.database.query<Record<string, unknown>>(`
       SELECT s.signal_id::text, s.chat_id, s.message_id::text, s.message_role, s.packet_id::text, s.cutting_sequence_no,
-             job.source_display_number::text AS cut_job_display_number,
+             NULLIF(btrim(job.source_display_number::text), '') AS cut_job_display_number,
+             NULLIF(btrim(p.program_name), '') AS program_name, m.send_finished_at,
              s.reactor_peer_type, s.reactor_peer_id, s.reactor_display_name, s.reactor_username, s.reacted_at,
-             s.first_observed_at, s.cleared_observed_at, s.message_missing_observed_at, s.origin,
+             s.first_observed_at, s.cleared_observed_at, s.message_missing_observed_at, s.origin, s.reactions,
              ps.packet_signal_id::text, ps.apply_state, ps.freshness, ps.applied_at, ps.closed_observed_at AS packet_closed_at
         FROM cnc_chat_sawn_signals s
         LEFT JOIN cnc_chat_sawn_packet_signals ps ON ps.packet_signal_id = COALESCE(s.packet_signal_id,
           (SELECT o.packet_signal_id FROM cnc_chat_sawn_packet_signals o WHERE o.packet_id=s.packet_id AND o.closed_observed_at IS NULL))
         LEFT JOIN cnc_telegram_packets p ON p.packet_id=s.packet_id
         LEFT JOIN cut_job job ON job.cut_job_id=p.svg_cut_job_id
+        LEFT JOIN cnc_chat_signal_messages m ON m.chat_id=s.chat_id AND m.message_id=s.message_id
       ${whereSql}
        ORDER BY s.first_observed_at DESC, s.signal_id DESC
        LIMIT ${query.pageSize} OFFSET ${offset}`, params);
@@ -1092,13 +1120,14 @@ export class PgCncChatSignalsRepository {
         messageRole: row.message_role as MessageRole, packetId: (row.packet_id as string | null) ?? null,
         cuttingSequenceNo: row.cutting_sequence_no === null ? null : Number(row.cutting_sequence_no),
         cutJobDisplayNumber: (row.cut_job_display_number as string | null) ?? null,
+        programName: (row.program_name as string | null) ?? null, sentAt: iso(row.send_finished_at),
         reactor: row.reactor_peer_type === 'anonymous' ? null : {
           peerType: row.reactor_peer_type as 'user' | 'channel' | 'chat', peerId: String(row.reactor_peer_id),
           displayName: (row.reactor_display_name as string | null) ?? null, username: (row.reactor_username as string | null) ?? null,
         },
         reactedAt: iso(row.reacted_at), firstObservedAt: iso(row.first_observed_at)!,
         clearedObservedAt: iso(row.cleared_observed_at), messageMissingObservedAt: iso(row.message_missing_observed_at),
-        origin: row.origin as 'live' | 'baseline',
+        origin: row.origin as 'live' | 'baseline', reactions: (row.reactions as string[] | null) ?? null,
         packetSignal: row.packet_signal_id ? {
           packetSignalId: Number(row.packet_signal_id), applyState: row.apply_state as ApplyState,
           freshness: row.freshness as 'fresh' | 'late', appliedAt: iso(row.applied_at), closedObservedAt: iso(row.packet_closed_at),
@@ -1110,18 +1139,21 @@ export class PgCncChatSignalsRepository {
   }
 
   async manualCandidates(ids: number[] | undefined): Promise<Array<{ packetSignalId: number; packetId: string;
-    cuttingSequenceNo: number | null; applyState: ApplyState }>> {
+    cuttingSequenceNo: number | null; cutJobDisplayNumber: string | null; applyState: ApplyState }>> {
     const rows = await this.database.query<{ packet_signal_id: string; packet_id: string; cutting_sequence_no: number | null;
-      apply_state: ApplyState }>(`
-      SELECT ps.packet_signal_id::text, ps.packet_id::text, p.cutting_sequence_no, ps.apply_state
+      cut_job_display_number: string | null; apply_state: ApplyState }>(`
+      SELECT ps.packet_signal_id::text, ps.packet_id::text, p.cutting_sequence_no,
+             NULLIF(btrim(job.source_display_number::text), '') AS cut_job_display_number, ps.apply_state
         FROM cnc_chat_sawn_packet_signals ps JOIN cnc_telegram_packets p ON p.packet_id=ps.packet_id
+        LEFT JOIN cut_job job ON job.cut_job_id=p.svg_cut_job_id
        WHERE ps.closed_observed_at IS NULL
          AND ($1::bigint[] IS NULL OR ps.packet_signal_id = ANY($1::bigint[]))
          AND ($1::bigint[] IS NOT NULL OR ps.apply_state = ANY($2::text[]))
        ORDER BY p.cutting_sequence_no NULLS LAST, ps.packet_signal_id
        LIMIT 200`, [ids ?? null, [...MANUAL_APPLY_STATES, 'held_engine', 'held_return_barrier']]);
     return rows.rows.map((row) => ({ packetSignalId: Number(row.packet_signal_id), packetId: row.packet_id,
-      cuttingSequenceNo: row.cutting_sequence_no === null ? null : Number(row.cutting_sequence_no), applyState: row.apply_state }));
+      cuttingSequenceNo: row.cutting_sequence_no === null ? null : Number(row.cutting_sequence_no),
+      cutJobDisplayNumber: row.cut_job_display_number, applyState: row.apply_state }));
   }
 
   async recordPreviewAudit(input: { actor: CurrentUser; requestId: string; items: SawnSignalPreviewItem[] }): Promise<void> {

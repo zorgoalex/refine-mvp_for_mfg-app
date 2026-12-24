@@ -20,7 +20,7 @@ import { featureFlags } from '../../config/featureFlags';
 import { authSession } from '../../api/authSession';
 import { can } from '../../utils/permissions';
 import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../hooks/usePageSizePreference';
-import { auditObject, buildAuditReadableSummary } from './readableSummary';
+import { auditObject, buildAuditReadableSummary, ID_LESS_ENTITY_TYPES } from './readableSummary';
 import { auditEventOptions, auditEventTitle } from './eventLabels';
 import { TelegramWorkerAudit } from './TelegramWorkerAudit';
 import { Bitrix24Audit, AuditOrderLookup } from './Bitrix24Audit';
@@ -67,6 +67,8 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   user: 'Пользователь',
   corel_connection: 'Подключение CorelDRAW',
   db_reader_agent: 'Агент чтения БД',
+  cnc_chat_message: 'Сообщение чата CNC',
+  cnc_chat_sawn_signal: 'Сигнал «Распилено»',
 };
 
 const EMPTY_FILTER_OPTIONS: AuditFilterOptions = {
@@ -298,6 +300,7 @@ export function isRowExpandable(record: AuditLogEventDto): boolean {
 }
 
 export function RelatedIds({ record }: { record: AuditLogEventDto }) {
+  if (record.entityType === 'cnc_chat_message') return <>—</>;
   const parts: React.ReactNode[] = [];
   if (record.relatedOrderId != null || (record.entityType === 'corel_connection' && record.relatedOrderName))
     parts.push(
@@ -433,7 +436,7 @@ export function AuditPrimaryEntity({ record }: { record: AuditLogEventDto }) {
   if (record.entityType === 'order' && record.entityId) {
     return <Text style={{ fontSize: 12 }}>{orderLabel(record.entityId, record.entityName)}</Text>;
   }
-  if (record.entityType === 'db_reader_agent' || record.entityType === 'corel_connection') {
+  if (record.entityType && ID_LESS_ENTITY_TYPES.has(record.entityType)) {
     return <Text style={{ fontSize: 12 }}>{auditObject(record)}</Text>;
   }
   return <div>
@@ -1196,7 +1199,7 @@ export const HistoryJournalTable: React.FC<HistoryJournalTableProps> = ({
             width={130}
             ellipsis
             render={(value: string, record) =>
-              value && record.entityType !== 'corel_connection' ? (
+              value && record.entityType !== 'corel_connection' && record.entityType !== 'cnc_chat_message' ? (
                 <Tooltip title={value}>
                   <Text code style={{ fontSize: 11 }}>
                     {value.slice(0, 8)}…
@@ -1338,7 +1341,7 @@ function hasRelatedIds(record: AuditLogEventDto): boolean {
 
 /** «NewLine»: событие целиком — изменения, сведения о запросе, связанные объекты и исходные данные. */
 export function AuditRequestInfo({ record }: { record: AuditLogEventDto }) {
-  if (record.entityType === 'corel_connection') return null;
+  if (record.entityType === 'corel_connection' || record.entityType === 'cnc_chat_message') return null;
   return <><dt>ID запроса</dt><dd>{record.requestId ? <Text copyable={{ text: record.requestId }} code>{record.requestId}</Text> : '—'}</dd></>;
 }
 

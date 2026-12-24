@@ -11,6 +11,7 @@ import type {
   CncSawnSignalReactor,
   CncSawnSignalsQuery,
 } from '../../api/types/cncSawnSignals.types';
+import { formatDateTimeFull } from '../../utils/dateFormat';
 
 export const SAWN_APPLY_STATE_LABELS: Record<CncSawnApplyState, string> = {
   pending: 'Ожидает переноса',
@@ -80,19 +81,16 @@ export const SAWN_APPLY_STATE_OPTIONS = (Object.keys(SAWN_APPLY_STATE_LABELS) as
 
 export interface SawnFilterValues {
   period?: [Dayjs, Dayjs] | null;
-  cuttingSequenceNo?: number | string | null;
+  cutJobDisplayNumber?: string | null;
   applyState?: CncSawnApplyState | null;
   openOnly?: boolean;
 }
 
 export function buildSawnSignalsQuery(values: SawnFilterValues, page = 1, pageSize = 50): CncSawnSignalsQuery {
-  const seq = values.cuttingSequenceNo === null || values.cuttingSequenceNo === undefined || values.cuttingSequenceNo === ''
-    ? NaN
-    : Number(values.cuttingSequenceNo);
   return {
     from: values.period?.[0]?.startOf('day').toISOString(),
     to: values.period?.[1]?.endOf('day').toISOString(),
-    cuttingSequenceNo: Number.isSafeInteger(seq) && seq > 0 ? seq : undefined,
+    cutJobDisplayNumber: values.cutJobDisplayNumber?.trim() || undefined,
     applyState: values.applyState || undefined,
     openOnly: values.openOnly ? true : undefined,
     page,
@@ -108,6 +106,11 @@ export function sawnReactorText(reactor: CncSawnSignalReactor | null): string {
   if (name) return name;
   if (username) return `@${username}`;
   return '—';
+}
+
+/** Emoji the person put; an unknown reaction (old records, a hidden list) is a dash. */
+export function sawnReactionsText(reactions: readonly string[] | null | undefined): string {
+  return reactions?.length ? reactions.join(' ') : '—';
 }
 
 export function sawnEligibleIds(items: readonly CncSawnApplyPreviewItem[]): number[] {
@@ -137,6 +140,11 @@ export const SAWN_PREVIEW_BATCH = 5;
 export interface SawnCandidate {
   packetSignalId: number;
   cuttingSequenceNo: number | null;
+  /** Number shown in the chat («Раскрой №…»), the only one shown to people. */
+  cutJobDisplayNumber: string | null;
+  /** One cutting can be sent several times under one number: the file and the time tell them apart. */
+  programName: string | null;
+  sentAt: string | null;
   applyState: CncSawnApplyState;
 }
 
@@ -151,7 +159,13 @@ export function collectSawnCandidates(items: readonly CncSawnSignalItem[]): Sawn
     if (!ps || ps.closedObservedAt || !SAWN_CANDIDATE_STATES.includes(ps.applyState)) continue;
     if (!byId.has(ps.packetSignalId)) {
       byId.set(ps.packetSignalId, { packetSignalId: ps.packetSignalId, cuttingSequenceNo: item.cuttingSequenceNo,
+        cutJobDisplayNumber: item.cutJobDisplayNumber, programName: item.programName ?? null, sentAt: null,
         applyState: ps.applyState });
+    }
+    // Only an open reaction on the file stands behind the signal: a comment or a cleared one may belong to another send.
+    // Rows come newest first, so the earliest such reaction wins.
+    if (item.messageRole === 'file' && !item.clearedObservedAt && !item.messageMissingObservedAt) {
+      byId.get(ps.packetSignalId)!.sentAt = item.sentAt ?? null;
     }
   }
   return [...byId.values()].sort((a, b) => {
@@ -159,6 +173,12 @@ export function collectSawnCandidates(items: readonly CncSawnSignalItem[]): Sawn
     if (b.cuttingSequenceNo === null && a.cuttingSequenceNo !== null) return -1;
     return (a.cuttingSequenceNo ?? 0) - (b.cuttingSequenceNo ?? 0) || a.packetSignalId - b.packetSignalId;
   });
+}
+
+/** Accessible name of a row's checkbox: number, file and time of sending. */
+export function sawnCandidateLabel(candidate: Pick<SawnCandidate, 'cutJobDisplayNumber' | 'programName' | 'sentAt'>): string {
+  return [`Отметить раскрой ${candidate.cutJobDisplayNumber ?? '—'}`, candidate.programName,
+    candidate.sentAt && `отправлен ${formatDateTimeFull(candidate.sentAt)}`].filter(Boolean).join(', ');
 }
 
 export function sawnChunks<T>(values: readonly T[], size: number): T[][] {

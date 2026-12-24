@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, DatePicker, Empty, Form, InputNumber, Modal, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
+import { Alert, Button, Checkbox, DatePicker, Empty, Form, Input, Modal, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { Table } from '../../ui/tooltipDelay';
@@ -17,11 +17,13 @@ import {
   buildSawnConfirmItems,
   buildSawnSignalsQuery,
   collectSawnCandidates,
+  sawnCandidateLabel,
   sawnChunks,
   sawnIdsToPreview,
   SAWN_CANDIDATE_STATES,
   SAWN_PREVIEW_BATCH,
   type SawnCandidate,
+  sawnReactionsText,
   sawnReactorText,
   SAWN_APPLY_RESULT_COLORS,
   SAWN_APPLY_RESULT_LABELS,
@@ -164,7 +166,7 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
       open={open}
       onCancel={onClose}
       title="Применить накопленные сигналы «Распилено»"
-      width={960}
+      width={1180}
       destroyOnClose
       footer={[
         <Button key="clear" onClick={() => setSelected([])} disabled={selected.length === 0 || busy || results !== null}>
@@ -211,16 +213,24 @@ function ApplyPendingModal({ open, onClose, onApplied }: { open: boolean; onClos
                 onChange={(event) => setSelected((current) => event.target.checked
                   ? [...current, row.packetSignalId]
                   : current.filter((id) => id !== row.packetSignalId))}
-                aria-label={`Отметить раскрой ${row.cuttingSequenceNo ?? '—'}`}
+                aria-label={sawnCandidateLabel(row)}
               />
             ),
           },
           {
             title: '№ раскроя', key: 'seq', width: 100,
-            render: (_, row) => <Text className="tg-audit-num">{row.cuttingSequenceNo ?? '—'}</Text>,
+            render: (_, row) => <Text className="tg-audit-num">{row.cutJobDisplayNumber ?? '—'}</Text>,
           },
           {
-            title: 'Состояние', key: 'state', width: 200,
+            title: 'Файл', key: 'program', width: 190,
+            render: (_, row) => <Text>{row.programName ?? '—'}</Text>,
+          },
+          {
+            title: 'Отправлен в чат', key: 'sentAt', width: 150,
+            render: (_, row) => <Text className="tg-audit-num">{formatDateTime(row.sentAt)}</Text>,
+          },
+          {
+            title: 'Состояние', key: 'state', width: 180,
             render: (_, row) => {
               const state = row.preview?.applyState ?? row.applyState;
               return <Tag color={SAWN_APPLY_STATE_COLORS[state]}>{SAWN_APPLY_STATE_LABELS[state] ?? state}</Tag>;
@@ -297,7 +307,7 @@ export const TelegramSawnSignals: React.FC = () => {
           onFinish={(values) => setQuery(buildSawnSignalsQuery(values, 1, query.pageSize ?? 50))}
         >
           <Form.Item name="period"><DatePicker.RangePicker allowClear /></Form.Item>
-          <Form.Item name="cuttingSequenceNo"><InputNumber min={1} precision={0} placeholder="№ раскроя" style={{ width: 130 }} /></Form.Item>
+          <Form.Item name="cutJobDisplayNumber"><Input allowClear maxLength={64} placeholder="№ раскроя" style={{ width: 130 }} /></Form.Item>
           <Form.Item name="applyState"><Select allowClear placeholder="Применение" style={{ width: 280 }} options={SAWN_APPLY_STATE_OPTIONS} /></Form.Item>
           <Form.Item name="openOnly" valuePropName="checked" label="Только открытые"><Switch /></Form.Item>
           <Form.Item>
@@ -313,7 +323,7 @@ export const TelegramSawnSignals: React.FC = () => {
           size="middle"
           loading={loading}
           dataSource={data}
-          scroll={{ x: 1300 }}
+          scroll={{ x: 1390 }}
           locale={{ emptyText: <Empty description="Сигналов нет" /> }}
           pagination={{ current: query.page ?? 1, pageSize: query.pageSize ?? 50, total, showSizeChanger: true }}
           onChange={(next) => setQuery((current) => ({ ...current, page: next.current ?? 1, pageSize: next.pageSize ?? 50 }))}
@@ -321,14 +331,15 @@ export const TelegramSawnSignals: React.FC = () => {
             { title: 'ERP увидела', dataIndex: 'firstObservedAt', key: 'firstObservedAt', width: 150, render: (v: string) => <Text className="tg-audit-num">{formatDateTime(v)}</Text> },
             {
               title: '№ раскроя', key: 'seq', width: 110,
-              render: (_, r) => <Text className="tg-audit-num">{r.cuttingSequenceNo ?? '—'}</Text>,
+              render: (_, r) => <Text className="tg-audit-num">{r.cutJobDisplayNumber ?? '—'}</Text>,
             },
             {
               title: 'Сообщение', key: 'message', width: 120,
               render: (_, r) => <Tag>{SAWN_ROLE_LABELS[r.messageRole] ?? r.messageRole}</Tag>,
             },
+            { title: 'Реакция', key: 'reactions', width: 90, render: (_, r) => <Text>{sawnReactionsText(r.reactions)}</Text> },
             { title: 'Кто', key: 'reactor', width: 180, render: (_, r) => r.reactor ? <Text>{sawnReactorText(r.reactor)}</Text> : <Text type="secondary">скрыто Telegram</Text> },
-            { title: 'Поставлен', key: 'reactedAt', width: 160, render: (_, r) => r.reactedAt ? <Text className="tg-audit-num">{formatDateTime(r.reactedAt)}</Text> : <Text type="secondary">≈ при наблюдении</Text> },
+            { title: 'Первая реакция', key: 'reactedAt', width: 160, render: (_, r) => r.reactedAt ? <Text className="tg-audit-num">{formatDateTime(r.reactedAt)}</Text> : <Text type="secondary">≈ при наблюдении</Text> },
             { title: 'Снят (замечено)', dataIndex: 'clearedObservedAt', key: 'clearedObservedAt', width: 150, render: (v: string | null) => <Text className="tg-audit-num">{formatDateTime(v)}</Text> },
             { title: 'Сообщение удалено', dataIndex: 'messageMissingObservedAt', key: 'messageMissingObservedAt', width: 150, render: (v: string | null) => <Text className="tg-audit-num">{formatDateTime(v)}</Text> },
             { title: 'Источник', dataIndex: 'origin', key: 'origin', width: 110, render: (v: CncSawnSignalItem['origin']) => <Tag>{SAWN_ORIGIN_LABELS[v] ?? v}</Tag> },

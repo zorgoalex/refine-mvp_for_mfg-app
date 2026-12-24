@@ -1,0 +1,22 @@
+{
+  "claimId": "00000000-0000-4000-8000-000000000325",
+  "claimToken": "fixture-claim-token-0001",
+  "observedAt": "2026-12-24T10:00:00Z",
+  "messages": [
+    {
+      "messageId": 1,
+      "present": true,
+      "thumbsCount": 3,
+      "canSeeList": true,
+      "authors": {
+        "state": "complete",
+        "reactors": [
+          { "peerType": "user", "peerId": "1", "displayName": null, "username": null, "reactedAt": null, "reactions": ["👍", "💯"] },
+          { "peerType": "user", "peerId": "2", "displayName": null, "username": null, "reactedAt": null, "reactions": ["👍"] }
+        ]
+      },
+      "readError": null,
+      "reactions": ["👍", "💯"]
+    }
+  ]
+}

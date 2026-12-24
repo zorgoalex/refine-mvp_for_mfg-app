@@ -215,6 +215,7 @@ related AS (
   SELECT r.entity_type, r.entity_id, max(recent.created_at) AS latest
   FROM audit_log_related_entity r
   JOIN recent ON recent.audit_id = r.audit_id
+    AND recent.entity_type IS DISTINCT FROM 'cnc_chat_message' AND r.entity_type <> 'cnc_chat_sawn_signal'
   GROUP BY r.entity_type, r.entity_id
 ),
 related_enriched AS (
@@ -245,7 +246,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(entity_type ORDER BY latest DESC, entity_type)
     FROM (SELECT entity_type, max(created_at) AS latest FROM recent WHERE entity_type IS NOT NULL GROUP BY entity_type ORDER BY latest DESC, entity_type LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_types,
   COALESCE((SELECT jsonb_agg(entity_id ORDER BY latest DESC, entity_id)
-    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL AND entity_type IS DISTINCT FROM 'db_reader_agent' AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
+    FROM (SELECT entity_id, max(created_at) AS latest FROM recent WHERE entity_id IS NOT NULL AND entity_type IS DISTINCT FROM 'db_reader_agent' AND entity_type IS DISTINCT FROM 'corel_connection' AND entity_type IS DISTINCT FROM 'cnc_chat_message' GROUP BY entity_id ORDER BY latest DESC, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS entity_ids,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('userId', user_id, 'username', username, 'role', role) ORDER BY created_at DESC, user_id)
     FROM (
       SELECT user_id, username, role, created_at
@@ -284,7 +285,7 @@ SELECT
   COALESCE((SELECT jsonb_agg(jsonb_build_object('entityType', entity_type, 'entityId', entity_id, 'entityName', entity_name, 'detailNumber', detail_number) ORDER BY latest DESC, entity_type, entity_id)
     FROM (SELECT entity_type, entity_id, entity_name, detail_number, latest FROM related_enriched ORDER BY latest DESC, entity_type, entity_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS related_entities,
   COALESCE((SELECT jsonb_agg(request_id ORDER BY latest DESC, request_id)
-    FROM (SELECT request_id, max(created_at) AS latest FROM recent WHERE request_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY request_id ORDER BY latest DESC, request_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS request_ids
+    FROM (SELECT request_id, max(created_at) AS latest FROM recent WHERE request_id IS NOT NULL AND entity_type IS DISTINCT FROM 'corel_connection' GROUP BY request_id HAVING NOT EXISTS (SELECT 1 FROM audit_log message_event WHERE message_event.request_id = recent.request_id AND message_event.entity_type = 'cnc_chat_message') ORDER BY latest DESC, request_id LIMIT $${optionLimitParam}) s), '[]'::jsonb) AS request_ids
 `;
 }
 
@@ -413,13 +414,30 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
 }
 
+const CHAT_MESSAGE_AUDIT_FIELDS = ['reactions', 'reactorName', 'reactorUsername', 'reactedAt', 'origin', 'messageRole',
+  'thumbsCount', 'authorsState', 'closedEpisodes'] as const;
+
 function mapRow(row: AuditRow, statusCommand?: Record<string, unknown>): AuditLogEventDto {
   const rawMetadata = jsonObject(row.metadata_json);
+  const chatMessage = row.entity_type === 'cnc_chat_message';
+  if (chatMessage) {
+    // Chat, message, packet, claim and signal ids stay in storage for lookups; the journal gets the facts only.
+    const facts = Object.fromEntries(CHAT_MESSAGE_AUDIT_FIELDS
+      .filter(field => rawMetadata?.[field] != null).map(field => [field, rawMetadata?.[field]]));
+    if (Array.isArray(rawMetadata?.changes)) {
+      facts.changes = rawMetadata.changes.map((change) => {
+        const value = jsonObject(change);
+        return { before: value?.before ?? null, after: value?.after ?? null };
+      });
+    }
+    row = { ...row, entity_id: null, request_id: '', related_entities: [], metadata_json: facts,
+      before_json: null, after_json: null, diff_json: null };
+  }
   // The journal can be open in a previous frontend. Keep exact keys in storage and filters only.
   const corel = row.entity_type === 'corel_connection';
   const metadata = corel
     ? Object.fromEntries(Object.entries(rawMetadata ?? {}).filter(([field]) => field !== 'orderKey'))
-    : statusCommand === undefined
+    : chatMessage || statusCommand === undefined
     ? row.metadata_json
     : { ...(rawMetadata ?? {}), statusCommand };
   return {

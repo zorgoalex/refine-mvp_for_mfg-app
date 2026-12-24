@@ -77,6 +77,9 @@ describe.skipIf(!enabled)('«Распилено» on production tables and trigg
     // Migration 317 (configurable reactions) the same way: rerun-safe, rolled back with the test transaction.
     await client.query(readFileSync(new URL('../../../db/migrations/317_cnc_chat_sawn_reactions.sql', import.meta.url), 'utf8')
       .replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, ''));
+    // Migration 325 (which reaction was put) the same way.
+    await client.query(readFileSync(new URL('../../../db/migrations/325_cnc_chat_sawn_signal_reactions.sql', import.meta.url), 'utf8')
+      .replace(/^BEGIN;$/m, '').replace(/^COMMIT;$/m, ''));
     await client.query(`CREATE TEMP TABLE mdf_engine_state (singleton boolean PRIMARY KEY, mode text NOT NULL)
       ON COMMIT DROP; INSERT INTO pg_temp.mdf_engine_state VALUES (true,'legacy'); SET LOCAL search_path=pg_temp,public`);
     const target = (await client.query(`

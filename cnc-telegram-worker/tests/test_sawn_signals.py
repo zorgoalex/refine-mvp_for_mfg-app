@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
 import time
@@ -540,6 +541,109 @@ class ClaimBodyTest(unittest.IsolatedAsyncioTestCase):
         await client.claim_sawn_signals()
         client._authorized_post.assert_awaited_once_with(
             "/cnc-telegram/sawn-signals/worker/claim", payload={"reactionSetAware": True})
+
+
+HUNDRED = "\U0001F4AF"
+
+
+class ReactionDetailsTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        patcher = patch.object(ss, "_telethon_api", fake_api)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.reactions = frozenset({THUMB, HUNDRED})
+
+    def erp(self, *, details: bool = True) -> FakeErp:
+        claim = claim_of(item(1))
+        claim["reactions"] = [THUMB, HUNDRED]
+        if details:
+            claim["reactionDetails"] = True
+        return FakeErp(claim)
+
+    @staticmethod
+    def client(message: object, listed: list) -> object:
+        class Client:
+            get_messages = AsyncMock(return_value=[message])
+
+            async def __call__(self, _request: object) -> object:
+                return page(listed, None)
+
+        return Client()
+
+    async def fetch(self, message: object, *pages: object, details: bool = True) -> dict:
+        result = await ss.fetch_authors(
+            AsyncMock(side_effect=list(pages)), "ent", 5, reactions=self.reactions,
+            observed=ss.matching_results(message, self.reactions), details=details)
+        return {r["peerId"]: r.get("reactions") for r in result["reactors"]}
+
+    async def test_authors_carry_what_each_person_put(self) -> None:
+        # one reaction on the message: the list is requested for it and Telegram need not repeat it per person
+        self.assertEqual(await self.fetch(msg_with((HUNDRED, 1)), page([reaction(PeerUser(1))], None)), {"1": [HUNDRED]})
+        several = msg_with((THUMB, 2), (HUNDRED, 1))
+        listed = [reaction_of(PeerUser(1), THUMB), reaction_of(PeerUser(2), THUMB)], [reaction_of(PeerUser(1), HUNDRED)]
+        self.assertEqual(await self.fetch(several, page(listed[0], "next"), page(listed[1], None)),
+                         {"1": [THUMB, HUNDRED], "2": [THUMB]})
+        self.assertEqual(await self.fetch(several, page(listed[0], None), details=False), {"1": None, "2": None})
+
+    async def test_report_has_the_new_fields_only_when_the_claim_asks_for_them(self) -> None:
+        for details in (True, False):
+            erp = self.erp(details=details)
+            client = self.client(msg_with((THUMB, 1), (FIRE, 3)), [reaction(PeerUser(7))])
+            await ss.run_sawn_signal_cycle(erp, client, "e", time_budget_seconds=10)
+            message = erp.reports[0]["messages"][0]
+            self.assertEqual(message.get("reactions"), [THUMB] if details else None)
+            self.assertEqual(message["authors"]["reactors"][0].get("reactions"), [THUMB] if details else None)
+            self.assertEqual(message["thumbsCount"], 1)
+
+    async def test_report_matches_the_fixture_the_backend_parser_is_tested_with(self) -> None:
+        expected = json.loads((Path(__file__).parent / "fixtures" / "sawn_signal_report.json").read_text("utf-8"))
+        erp = self.erp()
+        erp.claim_payload["claim"].update({key: expected[key] for key in ("claimId", "claimToken")})
+        client = self.client(msg_with((THUMB, 2), (HUNDRED, 1)), [
+            reaction_of(PeerUser(1), THUMB), reaction_of(PeerUser(2), THUMB), reaction_of(PeerUser(1), HUNDRED)])
+        await ss.run_sawn_signal_cycle(erp, client, "e", time_budget_seconds=10)
+        self.assertEqual({**erp.reports[0], "observedAt": expected["observedAt"]}, expected)
+
+    async def test_nothing_observed_means_no_field(self) -> None:
+        for report in (ss.build_message_report(1, None, details=True), ss.build_message_report(1, msg(0), details=True),
+                       ss.build_message_report(1, msg(1), read_error="READ_ERROR", details=True)):
+            self.assertNotIn("reactions", report)
+
+    def rejecting(self, erp: FakeErp, *statuses: int) -> list[dict]:
+        sent: list[dict] = []
+        answers = list(statuses)
+
+        async def report(payload: dict) -> dict:
+            sent.append(payload)
+            if answers:
+                raise ErpResponseError(
+                    httpx.Response(answers.pop(0), json={}, request=httpx.Request("POST", "http://x")), "report")
+            return {"accepted": True, "replay": False}
+
+        erp.report_sawn_signals = report
+        return sent
+
+    async def test_a_backend_that_rejects_the_fields_gets_the_same_report_once_without_them(self) -> None:
+        erp = self.erp()
+        sent = self.rejecting(erp, 400)
+        client = self.client(msg_with((THUMB, 1)), [reaction(PeerUser(7))])
+        self.assertEqual(await ss.run_sawn_signal_cycle(erp, client, "e", time_budget_seconds=10), 1)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("reactions", sent[0]["messages"][0])
+        self.assertNotIn("reactions", str(sent[1]))
+        self.assertEqual([sent[1][key] for key in ("claimId", "claimToken", "observedAt")],
+                         [sent[0][key] for key in ("claimId", "claimToken", "observedAt")])
+        self.assertEqual(sent[1]["messages"][0]["authors"]["reactors"][0]["peerId"], "7")
+
+    async def test_no_second_retry_and_no_retry_for_other_failures(self) -> None:
+        for statuses, details, expected in (((400, 400), True, 2), ((400,), False, 1), ((500,), True, 1)):
+            erp = self.erp(details=details)
+            sent = self.rejecting(erp, *statuses)
+            client = self.client(msg_with((THUMB, 1)), [reaction(PeerUser(7))])
+            with self.assertRaises(ErpResponseError):
+                await ss.run_sawn_signal_cycle(erp, client, "e", time_budget_seconds=10)
+            self.assertEqual(len(sent), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
