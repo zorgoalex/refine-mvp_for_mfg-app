@@ -17,22 +17,6 @@ export function exceedsTouchBoardSlop(
   return deltaX * deltaX + deltaY * deltaY > TOUCH_BOARD_SLOP_PX ** 2;
 }
 
-export function shouldActivateTouchBoardDrag(
-  elapsedMs: number,
-  start: TouchBoardPoint,
-  current: TouchBoardPoint,
-): boolean {
-  return elapsedMs >= TOUCH_BOARD_LONG_PRESS_MS && !exceedsTouchBoardSlop(start, current);
-}
-
-export function isTouchBoardDestination(
-  candidateKey: string | null,
-  sourceKey: string,
-  validKeys: ReadonlySet<string>,
-): candidateKey is string {
-  return candidateKey !== null && candidateKey !== sourceKey && validKeys.has(candidateKey);
-}
-
 export function touchBoardEdgeScrollDelta(
   coordinate: number,
   start: number,
@@ -50,14 +34,16 @@ export function touchBoardEdgeScrollDelta(
   return 0;
 }
 
-export function claimTouchBoardDrop(
-  completed: boolean,
-  candidateKey: string | null,
-  sourceKey: string,
-  validKeys: ReadonlySet<string>,
-): { completed: boolean; targetKey: string | null } {
-  if (completed || !isTouchBoardDestination(candidateKey, sourceKey, validKeys)) {
-    return { completed, targetKey: null };
-  }
-  return { completed: true, targetKey: candidateKey };
+/** One frame of the auto-scroll: the board sideways, the cards of the given column up or down. */
+export function scrollBoardAtEdge(
+  viewport: HTMLElement,
+  point: TouchBoardPoint,
+  column: HTMLElement | null | undefined,
+): void {
+  const viewportRect = viewport.getBoundingClientRect();
+  viewport.scrollLeft += touchBoardEdgeScrollDelta(point.x, viewportRect.left, viewportRect.right);
+  const cards = column?.querySelector<HTMLElement>('.status-board-column__cards');
+  if (!cards) return;
+  const cardsRect = cards.getBoundingClientRect();
+  cards.scrollTop += touchBoardEdgeScrollDelta(point.y, cardsRect.top, cardsRect.bottom);
 }

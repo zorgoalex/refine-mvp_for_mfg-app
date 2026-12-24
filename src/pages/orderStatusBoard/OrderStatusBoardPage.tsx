@@ -145,12 +145,14 @@ import {
   executeOrderStatusBoardMove,
   releaseCncPreviewLoadKey,
   reserveOrderStatusBoardMutation,
+  resolveScrollTopButton,
   resolveStatusBoardEdgeButtonInsets,
   revealOrderStatusBoardCard,
   restoreOrderStatusBoardFocus,
   syncCncBathSelectedDetail,
   type ExecuteBoardMoveInput,
   type OrderStatusBoardMoveFailure,
+  type ScrollTopButton,
 } from './interaction';
 import {
   buildCncOrderSearchDateRange,
@@ -229,7 +231,7 @@ import {
   cncMaterialNameIsOther,
   type CncDetailedMachineSource,
 } from './cncDetailedMachine';
-import { touchBoardEdgeScrollDelta } from './touchBoardDrag';
+import { scrollBoardAtEdge } from './touchBoardDrag';
 import { useTouchBoardCardDrag } from './useTouchBoardCardDrag';
 import {
   cncDetailedMachinePreviewsShareSheets,
@@ -393,10 +395,9 @@ const CNC_BOARD_SCROLL_EDGES_HIDDEN: CncBoardHorizontalScrollEdges = {
 };
 
 function statusBoardHorizontalScrollEdges(
-  viewport: HTMLElement | null,
-  targetLeft?: number,
+  viewport: HTMLElement,
+  targetLeft: number | null = null,
 ): CncBoardHorizontalScrollEdges {
-  if (!viewport) return CNC_BOARD_SCROLL_EDGES_HIDDEN;
   const maxLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
   if (maxLeft <= 2) return CNC_BOARD_SCROLL_EDGES_HIDDEN;
   const effectiveLeft = targetLeft ?? viewport.scrollLeft;
@@ -842,15 +843,15 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const boardViewportRef = useRef<HTMLElement | null>(null);
   const deepLinkWarningRef = useRef<string | null>(null);
   const deepLinkFocusAppliedRef = useRef<string | null>(null);
+  // Set while the board scrolls after a click on an edge button.
   const cncBoardScrollTargetLeftRef = useRef<number | null>(null);
-  const cncBoardScrollButtonScrollActiveRef = useRef(false);
   const [cncBoardScrollEdges, setCncBoardScrollEdges] =
     useState<CncBoardHorizontalScrollEdges>(CNC_BOARD_SCROLL_EDGES_HIDDEN);
   const [cncBoardScrollButtonInsets, setCncBoardScrollButtonInsets] = useState({
     left: 10,
     right: 10,
   });
-  const [cncBoardScrollTopState, setCncBoardScrollTopState] = useState({
+  const [cncBoardScrollTopState, setCncBoardScrollTopState] = useState<ScrollTopButton>({
     visible: false,
     left: 0,
   });
@@ -2469,19 +2470,20 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   ]);
   moveCncCardRef.current = moveCncCard;
 
-  const syncCncBoardScrollTopButton = useCallback((viewportOverride?: HTMLElement | null) => {
-    const viewport = viewportOverride ?? boardViewportRef.current;
-    const rect = viewport?.getBoundingClientRect();
-    const hasVerticalOverflow = viewport
-      ? viewport.scrollHeight - viewport.clientHeight > 2
-      : false;
-    const visible = Boolean(isCncToday && viewport && hasVerticalOverflow && viewport.scrollTop > 1);
-    const left = rect
-      ? Math.round(Math.min(Math.max(rect.left + rect.width / 2, 58), window.innerWidth - 58))
-      : 0;
+  const syncCncBoardScrollEdges = useCallback((viewport: HTMLElement) => {
+    setCncBoardScrollEdges(
+      isCncToday
+        ? statusBoardHorizontalScrollEdges(viewport, cncBoardScrollTargetLeftRef.current)
+        : CNC_BOARD_SCROLL_EDGES_HIDDEN,
+    );
+  }, [isCncToday]);
+
+  const syncCncBoardScrollTopButton = useCallback((viewport: HTMLElement) => {
+    const button = resolveScrollTopButton(viewport, viewport.getBoundingClientRect(), window.innerWidth);
+    const visible = isCncToday && button.visible;
     setCncBoardScrollTopState((current) => {
-      if (current.visible === visible && (!visible || current.left === left)) return current;
-      return { visible, left };
+      if (current.visible === visible && (!visible || current.left === button.left)) return current;
+      return { visible, left: button.left };
     });
   }, [isCncToday]);
 
@@ -2504,14 +2506,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     const updateTrackWidth = () => {
       topScrollbarTrack.style.width = `${viewport.scrollWidth}px`;
       topScrollbar.scrollLeft = viewport.scrollLeft;
-      setCncBoardScrollEdges(
-        isCncToday
-          ? statusBoardHorizontalScrollEdges(
-              viewport,
-              cncBoardScrollTargetLeftRef.current ?? undefined,
-            )
-          : CNC_BOARD_SCROLL_EDGES_HIDDEN,
-      );
+      syncCncBoardScrollEdges(viewport);
       syncCncBoardScrollButtonInsets(viewport);
       syncCncBoardScrollTopButton(viewport);
     };
@@ -2528,53 +2523,39 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     cncRenderColumns.length,
     columns.length,
     datasetKey,
-    isCncToday,
     loading,
     syncCncBoardScrollButtonInsets,
+    syncCncBoardScrollEdges,
     syncCncBoardScrollTopButton,
   ]);
 
   const scrollBoardFromTop = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
-      if (cncBoardScrollButtonScrollActiveRef.current) {
-        return;
-      }
+      if (cncBoardScrollTargetLeftRef.current !== null) return;
       const viewport = boardViewportRef.current;
       if (viewport && viewport.scrollLeft !== event.currentTarget.scrollLeft) {
-        cncBoardScrollTargetLeftRef.current = null;
         viewport.scrollLeft = event.currentTarget.scrollLeft;
-        setCncBoardScrollEdges(
-          isCncToday
-            ? statusBoardHorizontalScrollEdges(viewport)
-            : CNC_BOARD_SCROLL_EDGES_HIDDEN,
-        );
+        syncCncBoardScrollEdges(viewport);
       }
     },
-    [isCncToday],
+    [syncCncBoardScrollEdges],
   );
 
   const scrollTopFromBoard = useCallback(
     (event: React.UIEvent<HTMLElement>) => {
+      const viewport = event.currentTarget;
       const topScrollbar = topScrollbarRef.current;
-      if (topScrollbar && topScrollbar.scrollLeft !== event.currentTarget.scrollLeft) {
-        topScrollbar.scrollLeft = event.currentTarget.scrollLeft;
+      if (topScrollbar && topScrollbar.scrollLeft !== viewport.scrollLeft) {
+        topScrollbar.scrollLeft = viewport.scrollLeft;
       }
       const targetLeft = cncBoardScrollTargetLeftRef.current;
-      const reachedTarget =
-        targetLeft !== null && Math.abs(event.currentTarget.scrollLeft - targetLeft) <= 2;
-      if (reachedTarget) {
+      if (targetLeft !== null && Math.abs(viewport.scrollLeft - targetLeft) <= 2) {
         cncBoardScrollTargetLeftRef.current = null;
-        cncBoardScrollButtonScrollActiveRef.current = false;
       }
-      const scrollEdgesTargetLeft = reachedTarget ? undefined : targetLeft ?? undefined;
-      setCncBoardScrollEdges(
-        isCncToday
-          ? statusBoardHorizontalScrollEdges(event.currentTarget, scrollEdgesTargetLeft)
-          : CNC_BOARD_SCROLL_EDGES_HIDDEN,
-      );
-      syncCncBoardScrollTopButton(event.currentTarget);
+      syncCncBoardScrollEdges(viewport);
+      syncCncBoardScrollTopButton(viewport);
     },
-    [isCncToday, syncCncBoardScrollTopButton],
+    [syncCncBoardScrollEdges, syncCncBoardScrollTopButton],
   );
 
   const scrollCncBoardToTop = useCallback(() => {
@@ -2591,17 +2572,15 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     const viewport = boardViewportRef.current;
     if (!viewport) return;
     const maxLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
-    const scrollEdges = statusBoardHorizontalScrollEdges(viewport);
-    if (!scrollEdges[direction]) return;
+    if (!statusBoardHorizontalScrollEdges(viewport)[direction]) return;
     const step = Math.max(180, Math.round(viewport.clientWidth * 0.82));
     const nextLeft = direction === 'left'
       ? Math.max(0, viewport.scrollLeft - step)
       : Math.min(maxLeft, viewport.scrollLeft + step);
-    cncBoardScrollButtonScrollActiveRef.current = true;
     cncBoardScrollTargetLeftRef.current = nextLeft;
     viewport.scrollTo({ left: nextLeft, behavior: 'smooth' });
-    setCncBoardScrollEdges(statusBoardHorizontalScrollEdges(viewport, nextLeft));
-  }, []);
+    syncCncBoardScrollEdges(viewport);
+  }, [syncCncBoardScrollEdges]);
 
   const dateRange: [Dayjs | null, Dayjs | null] = [
     viewState.plannedFrom ? dayjs(viewState.plannedFrom) : null,
@@ -3625,11 +3604,6 @@ const CNC_ORDER_DISPLAY_COLUMN_KEYS: CncOrderDisplayColumnKey[] = [
   'orders_issued',
 ];
 
-interface CncOrderColumnScrollTopState {
-  visible: boolean;
-  left: number;
-}
-
 export type CncBoardManualMoveState = Partial<Record<string, CncTelegramTodayDisplayColumnKey>>;
 
 export interface CncOrderReadiness {
@@ -3878,7 +3852,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   const orderColumnCardListRefs =
     useRef<Partial<Record<CncOrderDisplayColumnKey, HTMLElement | null>>>({});
   const [orderColumnScrollTopState, setOrderColumnScrollTopState] =
-    useState<Partial<Record<CncOrderDisplayColumnKey, CncOrderColumnScrollTopState>>>({});
+    useState<Partial<Record<CncOrderDisplayColumnKey, ScrollTopButton>>>({});
   const [overflowCardsVisible, setOverflowCardsVisible] = useState(
     cardDisplayMode !== 'standard',
   );
@@ -3910,49 +3884,28 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
       toggleCncCardStandardOverride(current, cardKey),
     );
   }, []);
-  const syncOrderColumnScrollTopButton = useCallback((
-    columnKey: CncOrderDisplayColumnKey,
-    cardListOverride?: HTMLElement | null,
-  ) => {
-    const cardList = cardListOverride ?? orderColumnCardListRefs.current[columnKey] ?? null;
-    const column = orderColumnRefs.current[columnKey]
-      ?? cardList?.closest<HTMLElement>('.status-board-column')
-      ?? null;
-    const rect = column?.getBoundingClientRect();
-    const hasVerticalOverflow = cardList
-      ? cardList.scrollHeight - cardList.clientHeight > 2
-      : false;
+  const syncOrderColumnScrollTopButton = useCallback((columnKey: CncOrderDisplayColumnKey) => {
+    const rect = orderColumnRefs.current[columnKey]?.getBoundingClientRect();
+    const cardList = orderColumnCardListRefs.current[columnKey];
+    const button = rect && cardList
+      ? resolveScrollTopButton(cardList, rect, window.innerWidth)
+      : { visible: false, left: 0 };
     const visible = Boolean(
-      cardList
+      button.visible
         && rect
-        && hasVerticalOverflow
-        && cardList.scrollTop > 1
         && rect.right > 12
         && rect.left < window.innerWidth - 12
         && rect.bottom > 80
         && rect.top < window.innerHeight - 52,
     );
-    const left = rect
-      ? Math.round(Math.min(Math.max(rect.left + rect.width / 2, 58), window.innerWidth - 58))
-      : 0;
     setOrderColumnScrollTopState((current) => {
       const previous = current[columnKey];
-      if (previous?.visible === visible && (!visible || previous.left === left)) return current;
-      return { ...current, [columnKey]: { visible, left } };
+      if (previous?.visible === visible && (!visible || previous.left === button.left)) return current;
+      return { ...current, [columnKey]: { visible, left: button.left } };
     });
   }, []);
-  const syncAllOrderColumnScrollTopButtons = useCallback(() => {
-    for (const columnKey of CNC_ORDER_DISPLAY_COLUMN_KEYS) {
-      syncOrderColumnScrollTopButton(columnKey);
-    }
-  }, [syncOrderColumnScrollTopButton]);
-  const scrollOrderColumnToTop = useCallback((
-    columnKey: CncOrderDisplayColumnKey,
-    trigger: HTMLElement | null,
-  ) => {
-    const cardList = orderColumnCardListRefs.current[columnKey] ?? trigger
-      ?.closest<HTMLElement>('.status-board-column')
-      ?.querySelector<HTMLElement>('.status-board-column__cards');
+  const scrollOrderColumnToTop = useCallback((columnKey: CncOrderDisplayColumnKey) => {
+    const cardList = orderColumnCardListRefs.current[columnKey];
     if (!cardList) return;
     cardList.scrollTo({ top: 0, behavior: 'smooth' });
     setOrderColumnScrollTopState((current) => ({
@@ -4057,7 +4010,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
       frame = window.requestAnimationFrame(() => {
         frame = 0;
         if (viewport?.closest('[hidden]')) return;
-        syncAllOrderColumnScrollTopButtons();
+        CNC_ORDER_DISPLAY_COLUMN_KEYS.forEach((columnKey) => syncOrderColumnScrollTopButton(columnKey));
       });
     };
     sync();
@@ -4085,7 +4038,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
     displayColumns,
     loading,
     orderCardsLoading,
-    syncAllOrderColumnScrollTopButtons,
+    syncOrderColumnScrollTopButton,
   ]);
   const detailedPacketHighlightEnabled = cncDetailedContextHasActiveDetail(detailedContext);
   const selectedDetailedDetailId = detailedContext?.activeDetail?.detailId ?? null;
@@ -4185,7 +4138,8 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
           ? orderSourceCards.slice(0, CNC_INITIAL_VISIBLE_CARDS_PER_COLUMN)
           : orderSourceCards;
         const columnCovered = detailedBathActive && columnIndex < 4;
-        // The card is built again only when its data or a dependency changes, or a new print starts.
+        // The card renders again only when its data or a dependency changes, or a new print starts.
+        // Its element is created on every render of the columns: keep the props of `content` cheap.
         const renderBoardCard = ({ kind, id, cardIndex, label, data, dependencies, movesEnabled, content }: {
           kind: CncManualCardKind;
           id: string;
@@ -4194,7 +4148,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
           data: object;
           dependencies: readonly unknown[];
           movesEnabled: boolean;
-          content: () => React.ReactElement;
+          content: React.ReactElement;
         }) => {
           const hybridEntry = hybridMoveMeta?.get(cncManualMoveStorageKey(kind, id));
           return (
@@ -4343,9 +4297,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
               }}
               className="status-board-column__cards"
               onScroll={
-                orderColumnKey
-                  ? (event) => syncOrderColumnScrollTopButton(orderColumnKey, event.currentTarget)
-                  : undefined
+                orderColumnKey ? () => syncOrderColumnScrollTopButton(orderColumnKey) : undefined
               }
             >
               {loading ? (
@@ -4392,7 +4344,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         detailedBathActive,
                       }),
                       movesEnabled: orderMovesEnabled && card.canChangeOrderStatus && !pending,
-                      content: () => (
+                      content: (
                         <CncOrderCard
                           entry={entry}
                           minimal={cardDisplayMode === 'minimal'}
@@ -4447,7 +4399,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         cardDisplayMode,
                       ],
                       movesEnabled: true,
-                      content: () => (
+                      content: (
                         <CncTelegramBathCardView
                           bath={bath}
                           relationState={getCncBathRelationState(bath, relationContext)}
@@ -4525,7 +4477,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                       data: bazisCutSet,
                       dependencies,
                       movesEnabled: true,
-                      content: () => (
+                      content: (
                         <CncBazisCutSetCardView
                           {...view}
                           card={bazisCutSet}
@@ -4544,7 +4496,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                     data: packet,
                     dependencies,
                     movesEnabled: true,
-                    content: () => (
+                    content: (
                       <CncTelegramPacketCard
                         {...view}
                         packet={packet}
@@ -4574,9 +4526,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
               icon={<UpOutlined />}
               aria-label={`Прокрутить колонку «${title}» наверх`}
               style={{ left: scrollTopButton.left }}
-              onClick={(event) =>
-                scrollOrderColumnToTop(columnKey, event.currentTarget)
-              }
+              onClick={() => scrollOrderColumnToTop(columnKey)}
             >
               Наверх
             </Button>
@@ -4935,7 +4885,7 @@ interface CncManualCardFrameProps {
   /** Hybrid MDF board: this card's engine state for the move gate (`hybridActive` false outside the hybrid board). */
   hybridActive?: boolean;
   hybridEntry?: MdfHybridCardMeta | null;
-  children: () => React.ReactElement;
+  children: React.ReactElement;
 }
 
 const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
@@ -5003,24 +4953,9 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
       }
       const point = touchDragPointRef.current;
       if (point) {
-        const viewportRect = viewport.getBoundingClientRect();
-        viewport.scrollLeft += touchBoardEdgeScrollDelta(
-          point.x,
-          viewportRect.left,
-          viewportRect.right,
-        );
-        const column = document
+        scrollBoardAtEdge(viewport, point, document
           .elementFromPoint(point.x, point.y)
-          ?.closest<HTMLElement>('[data-status-board-column-key]');
-        const cards = column?.querySelector<HTMLElement>('.status-board-column__cards');
-        if (cards) {
-          const cardsRect = cards.getBoundingClientRect();
-          cards.scrollTop += touchBoardEdgeScrollDelta(
-            point.y,
-            cardsRect.top,
-            cardsRect.bottom,
-          );
-        }
+          ?.closest<HTMLElement>('[data-status-board-column-key]'));
       }
       touchDragFrameRef.current = window.requestAnimationFrame(tick);
     };
@@ -5131,8 +5066,7 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
           'cnc-board-card-shell',
           moveAvailable ? 'cnc-board-card-shell--draggable' : '',
           isDragging ? 'cnc-board-card-shell--dragging' : '',
-          touchReady ? 'cnc-board-card-shell--touch-ready' : '',
-          touchReady ? 'cnc-board-card-shell--touch-locked' : '',
+          touchReady ? 'cnc-board-card-shell--touch-ready cnc-board-card-shell--touch-locked' : '',
         ].filter(Boolean).join(' ')}
         data-cnc-card-kind={kind}
         data-cnc-card-id={cardId}
@@ -5147,7 +5081,7 @@ const CncManualCardFrame: React.FC<CncManualCardFrameProps> = ({
         {hybrid?.badge && (
           <span className={`cnc-mdf-engine-badge cnc-mdf-engine-badge--${hybrid.badge.tone}`}>{hybrid.badge.label}</span>
         )}
-        {children()}
+        {children}
       </div>
       </Tooltip>
     </Dropdown>
@@ -8088,11 +8022,9 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
     active: isTouchDragging,
     ghost: touchDragGhost,
     handleProps: touchDragHandleProps,
-    ready: touchDragReady,
   } = useTouchBoardCardDrag({
     enabled: touchDragEnabled && moveAvailable,
     orderNumber,
-    sourceColumn,
     statusName: primaryStatus,
     destinations: destinations.flatMap((column) =>
       column.status.id === null
@@ -8162,7 +8094,7 @@ const StatusBoardCardView = memo<StatusBoardCardViewProps>(({
       className={[
         'status-board-card',
         `status-board-card--${displayMode}`,
-        touchDragReady ? 'status-board-card--touch-ready' : '',
+        isTouchDragging ? 'status-board-card--touch-ready' : '',
         isDragging || isTouchDragging ? 'status-board-card--dragging' : '',
         pending ? 'status-board-card--pending' : '',
       ].filter(Boolean).join(' ')}

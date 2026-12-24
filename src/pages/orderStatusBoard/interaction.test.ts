@@ -6,6 +6,7 @@ import {
   executeOrderStatusBoardMove,
   releaseCncPreviewLoadKey,
   reserveOrderStatusBoardMutation,
+  resolveScrollTopButton,
   resolveStatusBoardEdgeButtonInsets,
   revealOrderStatusBoardCard,
   restoreOrderStatusBoardFocus,
@@ -199,6 +200,16 @@ describe('order status board interactions', () => {
         390,
       ),
     ).toEqual({ left: 10, right: 10 });
+  });
+
+  it('offers "to top" only in a scrolled list and keeps the button inside the window', () => {
+    const list = { clientHeight: 500, scrollHeight: 900, scrollTop: 40 };
+    const frame = { left: 200, width: 300 };
+    expect(resolveScrollTopButton(list, frame, 1440)).toEqual({ visible: true, left: 350 });
+    expect(resolveScrollTopButton({ ...list, scrollTop: 1 }, frame, 1440).visible).toBe(false);
+    expect(resolveScrollTopButton({ ...list, scrollHeight: 502 }, frame, 1440).visible).toBe(false);
+    expect(resolveScrollTopButton(list, { left: -200, width: 300 }, 1440).left).toBe(58);
+    expect(resolveScrollTopButton(list, { left: 1300, width: 300 }, 1440).left).toBe(1382);
   });
 
   it('updates the selected bath detail marker in the rendered SVG without rebuilding it', () => {

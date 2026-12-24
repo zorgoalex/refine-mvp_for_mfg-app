@@ -139,6 +139,23 @@ export function resolveStatusBoardEdgeButtonInsets(
   };
 }
 
+export interface ScrollTopButton {
+  visible: boolean;
+  left: number;
+}
+
+/** The "to top" button of a scrolled list: centred on its frame, but whole inside the window. */
+export function resolveScrollTopButton(
+  scroller: Pick<StatusBoardScrollContainer, 'clientHeight' | 'scrollHeight' | 'scrollTop'>,
+  frameRect: Pick<StatusBoardElementRect, 'left' | 'width'>,
+  windowWidth: number,
+): ScrollTopButton {
+  return {
+    visible: scroller.scrollHeight - scroller.clientHeight > 2 && scroller.scrollTop > 1,
+    left: Math.round(Math.min(Math.max(frameRect.left + frameRect.width / 2, 58), windowWidth - 58)),
+  };
+}
+
 export interface StatusBoardRevealTarget {
   focus: (options?: FocusOptions) => void;
   getBoundingClientRect: () => StatusBoardElementRect;

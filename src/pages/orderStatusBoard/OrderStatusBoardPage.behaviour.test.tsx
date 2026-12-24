@@ -1,5 +1,5 @@
 // Behaviour of the rendered board page (real page logic, mocked API client, fake timers).
-// The layout, focus and drag gestures need a browser and are not checked here.
+// The layout, focus and the drop of a dragged card need a browser and are not checked here.
 import React from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
@@ -273,8 +273,8 @@ const nodeMock = () => ({
   addEventListener: () => undefined, removeEventListener: () => undefined,
 });
 
-async function open(page: React.ReactElement) {
-  await act(async () => { renderer = create(page, { createNodeMock: nodeMock }); });
+async function open(page: React.ReactElement, createNodeMock: (element: React.ReactElement) => unknown = nodeMock) {
+  await act(async () => { renderer = create(page, { createNodeMock }); });
   await flush();
 }
 const show = (page: React.ReactElement) => step(() => renderer!.update(page));
@@ -1556,6 +1556,155 @@ it('an order moved on the MDF board can be moved again only with its new version
   expect([card(), other()].map((menu) => menu.props.disabled)).toEqual([false, false]);
   await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
   expect(api.changeOrderStatus.mock.calls.map(([, command]) => command.version)).toEqual([4, 5]);
+});
+
+describe('MDF board: scrolling', () => {
+  const rect = (left: number, top: number, width: number, height: number) => (
+    { left, top, width, height, right: left + width, bottom: top + height }
+  );
+  const scroller = (area: ReturnType<typeof rect>, scrollWidth: number, scrollHeight: number) => ({
+    ...nodeMock(), getBoundingClientRect: () => area, scrollTo: vi.fn(),
+    clientWidth: area.width, clientHeight: area.height, scrollWidth, scrollHeight,
+  });
+  const scrollers = () => ({
+    viewport: scroller(rect(100, 100, 1000, 700), 3000, 2000),
+    topScrollbar: scroller(rect(100, 80, 1000, 16), 3000, 16),
+    cards: scroller(rect(200, 200, 300, 500), 300, 1500),
+    ordersColumn: { ...nodeMock(), getBoundingClientRect: () => rect(200, 100, 300, 600) },
+  });
+  let nodes: ReturnType<typeof scrollers>;
+  const openBoard = () => {
+    nodes = scrollers();
+    return open(mdfPage(), ({ props }) => {
+      if (props.id === 'status-board-viewport') return nodes.viewport;
+      if (props.className === 'status-board-scrollbar') return nodes.topScrollbar;
+      if (props['data-status-board-column-key'] === 'orders') return nodes.ordersColumn;
+      // only the columns of orders listen to their own scroll
+      if (props.className === 'status-board-column__cards' && props.onScroll) return nodes.cards;
+      return nodeMock();
+    });
+  };
+  const button = (name: string) => host((props) => String(props['aria-label']).startsWith('Прокрутить')
+    && String(props['aria-label']).endsWith(name))[0];
+  const shown = () => ({ left: Boolean(button('влево')), right: Boolean(button('вправо')) });
+  const scrollBoard = (position: { scrollLeft?: number; scrollTop?: number }) => {
+    Object.assign(nodes.viewport, position);
+    return step(() => host((props) => props.id === 'status-board-viewport')[0].props.onScroll({ currentTarget: nodes.viewport }));
+  };
+  const scrollTopScrollbar = (scrollLeft: number) => {
+    nodes.topScrollbar.scrollLeft = scrollLeft;
+    return step(() => host((props) => props.className === 'status-board-scrollbar')[0]
+      .props.onScroll({ currentTarget: nodes.topScrollbar }));
+  };
+
+  it('a button scrolls most of a screen; until it arrives the buttons follow the target and the top scrollbar is not heard', async () => {
+    await openBoard();
+    expect(shown()).toEqual({ left: false, right: true });
+
+    await step(() => button('вправо').props.onClick());
+    expect(shown()).toEqual({ left: true, right: true });
+    // the board has not moved yet, so there is nothing to scroll back
+    await step(() => button('влево').props.onClick());
+    expect(nodes.viewport.scrollTo.mock.calls).toEqual([[{ left: 820, behavior: 'smooth' }]]);
+    expect(shown()).toEqual({ left: true, right: true });
+
+    await scrollBoard({ scrollLeft: 1 });
+    expect(shown()).toEqual({ left: true, right: true });
+    expect(nodes.topScrollbar.scrollLeft).toBe(1);
+    await scrollTopScrollbar(0);
+    expect(nodes.viewport.scrollLeft).toBe(1);
+
+    await scrollBoard({ scrollLeft: 819 });
+    await scrollTopScrollbar(0);
+    expect(nodes.viewport.scrollLeft).toBe(0);
+    expect(shown()).toEqual({ left: false, right: true });
+  });
+
+  it('a button stops at the end of the board and hides at once', async () => {
+    await openBoard();
+    await scrollBoard({ scrollLeft: 1500 });
+    await step(() => button('вправо').props.onClick());
+    expect(nodes.viewport.scrollTo.mock.calls).toEqual([[{ left: 2000, behavior: 'smooth' }]]);
+    expect(shown()).toEqual({ left: true, right: false });
+
+    await scrollBoard({ scrollLeft: 2000 });
+    await step(() => button('влево').props.onClick());
+    expect(nodes.viewport.scrollTo.mock.calls[1]).toEqual([{ left: 1180, behavior: 'smooth' }]);
+  });
+
+  it('the board goes back to its top', async () => {
+    await openBoard();
+    expect(button('МДФ-доску наверх')).toBeUndefined();
+    await scrollBoard({ scrollTop: 50 });
+    expect(button('МДФ-доску наверх').props.style).toEqual({ left: 600 });
+    await step(() => button('МДФ-доску наверх').props.onClick());
+    expect(nodes.viewport.scrollTo.mock.calls).toEqual([[{ top: 0, behavior: 'smooth' }]]);
+    expect(button('МДФ-доску наверх')).toBeUndefined();
+  });
+
+  it('a column of orders goes back to its top; its button is shown only while the column is on the screen', async () => {
+    const columnButtons = () => host((props) => props.className === 'cnc-order-column-scroll-top');
+    const scrollCards = () => step(() => mdfColumn('orders')
+      .findAll((node) => node.type === 'div' && node.props.className === 'status-board-column__cards')[0]
+      .props.onScroll({ currentTarget: nodes.cards }));
+    await openBoard();
+    await wait(16);
+    expect(columnButtons()).toHaveLength(0);
+
+    nodes.cards.scrollTop = 40;
+    await scrollCards();
+    expect(columnButtons().map((node) => node.props.style)).toEqual([{ left: 350 }]);
+
+    for (const outside of [rect(-300, 100, 300, 600), rect(1590, 100, 300, 600), rect(200, -600, 300, 600), rect(200, 850, 300, 600)]) {
+      nodes.ordersColumn.getBoundingClientRect = () => outside;
+      await scrollCards();
+      expect(columnButtons()).toHaveLength(0);
+    }
+
+    nodes.ordersColumn.getBoundingClientRect = () => rect(0, 100, 60, 600);
+    await scrollCards();
+    expect(columnButtons().map((node) => node.props.style)).toEqual([{ left: 58 }]);
+    await step(() => columnButtons()[0].props.onClick({ currentTarget: nodeMock() }));
+    expect(nodes.cards.scrollTo.mock.calls).toEqual([[{ top: 0, behavior: 'smooth' }]]);
+    expect(columnButtons()).toHaveLength(0);
+  });
+
+  it('a card held by a finger at the edge scrolls the board and the column under it until it is released', async () => {
+    await openBoard();
+    vi.stubGlobal('Element', class {});
+    const underFinger = { ...nodeMock(), closest: () => ({ ...nodeMock(), querySelector: () => nodes.cards }) };
+    Object.assign(document, { elementFromPoint: () => underFinger });
+    const touch = (x: number, y: number) => ({
+      target: nodeMock(), currentTarget: { ...nodeMock(), closest: () => nodes.viewport },
+      touches: [{ clientX: x, clientY: y }], cancelable: true, preventDefault: vi.fn(),
+    });
+    const held = () => String(mdfCard('A').props.className).includes('--touch-ready');
+
+    // moved further than the slop before the long press: this is a scroll of the page
+    await step(() => mdfCard('A').props.onTouchStartCapture(touch(600, 400)));
+    await step(() => mdfCard('A').props.onTouchMoveCapture(touch(613, 400)));
+    await wait(500);
+    expect(held()).toBe(false);
+
+    await step(() => mdfCard('A').props.onTouchStartCapture(touch(600, 400)));
+    await wait(419);
+    expect(held()).toBe(false);
+    await wait(1);
+    expect(held()).toBe(true);
+    await wait(32);
+    expect([nodes.viewport.scrollLeft, nodes.cards.scrollTop]).toEqual([0, 0]);
+
+    const moved = touch(1100, 700);
+    await step(() => mdfCard('A').props.onTouchMoveCapture(moved));
+    expect(moved.preventDefault).toHaveBeenCalledTimes(1);
+    await wait(16);
+    expect([nodes.viewport.scrollLeft, nodes.cards.scrollTop]).toEqual([18, 18]);
+
+    await step(() => mdfCard('A').props.onTouchEndCapture());
+    await wait(100);
+    expect(held()).toBe(false);
+    expect([nodes.viewport.scrollLeft, nodes.cards.scrollTop]).toEqual([18, 18]);
+  });
 });
 
 // «Переделка» is set only by the rework command: the board opens its form and sends no status command.

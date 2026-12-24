@@ -2,10 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   TOUCH_BOARD_LONG_PRESS_MS,
-  claimTouchBoardDrop,
   exceedsTouchBoardSlop,
-  shouldActivateTouchBoardDrag,
-  touchBoardEdgeScrollDelta,
+  scrollBoardAtEdge,
   type TouchBoardPoint,
 } from './touchBoardDrag';
 
@@ -18,7 +16,6 @@ export interface TouchBoardDragDestination {
 interface TouchBoardCardDragOptions {
   enabled: boolean;
   orderNumber: string;
-  sourceColumn: string;
   statusName: string;
   destinations: TouchBoardDragDestination[];
   onAnnounce: (message: string) => void;
@@ -27,7 +24,6 @@ interface TouchBoardCardDragOptions {
 
 interface TouchBoardGesture {
   activated: boolean;
-  completed: boolean;
   destinations: Map<string, TouchBoardDragDestination>;
   frame: number | null;
   handle: HTMLElement;
@@ -36,11 +32,8 @@ interface TouchBoardGesture {
   overKey: string | null;
   point: TouchBoardPoint;
   pointerId: number;
-  sourceColumn: string;
   start: TouchBoardPoint;
-  startedAt: number;
   timer: number | null;
-  validKeys: Set<string>;
   viewport: HTMLElement | null;
 }
 
@@ -85,12 +78,12 @@ function clearTouchBoardMarks(viewport: HTMLElement | null): void {
 
 function markTouchBoardDestinations(
   viewport: HTMLElement | null,
-  validKeys: ReadonlySet<string>,
+  destinations: ReadonlyMap<string, TouchBoardDragDestination>,
 ): void {
   if (!viewport) return;
   viewport.classList.add('status-board-viewport--touch-dragging');
   for (const column of viewport.querySelectorAll<HTMLElement>('[data-status-board-column-key]')) {
-    column.dataset.touchDropValid = validKeys.has(column.dataset.statusBoardColumnKey ?? '')
+    column.dataset.touchDropValid = destinations.has(column.dataset.statusBoardColumnKey ?? '')
       ? 'true'
       : 'false';
   }
@@ -100,14 +93,12 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
   active: boolean;
   ghost: React.ReactPortal | null;
   handleProps: TouchBoardDragHandleProps;
-  ready: boolean;
 } {
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const gestureRef = useRef<TouchBoardGesture | null>(null);
   const suppressClickUntilRef = useRef(0);
   const [visual, setVisual] = useState<TouchBoardDragVisual | null>(null);
-  const [ready, setReady] = useState(false);
 
   const cleanup = useCallback(() => {
     const gesture = gestureRef.current;
@@ -119,7 +110,6 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
     window.removeEventListener('orientationchange', gesture.orientationChange);
     window.removeEventListener('resize', gesture.orientationChange);
     clearTouchBoardMarks(gesture.viewport);
-    setReady(false);
     try {
       if (gesture.handle.hasPointerCapture(gesture.pointerId)) {
         gesture.handle.releasePointerCapture(gesture.pointerId);
@@ -141,7 +131,7 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
 
   const updateOverColumn = useCallback((gesture: TouchBoardGesture) => {
     const candidate = columnKeyAtPoint(gesture.point);
-    const nextKey = gesture.validKeys.has(candidate ?? '') ? candidate : null;
+    const nextKey = gesture.destinations.has(candidate ?? '') ? candidate : null;
     if (nextKey === gesture.overKey) return;
     if (gesture.viewport && gesture.overKey) {
       columnByKey(gesture.viewport, gesture.overKey)?.removeAttribute('data-touch-drop-over');
@@ -157,24 +147,11 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
       if (gestureRef.current !== gesture || !gesture.activated) return;
       const viewport = gesture.viewport;
       if (viewport) {
-        const viewportRect = viewport.getBoundingClientRect();
-        viewport.scrollLeft += touchBoardEdgeScrollDelta(
-          gesture.point.x,
-          viewportRect.left,
-          viewportRect.right,
+        scrollBoardAtEdge(
+          viewport,
+          gesture.point,
+          gesture.overKey ? columnByKey(viewport, gesture.overKey) : null,
         );
-        if (gesture.overKey) {
-          const cards = columnByKey(viewport, gesture.overKey)
-            ?.querySelector<HTMLElement>('.status-board-column__cards');
-          if (cards) {
-            const cardsRect = cards.getBoundingClientRect();
-            cards.scrollTop += touchBoardEdgeScrollDelta(
-              gesture.point.y,
-              cardsRect.top,
-              cardsRect.bottom,
-            );
-          }
-        }
         updateOverColumn(gesture);
       }
       gesture.frame = window.requestAnimationFrame(tick);
@@ -194,13 +171,11 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
     cleanup();
     const start = { x: event.clientX, y: event.clientY };
     const handle = event.currentTarget;
-    const destinations = new Map(
-      optionsRef.current.destinations.map((destination) => [destination.key, destination]),
-    );
     const gesture: TouchBoardGesture = {
       activated: false,
-      completed: false,
-      destinations,
+      destinations: new Map(
+        optionsRef.current.destinations.map((destination) => [destination.key, destination]),
+      ),
       frame: null,
       handle,
       keydown: (keyboardEvent) => {
@@ -210,26 +185,13 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
       overKey: null,
       point: start,
       pointerId: event.pointerId,
-      sourceColumn: optionsRef.current.sourceColumn,
       start,
-      startedAt: performance.now(),
       timer: null,
-      validKeys: new Set(destinations.keys()),
       viewport: handle.closest<HTMLElement>('.status-board-viewport'),
     };
     gestureRef.current = gesture;
+    // A larger move or the end of the touch clears this timer in cleanup.
     const activate = () => {
-      if (
-        gestureRef.current !== gesture ||
-        exceedsTouchBoardSlop(gesture.start, gesture.point)
-      ) {
-        return;
-      }
-      const elapsed = performance.now() - gesture.startedAt;
-      if (!shouldActivateTouchBoardDrag(elapsed, gesture.start, gesture.point)) {
-        gesture.timer = window.setTimeout(activate, Math.max(1, Math.ceil(TOUCH_BOARD_LONG_PRESS_MS - elapsed)));
-        return;
-      }
       gesture.timer = null;
       gesture.activated = true;
       try {
@@ -238,11 +200,10 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
         cancelActive(false);
         return;
       }
-      markTouchBoardDestinations(gesture.viewport, gesture.validKeys);
+      markTouchBoardDestinations(gesture.viewport, gesture.destinations);
       document.addEventListener('keydown', gesture.keydown);
       window.addEventListener('orientationchange', gesture.orientationChange);
       window.addEventListener('resize', gesture.orientationChange);
-      setReady(true);
       setVisual({
         orderNumber: optionsRef.current.orderNumber,
         statusName: optionsRef.current.statusName,
@@ -285,16 +246,7 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
     event.preventDefault();
     gesture.point = { x: event.clientX, y: event.clientY };
     updateOverColumn(gesture);
-    const claim = claimTouchBoardDrop(
-      gesture.completed,
-      gesture.overKey,
-      gesture.sourceColumn,
-      gesture.validKeys,
-    );
-    gesture.completed = claim.completed;
-    const destination = claim.targetKey
-      ? gesture.destinations.get(claim.targetKey) ?? null
-      : null;
+    const destination = gesture.overKey ? gesture.destinations.get(gesture.overKey) : undefined;
     const trigger = gesture.handle;
     suppressClickUntilRef.current = Date.now() + TOUCH_CLICK_SUPPRESSION_MS;
     cleanup();
@@ -346,7 +298,6 @@ export function useTouchBoardCardDrag(options: TouchBoardCardDragOptions): {
   return {
     active: visual !== null,
     ghost,
-    ready,
     handleProps: {
       onClickCapture,
       onLostPointerCapture,
