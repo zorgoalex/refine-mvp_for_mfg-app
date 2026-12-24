@@ -68,6 +68,12 @@ def thumbs_count(message: Any, reactions: frozenset[str] = DEFAULT_REACTIONS) ->
     return sum(max(int(getattr(item, "count", 0) or 0), 0) for item in matching_results(message, reactions))
 
 
+def standing_reactions(message: Any, reactions: frozenset[str] = DEFAULT_REACTIONS) -> list[str]:
+    """Reactions of the set standing on the message, without repeats."""
+    values = (_emoticon(getattr(item, "reaction", None)) for item in matching_results(message, reactions))
+    return list(dict.fromkeys(value for value in values if value))
+
+
 def can_see_list(message: Any) -> bool | None:
     reactions = getattr(message, "reactions", None)
     if reactions is None:
@@ -126,6 +132,7 @@ def build_message_report(
     authors: dict[str, Any] | None = None,
     read_error: str | None = None,
     reactions: frozenset[str] = DEFAULT_REACTIONS,
+    details: bool = False,
 ) -> dict[str, Any]:
     if read_error:
         return {
@@ -145,7 +152,7 @@ def build_message_report(
             "authors": None,
             "readError": None,
         }
-    return {
+    report = {
         "messageId": message_id,
         "present": True,
         "thumbsCount": thumbs_count(message, reactions),
@@ -153,6 +160,10 @@ def build_message_report(
         "authors": authors,
         "readError": None,
     }
+    standing = standing_reactions(message, reactions) if details else []
+    if standing:
+        report["reactions"] = standing
+    return report
 
 
 def authors_needed(
@@ -172,9 +183,11 @@ async def fetch_authors(
     deadline: float | None = None,
     reactions: frozenset[str] = DEFAULT_REACTIONS,
     observed: list[Any] | None = None,
+    details: bool = False,
 ) -> dict[str, Any]:
     """Who reacted with a reaction of the set. One reaction of the set on the message → that reaction is asked for
-    (as Telegram reported it); several → all reactions are listed and filtered. One entry per peer, earliest date."""
+    (as Telegram reported it); several → all reactions are listed and filtered. One entry per peer, earliest date.
+    `details` adds which reactions of the set each peer left."""
     api = _telethon_api()
     by_peer: dict[tuple[str, str], dict[str, Any]] = {}
     offset: str | None = None
@@ -184,6 +197,8 @@ async def fetch_authors(
         requested = api.ReactionEmoji(emoticon=next(iter(reactions)))
     else:
         requested = None
+
+    requested_emoji = _emoticon(requested)
 
     def collected() -> list[dict[str, Any]]:
         return list(by_peer.values())
@@ -212,7 +227,8 @@ async def fetch_authors(
             kind = "channel" if type(chat).__name__ in {"Channel", "ChannelForbidden"} else "chat"
             lookup[(kind, str(abs(int(chat.id))))] = chat
         for item in getattr(result, "reactions", None) or []:
-            if requested is None and _emoticon(getattr(item, "reaction", None)) not in reactions:
+            emoji = requested_emoji if requested is not None else _emoticon(getattr(item, "reaction", None))
+            if requested is None and emoji not in reactions:
                 continue
             identity = peer_identity(getattr(item, "peer_id", None))
             if identity is None:
@@ -222,6 +238,8 @@ async def fetch_authors(
             if known is not None:
                 if reacted_at and (known["reactedAt"] is None or reacted_at < known["reactedAt"]):
                     known["reactedAt"] = reacted_at
+                if details and emoji and emoji not in known.setdefault("reactions", []):
+                    known["reactions"].append(emoji)
                 continue
             source = lookup.get(identity)
             by_peer[identity] = {
@@ -231,6 +249,8 @@ async def fetch_authors(
                 "username": username_of(source),
                 "reactedAt": reacted_at,
             }
+            if details and emoji:
+                by_peer[identity]["reactions"] = [emoji]
         offset = getattr(result, "next_offset", None)
         if not offset:
             return {"state": "complete", "reactors": collected()}
@@ -247,6 +267,32 @@ def _is_flood_wait(exc: BaseException) -> bool:
 def _is_claim_stale(exc: ErpResponseError) -> bool:
     response = exc.response
     return response.status_code == 409 and CLAIM_STALE_CODE in (getattr(response, "text", "") or "")
+
+
+def without_reaction_details(payload: dict[str, Any]) -> dict[str, Any]:
+    """The same report in the form an older backend accepts."""
+    messages = []
+    for message in payload["messages"]:
+        plain = {key: value for key, value in message.items() if key != "reactions"}
+        if plain.get("authors"):
+            plain["authors"] = {**plain["authors"], "reactors": [
+                {key: value for key, value in reactor.items() if key != "reactions"}
+                for reactor in plain["authors"]["reactors"]
+            ]}
+        messages.append(plain)
+    return {**payload, "messages": messages}
+
+
+async def _send_report(erp: Any, payload: dict[str, Any]) -> None:
+    try:
+        await erp.report_sawn_signals(payload)
+    except ErpResponseError as exc:
+        plain = without_reaction_details(payload)
+        if exc.response.status_code != 400 or plain == payload:
+            raise
+        # The backend was rolled back between the claim and the report: its strict schema rejects the new fields.
+        print("sawn signals: report rejected (400); retrying once without reaction details", flush=True)
+        await erp.report_sawn_signals(plain)
 
 
 def _error_code(exc: BaseException) -> str:
@@ -275,6 +321,7 @@ async def run_sawn_signal_cycle(
     if not claim:
         return 0
     reactions = reaction_set(claim)
+    details = claim.get("reactionDetails") is True
     started = time.monotonic()
     deadline = started + time_budget_seconds
 
@@ -323,9 +370,9 @@ async def run_sawn_signal_cycle(
                 else:
                     authors = await fetch_authors(
                         client, entity, message_id, deadline=deadline, reactions=reactions,
-                        observed=matching_results(message, reactions),
+                        observed=matching_results(message, reactions), details=details,
                     )
-            reports.append(build_message_report(message_id, message, authors=authors, reactions=reactions))
+            reports.append(build_message_report(message_id, message, authors=authors, reactions=reactions, details=details))
         except Exception as exc:
             print(f"sawn signals: message {message_id} read failed: {exc}", flush=True)
             reports.append(build_message_report(message_id, None, read_error=_error_code(exc), reactions=reactions))
@@ -337,7 +384,7 @@ async def run_sawn_signal_cycle(
         "messages": reports,
     }
     try:
-        await erp.report_sawn_signals(payload)
+        await _send_report(erp, payload)
     except ErpResponseError as exc:
         if _is_claim_stale(exc):
             print("sawn signals: claim is stale; continuing next cycle", flush=True)

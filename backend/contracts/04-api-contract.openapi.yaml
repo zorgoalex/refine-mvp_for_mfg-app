@@ -18707,7 +18707,8 @@ paths:
       parameters:
         - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
         - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
-        - { name: cuttingSequenceNo, in: query, required: false, schema: { type: integer, minimum: 1 } }
+        - { name: cuttingSequenceNo, in: query, required: false, description: Internal cutting number; kept for an older frontend, schema: { type: integer, minimum: 1 } }
+        - { name: cutJobDisplayNumber, in: query, required: false, description: Number shown in the chat; not unique, schema: { type: string, minLength: 1, maxLength: 64 } }
         - name: applyState
           in: query
           required: false
@@ -18722,7 +18723,23 @@ paths:
           description: Reactor episodes with their packet signal and apply state
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        cutJobDisplayNumber: { type: string, nullable: true, description: Number shown in the chat }
+                        programName: { type: string, nullable: true, description: Program name of the file }
+                        sentAt: { type: string, format: date-time, nullable: true, description: When the message was sent to the chat }
+                        reactions:
+                          type: array
+                          nullable: true
+                          items: { type: string }
+                          description: Reactions of the set the person left; null = unknown
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -18808,7 +18825,15 @@ paths:
           description: Per-signal effect (details, orders, events) and digest
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        cutJobDisplayNumber: { type: string, nullable: true, description: Number shown in the chat }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -18861,7 +18886,17 @@ paths:
           description: Claim with message ids, claim token, reactions and reactionsRevision, or null when nothing is due
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                properties:
+                  claim:
+                    type: object
+                    nullable: true
+                    properties:
+                      reactionDetails:
+                        type: boolean
+                        enum: [true]
+                        description: The report accepts reactions of a message and of each author; absent from an older backend
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -18879,13 +18914,36 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              properties:
+                messages:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      reactions: &sawnReportedReactions
+                        type: array
+                        maxItems: 8
+                        items: { type: string, maxLength: 64 }
+                        description: Descriptive only; absent or empty = unknown, entries outside the set are dropped
+                      authors:
+                        type: object
+                        nullable: true
+                        properties:
+                          reactors:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                reactions: *sawnReportedReactions
       responses:
         '200':
           description: Report accepted (replay=true for an identical repeat)
           content:
             application/json:
               schema: { type: object }
+        '400': { description: 'VALIDATION_ERROR — the body does not match the strict report schema (an older backend rejects reactions this way)' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }

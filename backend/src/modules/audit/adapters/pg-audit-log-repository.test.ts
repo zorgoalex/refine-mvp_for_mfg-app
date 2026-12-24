@@ -807,3 +807,19 @@ it('keeps normalized binding links and traces out of audit projections', async (
     expect(JSON.stringify(item)).not.toMatch(/7890[123]|private/);
   }
 });
+
+it('shows chat message events by their facts, without chat, message, packet, claim, signal and request ids', async () => {
+  const {client}=db([{rows:[{total:2}]},{rows:[
+    {audit_id:'a',event:'cnc.chat_signal.role_unknown',metadata_json:{chatId:'-78901',messageId:78902,packetId:'private-packet'}},
+    {audit_id:'b',event:'cnc.chat_signal.reaction_changed_observed',metadata_json:{chatId:'-78901',messageId:78902,
+      packetId:'private-packet',claimId:'private-claim',changes:[{signalId:78903,before:null,after:['💯']}]}},
+  ].map(row=>({...row,entity_type:'cnc_chat_message',entity_id:'-78901:78902',request_id:'private-request',
+    before_json:{messageId:78902},related_entities:[{entityType:'cnc_chat_sawn_signal',entityId:78903}],created_at:'2026-12-24T10:00:00Z'}))}]);
+  const result=await new PgAuditLogRepository(client).list({currentUser:undefined,filters:{},page:1,pageSize:50,requestId:'test'});
+  expect(result.data).toHaveLength(2);
+  for(const item of result.data){
+    expect(item).toMatchObject({entityId:null,requestId:'',relatedEntities:[],before:null,after:null,diff:null});
+    expect(JSON.stringify(item)).not.toMatch(/7890[123]|private/);
+  }
+  expect(result.data[1].metadata).toEqual({changes:[{before:null,after:['💯']}]});
+});

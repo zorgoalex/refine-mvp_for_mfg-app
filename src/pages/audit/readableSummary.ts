@@ -81,13 +81,15 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
 };
 
 /** Entity types whose ids are technical (never shown): the journal names them by their label only. */
-export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan', 'cad_sheet_drawing', 'cad_sheet_binding', 'cad_sheet_binding_import', 'db_reader_agent']);
+export const ID_LESS_ENTITY_TYPES = new Set(['auth_handoff', 'corel_connection', 'cad_sheet_plan', 'cad_sheet_drawing', 'cad_sheet_binding', 'cad_sheet_binding_import', 'db_reader_agent', 'cnc_chat_message', 'cnc_chat_sawn_signal']);
 
 export function isBindingAudit(record: AuditLogEventDto) {
   return record.entityType === 'cad_sheet_binding' || record.entityType === 'cad_sheet_binding_import';
 }
 
 const ENTITY_LABELS: Record<string, string> = {
+  cnc_chat_message: 'Сообщение чата CNC',
+  cnc_chat_sawn_signal: 'Сигнал «Распилено»',
   cad_sheet_binding: 'Назначение для раскроя',
   cad_sheet_binding_import: 'Импорт назначений для раскроя',
   db_reader_agent: 'Агент чтения БД',
@@ -197,6 +199,7 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
     }
     return { title: auditEventTitle(record.event, record.entityType), actor: auditActor(record), object: auditObject(record), changes, notes, related: [] };
   }
+  if (record.entityType === 'cnc_chat_message') addChatReactionChanges(metadata, changes);
   const paymentHandled = addPaymentSummary(record, before, after, diff, metadata, changes, notes);
   const bitrixHandled = addBitrixPaymentEffectSummary(record, before, after, metadata, changes, notes);
   addDetailTransferSummary(record, metadata, changes, notes);
@@ -560,7 +563,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
   if (record.username) {
     return record.role ? `${record.username} (${record.role})` : record.username;
   }
-  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing' || isBindingAudit(record)) return '—';
+  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing' || record.entityType === 'cnc_chat_message' || isBindingAudit(record)) return '—';
   if (record.userId != null) return `Пользователь #${record.userId}`;
 
   const meta = metadata ?? objectOrEmpty(record.metadata);
@@ -579,6 +582,7 @@ export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): st
   if (record.entityType === 'cad_sheet_drawing') return 'Чертёж CAD';
   if (record.entityType === 'cad_sheet_plan') return 'Проект раскроя CAD';
   if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
+  if (record.entityType === 'cnc_chat_message') return 'Сообщение чата CNC';
   if (record.entityType === 'db_reader_agent') {
     // the agent by its name from the audit snapshot, never its internal id
     const name = stringValue(objectOrEmpty(record.after).name) ?? stringValue(objectOrEmpty(record.before).name);
@@ -1143,6 +1147,16 @@ function formatIdList(ids: Array<number | string>): string {
   const visible = ids.slice(0, 8).map((id) => `#${String(id)}`);
   const suffix = ids.length > visible.length ? ` и ещё ${ids.length - visible.length}` : '';
   return `${visible.join(', ')}${suffix}`;
+}
+
+/** «Реакция: 👍 → 💯»; an unknown reading is named so. */
+function addChatReactionChanges(metadata: Record<string, unknown>, changes: AuditReadableChange[]): void {
+  if (!Array.isArray(metadata.changes)) return;
+  const text = (value: unknown) => (Array.isArray(value) && value.length > 0 ? value.map(String).join(' ') : 'неизвестно');
+  for (const item of metadata.changes) {
+    const change = objectOrEmpty(item);
+    changes.push({ label: 'Реакция', before: text(change.before), after: text(change.after) });
+  }
 }
 
 function dedupeChanges(changes: AuditReadableChange[]): AuditReadableChange[] {

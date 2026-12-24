@@ -73,6 +73,8 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   corel_connection: 'Подключение CorelDRAW',
   auth_handoff: 'Вход на доску задач',
   db_reader_agent: 'Агент чтения БД',
+  cnc_chat_message: 'Сообщение чата CNC',
+  cnc_chat_sawn_signal: 'Сигнал «Распилено»',
 };
 
 const EMPTY_FILTER_OPTIONS: AuditFilterOptions = {
@@ -305,7 +307,7 @@ export function isRowExpandable(record: AuditLogEventDto): boolean {
 
 export function RelatedIds({ record }: { record: AuditLogEventDto }) {
   if (isBindingAudit(record)) return <>{auditObject(record)}</>;
-  if (record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing') return <>—</>;
+  if (record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing' || record.entityType === 'cnc_chat_message') return <>—</>;
   const parts: React.ReactNode[] = [];
   if (record.relatedOrderId != null || (record.entityType === 'corel_connection' && record.relatedOrderName))
     parts.push(
@@ -1262,7 +1264,7 @@ export const HistoryJournalTable: React.FC<HistoryJournalTableProps> = ({
             width={130}
             ellipsis
             render={(value: string, record) =>
-              value && record.entityType !== 'corel_connection' && record.entityType !== 'cad_sheet_plan' && record.entityType !== 'cad_sheet_drawing' && !isBindingAudit(record) ? (
+              value && record.entityType !== 'corel_connection' && record.entityType !== 'cad_sheet_plan' && record.entityType !== 'cad_sheet_drawing' && record.entityType !== 'cnc_chat_message' && !isBindingAudit(record) ? (
                 <Tooltip title={value}>
                   <Text code style={{ fontSize: 11 }}>
                     {value.slice(0, 8)}…
@@ -1404,7 +1406,7 @@ function hasRelatedIds(record: AuditLogEventDto): boolean {
 
 /** «NewLine»: событие целиком — изменения, сведения о запросе, связанные объекты и исходные данные. */
 export function AuditRequestInfo({ record }: { record: AuditLogEventDto }) {
-  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing' || isBindingAudit(record)) return null;
+  if (record.entityType === 'corel_connection' || record.entityType === 'cad_sheet_plan' || record.entityType === 'cad_sheet_drawing' || record.entityType === 'cnc_chat_message' || isBindingAudit(record)) return null;
   return <><dt>ID запроса</dt><dd>{record.requestId ? <Text copyable={{ text: record.requestId }} code>{record.requestId}</Text> : '—'}</dd></>;
 }
 

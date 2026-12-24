@@ -36,7 +36,7 @@ describe('journal event labels', () => {
     const events = ['reaction_observed', 'reaction_cleared_observed', 'message_missing_observed', 'sawn_received',
       'sawn_closed_observed', 'packet_applied', 'apply_skipped', 'apply_pending_previewed', 'apply_pending_executed',
       'setting_changed', 'role_unknown', 'return_reset_applied', 'return_reset_cancelled', 'worker_outdated',
-      'held_by_reaction_change'];
+      'held_by_reaction_change', 'reaction_changed_observed'];
     for (const event of events) expect(AUDIT_EVENT_TITLES[`cnc.chat_signal.${event}`]).toMatch(/[А-Яа-яЁё]/);
   });
 });

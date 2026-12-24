@@ -243,6 +243,7 @@ export const AUDIT_EVENT_TITLES: Record<string, string> = {
   'cnc.telegram_packet.auto_cut_status_configured': 'Настроен автостатус распила пакета Telegram',
   'cnc.telegram_packet.auto_cut_status_configure_denied': 'Отказано в настройке автостатуса пакета Telegram',
     'cnc.chat_signal.reaction_observed': 'Сигнал из чата: реакция замечена',
+  'cnc.chat_signal.reaction_changed_observed': 'Сигнал из чата: реакция уточнена или сменилась',
   'cnc.chat_signal.reaction_cleared_observed': 'Сигнал из чата: реакция снята (замечено)',
   'cnc.chat_signal.worker_outdated': 'Воркер чата CNC устарел: опрос реакций приостановлен',
   'cnc.chat_signal.held_by_reaction_change': 'Сигнал „Распилено“ отложен: реакции сменились',

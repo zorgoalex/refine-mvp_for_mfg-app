@@ -3341,6 +3341,9 @@ probe_file() {
       "$(q_tbl cad_sheet_plans)" "$(q_col cad_sheet_plans state)" "$(q_col cad_sheet_plans source_hash)" \
       "$(q_idx cad_sheet_owner_updated)" \
       "SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.cad_sheet_plans') AND tgname='cad_sheet_guard' AND tgfoid=to_regprocedure('public.cad_sheet_guard()') AND tgenabled='O' AND tgtype=23 AND NOT tgisinternal);" ;;
+    # 325: which reaction of the set each person left.
+    325_cnc_chat_sawn_signal_reactions*) probe_all \
+      "$(q_col cnc_chat_sawn_signals reactions)" ;;
     # 317: configurable «Распилено» chat reactions (revision of claims/observations, reset suppression flag).
     317_cnc_chat_sawn_reactions*) probe_all \
       "$(q_col cnc_chat_signal_messages reactions_revision)" \
@@ -3784,6 +3787,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     316_mdf_ledger_shadow*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    325_cnc_chat_sawn_signal_reactions*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     317_cnc_chat_sawn_reactions*)

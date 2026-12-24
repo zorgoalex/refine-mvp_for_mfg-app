@@ -312,3 +312,15 @@ it.each(['cad_sheet_binding', 'cad_sheet_binding_import'])('shows %s in both jou
   expect(html).not.toMatch(/private|96887|78789|88776|88767/);
   expect(renderToString(<AuditPrimaryEntity record={{...record,relatedOrderName:null}}/>)).not.toContain('78789');
 });
+
+it.each(['cnc.chat_signal.reaction_observed', 'cnc.chat_signal.reaction_changed_observed', 'cnc.chat_signal.role_unknown'])(
+  'shows %s in both journal modes without chat, message and request ids', (name) => {
+    const record = event({ entityType: 'cnc_chat_message', entityId: '-100292:78789', event: name, requestId: 'private-request',
+      username: null, userId: 96887, metadata: { reactions: ['💯'], changes: [{ before: null, after: ['💯'] }] },
+      relatedEntities: [{ entityType: 'cnc_chat_sawn_signal', entityId: 88767 }] as AuditLogEventDto['relatedEntities'] });
+    const html = renderToString(<><ReadableAuditEvent record={record} /><AuditPrimaryEntity record={record} /><RelatedIds record={record} /><AuditRequestInfo record={record} /></>);
+    expect(html).toContain('Сообщение чата CNC');
+    expect(html).toContain('неизвестно');
+    expect(html).toContain('💯');
+    expect(html).not.toMatch(/private|96887|78789|88767|100292|cnc_chat/);
+  });
