@@ -648,25 +648,23 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const workspaceTabsHeight = useWorkspaceTabsHeight();
   const currentUser = authSession.getUser();
   const todayCncWorkday = dayjs().format('YYYY-MM-DD');
+  // the day the opening defaults were applied for; null until they are
+  const openedForDayRef = useRef<string | null>(null);
   // re-rendered when the calendar day changes while the board stays open
-  const [, setMdfDayTick] = useState(0);
-  const mdfWorkdayOpenSyncedRef = useRef(false);
+  const [mdfBoardDay, setMdfBoardDay] = useState(todayCncWorkday);
+  // The day is read in render. A poll that sets an unchanged value renders without a commit: React would then remember
+  // the new day as an effect dependency and never run the effect. Changing the state here makes that render commit.
+  if (mdfBoardDay !== todayCncWorkday) setMdfBoardDay(todayCncWorkday);
   // whether the next opening keeps the order-number search (see mdfOpeningSearchMemory)
   const [mdfOpeningSearch] = useState(createMdfOpeningSearchMemory);
-  const mdfBoardDayRef = useRef(todayCncWorkday);
+  // a new day is a fresh opening; declared before the opening effect, which then notes the board as shown on that day
+  useEffect(() => { mdfOpeningSearch.reset(); }, [mdfBoardDay, mdfOpeningSearch]);
   useEffect(() => {
     if (fixedView !== 'cnc_today') return undefined;
     // a board left open past midnight starts the new day like a fresh opening
-    const timer = window.setInterval(() => {
-      const now = dayjs().format('YYYY-MM-DD');
-      if (now === mdfBoardDayRef.current) return;
-      mdfBoardDayRef.current = now;
-      mdfWorkdayOpenSyncedRef.current = false;
-      mdfOpeningSearch.reset();
-      setMdfDayTick((tick) => tick + 1);
-    }, 60_000);
+    const timer = window.setInterval(() => setMdfBoardDay(dayjs().format('YYYY-MM-DD')), 60_000);
     return () => window.clearInterval(timer);
-  }, [fixedView, mdfOpeningSearch]);
+  }, [fixedView]);
   const mdfOpeningScrollPendingRef = useRef(true);
   useEffect(() => {
     if (fixedView !== 'cnc_today') return undefined;
@@ -679,13 +677,14 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   }, [fixedView, mdfOpeningSearch]);
   // another user on the same page (no unmount): the next opening is a fresh one, even while shown
   const mdfOpeningUserRef = useRef(currentUser?.id);
+  const [, setMdfOpeningUserTick] = useState(0);
   useEffect(() => {
     if (fixedView !== 'cnc_today' || mdfOpeningUserRef.current === currentUser?.id) return;
     mdfOpeningUserRef.current = currentUser?.id;
     mdfOpeningSearch.reset();
-    mdfWorkdayOpenSyncedRef.current = false;
+    openedForDayRef.current = null;
     mdfOpeningScrollPendingRef.current = true;
-    setMdfDayTick((tick) => tick + 1);
+    setMdfOpeningUserTick((tick) => tick + 1);
   }, [currentUser?.id, fixedView, mdfOpeningSearch]);
   const sortPreferenceBoard: OrderStatusBoardType =
     !fixedView && searchParams.get('board') === 'production'
@@ -732,7 +731,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   );
   const mdfQueryPeriod = mdfBoardQueryPeriod({
     mdfBoardRoute: fixedView === 'cnc_today',
-    shownAndSynced: active && mdfWorkdayOpenSyncedRef.current,
+    shownAndSynced: active && openedForDayRef.current === todayCncWorkday,
     cardLink: hasExplicitMdfCardDeepLink,
     stored: readMdfBoardPeriod(currentUser?.id),
     current: viewState.cncOrderSearchPeriod,
@@ -766,7 +765,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const [cncHistoryOrderId, setCncHistoryOrderId] = useState<number | null>(null);
   const [cncHistoryOrderNumber, setCncHistoryOrderNumber] = useState<string | null>(null);
   const shouldApplyMdfWorkdayTodayOnOpen =
-    active && fixedView === 'cnc_today' && !mdfWorkdayOpenSyncedRef.current;
+    active && fixedView === 'cnc_today' && openedForDayRef.current !== todayCncWorkday;
   const mdfOpeningKeepsSearch = mdfOpeningSearch.keepsSearch(currentUser?.id, todayCncWorkday);
   const mdfWorkdayTodayOpenPatchNeeded =
     shouldApplyMdfWorkdayTodayOnOpen &&
@@ -802,24 +801,16 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const preserveInitialMdfManualMovesRef = useRef(Boolean(initialMdfSnapshot));
   const [searchDraft, setSearchDraft] = useState(viewState.search);
   const [board, setBoard] = useState<OrderStatusBoardResponse | null>(null);
+  // written next to every setBoard: parallel column pages merge into the latest board
   const boardRef = useRef<OrderStatusBoardResponse | null>(null);
   const [cncToday, setCncToday] = useState<CncTelegramTodayResponse | null>(
     initialMdfSnapshot?.today ?? null,
   );
-  const cncTodayRef = useRef<CncTelegramTodayResponse | null>(null);
-  const [cncOrderSearchToday, setCncOrderSearchToday] =
-    useState<CncTelegramTodayResponse | null>(initialMdfSnapshot?.today ?? null);
-  const cncOrderSearchTodayRef = useRef<CncTelegramTodayResponse | null>(null);
   const [cncOrderBoard, setCncOrderBoard] =
     useState<OrderStatusBoardResponse | null>(initialMdfSnapshot?.orderBoard ?? null);
   // the dataset the board currently shows (see the activation effect)
   const shownDatasetKeyRef = useRef<string | null>(null);
-  const shownCncTodayRef = useRef(cncToday);
-  shownCncTodayRef.current = cncToday;
-  const shownBoardRef = useRef(board);
-  shownBoardRef.current = board;
-  const cncOrderBoardRef = useRef(cncOrderBoard);
-  cncOrderBoardRef.current = cncOrderBoard;
+  const hasShownData = Boolean(cncToday || board);
   const [cncOrderBoardLoading, setCncOrderBoardLoading] = useState(false);
   const [loading, setLoading] = useState(!initialMdfSnapshot);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -876,7 +867,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const [cncManualMoves, setCncManualMoves] = useState<CncBoardManualMoveState>(
     initialMdfSnapshot?.manualMoves ?? {},
   );
-  const cncManualMovesRef = useRef<CncBoardManualMoveState>({});
+  const cncManualMovesRef = useRef(cncManualMoves);
   const cncStrongRefreshInFlightRef = useRef(false);
   const cncAuxiliaryRefreshRevisionRef = useRef(0);
   const cncOrderBoardRequestKeyRef = useRef<string | null>(null);
@@ -901,9 +892,18 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     if (initialMdfSnapshot) clearMdfInitialSnapshot(initialMdfSnapshot);
   }, [initialMdfSnapshot]);
 
-  useEffect(() => {
-    cncManualMovesRef.current = cncManualMoves;
-  }, [cncManualMoves]);
+  // The only writer of the manual moves. Unchanged moves keep their object (every card depends on them).
+  const applyCncManualMoves = useCallback((next: CncBoardManualMoveState) => {
+    cncManualMovesRef.current = reuseIfSameData(cncManualMovesRef.current, next);
+    setCncManualMoves(cncManualMovesRef.current);
+  }, []);
+  // Starts from the moves of this moment: another card may have moved since the refused command was sent.
+  const restoreCncManualMove = useCallback((key: string, previousTarget: CncBoardManualMoveState[string] | undefined) => {
+    const next = { ...cncManualMovesRef.current };
+    if (previousTarget) next[key] = previousTarget;
+    else delete next[key];
+    applyCncManualMoves(next);
+  }, [applyCncManualMoves]);
 
   const fetchCncManualMoves = useCallback(async (
     options?: RequestOptions,
@@ -928,18 +928,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       sortOrder: viewState.sortOrder,
     });
   }, [currentUser?.id, viewState.sortBy, viewState.sortOrder, viewState.view]);
-
-  useEffect(() => {
-    boardRef.current = board;
-  }, [board]);
-
-  useEffect(() => {
-    cncTodayRef.current = cncToday;
-  }, [cncToday]);
-
-  useEffect(() => {
-    cncOrderSearchTodayRef.current = cncOrderSearchToday;
-  }, [cncOrderSearchToday]);
 
   useEffect(() => {
     setSearchDraft(viewState.search);
@@ -985,7 +973,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     // still-open board tab (e.g. from an order opened on a card) starts from today again but keeps the
     // order-number search; a fresh opening (tab closed and reopened, a new day) clears it too.
     if (!active) {
-      mdfWorkdayOpenSyncedRef.current = false;
+      openedForDayRef.current = null;
       mdfOpeningScrollPendingRef.current = true;
       // closing the active board tab removes the tab before the page hides: then it is a fresh opening
       mdfOpeningSearch.hidden(hasMdfBoardTab(useTabStore.getState().tabs));
@@ -994,7 +982,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     mdfOpeningSearch.shown(currentUser?.id, todayCncWorkday);
     if (!shouldApplyMdfWorkdayTodayOnOpen) return;
     if (!mdfWorkdayTodayOpenPatchNeeded) {
-      mdfWorkdayOpenSyncedRef.current = true;
+      openedForDayRef.current = todayCncWorkday;
       return;
     }
     const openingSearchReset: Partial<OrderStatusBoardViewState> = mdfOpeningKeepsSearch ? {} : { cncOrderFilters: [] };
@@ -1103,17 +1091,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
               datasetRevisionRef.current !== revision
               || cncAuxiliaryRefreshRevisionRef.current !== auxiliaryRevision
             ) return false;
-            cncTodayRef.current = response;
-            cncOrderSearchTodayRef.current = response;
             setCncToday(response);
             setCncTodayFocusBathCardId(currentViewState.cncCardKind === 'bath' && currentViewState.cncCardId
               ? currentViewState.cncCardId : null);
             cncTodaySettledRevisionRef.current = revision;
             setCncTodaySettledRevision(revision);
-            setCncOrderSearchToday(response);
-            // unchanged moves keep their object (every card depends on them)
-            cncManualMovesRef.current = reuseIfSameData(cncManualMovesRef.current, manualMoves);
-            setCncManualMoves(cncManualMovesRef.current);
+            applyCncManualMoves(manualMoves);
             if (!options.preserveLoading) setCncOrderBoard(null);
             boardRef.current = null;
             setBoard(null);
@@ -1167,10 +1150,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         if (datasetRevisionRef.current !== revision) return false;
         boardRef.current = response;
         setBoard(response);
-        cncTodayRef.current = null;
-        cncOrderSearchTodayRef.current = null;
         setCncToday(null);
-        setCncOrderSearchToday(null);
         setCncOrderBoard(null);
         setStale(false);
         if (!commandInFlightRef.current && pendingRef.current.size > 0) {
@@ -1225,7 +1205,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
         return false;
       }
     },
-    [fetchCncManualMoves, refetchMdfBoardSettings, replacePending],
+    [applyCncManualMoves, fetchCncManualMoves, refetchMdfBoardSettings, replacePending],
   );
 
   // A re-login or a permission/scope change drops what the board shows at once (also while it is hidden or a
@@ -1253,8 +1233,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     },
     dropAuxiliaryReads: () => { cncAuxiliaryRefreshRevisionRef.current += 1; },
     clearBoard: () => { boardRef.current = null; setBoard(null); },
-    clearToday: () => { cncTodayRef.current = null; setCncToday(null); },
-    clearOrderSearchToday: () => { cncOrderSearchTodayRef.current = null; setCncOrderSearchToday(null); },
+    clearToday: () => { setCncToday(null); },
     clearOrderBoard: () => { cncOrderBoardRequestKeyRef.current = null; setCncOrderBoard(null); },
     setShownKey: (key) => { shownDatasetKeyRef.current = key; },
     reload: () => { void fetchInitial(); },
@@ -1281,7 +1260,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     }
     // Back on the board (the persistent host only hid it) with the same data: what was shown stays on screen and is
     // refreshed in the background instead of being cleared and loaded again.
-    if (keepsShownMdfBoard(shownDatasetKeyRef.current, shownKey, Boolean(shownCncTodayRef.current || shownBoardRef.current))) {
+    if (keepsShownMdfBoard(shownDatasetKeyRef.current, shownKey, hasShownData)) {
       void fetchInitial({ preserveLoading: true });
       return;
     }
@@ -1289,14 +1268,11 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setBoard(null);
     boardRef.current = null;
     setCncToday(null);
-    cncTodayRef.current = null;
-    setCncOrderSearchToday(null);
-    cncOrderSearchTodayRef.current = null;
     setCncOrderBoard(null);
     setStale(false);
     loadingColumnTokensRef.current.clear();
     void fetchInitial();
-    // datasetKey is the canonical backend data revision trigger.
+    // datasetKey is the canonical backend data revision trigger; the shown data must not become one (extra reads).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, datasetKey, mdfWorkdayTodayOpenPatchNeeded]);
 
@@ -1305,7 +1281,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     const refreshWhenVisible = () => {
       if (
         document.visibilityState === 'visible' &&
-        (boardRef.current || cncTodayRef.current) &&
+        hasShownData &&
         !stale
       ) {
         void fetchInitial({ preserveLoading: true });
@@ -1313,7 +1289,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     };
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => document.removeEventListener('visibilitychange', refreshWhenVisible);
-  }, [active, fetchInitial, stale]);
+  }, [active, fetchInitial, hasShownData, stale]);
 
   const loadMore = useCallback(
     async (column: OrderStatusBoardColumn): Promise<boolean> => {
@@ -1664,7 +1640,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mdfHybridActive, cncOrderFilterKey, requestMdfSearchOrderNames]);
   const cncDisplayPeriod = viewState.cncOrderSearchPeriod ?? defaultCncOrderSearchPeriod;
-  const cncPlannedTodayDate = dayjs().format('YYYY-MM-DD');
   const mdfHybridSnapshot = mdfHybridActive ? mdfPublishedBoard.session?.snapshot ?? null : null;
   const mdfHybridBoard = useMemo<MdfHybridBoard | null>(
     () => mdfHybridSnapshot && cncToday
@@ -1831,12 +1806,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     () => viewState.cncPlannedTodayOnly
       ? filterCncOrderCardsByPlannedOrderDate(
           cncVisibleOrderStatusCards,
-          cncPlannedTodayDate,
+          todayCncWorkday,
         )
       : cncVisibleOrderStatusCards,
     [
       cncVisibleOrderStatusCards,
-      cncPlannedTodayDate,
+      todayCncWorkday,
       viewState.cncPlannedTodayOnly,
     ],
   );
@@ -1847,13 +1822,13 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       ? filterCncTodayColumnsByPlannedOrderDate(
           cncFilteredColumns,
           cncOrderStatusCards,
-          cncPlannedTodayDate,
+          todayCncWorkday,
         )
       : cncFilteredColumns,
     [
       cncFilteredColumns,
       cncOrderStatusCards,
-      cncPlannedTodayDate,
+      todayCncWorkday,
       viewState.cncPlannedTodayOnly,
     ],
   );
@@ -2047,9 +2022,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     (definition) => cncColumnPreferences.settings.hidden.includes(definition.key),
   );
   const generatedAt = isCncToday
-    ? cncOrderFilters.length > 0
-      ? cncOrderSearchToday?.generatedAt
-      : cncToday?.generatedAt
+    ? cncToday?.generatedAt
     : board?.generatedAt;
 
   useEffect(() => {
@@ -2072,10 +2045,9 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     }
     let alreadyLoaded = cncOrderBoardRequestKeyRef.current === requestKey;
     // The board narrowing its orders reuses the read it already has (that read's own key, not the ref's).
-    const loadedBoard = cncOrderBoardRef.current;
-    if (!alreadyLoaded && loadedBoard
-      && cncOrderStatusBoardKeyCovers(cncOrderBoardKeyOf(loadedBoard), requestKey)) {
-      const narrowed = narrowCncOrderStatusBoard(loadedBoard, cncOrderIds);
+    if (!alreadyLoaded && cncOrderBoard
+      && cncOrderStatusBoardKeyCovers(cncOrderBoardKeyOf(cncOrderBoard), requestKey)) {
+      const narrowed = narrowCncOrderStatusBoard(cncOrderBoard, cncOrderIds);
       cncOrderBoardRequestKeyRef.current = requestKey;
       rememberCncOrderBoardKey(narrowed, requestKey);
       setCncOrderBoard(narrowed);
@@ -2132,8 +2104,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   useEffect(() => {
     if (!active) return undefined;
     if (!isCncToday) {
-      cncManualMovesRef.current = {};
-      setCncManualMoves({});
+      applyCncManualMoves({});
       return undefined;
     }
 
@@ -2151,9 +2122,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           !cancelled
           && cncAuxiliaryRefreshRevisionRef.current === requestRevision
         ) {
-          // unchanged moves keep their object (every card depends on them)
-          cncManualMovesRef.current = reuseIfSameData(cncManualMovesRef.current, moves);
-          setCncManualMoves(cncManualMovesRef.current);
+          applyCncManualMoves(moves);
         }
       } catch (error) {
         if (!cancelled && !warned) {
@@ -2175,7 +2144,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [active, fetchCncManualMoves, isCncToday]);
+  }, [active, applyCncManualMoves, fetchCncManualMoves, isCncToday]);
 
   const toggleCncRelation = useCallback((target: CncRelationTarget) => {
     setActiveCncRelation((current) =>
@@ -2216,6 +2185,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
 
   useEffect(() => {
     setActiveCncRelation(null);
+    setActiveCncDetailedBathId(null);
+    setActiveCncDetailedDetail(null);
   }, [
     cncOrderFilterKey,
     isCncToday,
@@ -2230,17 +2201,6 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       setActiveCncDetailedDetail(null);
     }
   }, [cncDetailedEnabled]);
-
-  useEffect(() => {
-    setActiveCncDetailedBathId(null);
-    setActiveCncDetailedDetail(null);
-  }, [
-    cncOrderFilterKey,
-    isCncToday,
-    viewState.cncOrderSearchPeriod,
-    viewState.cncPlannedTodayOnly,
-    viewState.cncWorkday,
-  ]);
 
   const selectCncDetailedBath = useCallback((bathId: string) => {
     setActiveCncDetailedBathId(bathId);
@@ -2398,33 +2358,21 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     }
     const key = cncManualMoveStorageKey(kind, cardId);
     const previousTarget = cncManualMovesRef.current[key];
-    const optimisticMoves = { ...cncManualMovesRef.current, [key]: targetColumn };
-    cncManualMovesRef.current = optimisticMoves;
-    setCncManualMoves(optimisticMoves);
+    applyCncManualMoves({ ...cncManualMovesRef.current, [key]: targetColumn });
     window.requestAnimationFrame(() => trigger?.focus());
     void orderStatusBoardApi.upsertNonMdfMove(kind, cardId, targetColumn, expected,
       `mdf-non-mdf:${crypto.randomUUID()}`)
       .then((response) => {
-        setCncManualMoves((current) => {
-          const next = { ...current, [key]: response.move.targetColumn };
-          cncManualMovesRef.current = next;
-          return next;
-        });
+        applyCncManualMoves({ ...cncManualMovesRef.current, [key]: response.move.targetColumn });
         message.success(`Карточка перемещена в «${targetTitle}».`);
         refreshBoth();
       })
       .catch((error: unknown) => {
-        setCncManualMoves((current) => {
-          const next = { ...current };
-          if (previousTarget) next[key] = previousTarget;
-          else delete next[key];
-          cncManualMovesRef.current = next;
-          return next;
-        });
+        restoreCncManualMove(key, previousTarget);
         message.error(errorMessage(error, 'Не удалось переместить файл станка.'));
         refreshBoth();
       });
-  }, [fetchInitial, mdfPublishedBoard, resolveMdfReturnDialog]);
+  }, [applyCncManualMoves, fetchInitial, mdfPublishedBoard, resolveMdfReturnDialog, restoreCncManualMove]);
 
   // Cards keep their rendered content while their data is unchanged; the move they call must still act on the
   // current board (mode, command tokens, snapshot) — a stable entry point to the latest handler.
@@ -2527,12 +2475,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     const moveRefreshRevision = cncAuxiliaryRefreshRevisionRef.current;
     const requestSeq = (cncManualMoveRequestSeqRef.current[key] ?? 0) + 1;
     cncManualMoveRequestSeqRef.current[key] = requestSeq;
-    const optimisticMoves = {
-      ...cncManualMovesRef.current,
-      [key]: targetColumn,
-    };
-    cncManualMovesRef.current = optimisticMoves;
-    setCncManualMoves(optimisticMoves);
+    applyCncManualMoves({ ...cncManualMovesRef.current, [key]: targetColumn });
     window.requestAnimationFrame(() => trigger?.focus());
     void orderStatusBoardApi.upsertMdfManualMove(
       kind as MdfBoardManualMoveCardKind,
@@ -2545,26 +2488,13 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           // A queue receipt is not an applied move. Do not retain the legacy
           // optimistic placement while the owning publication is still pending.
           if (!cncStrongRefreshInFlightRef.current && cncAuxiliaryRefreshRevisionRef.current === moveRefreshRevision) {
-            setCncManualMoves((current) => {
-              const next = { ...current };
-              if (previousTarget) next[key] = previousTarget;
-              else delete next[key];
-              cncManualMovesRef.current = next;
-              return next;
-            });
+            restoreCncManualMove(key, previousTarget);
           }
           message.info('Перемещение принято в очередь. Ожидается пересчёт доски.');
           void fetchInitial({ mutationRefetch: true, preserveLoading: true });
           return;
         }
-        setCncManualMoves((current) => {
-          const next = {
-            ...current,
-            [key]: response.move.targetColumn,
-          };
-          cncManualMovesRef.current = next;
-          return next;
-        });
+        applyCncManualMoves({ ...cncManualMovesRef.current, [key]: response.move.targetColumn });
         message.success(`Карточка перемещена в «${targetTitle}».`);
         if (kind === 'packet' || kind === 'bazisCutSet') {
           // Bath quantities are backend-owned and include sources hidden by UI
@@ -2578,31 +2508,21 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
           cncStrongRefreshInFlightRef.current
           || cncAuxiliaryRefreshRevisionRef.current !== moveRefreshRevision;
         if (!refreshSupersededMove) {
-          setCncManualMoves((current) => {
-            const next = { ...current };
-            if (previousTarget) {
-              next[key] = previousTarget;
-            } else {
-              delete next[key];
-            }
-            cncManualMovesRef.current = next;
-            return next;
-          });
+          restoreCncManualMove(key, previousTarget);
           void fetchCncManualMoves({ cache: 'no-store' })
             .then((moves) => {
               if (
                 cncStrongRefreshInFlightRef.current
                 || cncAuxiliaryRefreshRevisionRef.current !== moveRefreshRevision
               ) return;
-              // unchanged moves keep their object (every card depends on them)
-              cncManualMovesRef.current = reuseIfSameData(cncManualMovesRef.current, moves);
-              setCncManualMoves(cncManualMovesRef.current);
+              applyCncManualMoves(moves);
             })
             .catch(() => undefined);
         }
         message.error(errorMessage(error, 'Не удалось сохранить ручное перемещение МДФ-доски.'));
       });
   }, [
+    applyCncManualMoves,
     cncDisplayOrderStatusCards,
     cncOrderStatuses,
     fetchCncManualMoves,
@@ -2610,6 +2530,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     moveMdfHybridCard,
     replacePending,
     resolveMdfReturnDialog,
+    restoreCncManualMove,
   ]);
   moveCncCardRef.current = moveCncCard;
 

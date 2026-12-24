@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/apiError';
 import type { CncTelegramBathCard, CncTelegramTodayResponse } from '../../api/types/cncTelegramApi.types';
 import type { OrderStatusBoardCard, OrderStatusBoardResponse } from '../../api/types/orderStatusBoardApi.types';
+import { subscribeReworkStart, type ReworkStartRequest } from '../orders/components/rework/reworkStartRequests';
 import { mdfPrint } from './mdfPrint/mdfPrintStore';
 import { MdfWorkBoardPage, OrderStatusBoardPage, prefetchMdfOrderStatusBoard } from './OrderStatusBoardPage';
 
@@ -20,6 +21,7 @@ const api = vi.hoisted(() => ({
   orderBoard: vi.fn(),
   changeOrderStatus: vi.fn(),
 }));
+const rework = vi.hoisted(() => ({ ready: true, ids: new Set<number>(), explainNotReady: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
 vi.mock('../../api/authSession', () => ({
@@ -73,10 +75,7 @@ vi.mock('../calendar/hooks/useOrderStatuses', () => {
   };
   return { useOrderStatuses: () => statuses };
 });
-vi.mock('../orders/components/rework/useReworkOrderStatusIds', () => {
-  const rework = { ready: true, ids: new Set<number>(), explainNotReady: () => undefined };
-  return { useReworkOrderStatusIds: () => rework };
-});
+vi.mock('../orders/components/rework/useReworkOrderStatusIds', () => ({ useReworkOrderStatusIds: () => rework }));
 vi.mock('../orders/components/tables/OrderDetailColumnSettings', () => {
   const preferences = { settings: { hidden: [], order: [] }, saveSettings: async () => undefined };
   return { useOrderDetailColumnPreferences: () => preferences };
@@ -287,7 +286,9 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame);
 
   auth.generation += 1; // a start snapshot left by another test belongs to another session
-  [...Object.values(api), ...Object.values(toast)].forEach((mock) => mock.mockReset());
+  [...Object.values(api), ...Object.values(toast), rework.explainNotReady].forEach((mock) => mock.mockReset());
+  rework.ready = true;
+  rework.ids.clear();
   api.today.mockImplementation(async () => today([bath('A')]));
   api.moves.mockImplementation(async () => movesResponse());
   const ordersOf = async ({ orderIds }: { orderIds: number[] }) => orderBoard(orderIds.map((id) => orderCard(id)));
@@ -446,9 +447,60 @@ describe('MDF board: opening, hiding, midnight', () => {
     expect(todayRanges()).toEqual(['2026-05-11..2026-06-10']);
 
     api.today.mockImplementation(async () => today([bath('NEW-DAY')]));
+    // the renders right after midnight come from polls that changed nothing; the new day must not get lost in them
     await wait(5 * 60_000);
     expect(todayRanges()).toEqual(['2026-05-11..2026-06-10', '2026-05-12..2026-06-11']);
     expect(mdfCards()).toEqual({ baths: ['NEW-DAY'] });
+  });
+
+  it('a render after midnight goes to the new day at once, and the minute timer does not repeat it', async () => {
+    vi.setSystemTime(at('23:59:50'));
+    await open(mdfPage());
+    const days = ['2026-05-11..2026-06-10', '2026-05-12..2026-06-11'];
+    await wait(16_000); // the order cards were read again at 00:00:05; the minute timer fires at 00:00:50
+    expect(todayRanges()).toEqual(days);
+    await wait(5 * 60_000);
+    expect(todayRanges()).toEqual(days);
+  });
+
+  it('a return to the browser tab reads once when data is shown, and not after a failed opening', async () => {
+    const listeners = new Set<() => void>();
+    Object.assign(document, {
+      addEventListener: (type: string, listener: () => void) => { if (type === 'visibilitychange') listeners.add(listener); },
+      removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
+    });
+    const returnToTab = () => step(() => [...listeners].forEach((listener) => listener()));
+    api.today.mockRejectedValueOnce(new Error('Нет связи'));
+    await open(mdfPage());
+    await returnToTab();
+    expect(api.today).toHaveBeenCalledTimes(1);
+
+    await show(mdfPage(false));
+    await show(mdfPage());
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    const sources = [api.today, api.moves, api.mdfOrders];
+    sources.forEach((mock) => mock.mockClear());
+    await returnToTab();
+    expect(sources.map((mock) => mock.mock.calls.length)).toEqual([1, 1, 1]);
+  });
+});
+
+describe('MDF board: selected cards', () => {
+  it('another period clears the selected relation and the opened detailed bath', async () => {
+    await open(mdfPage());
+    const bathView = () => root().findAll((node) => node.props.onOpenDetailed && node.props.detailed === false)[0];
+    const relation = () => bathView().props.relationState;
+    const detailedView = () => host((props) => String(props['aria-label']).startsWith('Подробный раскрой'));
+    await step(() => host((props) => props['aria-label'] === 'Включить подробный режим')[0].props.onClick());
+    await step(() => bathView().props.onSelect());
+    await step(() => bathView().props.onOpenDetailed());
+    expect(relation()).toBe('active');
+    expect(detailedView()).toHaveLength(1);
+
+    await choosePeriod('1нед');
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    expect(relation()).toBe('normal');
+    expect(detailedView()).toHaveLength(0);
   });
 });
 
@@ -532,5 +584,44 @@ describe.each([
     expect(isPending()).toBe(false);
     expect(toast.warning.mock.calls).toEqual([['Заказ уже изменён другим пользователем. Доска обновляется.']]);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+// «Переделка» is set only by the rework command: the board opens its form and sends no status command.
+describe('status «Переделка» chosen on the order board', () => {
+  const requests: ReworkStartRequest[] = [];
+  let unsubscribe: () => void = () => undefined;
+  beforeEach(() => {
+    requests.length = 0;
+    unsubscribe = subscribeReworkStart((request) => { requests.push(request); });
+    rework.ids.add(4);
+    api.orderBoard.mockImplementation(async () => {
+      const response = orderBoard([orderCard(BATH_ORDER_ID)]);
+      const [first] = response.columns;
+      const status = { ...first.status, id: 4, name: 'Переделка', sortOrder: 4 };
+      return { ...response, columns: [...response.columns, { ...first, key: '4', total: 0, cards: [], status }] };
+    });
+  });
+  afterEach(() => unsubscribe());
+
+  it('opens the rework form; the board is read again when the rework is started', async () => {
+    await open(orderPage());
+    await chooseInMenu(boardCard(BATH_ORDER_ID), '4');
+    expect(requests.map((request) => request.orderId)).toEqual([BATH_ORDER_ID]);
+    expect(api.changeOrderStatus).not.toHaveBeenCalled();
+    expect(boardCard(BATH_ORDER_ID).props['aria-busy']).toBe(false);
+
+    const readsBefore = api.orderBoard.mock.calls.length;
+    await step(() => requests[0].onDone!({ version: 5 }));
+    expect(api.orderBoard).toHaveBeenCalledTimes(readsBefore + 1);
+  });
+
+  it('explains itself and sends nothing while the rework statuses are not known', async () => {
+    rework.ready = false;
+    await open(orderPage());
+    await chooseInMenu(boardCard(BATH_ORDER_ID), '4');
+    expect(rework.explainNotReady).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([]);
+    expect(api.changeOrderStatus).not.toHaveBeenCalled();
   });
 });

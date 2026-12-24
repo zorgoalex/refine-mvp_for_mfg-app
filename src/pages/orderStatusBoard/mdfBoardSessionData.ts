@@ -16,7 +16,6 @@ export interface MdfBoardSessionData {
   dropAuxiliaryReads(): void;
   clearBoard(): void;
   clearToday(): void;
-  clearOrderSearchToday(): void;
   clearOrderBoard(): void;
   setShownKey(key: string | null): void;
   reload(): void;
@@ -31,7 +30,6 @@ export function resetMdfBoardForNewSession(data: MdfBoardSessionData, input: {
   data.dropAuxiliaryReads();
   data.clearBoard();
   data.clearToday();
-  data.clearOrderSearchToday();
   data.clearOrderBoard();
   data.setShownKey(input.shown ? mdfShownDataKey(input.datasetKey, input.sessionGeneration) : null);
   if (input.shown) data.reload();

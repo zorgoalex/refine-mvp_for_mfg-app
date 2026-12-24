@@ -238,7 +238,8 @@ describe('OrderStatusBoardPage UX guards', () => {
 
   it('opens the dedicated MDF work board on today unless a card deep-link provides its workday', () => {
     expect(page).toContain("const todayCncWorkday = dayjs().format('YYYY-MM-DD');");
-    expect(page).toContain("active && fixedView === 'cnc_today' && !mdfWorkdayOpenSyncedRef.current");
+    expect(page).toContain("active && fixedView === 'cnc_today' && openedForDayRef.current !== todayCncWorkday");
+    expect(page).toContain('if (mdfBoardDay !== todayCncWorkday) setMdfBoardDay(todayCncWorkday);');
     expect(page).toContain('const hasExplicitMdfCardDeepLink = Boolean(');
     expect(page).toMatch(/mdfWorkdayTodayOpenPatchNeeded\s*=\s*[\s\S]*?!hasExplicitMdfCardDeepLink/);
     expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId)');
@@ -248,7 +249,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('deepLinkFocusAppliedRef.current = key;');
     expect(page.indexOf('deepLinkFocusAppliedRef.current = key;')).toBeGreaterThan(page.indexOf('target.focus({ preventScroll: true });'));
     expect(page).toContain('if (mdfWorkdayTodayOpenPatchNeeded) return;');
-    expect(page).toMatch(/if \(!active\) \{\s*mdfWorkdayOpenSyncedRef.current = false;\s*mdfOpeningScrollPendingRef.current = true;/);
+    expect(page).toMatch(/if \(!active\) \{\s*openedForDayRef.current = null;\s*mdfOpeningScrollPendingRef.current = true;/);
     // back to the still-open board tab (e.g. from an order): today again, the order-number search stays;
     // a fresh opening clears it — behaviour in mdfOpeningSearchMemory.test.ts
     expect(page).toContain('const [mdfOpeningSearch] = useState(createMdfOpeningSearchMemory);');
@@ -259,8 +260,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain("const openingSearchReset: Partial<OrderStatusBoardViewState> = mdfOpeningKeepsSearch ? {} : { cncOrderFilters: [] };");
     expect(page).toContain('updateViewState({ cncWorkday: todayCncWorkday, ...openingSearchReset });');
     expect(page).toMatch(/if \(!hasMdfBoardTab\(previous\.tabs\) \|\| hasMdfBoardTab\(state\.tabs\)\) return;\s*mdfOpeningSearch\.tabClosed\(\);/);
-    expect(page).toMatch(/mdfWorkdayOpenSyncedRef\.current = false;\s*mdfOpeningSearch\.reset\(\);\s*setMdfDayTick/);
-    expect(page).toMatch(/mdfOpeningUserRef\.current = currentUser\?\.id;\s*mdfOpeningSearch\.reset\(\);\s*mdfWorkdayOpenSyncedRef\.current = false;/);
+    expect(page).toMatch(/useEffect\(\(\) => \{ mdfOpeningSearch\.reset\(\); \}, \[mdfBoardDay, mdfOpeningSearch\]\);/);
+    expect(page).toMatch(/mdfOpeningUserRef\.current = currentUser\?\.id;\s*mdfOpeningSearch\.reset\(\);\s*openedForDayRef\.current = null;/);
     expect(page).toContain('if (mdfWorkdayTodayOpenPatchNeeded || loading) return;');
     expect(page).toContain("scrollStatusBoardColumnCardsToTop(boardViewportRef.current, 'auto');");
     expect(page).toMatch(/if \(hasExplicitMdfCardDeepLink\) \{\s*mdfOpeningScrollPendingRef.current = false;\s*return;/);
@@ -726,7 +727,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('aria-label="Фильтр МДФ-работ по номеру заказа"');
     expect(page).toContain('filterCncTodayColumnsByOrders(cncActiveColumns, cncOrderFilters)');
     expect(page).toContain('viewState.cncPlannedTodayOnly');
-    expect(page).toContain('cncPlannedTodayDate');
+    expect(page).toContain('cncVisibleOrderStatusCards,\n          todayCncWorkday,');
+    expect(page).toContain('cncOrderStatusCards,\n          todayCncWorkday,');
     expect(page).not.toContain('filterCncBazisCutSetsByMissingBathDetails');
     expect(page).toContain('status-board-toolbar__cnc-period');
     expect(page).not.toContain('<Typography.Text type="secondary">Период</Typography.Text>');
@@ -1152,7 +1154,11 @@ describe('OrderStatusBoardPage UX guards', () => {
       'const moveRefreshRevision = cncAuxiliaryRefreshRevisionRef.current',
     );
     expect(fallback).toContain('if (!refreshSupersededMove)');
-    expect(fallback).toContain('setCncManualMoves((current) =>');
+    // the restore starts from the current moves (another card may have moved meanwhile); one place writes the moves
+    expect(fallback).toContain('restoreCncManualMove(key, previousTarget);');
+    expect(page).toMatch(/const restoreCncManualMove = useCallback\([^\n]*=> \{\s*const next = \{ \.\.\.cncManualMovesRef\.current \};/);
+    expect(page.match(/setCncManualMoves\(/g)).toHaveLength(1);
+    expect(page.match(/cncManualMovesRef\.current = /g)).toHaveLength(1);
     expect(fallback).toContain("fetchCncManualMoves({ cache: 'no-store' })");
     expect(fallback).toContain('cncStrongRefreshInFlightRef.current');
     expect(fallback).toContain(
@@ -1256,7 +1262,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('historicalReadinessSources={cncHistoricalReadinessSources}');
     expect(page).toContain('CNC_ORDER_STATUS_REFRESH_MS');
     expect(page).toContain('let alreadyLoaded = cncOrderBoardRequestKeyRef.current === requestKey;');
-    expect(page).toContain('cncOrderStatusBoardKeyCovers(cncOrderBoardKeyOf(loadedBoard), requestKey)');
+    expect(page).toContain('cncOrderStatusBoardKeyCovers(cncOrderBoardKeyOf(cncOrderBoard), requestKey)');
     expect(page).toContain('if (!cncStrongRefreshInFlightRef.current) setCncOrderBoardLoading(false);');
     // returning to the persistent board keeps it on screen and refreshes in the background
     expect(page).toContain('const shownKey = mdfShownDataKey(datasetKey, authSession.getSessionGeneration());');
@@ -1282,7 +1288,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('onMove={stableMoveCncCard}');
     expect(page).toContain('moveCncCardRef.current = moveCncCard;');
     expect(page).toContain('allColumns={orderStatusOptions}');
-    expect(page).toContain('if (keepsShownMdfBoard(shownDatasetKeyRef.current, shownKey, Boolean(shownCncTodayRef.current || shownBoardRef.current))) {');
+    expect(page).toContain('const hasShownData = Boolean(cncToday || board);');
+    expect(page).toContain('if (keepsShownMdfBoard(shownDatasetKeyRef.current, shownKey, hasShownData)) {');
     expect(page).toContain('buildCncOrderStatusBoardRequestKey(orderIds, DEFAULT_MDF_ORDER_CARD_SORT));');
     expect(page).toContain('if (!alreadyLoaded) void loadOrderBoard();');
     expect(page).toContain('const timer = window.setInterval(() => {');
