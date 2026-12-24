@@ -412,23 +412,27 @@ export function buildCncCutFilterOptions(columns: CncTelegramTodayColumn[]): str
 /** A choice in the search field: the value keeps an order and a cut with the same number apart. */
 export interface CncSearchChoice {
   value: string;
-  label: string;
+  label?: string;
 }
 
 export function toCncSearchChoices(
   kind: 'order' | 'cut',
   numbers: readonly string[],
-): CncSearchChoice[] {
+): Array<Required<CncSearchChoice>> {
   return numbers.map((number) => ({ value: `${kind}:${number}`, label: number }));
 }
 
 export function fromCncSearchChoices(
   choices: readonly CncSearchChoice[],
 ): Pick<OrderStatusBoardViewState, 'cncOrderFilters' | 'cncCutFilters'> {
-  const numbers = (kind: 'order' | 'cut') => choices
-    .filter((choice) => choice.value.startsWith(`${kind}:`))
-    .map((choice) => choice.label);
-  return { cncOrderFilters: numbers('order'), cncCutFilters: numbers('cut') };
+  const isCut = (choice: CncSearchChoice) => choice.value.startsWith('cut:');
+  // A number typed on the hybrid board is an order and has no kind in its value; the field may drop the label of a
+  // choice that is not among its options.
+  const numbers = (picked: readonly CncSearchChoice[]) => picked.map((choice) => choice.value.replace(/^(order|cut):/, ''));
+  return {
+    cncOrderFilters: numbers(choices.filter((choice) => !isCut(choice))),
+    cncCutFilters: numbers(choices.filter(isCut)),
+  };
 }
 
 /** Compares the typed text with the numbers only: a matching group heading would list its whole group. */
@@ -584,21 +588,26 @@ export function filterCncTodayColumnsByPlannedOrderDate(
       cncItemMatchesPlannedOrder(matcher, item.orderName, item.orderId, item.matchOrderId)));
 }
 
-// `machineColumns`: where the machine files are looked for. A search by the cut number of a bath
-// leaves no files in `columns`, though the board has them.
+// `search`: a bath found by its cut number looks for its files on the whole board (the search leaves none in
+// `columns`), a bath found by an order only among the files of the searched orders.
 export function filterCncBathColumnsByMachineOrderMatches(
   columns: CncTelegramTodayColumn[],
   preservedBathCardId?: string,
-  machineColumns = columns,
+  search?: { board: CncTelegramTodayColumn[]; orderFilters: readonly string[]; cutFilters: readonly string[] },
 ): CncTelegramTodayColumn[] {
-  const machineOrderKeys = collectCncMachineOrderKeys(machineColumns);
+  const orderSearchKeys = collectCncMachineOrderKeys(
+    search ? filterCncTodayColumnsByOrders(columns, search.orderFilters) : columns,
+  );
+  const boardKeys = search?.cutFilters.length ? collectCncMachineOrderKeys(search.board) : orderSearchKeys;
+  const { cutMatches } = cncSearchMatcher([], search?.cutFilters ?? []);
 
   return columns.map((column) => {
     if (!isCncBathColumnKey(column.key)) return column;
     const baths = (column.baths ?? []).filter((bath) =>
       bath.bathCardId === preservedBathCardId
       || bath.forced === true
-      || bath.items.some((item) => machineOrderKeys.has(normalizeCncOrderKey(item.orderName))),
+      || bath.items.some((item) => (cutMatches(bath) ? boardKeys : orderSearchKeys)
+        .has(normalizeCncOrderKey(item.orderName))),
     );
     return { ...column, baths, total: baths.length };
   });

@@ -3,6 +3,7 @@ import { Tooltip } from '../../../ui/tooltipDelay';
 import { Alert, Button, Spin, Tag } from 'antd';
 import { CompressOutlined, ExpandOutlined, PictureOutlined } from '@ant-design/icons';
 import { syncCncBathSelectedDetail, stopCncCardClickPropagation, errorMessage } from '../interaction';
+import { formatCncPacketCompactNumber } from '../cncBoardModel';
 import type { CncDetailedMachineSource } from '../cncDetailedMachine';
 import {
   cncDetailedMachinePreviewsShareSheets,
@@ -158,7 +159,7 @@ const CncDetailedMachineMapCard: React.FC<CncDetailedMachineMapCardProps> = ({
               rel="noreferrer"
               onClick={stopCncCardClickPropagation}
             >
-              Раскрой {source.cutJobId}-{source.resultNo}
+              Раскрой {formatCncPacketCompactNumber(source.packet)}
             </a>
           )}
           {!source.autoExpand && (

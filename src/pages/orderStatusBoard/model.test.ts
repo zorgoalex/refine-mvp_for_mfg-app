@@ -699,14 +699,14 @@ describe('order status board model', () => {
   });
 
   it('formats MDF order card numbers safely when compact cards receive incomplete live data', () => {
-    expect(formatStatusBoardOrderNumber({ orderId: 2707, orderName: ' 2707 ' })).toBe('2707');
-    expect(formatStatusBoardOrderNumber({ orderId: 2708 })).toBe('2708');
+    expect(formatStatusBoardOrderNumber({ orderName: ' 2707 ' })).toBe('2707');
+    expect(formatStatusBoardOrderNumber({})).toBe('—');
     expect(
       formatStatusBoardOrderNumber({
         orderId: 2709,
         orderName: undefined,
       } as unknown as OrderStatusBoardCard),
-    ).toBe('2709');
+    ).toBe('—');
   });
 
   it('toggles a temporary standard-view override for only one compact MDF card', () => {
@@ -919,6 +919,12 @@ describe('order status board model', () => {
     expect(new Set(choices.map((choice) => choice.value)).size).toBe(3);
     expect(fromCncSearchChoices(choices)).toEqual({ cncOrderFilters: ['В-1265'], cncCutFilters: ['В-1265', '1265'] });
     expect(fromCncSearchChoices([])).toEqual({ cncOrderFilters: [], cncCutFilters: [] });
+    // the hybrid board: numbers typed by hand
+    expect(fromCncSearchChoices([...choices, { value: '2705', label: '2705' }, { value: 'Т-1005' }]))
+      .toEqual({ cncOrderFilters: ['В-1265', '2705', 'Т-1005'], cncCutFilters: ['В-1265', '1265'] });
+    // a second number typed while the first is not among the options: the field returns the first without its label
+    expect(fromCncSearchChoices([{ value: 'order:2705' }, { value: 'cut:В-1265' }, { value: '2706' }]))
+      .toEqual({ cncOrderFilters: ['2705', '2706'], cncCutFilters: ['В-1265'] });
   });
 
   it('compares the typed text with the numbers, not with the group headings', () => {
@@ -1154,7 +1160,7 @@ describe('order status board model', () => {
         columns[1],
       ] as unknown as CncTelegramTodayColumn[];
       const bathsOf = (cut: string) => filterCncBathColumnsByMachineOrderMatches(
-        filterCncTodayColumnsByOrders(board, [], [cut]), undefined, board,
+        filterCncTodayColumnsByOrders(board, [], [cut]), undefined, { board, orderFilters: [], cutFilters: [cut] },
       )[1].baths.map((bath) => bath.bathCardId);
       expect(bathsOf('В-1265')).toEqual(['bath']);
       expect(bathsOf('В-1300')).toEqual([]);

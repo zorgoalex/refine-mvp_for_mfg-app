@@ -371,6 +371,11 @@ interface CncOrderBoardRecord {
   key: string;
   board: OrderStatusBoardResponse;
 }
+/** Manual moves of this session, one at a time per card. `lastDone`: per card, the number its last move ended with, Infinity
+ * while it is saved. `refused`: a move failed and the board has not been read again since. */
+const newCncManualMoveCommands = () => ({
+  inFlight: 0, done: 0, refused: false, lastDone: new Map<string, number>(),
+});
 interface MdfInitialSnapshot {
   createdAt: number;
   manualMoves: CncBoardManualMoveState;
@@ -583,6 +588,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   // §5.6 finding 9: literal permission check for moving MDF published-board cards, separate from
   // engine/card readiness.
   const canMoveMdfPublishedCards = can('production.tasks.update');
+  // a return also changes the stages of the details; the server asks for the same two rights
+  const canReturnMdfCards = canMoveMdfPublishedCards && can('orders.change_production_status');
   // «Разобрать дубль»: same authority as the cut (literal cut.manage + orders.view); the backend adds the order scope.
   const canResolveBathDuplicates = can('cut.manage') && can('orders.view');
   const [bathDuplicatesBathId, setBathDuplicatesBathId] = useState<string | null>(null);
@@ -817,8 +824,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const cncManualMovesRef = useRef(cncManualMoves);
   // a full read of the board is running: the timers wait for it
   const cncStrongRefreshInFlightRef = useRef(false);
-  const cncManualMoveRequestSeqRef = useRef<Record<string, number>>({});
-  const cncManualMoveCommandsRef = useRef({ inFlight: 0, done: 0, refused: false });
+  const cncManualMoveCommandsRef = useRef(newCncManualMoveCommands());
   const [mdfReturnIntent, setMdfReturnIntent] = useState<MdfReturnIntent | null>(null);
   const [mdfCorrectionReturn, setMdfCorrectionReturn] = useState<{
     intent: MdfCorrectionReturnIntent;
@@ -858,8 +864,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setCncOrderBoard(next);
   }, []);
 
-  // Returns how to show the moves that were read. The board keeps its own ones when a move was being saved between
-  // the request and that moment (the answer may not know it yet) or a newer full read or session has begun.
+  // Returns how to show the moves that were read. A card whose move was being saved between the request and that moment
+  // keeps its place (the answer may not know the move yet); nothing changes when a newer full read or session has begun.
   const readCncManualMoves = useCallback(async (options?: RequestOptions): Promise<() => void> => {
     const commands = cncManualMoveCommandsRef.current;
     const doneBefore = commands.done;
@@ -868,8 +874,12 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     const moves = mapMdfBoardManualMovesResponse(response.moves);
     return () => {
       if (datasetRevisionRef.current !== revision) return;
-      if (commands.inFlight > 0 || commands.done !== doneBefore) return;
-      commands.refused = false;
+      for (const [key, done] of commands.lastDone) {
+        if (done <= doneBefore) continue;
+        const own = cncManualMovesRef.current[key];
+        if (own) moves[key] = own;
+        else delete moves[key];
+      }
       applyCncManualMoves(moves);
     };
   }, [applyCncManualMoves]);
@@ -1100,7 +1110,10 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     async (options: { mutationRefetch?: boolean; preserveLoading?: boolean } = {}) => {
       const revision = ++datasetRevisionRef.current;
       cncStrongRefreshInFlightRef.current = true;
-      if (options.mutationRefetch) unconfirmedRef.current = true;
+      if (options.mutationRefetch) {
+        unconfirmedRef.current = true;
+        dropMdfEarlyReads(); // read before the command
+      }
       if (!options.preserveLoading) setLoading(true);
       setLoadError(null);
       loadingColumnTokensRef.current.clear();
@@ -1152,8 +1165,9 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     setMdfCorrectionReturn(null);
     mdfPrint.close();
     setMdfReturnIntent(null);
+    setBathDuplicatesBathId(null);
     // commands of the old session do not hold back the reads of the new one
-    cncManualMoveCommandsRef.current = { inFlight: 0, done: 0, refused: false };
+    cncManualMoveCommandsRef.current = newCncManualMoveCommands();
     selectMdfHistoryOrder(null, null);
     setAnnouncement('');
     clearShownData();
@@ -1166,7 +1180,9 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   useEffect(() => {
     if (!active) return;
     if (mdfWorkdayTodayOpenPatchNeeded) return;
-    const preserveInitialSnapshot = preserveInitialMdfSnapshotRef.current;
+    // a snapshot warmed before midnight is of another range than the board opens with: the board reads in full
+    const preserveInitialSnapshot = preserveInitialMdfSnapshotRef.current && initialMdfSnapshot?.dateFrom
+      === buildCncOrderSearchDateRange(viewState.cncWorkday ?? todayCncWorkday, viewState.cncOrderSearchPeriod).dateFrom;
     preserveInitialMdfSnapshotRef.current = false;
     // the shown data belongs to this dataset and to this auth session (a re-login or a permission change drops it)
     const shownKey = mdfShownDataKey(datasetKey, authSession.getSessionGeneration());
@@ -1713,13 +1729,14 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
   const preservedCncBathCardId = viewState.cncCardKind === 'bath'
     ? viewState.cncCardId
     : undefined;
-  const cncMachineColumns = cncCutFilters.length > 0 ? cncActiveColumns : cncOrderFilteredColumns;
   const cncFilteredColumns = useMemo(
     () =>
       cncBathsRequireMachineFiles
-        ? filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, cncMachineColumns)
+        ? filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, {
+            board: cncActiveColumns, orderFilters: cncOrderFilters, cutFilters: cncCutFilters,
+          })
         : cncOrderFilteredColumns,
-    [cncBathsRequireMachineFiles, cncMachineColumns, cncOrderFilteredColumns, preservedCncBathCardId],
+    [cncActiveColumns, cncBathsRequireMachineFiles, cncOrderFilteredColumns, cncSearchKey, preservedCncBathCardId],
   );
   const cncVisibleOrderIds = useMemo(
     // every order with work on the board, MDF or not (a non-MDF order has a card without MDF counters)
@@ -2156,12 +2173,23 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       card: { kind, id: cardId } });
   }, []);
 
+  /** One change of a card at a time: the next one waits until the server has the last move. */
+  const refusedWhileMoveIsSaved = useCallback((kind: CncManualCardKind, cardId: string): boolean => {
+    if (cncManualMoveCommandsRef.current.lastDone.get(cncManualMoveStorageKey(kind, cardId)) !== Infinity) return false;
+    message.info('Предыдущее перемещение этой карточки ещё сохраняется. Повторите через несколько секунд.');
+    return true;
+  }, []);
+
   const resolveMdfReturnDialog = useCallback((
     kind: 'packet' | 'bazisCutSet' | 'bath',
     cardId: string,
     targetColumn: MdfReturnIntent['targetColumn'],
     targetTitle: string,
   ) => {
+    if (!canReturnMdfCards) {
+      message.error('Недостаточно прав для возврата карточки.');
+      return;
+    }
     const seq = ++mdfReturnResolveSeqRef.current;
     const state = viewStateRef.current;
     const boardWindow = toMdfReturnBoardWindow(buildCncOrderSearchDateRange(
@@ -2170,13 +2198,15 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     void (async () => {
       const selection = await computeMdfReturnSelection(kind, cardId);
       if (seq !== mdfReturnResolveSeqRef.current) return;
+      // The card may have been moved on since the return was asked for.
+      if (refusedWhileMoveIsSaved(kind, cardId)) return;
       if (selection.kind === 'legacy') {
         setMdfReturnIntent({ source: { kind, id: cardId }, targetColumn, targetTitle, boardWindow });
         return;
       }
       setMdfCorrectionReturn({ intent: { source: { kind, id: cardId }, targetColumn, targetTitle }, selection });
     })();
-  }, [computeMdfReturnSelection]);
+  }, [canReturnMdfCards, computeMdfReturnSelection, refusedWhileMoveIsSaved]);
 
   // §5.6b/8: manual move on a published card. A backward move reuses the §5.5 return dialog
   // selection (already engine-aware); a forward move uses the published-command token directly and
@@ -2293,8 +2323,13 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
     trigger: HTMLElement | null,
     sourceColumn?: CncTelegramTodayDisplayColumnKey,
   ) => {
-    // a drag or a menu opened before the failed read still ends here
-    if (stale) return;
+    // a drag or a menu opened before the failed read or before the return dialog still ends here
+    if (stale || mdfReturnIntent || mdfCorrectionReturn) return;
+    if (kind !== 'order' && !canMoveMdfPublishedCards) {
+      message.error('Недостаточно прав для перемещения карточки.');
+      return;
+    }
+    if (refusedWhileMoveIsSaved(kind, cardId)) return;
     const hybridBoard = mdfHybridBoardRef.current;
     if (kind !== 'order' && hybridBoard) {
       moveMdfHybridCard(hybridBoard, kind, cardId, targetColumn, targetTitle, trigger, sourceColumn);
@@ -2338,8 +2373,8 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       })
         .then(({ failure, refreshed }) => {
           if (failure !== null || !refreshed) return;
-          message.success(`Заказ ${card.orderName}: статус «${targetStatus.name}» применён.`);
-          setAnnouncement(`Заказ ${card.orderName}. Актуальный статус и связанные МДФ-карточки загружены.`);
+          message.success(`Заказ ${formatStatusBoardOrderNumber(card)}: статус «${targetStatus.name}» применён.`);
+          setAnnouncement(`Заказ ${formatStatusBoardOrderNumber(card)}. Актуальный статус и связанные МДФ-карточки загружены.`);
         })
         .finally(() => { window.requestAnimationFrame(() => trigger?.focus()); });
       return;
@@ -2348,18 +2383,15 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       message.warning('Эту карточку нельзя переместить в выбранную колонку.');
       return;
     }
+    const commands = cncManualMoveCommandsRef.current;
     const key = cncManualMoveStorageKey(kind, cardId);
     const previousTarget = cncManualMovesRef.current[key];
-    const requestSeq = (cncManualMoveRequestSeqRef.current[key] ?? 0) + 1;
-    cncManualMoveRequestSeqRef.current[key] = requestSeq;
     applyCncManualMoves({ ...cncManualMovesRef.current, [key]: targetColumn });
     window.requestAnimationFrame(() => trigger?.focus());
-    const commands = cncManualMoveCommandsRef.current;
+    // no read replaces the place of this card while its move is being saved
     commands.inFlight += 1;
-    // No read replaces the moves while one is being saved: only a new session has placements of its own.
-    const undoMove = () => {
-      if (cncManualMoveCommandsRef.current === commands) restoreCncManualMove(key, previousTarget);
-    };
+    commands.lastDone.set(key, Infinity);
+    const sessionChanged = () => cncManualMoveCommandsRef.current !== commands;
     void orderStatusBoardApi.upsertMdfManualMove(
       kind as MdfBoardManualMoveCardKind,
       cardId,
@@ -2368,13 +2400,14 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       .finally(() => {
         commands.inFlight -= 1;
         commands.done += 1;
+        commands.lastDone.set(key, commands.done);
       })
       .then((response) => {
-        if (cncManualMoveRequestSeqRef.current[key] !== requestSeq) return false;
+        if (sessionChanged()) return true; // the new session reads what was saved
         if (response.jobId) {
           // A queue receipt is not an applied move. Do not retain the legacy
           // optimistic placement while the owning publication is still pending.
-          undoMove();
+          restoreCncManualMove(key, previousTarget);
           message.info('Перемещение принято в очередь. Ожидается пересчёт доски.');
           return true;
         }
@@ -2386,25 +2419,31 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
       })
       .catch((error) => {
         commands.refused = true;
-        if (cncManualMoveRequestSeqRef.current[key] === requestSeq) {
-          undoMove();
+        if (!sessionChanged()) {
+          restoreCncManualMove(key, previousTarget);
           message.error(errorMessage(error, 'Не удалось сохранить ручное перемещение МДФ-доски.'));
         }
         return false;
       })
       .then((changesBoard) => {
-        // After failed moves the board comes from the server as a whole: a card may have returned to a place that was
-        // refused too, and a move whose answer was lost may be saved, with the bath quantities it changes.
-        if (changesBoard || (commands.refused && commands.inFlight === 0)) {
+        // After failed moves the board comes from the server as a whole: a move whose answer was lost may be saved, with
+        // the bath quantities it changes. That read waits for the last move.
+        const settled = commands.inFlight === 0;
+        if (changesBoard || (commands.refused && settled)) {
+          if (settled) commands.refused = false;
           void fetchInitial({ mutationRefetch: true, preserveLoading: true });
         }
       });
   }, [
     applyCncManualMoves,
+    canMoveMdfPublishedCards,
     cncDisplayOrderStatusCards,
     cncOrderStatuses,
     fetchInitial,
+    mdfCorrectionReturn,
+    mdfReturnIntent,
     moveMdfHybridCard,
+    refusedWhileMoveIsSaved,
     resolveMdfReturnDialog,
     restoreCncManualMove,
     runOrderStatusCommand,
@@ -3300,6 +3339,7 @@ export const OrderStatusBoardPage: React.FC<OrderStatusBoardPageProps> = ({
                 mutedOrderIds={cncMutedOrderIds}
                 orderCardsLoading={cncOrderBoardLoading}
                 orderMovesEnabled={!cncOrderStatusesLoading && pendingOrders.size === 0}
+                cutMovesEnabled={canMoveMdfPublishedCards}
                 movesBlocked={stale}
                 pendingOrderIds={pendingOrders}
                 terminalColumnsVisible={cncTerminalColumnsVisible || cncSearchActive}
@@ -3497,6 +3537,8 @@ interface CncTelegramTodayColumnsProps {
   mutedOrderIds: ReadonlySet<number>;
   orderCardsLoading: boolean;
   orderMovesEnabled: boolean;
+  /** The user may move baths, machine files and Bazis sets. */
+  cutMovesEnabled: boolean;
   /** The last read after a command failed: no card moves until the board is read again. */
   movesBlocked: boolean;
   pendingOrderIds: ReadonlySet<number>;
@@ -3691,6 +3733,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   mutedOrderIds,
   orderCardsLoading,
   orderMovesEnabled,
+  cutMovesEnabled,
   movesBlocked,
   pendingOrderIds,
   terminalColumnsVisible,
@@ -4047,7 +4090,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
             )}
             fallbackLabel={label}
             contentIdentity={data}
-            renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies, movesBlocked]}
+            renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies, movesEnabled, movesBlocked]}
           >
             <CncManualCardFrame
               kind={kind}
@@ -4202,7 +4245,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                       standardCardOverrides,
                       cardKey,
                     );
-                    const orderName = card.orderName || String(orderId);
+                    const orderName = formatStatusBoardOrderNumber(card);
                     const pending = pendingOrderIds.has(orderId);
                     const muted = mutedOrderIds.has(orderId);
                     return renderBoardCard({
@@ -4279,7 +4322,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                         detailedEnabled,
                         cardDisplayMode,
                       ],
-                      movesEnabled: true,
+                      movesEnabled: cutMovesEnabled,
                       content: (
                         <CncTelegramBathCardView
                           bath={bath}
@@ -4358,7 +4401,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                       label: `Раскрой №${setId}`,
                       data: bazisCutSet,
                       dependencies,
-                      movesEnabled: true,
+                      movesEnabled: cutMovesEnabled,
                       content: (
                         <CncBazisCutSetCardView
                           {...view}
@@ -4377,7 +4420,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                     label: `Раскрой №${formatCncPacketCompactNumber(packet)}`,
                     data: packet,
                     dependencies,
-                    movesEnabled: true,
+                    movesEnabled: cutMovesEnabled,
                     content: (
                       <CncTelegramPacketCard
                         {...view}

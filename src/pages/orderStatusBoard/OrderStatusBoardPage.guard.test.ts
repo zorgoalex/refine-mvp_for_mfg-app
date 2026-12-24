@@ -280,7 +280,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('if (mdfBoardDay !== todayCncWorkday) setMdfBoardDay(todayCncWorkday);');
     expect(page).toContain('const hasExplicitMdfCardDeepLink = Boolean(');
     expect(page).toMatch(/mdfWorkdayTodayOpenPatchNeeded\s*=\s*[\s\S]*?!hasExplicitMdfCardDeepLink/);
-    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, cncMachineColumns)');
+    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, {');
     expect(page).toContain('const deepLinkFocusAppliedRef = useRef<string | null>(null);');
     expect(board).not.toContain('if (deepLinkFocusAppliedRef.current === key) return undefined;');
     expect(page).toContain('deepLinkFocusAppliedRef.current === key ? null : window.requestAnimationFrame');
@@ -1091,9 +1091,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     const actionsEnd = cards.indexOf('</div>', actionsStart);
     const actions = cards.slice(actionsStart, actionsEnd);
     expect(boardModel).toContain('function formatCncBathCardCutNumber(');
-    expect(boardModel).toContain('const displayCutNumber = bath.displayCutNumber?.trim();');
-    expect(boardModel).toContain('if (displayCutNumber) return displayCutNumber;');
-    expect(boardModel).toContain('return `В-${bath.cutJobId}`;');
+    expect(boardModel).toContain("return bath.displayCutNumber?.trim() || '—';");
     expect(cards).toContain('const bathCutNumber = formatCncBathCardCutNumber(bath);');
     expect(actions).toContain('className="cnc-bath-card__cut-result-badge"');
     expect(actions).toMatch(/>\s*\{bathCutNumber\}\s*<\/Tag>/);
@@ -1238,7 +1236,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('reuseUnchangedCncColumns(stableCncPeriodColumnsRef.current, columns)');
     expect(board).not.toContain('MdfHybridMoveContext');
     expect(page).toContain('const hybridEntry = hybridMoveMeta?.get(cncManualMoveStorageKey(kind, id));');
-    expect(page).toContain('renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies, movesBlocked]}');
+    expect(page).toContain('renderDependencies={[hybridEntry, Boolean(hybridMoveMeta), ...dependencies, movesEnabled, movesBlocked]}');
     expect(page).toContain('hybridEntry={hybridEntry}');
     // a packet card navigates without subscribing to the location (no re-render of every card on a route change)
     expect(cards).toContain('const { navigator } = useContext(UNSAFE_NavigationContext);');
@@ -1515,7 +1513,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(settings).not.toContain('Ванны с файлами');
     expect(cncToolbar).not.toContain('Отображать карточки ванн без связанных файлов станка');
     expect(cncToolbar).not.toContain('checked={!cncBathsRequireMachineFiles}');
-    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, cncMachineColumns)');
+    expect(page).toContain('filterCncBathColumnsByMachineOrderMatches(cncOrderFilteredColumns, preservedCncBathCardId, {');
     expect(page).toContain('const [cncTerminalColumnsVisible, setCncTerminalColumnsVisible] = useState(false)');
     expect(page).toContain('terminalColumnsVisible={cncTerminalColumnsVisible || cncSearchActive}');
     expect(page).toContain('buildCncTerminalSearchVisibility(cncPlannedDateColumns, cncBoardManualMoves, {');
@@ -1817,7 +1815,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('Компактный');
     expect(board).not.toContain('Минимальный');
     expect(page).toContain('formatStatusBoardOrderNumber(card)');
-    expect(boardModel).toContain('trimmedText(card.orderName) || String(card.orderId)');
+    expect(boardModel).toContain("return trimmedText(card.orderName) || '—';");
     expect(board).not.toContain('card.orderName.trim() || String(card.orderId)');
     expect(board).not.toContain('card.fullNumber');
     expect(board).not.toContain('primaryStatusLabel');

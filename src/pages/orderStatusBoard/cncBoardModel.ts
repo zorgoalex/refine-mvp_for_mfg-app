@@ -118,16 +118,14 @@ export function createCncPlaceholderColumn(
   };
 }
 
-export function formatCncBathCardCutNumber(bath: Pick<CncTelegramBathCard, 'cutJobId' | 'displayCutNumber'>): string {
-  const displayCutNumber = bath.displayCutNumber?.trim();
-  if (displayCutNumber) return displayCutNumber;
-  return `В-${bath.cutJobId}`;
+export function formatCncBathCardCutNumber(bath: Pick<CncTelegramBathCard, 'displayCutNumber'>): string {
+  return bath.displayCutNumber?.trim() || '—';
 }
 
 export function formatStatusBoardOrderNumber(
-  card: Pick<OrderStatusBoardCard, 'orderId'> & Partial<Pick<OrderStatusBoardCard, 'orderName'>>,
+  card: Partial<Pick<OrderStatusBoardCard, 'orderName'>>,
 ): string {
-  return trimmedText(card.orderName) || String(card.orderId);
+  return trimmedText(card.orderName) || '—';
 }
 
 export function formatDateTime(value: string): string {
@@ -545,8 +543,9 @@ function compareStatusBoardOrderNumber(
   left: OrderStatusBoardCard,
   right: OrderStatusBoardCard,
 ): number {
-  return formatStatusBoardOrderNumber(left).localeCompare(
-    formatStatusBoardOrderNumber(right),
+  // an order without a number is placed by its id, as on the server; the id is not shown
+  return (trimmedText(left.orderName) || String(left.orderId)).localeCompare(
+    trimmedText(right.orderName) || String(right.orderId),
     'ru-RU',
     { numeric: true, sensitivity: 'base' },
   );

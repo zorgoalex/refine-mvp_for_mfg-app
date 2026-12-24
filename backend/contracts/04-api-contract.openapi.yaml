@@ -19500,11 +19500,13 @@ paths:
           schema: { type: string, format: date }
         - name: operationalWindow
           in: query
-          description: Opt-in 31-day operational window; older unfinished eligible baths remain.
-          schema: { type: string, enum: [month] }
+          description: >-
+            Opt-in operational window. `month`: 31 days, older unfinished eligible baths remain. `two_months`: the two
+            calendar months of the MDF board; older cards are returned as calculation-only `historicalReadinessSources`.
+          schema: { type: string, enum: [month, two_months] }
         - name: focusBathCardId
           in: query
-          description: In month mode, bypass age trimming for one otherwise eligible bath.
+          description: With operationalWindow, bypass age trimming for one otherwise eligible bath.
           schema: { type: string, pattern: '^cut-result:[1-9][0-9]{0,15}$' }
       responses:
         '200':
@@ -19514,6 +19516,20 @@ paths:
               schema:
                 type: object
                 properties:
+                  columns:
+                    type: array
+                    description: Board columns with their cards. Only the fields that need an explanation are listed.
+                    items:
+                      type: object
+                      properties:
+                        baths:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              previousSheetCount:
+                                type: integer
+                                description: Sheets of the previous calculation; present only when the number has changed.
                   operationalWindow:
                     type: object
                     required: [dateFrom, dateTo]
@@ -19538,6 +19554,41 @@ paths:
                               orderId: { type: integer }
                               orderName: { type: string }
                               detailId: { type: integer }
+                              detailNumber: { type: integer, nullable: true }
+                              quantity: { type: integer }
+                  historicalReadinessSources:
+                    type: array
+                    description: >-
+                      Returned with `two_months`. Older cards for the calculation of order readiness only, never shown as
+                      cards.
+                    items:
+                      type: object
+                      required: [kind, cardId, column, linkedOrders, items]
+                      properties:
+                        kind: { type: string, enum: [packet, bazisCutSet, bath] }
+                        cardId: { type: string }
+                        column:
+                          type: string
+                          enum: [parsed, completed, baths, baths_ready, completed_laminated, baths_laminated, completed_baths]
+                        linkedOrders:
+                          type: array
+                          description: All orders of the card, before the displayed ones are selected.
+                          items:
+                            type: object
+                            required: [orderId, orderStatusId, orderStatusName, orderStatusIssuedOrLater]
+                            properties:
+                              orderId: { type: integer, nullable: true }
+                              orderStatusId: { type: integer, nullable: true }
+                              orderStatusName: { type: string, nullable: true }
+                              orderStatusIssuedOrLater: { type: boolean }
+                        items:
+                          type: array
+                          items:
+                            type: object
+                            required: [orderId, detailId, detailNumber, quantity]
+                            properties:
+                              orderId: { type: integer }
+                              detailId: { type: integer, nullable: true }
                               detailNumber: { type: integer, nullable: true }
                               quantity: { type: integer }
         '401':

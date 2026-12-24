@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   today: vi.fn(),
   moves: vi.fn(),
   upsertMove: vi.fn(),
+  engineMode: vi.fn(),
   mdfOrders: vi.fn(),
   prefetchMdfOrders: vi.fn(),
   hasPrefetchedOrders: vi.fn(),
@@ -30,6 +31,7 @@ const api = vi.hoisted(() => ({
 const columnPreferences = vi.hoisted(() => ({
   settings: { hidden: [] as string[], order: [] as string[] }, saveSettings: async () => undefined,
 }));
+const flags = vi.hoisted(() => ({ cncTelegram: true, useBackendProductionActions: true, mdfBathDuplicates: false }));
 const rework = vi.hoisted(() => ({ ready: true, ids: new Set<number>(), explainNotReady: vi.fn() }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }));
 
@@ -54,7 +56,7 @@ vi.mock('../../api/cncTelegramApi', () => ({
 // the MDF engine is switched off: the board shows the legacy cards
 vi.mock('../../api/mdfCorrectionApi', async (importOriginal) => ({
   ...await importOriginal<object>(),
-  mdfCorrectionApi: { getEngineMode: async () => ({ mode: 'legacy', publishedReads: false }) },
+  mdfCorrectionApi: { getEngineMode: api.engineMode },
 }));
 vi.mock('../../api/mdfPublishedApi', () => ({
   mdfPublishedApi: { get: async () => { throw new Error('the engine is off'); } },
@@ -75,9 +77,7 @@ vi.mock('../../api/productionActionsApi', async (importOriginal) => ({
   createProductionActionIdempotencyKey: (prefix: string) => `${prefix}:key`,
   productionActionsApi: { changeOrderStatus: api.changeOrderStatus },
 }));
-vi.mock('../../config/featureFlags', () => ({
-  featureFlags: { cncTelegram: true, useBackendProductionActions: true },
-}));
+vi.mock('../../config/featureFlags', () => ({ featureFlags: flags }));
 vi.mock('../../hooks/useAppSettings', async (importOriginal) => {
   const settings = { getSetting: () => undefined, refetch: async () => undefined, isLoading: false };
   return { ...await importOriginal<object>(), useAppSettings: () => settings };
@@ -103,6 +103,10 @@ vi.mock('../../ui-operational/OperationalPrimitives', () => ({
 vi.mock('./MdfProductionReturnDialog', async (importOriginal) => ({
   ...await importOriginal<object>(),
   MdfProductionReturnDialog: 'mock-return-dialog',
+}));
+vi.mock('./MdfBathDuplicatesDialog', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  MdfBathDuplicatesDialog: 'mock-duplicates-dialog',
 }));
 vi.mock('./mdfPrint/MdfPrintDialog', () => ({ MdfPrintDialog: () => null }));
 vi.mock('./MdfBoardHistoryPanel', async () => {
@@ -372,14 +376,16 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', requestAnimationFrame);
   vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame);
 
-  auth.permissions = [];
+  auth.permissions = ['production.tasks.update', 'orders.change_production_status'];
   auth.generation += 1; // a start snapshot left by another test belongs to another session
   [...Object.values(api), ...Object.values(toast), rework.explainNotReady].forEach((mock) => mock.mockReset());
   rework.ready = true;
   rework.ids.clear();
+  flags.mdfBathDuplicates = false;
   hideColumns();
   api.today.mockImplementation(async () => today([bath('A')]));
   api.moves.mockImplementation(async () => movesResponse());
+  api.engineMode.mockImplementation(async () => ({ mode: 'legacy', publishedReads: false }));
   const ordersOf = async ({ orderIds }: { orderIds: number[] }) => orderBoard(orderIds.map((id) => orderCard(id)));
   api.mdfOrders.mockImplementation(ordersOf);
   api.prefetchMdfOrders.mockImplementation(ordersOf);
@@ -444,6 +450,23 @@ describe('MDF board: what it shows belongs to one session and one period', () =>
     await moveMdfCard('A', 'baths_ready');
     await step(() => { void onReturned(); });
     expect(dialog()).toHaveLength(1);
+  });
+
+  it('a session change closes the dialog of bath duplicates', async () => {
+    flags.mdfBathDuplicates = true;
+    const duplicate = {
+      otherBathCardId: 'B', otherJobLabel: 'В-2', sharedCount: 1, coveredBy: false, archivable: false, blockedReason: null,
+      digest: 'd', resolvedAction: null, shared: [{ orderId: BATH_ORDER_ID, detailId: 1, detailNumber: 1, here: 1, there: 1 }],
+    };
+    api.today.mockImplementation(async () => today([{ ...bath('A'), duplicates: [duplicate] }, bath('B')]));
+    await open(mdfPage());
+    const dialog = () => root().findAllByType('mock-duplicates-dialog' as never);
+    await step(() => host((props) => String(props['aria-label']).startsWith('Разобрать дубль ванны'))[0].props
+      .onClick({ stopPropagation: () => undefined }));
+    expect(dialog()).toHaveLength(1);
+    await step(changeSession);
+    expect(mdfCards()).toEqual({ baths: ['A', 'B'] });
+    expect(dialog()).toHaveLength(0);
   });
 
   it('a late answer for the period left behind is ignored', async () => {
@@ -578,6 +601,26 @@ describe('MDF board: the early reads of the shell serve one opening', () => {
     expect(sentVersions()).toEqual([4, 5]);
   });
 
+  it('a command during a delayed reopening does not take the orders read before it', async () => {
+    api.changeOrderStatus.mockImplementation(async () => {
+      serverOrder = { ...orderCard(BATH_ORDER_ID, 3, 'Готов к выдаче'), version: 5 };
+      return {};
+    });
+    const board = (active: boolean) => <MemoryRouter initialEntries={['/mdf']}><MdfWorkBoardPage active={active} /></MemoryRouter>;
+    await open(board(true));
+    await show(board(false));
+    const { cncTelegramApi } = await vi.importActual<typeof import('../../api/cncTelegramApi')>('../../api/cncTelegramApi');
+    await prefetchMdfOrderStatusBoard(await cncTelegramApi.prefetchToday(range), range.dateFrom);
+    const moves = deferred<unknown>();
+    api.moves.mockReturnValueOnce(moves.promise);
+    await show(board(true));
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders_ready');
+    expect(mdfCards('order')).toEqual({ orders_ready: [String(BATH_ORDER_ID)] });
+    await step(() => moves.resolve(movesResponse()));
+    await moveMdfCard(String(BATH_ORDER_ID), 'orders');
+    expect(sentVersions()).toEqual([4, 5]);
+  });
+
   it('a failed opening leaves no early orders for the next read', async () => {
     api.moves.mockRejectedValueOnce(new Error('Нет связи'));
     await open(page(`/mdf?${SEARCH}`));
@@ -657,6 +700,17 @@ describe('MDF board: opening, hiding, midnight', () => {
     await open(mdfPage(false));
     forgetReads();
     await wait(60_000);
+    api.today.mockImplementation(async () => today([bath('NEW-DAY')]));
+    await show(mdfPage());
+    expect(todayRanges()).toEqual(['2026-05-12..2026-06-11']);
+    expect(mdfCards()).toEqual({ baths: ['NEW-DAY'] });
+  });
+
+  it('so does one shown seconds after midnight, while its snapshot is still fresh', async () => {
+    vi.setSystemTime(at('23:59:55'));
+    await prefetchMdfOrderStatusBoard(today([bath('SNAPSHOT')]), '2026-05-11');
+    await open(mdfPage(false));
+    await wait(10_000);
     api.today.mockImplementation(async () => today([bath('NEW-DAY')]));
     await show(mdfPage());
     expect(todayRanges()).toEqual(['2026-05-12..2026-06-11']);
@@ -1103,6 +1157,39 @@ describe('MDF board: every kind of card', () => {
     expect(shown('data-cnc-relation-state')).toEqual({ ...all('related'), [kind]: 'active' });
   });
 
+  it('without the right to move production cards only the order card can be moved', async () => {
+    const closed = () => Object.fromEntries(kinds.map((kind) => [kind, menuOf(cardOf(kind)).props.disabled === true]));
+    await open(mdfPage());
+    expect(closed()).toEqual({ bath: false, bazisCutSet: false, order: false, packet: false });
+    const { menu } = menuOf(cardOf('bath')).props;
+    auth.permissions = [];
+    await step(changeSession);
+    expect(closed()).toEqual({ bath: true, bazisCutSet: true, order: false, packet: true });
+    // a menu opened before the right was taken away
+    await step(() => menu.onClick({ key: 'move:baths_ready', domEvent: event }));
+    expect(api.upsertMove).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Недостаточно прав для перемещения карточки.');
+  });
+
+  it('without the right to change stages a card moves forward but does not return', async () => {
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_ready')));
+    auth.permissions = ['production.tasks.update'];
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths');
+    expect(toast.error).toHaveBeenCalledWith('Недостаточно прав для возврата карточки.');
+    expect(root().findAllByType('mock-return-dialog' as never)).toHaveLength(0);
+    api.upsertMove.mockResolvedValueOnce({ generatedAt: '', changed: true, move: manualMove('A', 'baths_laminated') });
+    await moveMdfCard('A', 'baths_laminated');
+    expect(mdfCards()).toEqual({ baths_laminated: ['A'] });
+  });
+
+  it('a bath without a cut number shows a dash, not the id of its cut job', async () => {
+    api.today.mockImplementation(async () => today([{ ...bath('A'), displayCutNumber: null, cutJobId: 8421 }]));
+    await open(mdfPage());
+    expect(textOf(mdfCard('A'))).toContain('—');
+    expect(textOf(mdfCard('A'))).not.toContain('8421');
+  });
+
   it('the item table marks a deleted order and links to it, by the match when the item has no order', async () => {
     const own = packet('P');
     api.today.mockImplementation(async () => fullToday({ parsed: {
@@ -1178,6 +1265,21 @@ describe('MDF board: manual moves', () => {
     expect(mdfCards()).toEqual({ baths: ['A'], baths_laminated: ['B'] });
   });
 
+  it('a confirmed return is shown while the move of another card is still being saved', async () => {
+    api.today.mockImplementation(async () => today([bath('A'), bath('B')]));
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_laminated')));
+    const command = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await open(mdfPage());
+    await moveMdfCard('B', 'baths_ready');
+    await moveMdfCard('A', 'baths_ready');
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_ready')));
+    await step(() => { void root().findAllByType('mock-return-dialog' as never)[0].props.onReturned(); });
+    expect(mdfCards()).toEqual({ baths_ready: ['A', 'B'] });
+    await step(() => command.reject(new Error('Перемещение не сохранено')));
+    expect(mdfCards()).toEqual({ baths: ['B'], baths_ready: ['A'] });
+  });
+
   it('a move saved while the session changed stays where the server put it', async () => {
     const command = deferred<unknown>();
     api.upsertMove.mockReturnValueOnce(command.promise);
@@ -1185,8 +1287,80 @@ describe('MDF board: manual moves', () => {
     await moveMdfCard('A', 'baths_ready');
     await step(changeSession);
     expect(mdfCards()).toEqual({ baths: ['A'] });
+    // a colleague has moved the card on since: the answer of the former session does not know it
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_laminated')));
     await step(() => command.resolve({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') }));
+    expect(mdfCards()).toEqual({ baths_laminated: ['A'] });
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('a card is neither moved on nor returned while its move is being saved', async () => {
+    const command = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths_ready');
+    for (const column of ['baths_laminated', 'baths']) {
+      await moveMdfCard('A', column);
+      expect(toast.info).toHaveBeenLastCalledWith(
+        'Предыдущее перемещение этой карточки ещё сохраняется. Повторите через несколько секунд.');
+    }
     expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+    expect(api.upsertMove).toHaveBeenCalledTimes(1);
+    expect(root().findAllByType('mock-return-dialog' as never)).toHaveLength(0);
+
+    await step(() => command.resolve({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') }));
+    await moveMdfCard('A', 'baths');
+    expect(root().findAllByType('mock-return-dialog' as never)).toHaveLength(1);
+  });
+
+  it('a card moved on while its return is being prepared is not returned', async () => {
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_ready')));
+    await open(mdfPage());
+    const mode = deferred<unknown>();
+    api.engineMode.mockReturnValueOnce(mode.promise);
+    await moveMdfCard('A', 'baths');
+    const command = deferred<unknown>();
+    api.upsertMove.mockReturnValueOnce(command.promise);
+    await moveMdfCard('A', 'baths_laminated');
+    await step(() => mode.resolve({ mode: 'legacy', publishedReads: false }));
+    expect(root().findAllByType('mock-return-dialog' as never)).toHaveLength(0);
+    expect(toast.info).toHaveBeenLastCalledWith(
+      'Предыдущее перемещение этой карточки ещё сохраняется. Повторите через несколько секунд.');
+    await step(() => command.resolve({ generatedAt: '', changed: true, move: manualMove('A', 'baths_laminated') }));
+    expect(mdfCards()).toEqual({ baths_laminated: ['A'] });
+  });
+
+  it('a card dropped after its return dialog opened stays where it is', async () => {
+    api.moves.mockImplementation(async () => movesResponse(manualMove('A', 'baths_ready')));
+    await open(mdfPage());
+    await moveMdfCard('A', 'baths');
+    expect(root().findAllByType('mock-return-dialog' as never)).toHaveLength(1);
+    await moveMdfCard('A', 'baths_laminated');
+    expect(api.upsertMove).not.toHaveBeenCalled();
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+  });
+
+  it('a card whose move was refused can be moved again', async () => {
+    await open(mdfPage());
+    api.upsertMove.mockRejectedValueOnce(new Error('Перемещение не сохранено'));
+    await moveMdfCard('A', 'baths_ready');
+    expect(mdfCards()).toEqual({ baths: ['A'] });
+    api.upsertMove.mockResolvedValueOnce({ generatedAt: '', changed: true, move: manualMove('A', 'baths_ready') });
+    await moveMdfCard('A', 'baths_ready');
+    expect(mdfCards()).toEqual({ baths_ready: ['A'] });
+  });
+
+  it('a read by the timer does not cancel the full read that a refused move still owes', async () => {
+    api.today.mockImplementation(async () => today([bath('A'), bath('B')]));
+    const other = deferred<unknown>();
+    await open(mdfPage());
+    api.upsertMove.mockReturnValueOnce(other.promise).mockRejectedValueOnce(new Error('Нет связи'));
+    await moveMdfCard('B', 'baths_ready');
+    await moveMdfCard('A', 'baths_ready');
+    await wait(15_000);
+    const readsBefore = api.today.mock.calls.length;
+    await step(() => other.resolve({ generatedAt: '', changed: true, move: manualMove('B', 'baths_ready') }));
+    expect(api.today).toHaveBeenCalledTimes(readsBefore + 1);
   });
 
   it.each(['before the move is saved', 'after it'])('a refresh sent before a move and answered %s does not undo it', async (when) => {
@@ -1228,34 +1402,6 @@ describe('MDF board: manual moves', () => {
     await step(() => command.reject(new Error('Перемещение не сохранено')));
     expect(mdfCards()).toEqual({ baths: ['A'] });
   });
-
-  it.each([['first', [0, 1]], ['last', [1, 0]]])(
-    'two refused moves of one card, the earlier refused %s, return it to the saved place', async (_name, order) => {
-      const commands = [deferred<unknown>(), deferred<unknown>()];
-      commands.forEach((command) => api.upsertMove.mockReturnValueOnce(command.promise));
-      await open(mdfPage());
-      await moveMdfCard('A', 'baths_ready');
-      await moveMdfCard('A', 'baths_laminated');
-      for (const index of order) await step(() => commands[index].reject(new Error('Перемещение не сохранено')));
-      expect(mdfCards()).toEqual({ baths: ['A'] });
-    },
-  );
-
-  it.each([['first', [0, 1]], ['last', [1, 0]]])(
-    'the same, the earlier refused %s, while another card is being moved', async (_name, order) => {
-      const commands = [deferred<unknown>(), deferred<unknown>(), deferred<unknown>()];
-      commands.forEach((command) => api.upsertMove.mockReturnValueOnce(command.promise));
-      api.today.mockImplementation(async () => today([bath('A'), bath('B')]));
-      await open(mdfPage());
-      await moveMdfCard('A', 'baths_ready');
-      await moveMdfCard('A', 'baths_laminated');
-      await moveMdfCard('B', 'baths_ready');
-      for (const index of order) await step(() => commands[index].reject(new Error('Перемещение не сохранено')));
-      api.moves.mockImplementation(async () => movesResponse(manualMove('B', 'baths_ready')));
-      await step(() => commands[2].resolve({ generatedAt: '', changed: true, move: manualMove('B', 'baths_ready') }));
-      expect(mdfCards()).toEqual({ baths: ['A'], baths_ready: ['B'] });
-    },
-  );
 
   it('a move refused after a session change leaves the places of the new session', async () => {
     const command = deferred<unknown>();
@@ -1476,6 +1622,9 @@ describe('MDF board: search by the cut number', () => {
     await step(() => { mdfSearch().onChange([choice('cut', 'В-1265')]); });
     expect(mdfCards()).toEqual({ baths: ['A'] });
     await step(() => { mdfSearch().onChange([choice('order', 'Т-601')]); });
+    expect(mdfCards()).toEqual({});
+    // another cut in the search does not bring back the bath found by its order
+    await step(() => { mdfSearch().onChange([choice('order', 'Т-601'), choice('cut', 'В-1300')]); });
     expect(mdfCards()).toEqual({});
   });
 
