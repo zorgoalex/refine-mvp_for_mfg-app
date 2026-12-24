@@ -319,10 +319,10 @@ BACKEND_ENABLE_CNC_TELEGRAM=true
 API:
 
 - `GET /api/v1/cnc-telegram/today` требует `orders.view`;
-- `POST /api/v1/cnc-telegram/ingest` требует `cut.manage`,
-  header `Idempotency-Key` и принимает только структурированный JSON. Если
-  `date` не передан в today-read, backend использует `CURRENT_DATE` PostgreSQL
-  в business timezone контура.
+  если `date` не передан, backend использует `CURRENT_DATE` PostgreSQL
+  в business timezone контура;
+- `POST /api/v1/cnc-telegram/ingest` (автоматический приём) закрыт: без
+  `cut.manage` отвечает `403`, с правом — `503`; оба отказа пишутся в аудит;
 - `POST /api/v1/cnc-telegram/worker-logs/batch` требует `cut.manage`, точное
   совпадение пользователя с `CNC_TELEGRAM_WORKER_USERNAME` и разрешённый chat id;
 - `GET /api/v1/cnc-telegram/worker-logs/capabilities` fail-closed проверяет полный
@@ -335,10 +335,6 @@ API:
 Backend не принимает и не хранит raw screenshot/G-code payload. Временные файлы
 Telegram-бота или OCR worker удаляют на своей стороне; файлы старше 24 часов
 должны hard-delete без архивации.
-
-Для исторической проверки worker перечитывает Telegram history за нужный день и
-повторно отправляет structured packet. Backend хранит только structured
-projection, поэтому это не нарушает raw-retention.
 
 Prod worker включается Compose profile:
 

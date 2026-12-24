@@ -246,8 +246,11 @@ Data flow:
 2. Worker разбирает валидный SVG и объединяет его с G-code parser. G-code
    используется только для размеров деталей и фрез. OCR screenshot cross-check
    выполняется только в явно включённом GLM fallback.
-3. Backend получает только структурированный JSON через
-   `POST /api/v1/cnc-telegram/ingest`.
+3. Backend получает только структурированный JSON. Листы создаёт человек:
+   ручной загрузкой SVG или запущенным вручную импортом из Telegram.
+   Автоматического приёма нет: `POST /api/v1/cnc-telegram/ingest` отвечает
+   отказом на любой корректный запрос: `403` без права `cut.manage`, иначе `503`.
+   Отказ пишется в аудит.
 4. UI читает выбранный день через `GET /api/v1/cnc-telegram/today?date=YYYY-MM-DD`.
 
 Backend intentionally raw-free: скриншоты, G-code файлы и полный raw text не
@@ -255,10 +258,7 @@ Backend intentionally raw-free: скриншоты, G-code файлы и пол�
 должно hard-delete файлы старше 24 часов; при необходимости любой файл можно
 повторно получить из Telegram-чата.
 
-Для проверки и разборов UI даёт перейти по датам за последнюю неделю. Worker
-должен поддерживать backfill по Telegram history за тот же диапазон и отправлять
-структурированные packets с тем же `externalPacketKey`/`source.version`, чтобы
-повторный проход был идемпотентным.
+Для проверки и разборов UI даёт перейти по датам за последнюю неделю.
 
 Prod worker находится в `cnc-telegram-worker/` и запускается Docker Compose
 profile `cnc-telegram`. Обычный режим разбирает валидный SVG без OCR. GLM model

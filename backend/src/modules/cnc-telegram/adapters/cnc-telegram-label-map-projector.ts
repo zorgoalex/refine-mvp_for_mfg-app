@@ -2,13 +2,11 @@ import { normalizeSvgRenderContours } from '../../../shared/svg-render-contours'
 import { createHash } from 'node:crypto';
 import type { QueryResultRow } from 'pg';
 import { auditService } from '../../../common/audit/audit.service';
-import { ApiError } from '../../../common/errors/api-error';
 import type { TransactionClient } from '../../../database/database.types';
 import type { SheetPlacementsJson } from '../../cut/application/cut-freecut-mapping';
 import { buildSheetSvg } from '../../cut/render/sheet-svg';
-import type { CncTelegramCutLayoutDto, CncTelegramStructuredIngestDto } from '../dto/cnc-telegram.dto';
+import type { CncTelegramCutLayoutDto } from '../dto/cnc-telegram.dto';
 
-type EvidenceSource = 'ingest' | 'authoritative_replay';
 type ProjectionSource = 'ingest' | 'backfill';
 
 export interface TelegramLabelMutationContext {
@@ -55,130 +53,6 @@ interface ActiveDetailRow extends QueryResultRow {
   width: string | number | null;
   height: string | number | null;
   quantity: string | number;
-}
-
-export async function persistTelegramItemEvidence(
-  tx: TransactionClient,
-  input: {
-    packetId: string;
-    sourceVersion: number;
-    payloadHash: string;
-    dto: CncTelegramStructuredIngestDto;
-    source: EvidenceSource;
-    context: TelegramLabelMutationContext;
-  },
-): Promise<{ inserted: boolean; evidenceSetDigest: string }> {
-  const canonicalItems = input.dto.items
-    .map((item) => ({
-      sourceItemKey: item.sourceItemKey,
-      orderName: item.orderName,
-      detailNumber: item.detailNumber ?? null,
-      widthMm: item.widthMm ?? null,
-      heightMm: item.heightMm ?? null,
-      quantity: item.quantity,
-      source: item.source,
-      confidence: item.confidence,
-      matchOrderId: item.matchOrderId ?? null,
-      matchDetailId: item.matchDetailId ?? null,
-      matchStatus: item.matchStatus ?? 'unmatched',
-      reviewNote: normalizeOptional(item.reviewNote),
-    }))
-    .sort((a, b) => a.sourceItemKey.localeCompare(b.sourceItemKey));
-  const evidenceSetDigest = digest(canonicalItems);
-  const existing = await tx.query<EvidenceHeaderRow>(
-    `SELECT payload_hash, evidence_set_digest, item_count
-     FROM cnc_telegram_packet_evidence_set
-     WHERE packet_id=$1::uuid AND source_version=$2`,
-    [input.packetId, input.sourceVersion],
-  );
-  if (existing.rows[0]) {
-    const row = existing.rows[0];
-    if (
-      row.payload_hash !== input.payloadHash
-      || row.evidence_set_digest !== evidenceSetDigest
-      || Number(row.item_count) !== canonicalItems.length
-    ) {
-      throw new ApiError(409, 'CNC_TELEGRAM_EVIDENCE_CONFLICT', 'Telegram item evidence conflicts with immutable replay', {
-        packetId: input.packetId,
-        sourceVersion: input.sourceVersion,
-      });
-    }
-    return { inserted: false, evidenceSetDigest };
-  }
-
-  await tx.query(
-    `INSERT INTO cnc_telegram_packet_evidence_set
-       (packet_id, source_version, payload_hash, evidence_set_digest, item_count,
-        created_by, request_id, source)
-     VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8)`,
-    [
-      input.packetId,
-      input.sourceVersion,
-      input.payloadHash,
-      evidenceSetDigest,
-      canonicalItems.length,
-      Number(input.context.actorUserId),
-      input.context.requestId,
-      input.source,
-    ],
-  );
-  for (const item of canonicalItems) {
-    await tx.query(
-      `INSERT INTO cnc_telegram_packet_item_evidence
-         (packet_id, source_version, payload_hash, source_item_key, order_name, detail_number,
-          width_mm, height_mm, quantity, source, confidence, match_order_id, match_detail_id,
-          match_status, review_note, item_digest)
-       VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-      [
-        input.packetId,
-        input.sourceVersion,
-        input.payloadHash,
-        item.sourceItemKey,
-        item.orderName,
-        item.detailNumber,
-        item.widthMm,
-        item.heightMm,
-        item.quantity,
-        item.source,
-        item.confidence,
-        item.matchOrderId,
-        item.matchDetailId,
-        item.matchStatus,
-        item.reviewNote,
-        digest(item),
-      ],
-    );
-  }
-  const auditId = await auditService.record(tx, {
-    event: 'cnc_telegram.item_evidence_persisted',
-    entityType: 'cnc_telegram_packet',
-    entityId: input.packetId,
-    actorUserId: Number(input.context.actorUserId),
-    actorUsername: input.context.actorUsername ?? null,
-    actorRole: input.context.actorRole ?? null,
-    requestId: input.context.requestId,
-    source: 'backend-cnc-telegram-command',
-    before: null,
-    after: { packetId: input.packetId, sourceVersion: input.sourceVersion, itemCount: canonicalItems.length },
-    diff: { evidenceInserted: true },
-    metadata: { payloadHash: input.payloadHash, evidenceSetDigest, evidenceSource: input.source },
-    relatedEntities: [],
-  });
-  await insertOutbox(tx, {
-    eventType: 'cnc_telegram.item_evidence_persisted',
-    packetId: input.packetId,
-    idempotencyKey: `cnc-telegram:evidence:${input.packetId}:${input.sourceVersion}:${evidenceSetDigest}`,
-    payload: {
-      packetId: input.packetId,
-      sourceVersion: input.sourceVersion,
-      payloadHash: input.payloadHash,
-      evidenceSetDigest,
-      itemCount: canonicalItems.length,
-      auditId,
-      requestId: input.context.requestId,
-    },
-  });
-  return { inserted: true, evidenceSetDigest };
 }
 
 export async function projectTelegramLabelMap(
@@ -524,11 +398,6 @@ function nullableNumber(value: string | number | null | undefined): number | nul
   if (value === null || value === undefined) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
-}
-
-function normalizeOptional(value: string | null | undefined): string | null {
-  const normalized = value?.trim();
-  return normalized ? normalized : null;
 }
 
 async function insertOutbox(

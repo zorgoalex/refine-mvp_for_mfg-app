@@ -16,7 +16,6 @@ describe('CncTelegramService', () => {
       listToday: vi.fn(),
       listOriginalBoard,
       listOrderCuttingSequences: vi.fn(),
-      ingest: vi.fn(),
       manualSvgUpload: vi.fn(),
       listManualSvgCommentPresets: vi.fn(),
       createManualSvgCommentPreset: vi.fn(),
@@ -42,9 +41,6 @@ describe('CncTelegramService', () => {
           throw new Error('unused');
         },
         async listOrderCuttingSequences() {
-          throw new Error('unused');
-        },
-        async ingest() {
           throw new Error('unused');
         },
         async manualSvgUpload() {
@@ -89,9 +85,6 @@ describe('CncTelegramService', () => {
         async listOrderCuttingSequences() {
           throw new Error('unused');
         },
-        async ingest() {
-          throw new Error('repository must not be called');
-        },
         async manualSvgUpload() {
           throw new Error('unused');
         },
@@ -135,7 +128,6 @@ describe('CncTelegramService', () => {
     code,
     reason,
   ) => {
-    const ingest = vi.fn();
     const deniedAudit = {
       recordIngestDenied: vi.fn().mockResolvedValue(undefined),
       recordAutoCutStatusConfigureDenied: vi.fn().mockResolvedValue(undefined),
@@ -145,7 +137,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest,
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -160,7 +151,6 @@ describe('CncTelegramService', () => {
       dto: ingestDto(),
       requestId: 'request-background-ingest',
     })).rejects.toMatchObject({ code, statusCode: 503 });
-    expect(ingest).not.toHaveBeenCalled();
     expect(deniedAudit.recordIngestDenied).toHaveBeenCalledWith(
       expect.objectContaining({ reason }),
     );
@@ -177,9 +167,6 @@ describe('CncTelegramService', () => {
         },
         async listOrderCuttingSequences() {
           throw new Error('repository must not be called');
-        },
-        async ingest() {
-          throw new Error('unused');
         },
         async manualSvgUpload() {
           throw new Error('unused');
@@ -235,7 +222,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -261,7 +247,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -303,7 +288,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -332,7 +316,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload,
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -408,7 +391,6 @@ function packetPorts(overrides: Record<string, unknown> = {}) {
     listToday: vi.fn(),
     listOriginalBoard: vi.fn(),
     listOrderCuttingSequences: vi.fn(),
-    ingest: vi.fn(),
     manualSvgUpload: vi.fn(),
     listManualSvgCommentPresets: vi.fn(),
     createManualSvgCommentPreset: vi.fn(),

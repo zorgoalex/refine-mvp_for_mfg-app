@@ -199,6 +199,13 @@ describe.skipIf(!enabled)(
         },
         "E2E-return"
       );
+    const facts = async () => {
+      const result: Record<string, unknown> = {};
+      for (const table of [...tables, 'mdf_evidence_revisions', 'mdf_source_heads', 'mdf_recalculation_jobs']) {
+        result[table] = (await client.query(`SELECT to_jsonb(t) row FROM ${table} t ORDER BY to_jsonb(t)::text`)).rows;
+      }
+      return result;
+    };
     it("preview rolls back all facts; confirm changes only source position and explicitly reopens issued order", async () => {
       const before = await production();
       const p = await repository.preview(user, source, {

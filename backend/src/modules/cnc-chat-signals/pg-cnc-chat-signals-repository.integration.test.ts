@@ -10,7 +10,7 @@ import { enterMdfCommand, discardMdfCommandBoundary } from '../mdf-board/applica
 import { beginTransactionHooks, flushTransactionHooks, discardTransactionHooks } from '../../database/transaction-hooks';
 import { PgCncChatSignalsRepository, confirmResultOf } from './pg-cnc-chat-signals-repository';
 import { PgAuditLogRepository } from '../audit/adapters/pg-audit-log-repository';
-import { PgCncTelegramRepository, ingestCompletionUpdateSql } from '../cnc-telegram/adapters/pg-cnc-telegram-repository';
+import { PgCncTelegramRepository } from '../cnc-telegram/adapters/pg-cnc-telegram-repository';
 
 const enabled = process.env.CNC_SAWN_SIGNAL_INTEGRATION === '1';
 const tables = [
@@ -220,21 +220,6 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
     const journal = (await client.query('SELECT message_role, reactor_peer_id, packet_signal_id FROM cnc_chat_sawn_signals')).rows;
     expect(journal).toEqual([{ message_role: 'file', reactor_peer_id: '777', packet_signal_id: signal.packet_signal_id }]);
     expect((await packetSignal())[0].apply_state).toBe('applied');
-  });
-
-  it('a later pending ingest revision keeps the signal completion until the packet is returned', async () => {
-    await claimAndReport([{ messageId: 101, thumbsCount: 1 }]);
-    const id = Number((await packetSignal())[0].packet_signal_id);
-    await repository.applySignal({ packetSignalId: id, mode: 'auto', actor: worker, requestId: 'E2E-a',
-      idempotencyKey: `cnc-chat-signal:${id}` });
-    const ingestPending = () => client.query(`UPDATE cnc_telegram_packets SET ${ingestCompletionUpdateSql('$2', '$3', '$4')}
-      WHERE packet_id=$1`, [packetId, 'pending', false, null]);
-    await ingestPending();
-    expect(await packet()).toEqual({ completion_status: 'completed', thumbs_up: true });
-    await client.query(`INSERT INTO audit_log(event,entity_type,entity_id,request_id,source,created_at)
-      VALUES('mdf_board.production_returned','mdf_board_card',$1,'E2E-return','E2E',now())`, [`packet:${packetId}`]);
-    await ingestPending();
-    expect(await packet()).toEqual({ completion_status: 'pending', thumbs_up: false });
   });
 
   it('a 👍 only on the «Задание №…» comment is journalled without a packet signal', async () => {
@@ -573,22 +558,6 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
           idempotencyKey: `cnc-chat-signal:${ids[1]}` }),
       ]);
       expect(results.map((result) => result.result)).toEqual(['applied', 'applied']);
-    });
-
-    it('the real ingest of a pending revision of the same packet runs concurrently with apply; completion survives', async () => {
-      const id = await pendingSignal();
-      const cnc = new PgCncTelegramRepository(otherDb as never);
-      const ingest = cnc.ingest({ currentUser: worker, requestId: 'E2E-ingest', dto: {
-        idempotencyKey: `E2E-ingest-${randomUUID()}`, externalPacketKey: 'E2E-Тест-292',
-        source: { chatId: chat, messageId: 1, version: 2, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-        completionStatus: 'pending', thumbsUp: false, materialName: 'МДФ 10мм', programName: 'E2E-292',
-        items: [{ sourceItemKey: 'E2E-1', orderName: 'E2E-Тест 292', detailNumber: 1, widthMm: 100, heightMm: 200, quantity: 1 }],
-      } as never });
-      const [ingested, applied] = await Promise.allSettled([ingest, repository.applySignal({ packetSignalId: id, mode: 'auto',
-        actor: worker, requestId: 'E2E-cc4', idempotencyKey: `cnc-chat-signal:${id}` })]);
-      expect(applied.status === 'fulfilled' ? applied.value.result : applied.reason).toBe('applied');
-      expect(ingested.status === 'fulfilled' ? 'ok' : String((ingested as PromiseRejectedResult).reason)).toBe('ok');
-      expect(await packet()).toEqual({ completion_status: 'completed', thumbs_up: true });
     });
 
     it('configuration holding the auto-cut lock and an order: apply waits and completes, no deadlock', async () => {

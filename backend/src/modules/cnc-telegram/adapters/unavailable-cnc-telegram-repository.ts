@@ -5,7 +5,6 @@ import type {
   CncTelegramRepositoryPort,
   ConfigureCncAutoCutStatusCommand,
   CreateManualSvgCommentPresetCommand,
-  IngestCncTelegramPacketCommand,
   ListManualSvgCommentPresetsCommand,
   ListCncTelegramOrderCuttingSequencesCommand,
   ListCncTelegramOriginalBoardCommand,
@@ -15,7 +14,6 @@ import type {
 } from '../application/cnc-telegram.types';
 import type {
   CncAutoCutStatusConfigureResponseDto,
-  CncTelegramIngestResponseDto,
   CncTelegramManualSvgCommentPresetDto,
   CncTelegramManualSvgUploadResponseDto,
   CncTelegramOrderCuttingSequencesResponseDto,
@@ -39,10 +37,6 @@ export class UnavailableCncTelegramRepository
   async listOrderCuttingSequences(
     _command: ListCncTelegramOrderCuttingSequencesCommand,
   ): Promise<CncTelegramOrderCuttingSequencesResponseDto> {
-    throw unavailable();
-  }
-
-  async ingest(_command: IngestCncTelegramPacketCommand): Promise<CncTelegramIngestResponseDto> {
     throw unavailable();
   }
 

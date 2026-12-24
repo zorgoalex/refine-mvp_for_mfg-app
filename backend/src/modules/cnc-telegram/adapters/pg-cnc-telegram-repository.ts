@@ -101,13 +101,9 @@ import {
   withMdfDetailAutomationContext,
   type MdfBoardColumnAutomationInput,
 } from '../../status-automation/application/status-automation-runtime';
-import {
-  persistTelegramItemEvidence,
-  projectTelegramLabelMap,
-} from './cnc-telegram-label-map-projector';
+import { projectTelegramLabelMap } from './cnc-telegram-label-map-projector';
 
 const SOURCE = 'backend-cnc-telegram-command';
-const COMMAND_NAME = 'cnc.telegram_packet.ingest';
 const MANUAL_SVG_SOURCE = 'backend-manual-svg-upload-command';
 const MANUAL_SVG_COMMAND_NAME = 'cnc.manual_svg_upload';
 const MANUAL_SVG_CHAT_ID = 'erp-manual-svg-upload';
@@ -253,7 +249,6 @@ interface CncAutoCutApplyResult {
 interface IdempotencyRow extends QueryResultRow {
   request_hash: string;
   response_json:
-    | CncTelegramIngestResponseDto
     | CncTelegramManualSvgUploadResponseDto
     | CncTelegramManualSvgCommentPresetDto
     | CncAutoCutStatusConfigureResponseDto
@@ -633,236 +628,6 @@ export class PgCncTelegramRepository
     };
   }
 
-  async ingest(command: IngestCncTelegramPacketCommand): Promise<CncTelegramIngestResponseDto> {
-    return this.database.transaction(async (tx) => {
-      await setSessionUser(tx, command.currentUser.id);
-      const requestId = command.requestId || 'cnc-telegram-ingest';
-      const incomingPayloadHash = hashPayload(command.dto);
-      const replayResponse = await reconcileIdempotency(tx, {
-        dto: command.dto,
-        currentUserId: command.currentUser.id,
-        payloadHash: incomingPayloadHash,
-      });
-      if (replayResponse) return replayResponse;
-
-      let payloadHash = incomingPayloadHash;
-      let effectiveCommand = command;
-      const exactExisting = await loadPacketReplayByExternalKey(tx, command.dto.externalPacketKey);
-      const existing = exactExisting ?? await findRelatedSvgPacketAlias(tx, command.dto);
-
-      if (existing && command.dto.svgImportMode?.refreshImported === true) {
-        const refreshSourceVersion = Math.max(
-          command.dto.source.version,
-          Number(existing.source_version) + 1,
-        );
-        effectiveCommand = withPacketReplaySourceVersion(command, refreshSourceVersion, existing);
-        payloadHash = hashPayload(effectiveCommand.dto);
-      }
-
-      if (!exactExisting && existing && command.dto.svgImportMode?.refreshImported !== true) {
-        const existingSourceVersion = Number(existing.source_version);
-        const replayCommand = withPacketReplaySourceVersion(command, existingSourceVersion, existing);
-        const replayPayloadHash = hashPayload(replayCommand.dto);
-        if (replayPayloadHash === existing.payload_hash) {
-          effectiveCommand = replayCommand;
-          payloadHash = replayPayloadHash;
-        } else if (command.dto.source.version <= existingSourceVersion) {
-          effectiveCommand = withPacketReplaySourceVersion(command, existingSourceVersion + 1, existing);
-          payloadHash = hashPayload(effectiveCommand.dto);
-        } else {
-          effectiveCommand = withPacketReplaySourceVersion(command, command.dto.source.version, existing);
-        }
-      }
-
-      if (existing && effectiveCommand.dto.source.version < Number(existing.source_version)) {
-        const skippedExistingSourceFile = await skipExistingTelegramSvgCutJobForSourceFile(
-          tx,
-          existing.packet_id,
-          effectiveCommand.dto,
-        );
-        if (!skippedExistingSourceFile) {
-          await ensureCuttingSequenceNo(tx, existing.packet_id, effectiveCommand.dto, Number(command.currentUser.id));
-        }
-        const packet = await loadPacket(tx, existing.packet_id);
-        const response: CncTelegramIngestResponseDto = {
-          packet,
-          requestId,
-          applied: false,
-          ignoredStaleSourceVersion: true,
-        };
-        await completeIdempotency(tx, command.dto.idempotencyKey, response);
-        return response;
-      }
-
-      if (
-        existing &&
-        effectiveCommand.dto.source.version === Number(existing.source_version) &&
-        existing.payload_hash !== payloadHash
-      ) {
-        await failIdempotency(tx, effectiveCommand.dto.idempotencyKey);
-        throw new ApiError(
-          409,
-          'SOURCE_VERSION_CONFLICT',
-          'Telegram source version already exists with different parsed payload',
-          {
-            externalPacketKey: effectiveCommand.dto.externalPacketKey,
-            sourceVersion: effectiveCommand.dto.source.version,
-          },
-        );
-      }
-
-      await lockSvgSourceFileIfPresent(tx, effectiveCommand.dto);
-      const skippedDuplicateSourceFileResponse = await skippedExistingTelegramSvgSourceFileResponse(
-        tx,
-        effectiveCommand.dto,
-        requestId,
-        existing?.packet_id ?? null,
-      );
-      if (skippedDuplicateSourceFileResponse) {
-        await completeIdempotency(tx, command.dto.idempotencyKey, skippedDuplicateSourceFileResponse);
-        return skippedDuplicateSourceFileResponse;
-      }
-
-      if (
-        existing &&
-        effectiveCommand.dto.source.version === Number(existing.source_version) &&
-        existing.payload_hash === payloadHash
-      ) {
-        const matchedDto = await resolveItemMatches(tx, effectiveCommand.dto);
-        const resolvedDto = aggregateMatchedItems(matchedDto);
-        await assertMatchedDetailsBelongToOrders(tx, matchedDto);
-        await persistTelegramItemEvidence(tx, {
-          packetId: existing.packet_id,
-          sourceVersion: effectiveCommand.dto.source.version,
-          payloadHash,
-          dto: matchedDto,
-          source: 'authoritative_replay',
-          context: {
-            actorUserId: command.currentUser.id,
-            actorUsername: command.currentUser.username,
-            actorRole: command.currentUser.role,
-            requestId,
-          },
-        });
-        await ensureStoredCutLayout(tx, existing.packet_id, effectiveCommand.dto.cutLayout ?? null);
-        const svgImportOptions = svgImportOptionsFromDto(effectiveCommand.dto);
-        const skippedExistingSourceFile = svgImportOptions.refreshImported
-          ? false
-          : await skipExistingTelegramSvgCutJobForSourceFile(tx, existing.packet_id, resolvedDto);
-        if (!skippedExistingSourceFile) {
-          await ensureCuttingSequenceNo(tx, existing.packet_id, resolvedDto, Number(command.currentUser.id));
-          await syncSvgCutImport(tx, existing.packet_id, resolvedDto, matchedDto, effectiveCommand.currentUser.id, svgImportOptions);
-        }
-        await projectTelegramLabelMap(tx, {
-          packetId: existing.packet_id,
-          source: 'ingest',
-          context: {
-            actorUserId: command.currentUser.id,
-            actorUsername: command.currentUser.username,
-            actorRole: command.currentUser.role,
-            requestId,
-          },
-        });
-        const packet = await loadPacket(tx, existing.packet_id);
-        const response: CncTelegramIngestResponseDto = {
-          packet,
-          requestId,
-          applied: false,
-          ignoredStaleSourceVersion: false,
-        };
-        await completeIdempotency(tx, command.dto.idempotencyKey, response);
-        return response;
-      }
-
-      const matchedDto = await resolveItemMatches(tx, effectiveCommand.dto);
-      const resolvedDto = aggregateMatchedItems(matchedDto);
-      const resolvedCommand = resolvedDto === effectiveCommand.dto ? effectiveCommand : { ...effectiveCommand, dto: resolvedDto };
-      await assertMatchedDetailsBelongToOrders(tx, matchedDto);
-
-      const packetId = existing?.packet_id ?? await insertPacket(tx, resolvedCommand, payloadHash);
-      if (existing) {
-        await updatePacket(tx, packetId, resolvedCommand, payloadHash);
-      }
-      await persistTelegramItemEvidence(tx, {
-        packetId,
-        sourceVersion: effectiveCommand.dto.source.version,
-        payloadHash,
-        dto: matchedDto,
-        source: 'ingest',
-        context: {
-          actorUserId: command.currentUser.id,
-          actorUsername: command.currentUser.username,
-          actorRole: command.currentUser.role,
-          requestId,
-        },
-      });
-      await replaceItems(tx, packetId, resolvedDto);
-      const svgImportOptions = svgImportOptionsFromDto(effectiveCommand.dto);
-      const skippedExistingSourceFile = svgImportOptions.refreshImported
-        ? false
-        : await skipExistingTelegramSvgCutJobForSourceFile(tx, packetId, resolvedDto);
-      if (!skippedExistingSourceFile) {
-        await ensureCuttingSequenceNo(tx, packetId, resolvedDto, Number(command.currentUser.id));
-        await syncSvgCutImport(tx, packetId, resolvedDto, matchedDto, command.currentUser.id, svgImportOptions);
-      }
-      await projectTelegramLabelMap(tx, {
-        packetId,
-        source: 'ingest',
-        context: {
-          actorUserId: command.currentUser.id,
-          actorUsername: command.currentUser.username,
-          actorRole: command.currentUser.role,
-          requestId,
-        },
-      });
-
-      const packet = await loadPacket(tx, packetId);
-      const auditId = await writeIngestAudit(tx, {
-        command: resolvedCommand,
-        packet,
-        requestId,
-        previousSourceVersion: existing ? Number(existing.source_version) : null,
-      });
-      // A newer revision of an already-completed packet can add matches, quantities, or
-      // a verified whole-order comment. Reconcile every completed revision; updates are idempotent.
-      if (packetIsCompleted(packet)) {
-        await applyPacketCompletionEffects(tx, {
-          command: resolvedCommand,
-          packet,
-          requestId,
-          packetAuditId: auditId,
-          mdfBoardCompletedIdempotencyKey:
-            `cnc-telegram-packet:${packet.packetId}:source-${packet.sourceVersion}:mdf-board-completed`,
-        });
-      }
-      await evaluateMdfBoardBathColumnAutomationForPacket(tx, {
-        packet,
-        actor: command.currentUser,
-        requestId,
-      });
-      if (packetColumnKey(packet) === 'parsed') {
-        await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
-          source: { kind: 'packet', id: packet.packetId },
-          orderIds: packet.items.map((item) => item.orderId),
-          actor: command.currentUser,
-          requestId,
-          sourceIdempotencyKey: `cnc-telegram-packet:${packet.packetId}:source-${packet.sourceVersion}:machine-files`,
-        });
-      }
-      await enqueuePacketEvents(tx, resolvedCommand, packet, requestId, auditId);
-
-      const response: CncTelegramIngestResponseDto = {
-        packet,
-        requestId,
-        auditId,
-        applied: true,
-        ignoredStaleSourceVersion: false,
-      };
-      await completeIdempotency(tx, command.dto.idempotencyKey, response);
-      return response;
-    });
-  }
-
   async manualSvgUpload(command: ManualSvgUploadCommand): Promise<CncTelegramManualSvgUploadResponseDto> {
     return this.database.transaction(async (tx) => this.manualSvgUploadInTransaction(tx, command));
   }
@@ -958,7 +723,7 @@ export class PgCncTelegramRepository
         const prepared = await prepareManualSvgUploadDto(tx, dto, command.dto);
         const { resolvedDto, matchSourceDto } = prepared;
         await ensureStoredCutLayout(tx, existing.packet_id, dto.cutLayout ?? null);
-        await ensureCuttingSequenceNo(tx, existing.packet_id, resolvedDto, Number(command.currentUser.id));
+        await ensureCuttingSequenceNo(tx, existing.packet_id, Number(command.currentUser.id));
         await syncSvgCutImport(tx, existing.packet_id, resolvedDto, matchSourceDto, command.currentUser.id, {
           requestedCutJobId: command.dto.requestedCutJobId ?? null,
           matchMode: command.dto.matchMode,
@@ -1032,7 +797,7 @@ export class PgCncTelegramRepository
 
       const packetId = await insertPacket(tx, resolvedCommand, payloadHash);
       await replaceItems(tx, packetId, resolvedDto);
-      await ensureCuttingSequenceNo(tx, packetId, resolvedDto, Number(command.currentUser.id));
+      await ensureCuttingSequenceNo(tx, packetId, Number(command.currentUser.id));
       await syncSvgCutImport(tx, packetId, resolvedDto, matchSourceDto, command.currentUser.id, {
         requestedCutJobId: command.dto.requestedCutJobId ?? null,
         matchMode: command.dto.matchMode,
@@ -3280,158 +3045,6 @@ async function loadPacket(tx: TransactionClient, packetId: string): Promise<CncT
   return packet;
 }
 
-async function loadPacketReplayByExternalKey(
-  tx: TransactionClient,
-  externalPacketKey: string,
-): Promise<PacketReplayRow | null> {
-  const replay = await tx.query<PacketReplayRow>(
-    `
-    SELECT packet_id, source_version, payload_hash, cutting_sequence_no, completion_status, thumbs_up
-    FROM cnc_telegram_packets
-    WHERE external_packet_key = $1
-    FOR UPDATE
-    `,
-    [externalPacketKey],
-  );
-  return replay.rows[0] ?? null;
-}
-
-async function findRelatedSvgPacketAlias(
-  tx: TransactionClient,
-  dto: CncTelegramStructuredIngestDto,
-): Promise<PacketReplayRow | null> {
-  const layout = dto.cutLayout ?? null;
-  const sheetImageStorageKey = normalizeOptional(dto.sheetImage?.storageKey);
-  const programBaseName = telegramProgramBaseName(dto.programName);
-  const materialName = normalizeOptional(dto.materialName) ?? 'МДФ 16мм';
-  const sourceInstant = dto.source.createdAt ?? dto.source.updatedAt ?? null;
-  const itemSignature = telegramPacketItemSignature(dto);
-  if (
-    layout?.status !== 'valid' ||
-    !sheetImageStorageKey ||
-    !dto.workday ||
-    !programBaseName ||
-    !itemSignature
-  ) {
-    return null;
-  }
-
-  const replay = await tx.query<PacketReplayRow>(
-    `
-    /* cnc_telegram_svg_packet_alias */
-    SELECT
-      packet.packet_id,
-      packet.source_version,
-      packet.payload_hash,
-      packet.cutting_sequence_no,
-      packet.completion_status,
-      packet.thumbs_up
-    FROM cnc_telegram_packets packet
-    JOIN LATERAL (
-      SELECT string_agg(part.item_signature, ',' ORDER BY part.item_signature) AS item_signature
-      FROM (
-        SELECT
-          lower(trim(COALESCE(item.order_name, ''))) || ':' ||
-            COALESCE(item.detail_number::text, '') || ':' ||
-            COALESCE(trim(trailing '.' from trim(trailing '0' from item.width_mm::text)), '') || ':' ||
-            COALESCE(trim(trailing '.' from trim(trailing '0' from item.height_mm::text)), '') || ':' ||
-            item.quantity::text AS item_signature
-        FROM cnc_telegram_packet_items item
-        WHERE item.packet_id = packet.packet_id
-      ) part
-    ) packet_items ON TRUE
-    WHERE packet.external_packet_key <> $1
-      AND packet.source_chat_id = $2
-      AND packet.workday = $3::date
-      AND regexp_replace(lower(trim(COALESCE(packet.program_name, ''))), '\\.[^.]+$', '') = $4
-      AND lower(trim(COALESCE(packet.material_name, 'МДФ 16мм'))) = lower(trim($5))
-      AND packet.cut_layout_json = $6::jsonb
-      AND packet.cut_layout_json->>'status' = 'valid'
-      AND packet.svg_cut_import_status = 'imported'
-      AND packet.svg_cut_job_id IS NOT NULL
-      AND packet.cutting_sequence_no IS NOT NULL
-      AND packet_items.item_signature = $9
-      AND (
-        packet.sheet_image_storage_key = $7
-        OR packet.sheet_image_storage_key IS NULL
-      )
-    ORDER BY
-      CASE WHEN packet.sheet_image_storage_key = $7 THEN 0 ELSE 1 END,
-      CASE
-        WHEN $8::timestamptz IS NOT NULL
-         AND ABS(EXTRACT(EPOCH FROM (
-           COALESCE(packet.source_created_at, packet.source_updated_at, packet.created_at) - $8::timestamptz
-         ))) <= 600
-        THEN 0 ELSE 1
-      END,
-      CASE
-        WHEN $8::timestamptz IS NULL THEN NULL
-        ELSE ABS(EXTRACT(EPOCH FROM (
-          COALESCE(packet.source_created_at, packet.source_updated_at, packet.created_at) - $8::timestamptz
-        )))
-      END ASC NULLS LAST,
-      packet.cutting_sequence_no ASC,
-      packet.source_created_at ASC NULLS LAST,
-      packet.packet_id ASC
-    LIMIT 1
-    FOR UPDATE
-    `,
-    [
-      dto.externalPacketKey,
-      dto.source.chatId,
-      dto.workday,
-      programBaseName,
-      materialName,
-      JSON.stringify(layout),
-      sheetImageStorageKey,
-      sourceInstant,
-      itemSignature,
-    ],
-  );
-  return replay.rows[0] ?? null;
-}
-
-function telegramProgramBaseName(programName: string | null | undefined): string | null {
-  const normalized = normalizeOptional(programName)?.toLowerCase();
-  if (!normalized) return null;
-  return normalized.replace(/\.[^.]+$/, '');
-}
-
-function telegramPacketItemSignature(dto: CncTelegramStructuredIngestDto): string | null {
-  const parts = dto.items.map((item) => [
-    normalizeOptional(item.orderName)?.toLowerCase() ?? '',
-    item.detailNumber == null ? '' : String(item.detailNumber),
-    item.widthMm == null ? '' : compactNumber(item.widthMm),
-    item.heightMm == null ? '' : compactNumber(item.heightMm),
-    String(item.quantity),
-  ].join(':'));
-  if (parts.length === 0) return null;
-  return parts.sort().join(',');
-}
-
-function compactNumber(value: number): string {
-  return Number.isInteger(value) ? String(value) : String(value).replace(/0+$/, '').replace(/\.$/, '');
-}
-
-function withPacketReplaySourceVersion(
-  command: IngestCncTelegramPacketCommand,
-  sourceVersion: number,
-  replay: PacketReplayRow,
-): IngestCncTelegramPacketCommand {
-  const cuttingSequenceNo = toPositiveInteger(replay.cutting_sequence_no);
-  return {
-    ...command,
-    dto: {
-      ...command.dto,
-      cuttingSequenceNo: cuttingSequenceNo ?? command.dto.cuttingSequenceNo,
-      source: {
-        ...command.dto.source,
-        version: sourceVersion,
-      },
-    },
-  };
-}
-
 async function insertPacket(
   tx: TransactionClient,
   command: IngestCncTelegramPacketCommand,
@@ -3496,73 +3109,7 @@ async function insertPacket(
   return packetId;
 }
 
-async function updatePacket(
-  tx: TransactionClient,
-  packetId: string,
-  command: IngestCncTelegramPacketCommand,
-  payloadHash: string,
-): Promise<void> {
-  const dto = command.dto;
-  await tx.query(
-    `
-    UPDATE cnc_telegram_packets
-    SET
-      source_chat_id = $2,
-      source_message_id = $3,
-      source_thread_id = $4,
-      source_version = $5,
-      source_updated_at = $6::timestamptz,
-      source_created_at = COALESCE($7::timestamptz, source_created_at, $6::timestamptz),
-      payload_hash = $8,
-      workday = COALESCE($9::date, workday),
-      machine = $10,
-      program_name = $11,
-      material_name = COALESCE($12, 'МДФ 16мм'),
-      sheet_image_storage_key = $13,
-      sheet_image_content_type = $14,
-      sheet_image_size_bytes = $15::bigint,
-      parse_status = $16,
-      ${ingestCompletionUpdateSql('$17', '$18', '$19')},
-      rework = $20,
-      comments_json = $21::jsonb,
-      tools_json = $22::jsonb,
-      doweling_links_json = $23::jsonb,
-      analysis_warnings_json = $24::jsonb,
-      ocr_engine = $25,
-      parser_version = COALESCE($26, 'cnc-telegram-structured-v1'),
-      cut_layout_json = $27::jsonb,
-      updated_by = $28,
-      updated_at = now()
-    WHERE packet_id = $1::uuid
-    `,
-    [packetId, ...packetParams(dto, payloadHash, command.currentUser.id).slice(1)],
-  );
-  await persistPacketLayoutFingerprint(tx, packetId, dto);
-  await replaceWholeOrderKeys(tx, packetId, dto);
-}
-
 /** The same completion assignments are exercised against PostgreSQL by correction regression tests. */
-/**
- * A packet completed by the chat «Распилено» signal (migration 292) stays completed when a later ingest revision
- * carries `pending/false`, unless the packet was returned after that application (the return barrier then rules).
- */
-const CHAT_SIGNAL_HOLDS_COMPLETION_SQL = `EXISTS (
-  SELECT 1 FROM cnc_chat_sawn_packet_signals chat_signal
-   WHERE chat_signal.packet_id = cnc_telegram_packets.packet_id AND chat_signal.apply_state = 'applied'
-     AND chat_signal.applied_at > COALESCE((
-       SELECT max(returned.created_at) FROM audit_log returned
-        WHERE returned.entity_type = 'mdf_board_card' AND returned.event = 'mdf_board.production_returned'
-          AND returned.entity_id = 'packet:' || cnc_telegram_packets.packet_id::text), '-infinity'::timestamptz))`;
-
-/** Completion columns written by an ingest revision: the chat-signal completion survives a `pending/false` revision. */
-export function ingestCompletionUpdateSql(status: string, thumbs: string, completedAt: string): string {
-  return mdfCompletionUpdateSql(
-    `CASE WHEN ${CHAT_SIGNAL_HOLDS_COMPLETION_SQL} THEN 'completed' ELSE ${status} END`,
-    `CASE WHEN ${CHAT_SIGNAL_HOLDS_COMPLETION_SQL} THEN true ELSE ${thumbs} END`,
-    `(CASE WHEN ${CHAT_SIGNAL_HOLDS_COMPLETION_SQL} THEN COALESCE(completed_at, ${completedAt}::timestamptz) ELSE ${completedAt}::timestamptz END)`,
-  );
-}
-
 export function mdfCompletionUpdateSql(status: string, thumbs: string, completedAt: string): string {
   return `completion_status = CASE WHEN mdf_completion_returned THEN 'pending' ELSE ${status} END,
     thumbs_up = CASE WHEN mdf_completion_returned THEN false ELSE ${thumbs} END,
@@ -3715,44 +3262,8 @@ async function replaceItems(
 async function ensureCuttingSequenceNo(
   tx: TransactionClient,
   packetId: string,
-  dto: CncTelegramStructuredIngestDto,
   actorUserId: number,
 ): Promise<void> {
-  if (dto.cuttingSequenceNo != null) {
-    await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['cnc_telegram_cutting_sequence_no']);
-    const conflict = await tx.query<{ packet_id: string }>(
-      `
-      SELECT packet_id
-      FROM cnc_telegram_packets
-      WHERE cutting_sequence_no = $2::integer
-        AND packet_id <> $1::uuid
-      LIMIT 1
-      `,
-      [packetId, dto.cuttingSequenceNo],
-    );
-    if (conflict.rows[0]) {
-      return;
-    }
-    await tx.query(
-      `
-      UPDATE cnc_telegram_packets
-      SET
-        cutting_sequence_no = $2::integer,
-        updated_by = $3,
-        updated_at = CASE
-          WHEN cutting_sequence_no IS DISTINCT FROM $2::integer THEN now()
-          ELSE updated_at
-        END
-      WHERE packet_id = $1::uuid
-        AND cutting_sequence_no IS DISTINCT FROM $2::integer
-      `,
-      [packetId, dto.cuttingSequenceNo, actorUserId],
-    );
-    return;
-  }
-  if (!packetNeedsCuttingSequence(dto) && !await packetIntersectsPendingBaths(tx, packetId, dto)) {
-    return;
-  }
   await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['cnc_telegram_cutting_sequence_no']);
   await tx.query(
     `
@@ -3771,61 +3282,6 @@ async function ensureCuttingSequenceNo(
     `,
     [packetId, actorUserId],
   );
-}
-
-function packetNeedsCuttingSequence(dto: CncTelegramStructuredIngestDto): boolean {
-  if (dto.cutLayout?.status === 'valid') return true;
-  return (dto.completionStatus ?? (dto.thumbsUp ? 'completed' : 'pending')) === 'pending';
-}
-
-async function packetIntersectsPendingBaths(
-  tx: TransactionClient,
-  packetId: string,
-  dto: CncTelegramStructuredIngestDto,
-): Promise<boolean> {
-  const workdayTo = dto.workday ?? await currentDatabaseWorkday(tx);
-  const workdayFrom = dateOnlyDaysBefore(workdayTo, 6);
-  // Ingest numbering keeps its existing source-evidence policy. This must not
-  // become a visibility filter for the board or its history.
-  const { cards: baths } = await loadBathCards(tx, workdayFrom, workdayTo, { requireSourceEvidenceForSequence: true });
-  const pendingBathOrderIds = new Set<number>();
-  for (const bath of baths) {
-    if (bath.ready) continue;
-    for (const item of bath.items) {
-      pendingBathOrderIds.add(item.orderId);
-    }
-  }
-  if (pendingBathOrderIds.size === 0) return false;
-  const packetOrderIds = await loadPacketOrderIds(tx, packetId);
-  return packetOrderIds.some((orderId) => pendingBathOrderIds.has(orderId));
-}
-
-async function loadPacketOrderIds(tx: TransactionClient, packetId: string): Promise<number[]> {
-  const result = await tx.query<{ order_id: string | number | null }>(
-    `
-    WITH unique_order_keys AS (
-      SELECT
-        lower(trim(o.order_name)) AS order_key,
-        MIN(o.order_id)::bigint AS order_id
-      FROM orders o
-      WHERE o.delete_flag = false
-        AND o.order_kind = 'production_order'
-        AND NULLIF(trim(o.order_name), '') IS NOT NULL
-      GROUP BY lower(trim(o.order_name))
-      HAVING COUNT(*) = 1
-    )
-    SELECT DISTINCT COALESCE(i.match_order_id, order_key.order_id) AS order_id
-    FROM cnc_telegram_packet_items i
-    LEFT JOIN unique_order_keys order_key
-      ON order_key.order_key = lower(trim(i.order_name))
-    WHERE i.packet_id = $1::uuid
-      AND COALESCE(i.match_order_id, order_key.order_id) IS NOT NULL
-    `,
-    [packetId],
-  );
-  return result.rows
-    .map((row) => toPositiveInteger(row.order_id))
-    .filter((value): value is number => value !== null);
 }
 
 async function ensureStoredCutLayout(
@@ -3853,7 +3309,6 @@ async function syncSvgCutImport(
     matchMode?: CncTelegramManualSvgUploadDto['matchMode'];
     validationMode?: CncTelegramManualSvgUploadDto['validationMode'];
     selectedOrderIds?: number[];
-    refreshImported?: boolean;
   } = {},
 ): Promise<void> {
   const state = await tx.query<{
@@ -3878,27 +3333,18 @@ async function syncSvgCutImport(
     && row.svg_cut_job_id !== null
     && importedJob != null
     && importedJob.status !== 'archived';
-  if (alreadyImported && (options.refreshImported !== true || row.svg_cut_result_id === null)) {
+  if (alreadyImported) {
     await syncSvgCutJobSourceDisplayNumber(tx, row.svg_cut_job_id, options.requestedCutJobId ?? row.cutting_sequence_no);
     return;
   }
 
   const layout = dto.cutLayout ?? matchSourceDto.cutLayout ?? null;
   if (!layout) {
-    if (alreadyImported) {
-      await setSvgCutImportNote(tx, packetId, 'SVG refresh skipped: packet has no cut layout');
-      return;
-    }
     await setSvgCutImportState(tx, packetId, 'none', null, null, null);
     return;
   }
-  if (options.refreshImported !== true && await skipExistingTelegramSvgCutJobForSourceFile(tx, packetId, dto)) return;
   const lenientValidation = options.validationMode === 'lenient';
   if (layout.status !== 'valid' && !lenientValidation) {
-    if (alreadyImported) {
-      await setSvgCutImportNote(tx, packetId, `SVG refresh skipped: ${cutLayoutReason(layout, 'SVG layout invalid')}`);
-      return;
-    }
     await setSvgCutImportState(tx, packetId, 'skipped', cutLayoutReason(layout, 'SVG layout invalid'), null, null);
     return;
   }
@@ -3909,10 +3355,6 @@ async function syncSvgCutImport(
     selectedOrderIds: options.selectedOrderIds ?? [],
   });
   if (!plan.ok) {
-    if (alreadyImported) {
-      await setSvgCutImportNote(tx, packetId, `SVG refresh skipped: ${plan.reason}`);
-      return;
-    }
     const fallbackPlan = buildTelegramInformationalSvgCutImportPlan(dto, layout, plan.reason);
     if (fallbackPlan.ok) {
       plan = fallbackPlan;
@@ -3924,30 +3366,7 @@ async function syncSvgCutImport(
 
   const cuttingSequenceNo = toPositiveInteger(row.cutting_sequence_no);
   if (cuttingSequenceNo === null) {
-    if (alreadyImported) {
-      await setSvgCutImportNote(tx, packetId, 'SVG refresh skipped: packet has no cutting sequence number');
-      return;
-    }
     await setSvgCutImportState(tx, packetId, 'needs_review', 'SVG Telegram packet has no cutting sequence number', null, null);
-    return;
-  }
-
-  if (alreadyImported) {
-    await syncSvgCutJobSourceDisplayNumber(tx, row.svg_cut_job_id, options.requestedCutJobId ?? row.cutting_sequence_no);
-    const refreshed = await refreshImportedSvgCutResult(
-      tx,
-      packetId,
-      dto,
-      plan,
-      actorUserId,
-      toNumber(row.svg_cut_job_id),
-      toNumber(row.svg_cut_result_id),
-    );
-    if (!refreshed.ok) {
-      await setSvgCutImportNote(tx, packetId, `SVG refresh skipped: ${refreshed.reason}`);
-      return;
-    }
-    await setSvgCutImportState(tx, packetId, 'imported', 'SVG layout refreshed from Telegram SVG', refreshed.cutJobId, refreshed.cutResultId);
     return;
   }
 
@@ -3982,16 +3401,6 @@ async function syncSvgCutImport(
     imported.cutJobId,
     imported.cutResultId,
   );
-}
-
-function svgImportOptionsFromDto(dto: CncTelegramStructuredIngestDto): {
-  validationMode: CncTelegramManualSvgUploadDto['validationMode'];
-  refreshImported: boolean;
-} {
-  return {
-    validationMode: dto.svgImportMode?.validationMode ?? 'strict',
-    refreshImported: dto.svgImportMode?.refreshImported === true,
-  };
 }
 
 export async function syncSvgCutJobSourceDisplayNumber(
@@ -4035,26 +3444,6 @@ async function lockSvgSourceFileIfPresent(
     `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
     [`cnc-svg-source:${sourceFile.sha256.toLowerCase()}`],
   );
-}
-
-async function skippedExistingTelegramSvgSourceFileResponse(
-  tx: TransactionClient,
-  dto: CncTelegramStructuredIngestDto,
-  requestId: string,
-  currentPacketId: string | null,
-): Promise<CncTelegramIngestResponseDto | null> {
-  if (dto.source.chatId === MANUAL_SVG_CHAT_ID) return null;
-  const match = await findExistingSvgCutJobForSourceFile(tx, dto, currentPacketId);
-  if (!match) return null;
-  const packet = await loadExistingSvgSourceFilePacket(tx, match);
-  const skippedDuplicateSourceFile = skippedDuplicateSourceFileDto(match);
-  return {
-    packet,
-    requestId,
-    applied: false,
-    ignoredStaleSourceVersion: false,
-    skippedDuplicateSourceFile,
-  };
 }
 
 async function loadExistingSvgSourceFilePacket(
@@ -4107,25 +3496,6 @@ function skippedDuplicateSourceFileDto(
     packetId: match.packetId,
     note: existingSvgSourceFileCutJobNote(match),
   };
-}
-
-async function skipExistingTelegramSvgCutJobForSourceFile(
-  tx: TransactionClient,
-  packetId: string,
-  dto: CncTelegramStructuredIngestDto,
-): Promise<boolean> {
-  if (dto.source.chatId === MANUAL_SVG_CHAT_ID) return false;
-  const existingSourceFileJob = await findExistingSvgCutJobForSourceFile(tx, dto, packetId);
-  if (!existingSourceFileJob) return false;
-  await setSvgCutImportState(
-    tx,
-    packetId,
-    'skipped',
-    existingSvgSourceFileCutJobNote(existingSourceFileJob),
-    existingSourceFileJob.cutJobId,
-    existingSourceFileJob.cutResultId,
-  );
-  return true;
 }
 
 interface ExistingSvgSourceFileCutJob {
@@ -4290,20 +3660,6 @@ async function setSvgCutImportState(
          updated_at = now()
      WHERE packet_id = $1::uuid`,
     [packetId, status, note, cutJobId, cutResultId],
-  );
-}
-
-async function setSvgCutImportNote(
-  tx: TransactionClient,
-  packetId: string,
-  note: string,
-): Promise<void> {
-  await tx.query(
-    `UPDATE cnc_telegram_packets
-     SET svg_cut_import_note = $2,
-         updated_at = now()
-     WHERE packet_id = $1::uuid`,
-    [packetId, note],
   );
 }
 
@@ -4782,10 +4138,8 @@ async function createSvgCutJob(
     await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['cut_job_display_number:regular']);
     await ensureSvgCutJobDisplayNumberAvailable(tx, requestedSourceDisplayNumber, null);
   }
-  const isManualSvgUpload = dto.source.chatId === MANUAL_SVG_CHAT_ID;
-  const selectionSource = isManualSvgUpload ? 'manual_svg_upload' : 'cnc_telegram_svg';
   const selectionCriteria = {
-    source: selectionSource,
+    source: 'manual_svg_upload',
     externalPacketKey: dto.externalPacketKey,
     packetId,
     cuttingSequenceNo,
@@ -4805,7 +4159,7 @@ async function createSvgCutJob(
   const commandId = randomUUID();
   const commandPayloadHash = sha256Json({
     type: 'manual_save',
-    source: isManualSvgUpload ? 'manual_svg_upload_reverse_import' : 'cnc_telegram_svg_reverse_import',
+    source: 'manual_svg_upload_reverse_import',
     packetId,
     externalPacketKey: dto.externalPacketKey,
     sourceVersion: dto.source.version,
@@ -4843,7 +4197,7 @@ async function createSvgCutJob(
   const cutJobId = toNumber(job.rows[0].cut_job_id);
   const cutJobCreatedAt = toIso(job.rows[0].created_at);
   const groupKey = `svg:m:${plan.sheetMaterialTypeId ?? 'none'}:f:${plan.filmId ?? 'none'}`;
-  const summary = buildSvgCutSummary(plan, selectionSource);
+  const summary = buildSvgCutSummary(plan);
   const group = await tx.query<{ cut_group_id: string | number }>(
     `
     INSERT INTO cut_group (
@@ -4985,219 +4339,6 @@ async function createSvgCutJob(
   return { cutJobId, cutResultId };
 }
 
-async function refreshImportedSvgCutResult(
-  tx: TransactionClient,
-  packetId: string,
-  dto: CncTelegramStructuredIngestDto,
-  plan: Extract<SvgCutImportPlan, { ok: true }>,
-  actorUserId: string,
-  cutJobId: number,
-  previousCutResultId: number,
-): Promise<{ ok: true; cutJobId: number; cutResultId: number } | { ok: false; reason: string }> {
-  const state = await tx.query<{
-    version: string | number;
-    next_cut_result_no: string | number;
-    current_cut_result_id: string | number | null;
-    request_hash: string | null;
-    snapshot_job: CutJobDto | null;
-  }>(
-    `
-    SELECT j.version, j.next_cut_result_no, j.current_cut_result_id, j.request_hash,
-           current_result.snapshot_job
-    FROM cut_job j
-    LEFT JOIN cut_result current_result
-      ON current_result.cut_result_id = COALESCE(j.current_cut_result_id, $2::bigint)
-     AND current_result.cut_job_id = j.cut_job_id
-    WHERE j.cut_job_id = $1
-    FOR UPDATE OF j
-    `,
-    [cutJobId, previousCutResultId],
-  );
-  const row = state.rows[0];
-  const baseSnapshot = row?.snapshot_job;
-  if (!row || !baseSnapshot) {
-    return { ok: false, reason: 'current SVG cut result snapshot is missing' };
-  }
-  if (baseSnapshot.groups.length !== 1 || baseSnapshot.groups[0]?.sheets.length !== 1) {
-    return { ok: false, reason: 'current SVG cut result is not a single imported sheet' };
-  }
-
-  const group = baseSnapshot.groups[0]!;
-  const sheet = group.sheets[0]!;
-  const items = await syncSvgCutJobItemsForPlan(tx, cutJobId, group.cutGroupId, plan, baseSnapshot.items);
-  const itemByDetailId = new Map(items.map((item) => [item.orderDetailId, item]));
-  const placements = buildSvgSheetPlacements(plan, itemByDetailId, dto.cutLayout?.renderOnlyContours);
-  const renderSnapshot = buildSvgRenderSnapshot(
-    placements, itemByDetailId, dto.programName ?? dto.externalPacketKey, plan, await readRenderSnapshotContract(tx),
-  );
-  const summary = buildSvgCutSummary(plan, 'cnc_telegram_svg');
-  const totals = buildSvgCutTotals(plan);
-  const nextSnapshot: CutJobDto = {
-    ...baseSnapshot,
-    version: toNumber(row.version),
-    pdfPrewarmState: 'pending',
-    sheetMaterialTypeId: plan.sheetMaterialTypeId,
-    materialNames: plan.details.length > 0
-      ? uniqueValues(plan.details.map((detail) => detail.materialName).filter((value): value is string => Boolean(value)))
-      : uniqueValues([plan.materialName].filter((value): value is string => Boolean(value))),
-    totals,
-    items,
-    groups: [{
-      ...group,
-      sheetMaterialTypeId: plan.sheetMaterialTypeId,
-      filmId: plan.filmId,
-      status: 'ready',
-      summary,
-      sheets: [{
-        ...sheet,
-        placements,
-        renderSnapshot,
-        pngCacheKey: null,
-      }],
-      manualLayout: null,
-    }],
-    unplaced: [],
-    requiresRecalc: false,
-    autoLayoutValidation: { valid: true },
-  };
-
-  await tx.query(
-    `UPDATE cut_group
-     SET sheet_material_type_id = $2,
-         film_id = $3,
-         summary = $4::jsonb,
-         status = 'ready'
-     WHERE cut_group_id = $1`,
-    [group.cutGroupId, plan.sheetMaterialTypeId, plan.filmId, JSON.stringify(summary)],
-  );
-  await tx.query(
-    `UPDATE cut_group_sheet
-     SET sheet_material_type_id = $2,
-         placements = $3::jsonb
-     WHERE cut_group_sheet_id = $1`,
-    [sheet.cutGroupSheetId, plan.sheetMaterialTypeId, JSON.stringify(placements)],
-  );
-
-  const resultNo = Math.max(1, toNumber(row.next_cut_result_no));
-  const commandId = randomUUID();
-  const commandPayloadHash = sha256Json({
-    type: 'telegram_svg_refresh',
-    packetId,
-    externalPacketKey: dto.externalPacketKey,
-    sourceVersion: dto.source.version,
-    cutJobId,
-    previousCutResultId,
-    placements,
-  });
-  await tx.query(
-    `INSERT INTO cut_result_command
-       (cut_job_id, command_id, command_type, payload_hash, status, created_by)
-     VALUES ($1, $2::uuid, 'manual_save', $3, 'in_progress', $4)`,
-    [cutJobId, commandId, commandPayloadHash, toNullableNumber(actorUserId)],
-  );
-  const manifest = buildSvgCutResultManifest(nextSnapshot);
-  const inserted = await tx.query<{ cut_result_id: string | number }>(
-    `
-    INSERT INTO cut_result (
-      cut_job_id, result_no, revision_no, result_kind, source_job_version,
-      based_on_result_id, command_id, command_payload_hash, request_hash,
-      snapshot_job, snapshot_manifest, snapshot_digest, totals_snapshot,
-      created_by
-    )
-    VALUES (
-      $1, $2, 1, 'manual', $3,
-      $4, $5::uuid, $6, $7,
-      $8::jsonb, $9::jsonb, cut_result_snapshot_digest($8::jsonb), $10::jsonb,
-      $11
-    )
-    RETURNING cut_result_id
-    `,
-    [
-      cutJobId,
-      resultNo,
-      toNumber(row.version),
-      toNullableNumber(row.current_cut_result_id) ?? previousCutResultId,
-      commandId,
-      commandPayloadHash,
-      row.request_hash,
-      JSON.stringify(nextSnapshot),
-      JSON.stringify(manifest),
-      JSON.stringify(totals),
-      toNullableNumber(actorUserId),
-    ],
-  );
-  const cutResultId = toNumber(inserted.rows[0].cut_result_id);
-  const verified = await tx.query<{ snapshot_digest: string; computed_digest: string }>(
-    `SELECT snapshot_digest, cut_result_snapshot_digest(snapshot_job) AS computed_digest
-     FROM cut_result
-     WHERE cut_result_id = $1 AND cut_job_id = $2`,
-    [cutResultId, cutJobId],
-  );
-  const digest = verified.rows[0];
-  if (!digest || digest.snapshot_digest !== digest.computed_digest) {
-    throw new ApiError(500, 'CUT_RESULT_SNAPSHOT_INCOMPLETE', 'Не удалось проверить полноту версии раскроя');
-  }
-
-  await tx.query(
-    `UPDATE cut_job
-     SET current_cut_result_id = $2,
-         next_cut_result_no = $3,
-         pdf_prewarm_state = 'pending',
-         updated_at = now()
-     WHERE cut_job_id = $1`,
-    [cutJobId, cutResultId, resultNo + 1],
-  );
-  await tx.query(
-    `UPDATE cut_result_command
-     SET status = 'completed', cut_result_id = $3, completed_at = now(),
-         owner_token = NULL, heartbeat_at = now(), lease_expires_at = NULL
-     WHERE cut_job_id = $1 AND command_id = $2::uuid AND status = 'in_progress'`,
-    [cutJobId, commandId, cutResultId],
-  );
-  return { ok: true, cutJobId, cutResultId };
-}
-
-async function syncSvgCutJobItemsForPlan(
-  tx: TransactionClient,
-  cutJobId: number,
-  cutGroupId: number,
-  plan: Extract<SvgCutImportPlan, { ok: true }>,
-  existingItems: CutJobItemDto[],
-): Promise<CutJobItemDto[]> {
-  if (plan.details.length === 0) return [];
-  const existingByDetailId = new Map(existingItems.map((item) => [item.orderDetailId, item]));
-  const result: CutJobItemDto[] = [];
-  for (const detail of plan.details) {
-    const existing = existingByDetailId.get(detail.detailId);
-    if (existing) {
-      await tx.query(
-        `UPDATE cut_job_item
-         SET cut_group_id = $3,
-             qty = $4,
-             is_active = true,
-             freecut_item_id = $5
-         WHERE cut_job_id = $1
-           AND cut_job_item_id = $2`,
-        [cutJobId, existing.cutJobItemId, cutGroupId, detail.cutQuantity, freecutItemId(detail.detailId)],
-      );
-      result.push(buildCutJobItemDto(existing.cutJobItemId, cutGroupId, detail));
-      continue;
-    }
-    const inserted = await tx.query<{ cut_job_item_id: string | number }>(
-      `
-      INSERT INTO cut_job_item (
-        cut_job_id, cut_group_id, order_detail_id, order_id, qty, is_active, freecut_item_id
-      )
-      VALUES ($1, $2, $3, $4, $5, true, $6)
-      RETURNING cut_job_item_id
-      `,
-      [cutJobId, cutGroupId, detail.detailId, detail.orderId, detail.cutQuantity, freecutItemId(detail.detailId)],
-    );
-    result.push(buildCutJobItemDto(inserted.rows[0].cut_job_item_id, cutGroupId, detail));
-  }
-  return result;
-}
-
 export async function ensureSvgCutJobDisplayNumberAvailable(
   tx: TransactionClient,
   displayNumber: string,
@@ -5259,7 +4400,6 @@ const SVG_REVERSE_IMPORT_PARAMS = {
 
 function buildSvgCutSummary(
   plan: Extract<SvgCutImportPlan, { ok: true }>,
-  source: 'cnc_telegram_svg' | 'manual_svg_upload',
 ): Record<string, unknown> {
   const sheetArea = plan.sheetWidthMm * plan.sheetHeightMm;
   const placedArea = plan.placements.reduce((sum, item) => sum + item.placedWidthMm * item.placedHeightMm, 0);
@@ -5268,7 +4408,7 @@ function buildSvgCutSummary(
     used_stock_count: 1,
     waste_percent: round2(wastePercent),
     engine_used: 'svg_reverse_import',
-    source,
+    source: 'manual_svg_upload',
   };
 }
 
@@ -6058,101 +5198,14 @@ async function assertMatchedDetailsBelongToOrders(
   }
 }
 
-async function writeIngestAudit(
-  tx: TransactionClient,
-  input: {
-    command: IngestCncTelegramPacketCommand;
-    packet: CncTelegramPacketDto;
-    requestId: string;
-    previousSourceVersion: number | null;
-  },
-): Promise<string> {
-  const matchedOrderIds = Array.from(
-    new Set(input.packet.items.map((item) => item.matchOrderId).filter(isPositiveNumber)),
-  );
-  return auditService.record(tx, {
-    event: 'cnc.telegram_packet.ingested',
-    entityType: 'cnc_telegram_packet',
-    entityId: input.packet.packetId,
-    actorUserId: input.command.currentUser.id,
-    actorUsername: input.command.currentUser.username ?? null,
-    actorRole: input.command.currentUser.role ?? null,
-    requestId: input.requestId,
-    source: SOURCE,
-    before: input.previousSourceVersion === null
-      ? null
-      : { sourceVersion: input.previousSourceVersion },
-    after: packetAuditSnapshot(input.packet),
-    diff: {
-      sourceVersion: {
-        before: input.previousSourceVersion,
-        after: input.packet.sourceVersion,
-      },
-      itemCount: input.packet.itemCount,
-      itemQuantityTotal: input.packet.itemQuantityTotal,
-    },
-    metadata: {
-      source: SOURCE,
-      action: 'structured_ingest',
-      externalPacketKey: input.packet.externalPacketKey,
-      cuttingSequenceNo: input.packet.cuttingSequenceNo,
-      machine: input.packet.machine,
-      programName: input.packet.programName,
-      materialName: input.packet.materialName,
-      parseStatus: input.packet.parseStatus,
-      completionStatus: input.packet.completionStatus,
-      thumbsUp: input.packet.thumbsUp,
-      rework: input.packet.rework,
-      itemCount: input.packet.itemCount,
-      itemQuantityTotal: input.packet.itemQuantityTotal,
-      warningsCount: input.packet.analysisWarnings.length,
-      commentsCount: input.packet.comments.length,
-      ocrEngine: input.packet.ocrEngine,
-      parserVersion: input.packet.parserVersion,
-      requestId: input.requestId,
-    },
-    relatedEntities: [
-      ...matchedOrderIds.map((orderId) => ({ entityType: 'order', entityId: orderId })),
-    ],
-  });
-}
-
-async function enqueuePacketEvents(
-  tx: TransactionClient,
-  command: IngestCncTelegramPacketCommand,
-  packet: CncTelegramPacketDto,
-  requestId: string,
-  auditId: string,
-): Promise<void> {
-  await enqueueOutbox(tx, {
-    eventType: 'cnc.telegram_packet.ingested',
-    aggregateType: 'cnc_telegram_packet',
-    aggregateId: packet.packetId,
-    idempotencyKey: `${command.dto.idempotencyKey}:ingested`,
-    payload: packetOutboxPayload(packet, command, requestId, auditId, 'ingested'),
-  });
-
-  if (packet.completionStatus === 'completed' || packet.thumbsUp) {
-    await enqueueOutbox(tx, {
-      eventType: 'cnc.telegram_packet.completed',
-      aggregateType: 'cnc_telegram_packet',
-      aggregateId: packet.packetId,
-      idempotencyKey: `${command.dto.idempotencyKey}:completed`,
-      payload: packetOutboxPayload(packet, command, requestId, auditId, 'completed'),
-    });
-  }
-
-}
-
 function packetOutboxPayload(
   packet: CncTelegramPacketDto,
   command: PacketCompletionCommand,
   requestId: string,
   auditId: string,
-  eventKind: 'ingested' | 'completed' | 'needs_review',
 ): Record<string, unknown> {
   return {
-    eventType: `cnc.telegram_packet.${eventKind}`,
+    eventType: 'cnc.telegram_packet.completed',
     actorUserId: command.currentUser.id,
     requestId,
     auditId,
@@ -6178,16 +5231,12 @@ function packetOutboxPayload(
   };
 }
 
-function packetIsCompleted(packet: CncTelegramPacketDto): boolean {
-  return packet.completionStatus === 'completed' || packet.thumbsUp;
-}
-
-/** What the completion effects read from the command that completed a packet (ingest or a chat signal). */
+/** What the completion effects read from the command that completed a packet (a chat signal). */
 type PacketCompletionCommand = Pick<IngestCncTelegramPacketCommand, 'currentUser'> & {
   dto: Pick<IngestCncTelegramPacketCommand['dto'], 'idempotencyKey'>;
 };
 
-/** Effects of a completed packet shared by ingest and the chat «Распилено» signal: detail «Распилен» (by the
+/** Effects of a packet completed by the chat «Распилено» signal: detail «Распилен» (by the
  * setting) and the «МДФ-доска распилено» automation. Callers keep their own audit and outbox. */
 async function applyPacketCompletionEffects(
   tx: TransactionClient,
@@ -6224,7 +5273,7 @@ export async function loadCncTelegramPacketForSignal(
 
 /**
  * The chat «Распилено» signal completed this packet (its UPDATE already ran in the caller's transaction, under the
- * caller's MDF boundary and locks): run the same effects as a completed ingest revision, the bath column automation
+ * caller's MDF boundary and locks): run the completion effects, the bath column automation
  * and the `cnc.telegram_packet.completed` event. Keys are per packet signal, never colliding with ingest keys.
  */
 export async function completeCncTelegramPacketFromSignal(
@@ -6256,7 +5305,7 @@ export async function completeCncTelegramPacketFromSignal(
     aggregateType: 'cnc_telegram_packet',
     aggregateId: packet.packetId,
     idempotencyKey: `${input.idempotencyKey}:packet-completed`,
-    payload: packetOutboxPayload(packet, command, input.requestId, input.auditId, 'completed'),
+    payload: packetOutboxPayload(packet, command, input.requestId, input.auditId),
   });
   return packet;
 }
@@ -7092,75 +6141,6 @@ function explicitOrderKeysFromComment(comment: string, orderKeys: string[]): str
   return matchedKeys;
 }
 
-async function reconcileIdempotency(
-  tx: TransactionClient,
-  input: {
-    dto: CncTelegramStructuredIngestDto;
-    currentUserId: string;
-    payloadHash: string;
-    commandName?: string;
-    entityType?: string;
-  },
-): Promise<CncTelegramIngestResponseDto | null> {
-  const commandName = input.commandName ?? COMMAND_NAME;
-  const entityType = input.entityType ?? 'cnc_telegram_packet';
-  const requestHash = hashRequest({
-    actorUserId: input.currentUserId,
-    commandName,
-    externalPacketKey: input.dto.externalPacketKey,
-    sourceVersion: input.dto.source.version,
-    payloadHash: input.payloadHash,
-  });
-  const inserted = await tx.query<IdempotencyRow>(
-    `
-    INSERT INTO command_idempotency_keys (
-      idempotency_key, command_name, actor_user_id, entity_type, entity_id, request_hash, status
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, 'processing')
-    ON CONFLICT (idempotency_key) DO NOTHING
-    RETURNING request_hash, response_json, status
-    `,
-    [
-      input.dto.idempotencyKey,
-      commandName,
-      Number(input.currentUserId),
-      entityType,
-      input.dto.externalPacketKey,
-      requestHash,
-    ],
-  );
-  if (inserted.rows[0]) return null;
-
-  const existing = await tx.query<IdempotencyRow>(
-    `
-    SELECT request_hash, response_json, status
-    FROM command_idempotency_keys
-    WHERE idempotency_key = $1
-    FOR UPDATE
-    `,
-    [input.dto.idempotencyKey],
-  );
-  const row = existing.rows[0];
-  if (!row) throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.dto.idempotencyKey);
-  if (row.request_hash !== requestHash) {
-    throw idempotencyError('IDEMPOTENCY_KEY_REUSED', input.dto.idempotencyKey);
-  }
-  if (row.status === 'completed' && row.response_json) {
-    const response = cncTelegramIngestResponseFromJson(row.response_json);
-    if (response) return response;
-    throw new ApiError(
-      500,
-      'IDEMPOTENCY_RESPONSE_INVALID',
-      'Stored CNC Telegram ingest response is invalid',
-      { idempotencyKey: input.dto.idempotencyKey },
-    );
-  }
-  if (row.status === 'failed') {
-    throw idempotencyError('IDEMPOTENCY_FAILED', input.dto.idempotencyKey);
-  }
-  throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.dto.idempotencyKey);
-}
-
 async function reconcileManualSvgUploadIdempotency(
   tx: TransactionClient,
   input: {
@@ -7323,24 +6303,6 @@ function manualSvgUploadResponseFromJson(
   return parsed as unknown as CncTelegramManualSvgUploadResponseDto;
 }
 
-function cncTelegramIngestResponseFromJson(
-  value: IdempotencyRow['response_json'],
-): CncTelegramIngestResponseDto | null {
-  const parsed = parseStoredJsonObject(value);
-  if (!parsed || typeof parsed.requestId !== 'string' || typeof parsed.packet !== 'object' || parsed.packet === null) return null;
-  if (typeof parsed.applied !== 'boolean' || typeof parsed.ignoredStaleSourceVersion !== 'boolean') return null;
-  if ('auditId' in parsed && typeof parsed.auditId !== 'string') return null;
-  if (
-    'skippedDuplicateSourceFile' in parsed
-    && (
-      typeof parsed.skippedDuplicateSourceFile !== 'object'
-      || parsed.skippedDuplicateSourceFile === null
-      || Array.isArray(parsed.skippedDuplicateSourceFile)
-    )
-  ) return null;
-  return parsed as unknown as CncTelegramIngestResponseDto;
-}
-
 function manualSvgPresetResponseFromJson(
   value: IdempotencyRow['response_json'],
 ): CncTelegramManualSvgCommentPresetDto | null {
@@ -7457,7 +6419,6 @@ async function completeIdempotency(
   tx: TransactionClient,
   idempotencyKey: string,
   response:
-    | CncTelegramIngestResponseDto
     | CncTelegramManualSvgUploadResponseDto
     | CncTelegramManualSvgCommentPresetDto
     | CncAutoCutStatusConfigureResponseDto,
@@ -7628,7 +6589,6 @@ async function loadBathCards(
   workdayTo: string,
   options: {
     includeHistory?: boolean; operationalWindow?: 'month'; focusBathCardId?: string; scopeOrderIds?: number[];
-    requireSourceEvidenceForSequence?: boolean;
     bounded?: { dateFrom: string; displayFrom: string; compact?: boolean; cutQuantities: QueryResultRow[] };
   } = {},
 ): Promise<{ cards: CncTelegramBathCardDto[]; historicalBathReadiness: CncHistoricalBathReadinessDto[] }> {
@@ -7733,17 +6693,6 @@ async function loadBathCards(
         ${options.scopeOrderIds && !options.bounded ? `AND $1::date <= $2::date AND EXISTS (SELECT 1 FROM cut_result_placement scoped WHERE scoped.cut_result_id=r.cut_result_id AND scoped.order_id=ANY($3::bigint[]))` : ''}
         ${candidateVisibilityPredicate}
         ${hiddenTombstonePredicate}
-        ${options.requireSourceEvidenceForSequence ? `AND EXISTS (
-            SELECT 1
-            FROM cut_result_placement placement
-            JOIN cut_result_sheet_map sheet
-              ON sheet.cut_result_sheet_map_id = placement.cut_result_sheet_map_id
-             AND sheet.is_effective = true
-            JOIN target_details target
-              ON target.order_id = placement.order_id
-             AND target.detail_id = placement.order_detail_id
-            WHERE placement.cut_result_id = r.cut_result_id
-          )` : ''}
     ),
     latest_vacuum_results AS (
       SELECT DISTINCT ON (candidate.cut_job_id)
@@ -8581,16 +7530,6 @@ async function currentDatabaseWorkday(database: DatabaseClient): Promise<string>
     throw new ApiError(500, 'CNC_TELEGRAM_WORKDAY_UNAVAILABLE', 'Database workday is unavailable');
   }
   return toDateOnly(workday);
-}
-
-function dateOnlyDaysBefore(value: string, days: number): string {
-  const [year, month, day] = value.split('-').map((part) => Number(part));
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return value;
-  }
-  const date = new Date(Date.UTC(year, month - 1, day));
-  date.setUTCDate(date.getUTCDate() - days);
-  return date.toISOString().slice(0, 10);
 }
 
 function normalizeOptional(value: string | null | undefined): string | null {

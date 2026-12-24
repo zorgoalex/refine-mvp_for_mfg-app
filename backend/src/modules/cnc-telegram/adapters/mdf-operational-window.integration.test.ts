@@ -40,6 +40,8 @@ describe.skipIf(!enabled)('MDF month actual PostgreSQL queries (temporary fixtur
     for (const table of tables) {
       await client.query(`CREATE TEMP TABLE ${table} AS TABLE public.${table} WITH NO DATA`);
     }
+    // CREATE TABLE AS drops defaults; order_details.production_round is NOT NULL DEFAULT 1 («Переделка»).
+    await client.query('ALTER TABLE order_details ALTER COLUMN production_round SET DEFAULT 1');
     await client.query(`
       ALTER TABLE pg_temp.cut_result_placement ADD COLUMN IF NOT EXISTS order_hdf_detail_id bigint;
       ALTER TABLE pg_temp.audit_log ALTER COLUMN audit_id SET DEFAULT gen_random_uuid();
@@ -123,36 +125,6 @@ describe.skipIf(!enabled)('MDF month actual PostgreSQL queries (temporary fixtur
   }
 
   describe('F01 bath visibility without related files', () => {
-    it.each([false, true])('preserves ingest numbering policy with bath source evidence=%s', async evidence => {
-      await seed(10, [3, 3], '2026-09-06T12:00:00+05');
-      await client.query(`UPDATE pg_temp.cnc_telegram_packets SET source_version=5,
-        external_packet_key='E2E-F01',updated_at=now(),source_created_at=now(),source_updated_at=now();`);
-      if (evidence) await client.query(`INSERT INTO pg_temp.cnc_telegram_packet_items(packet_id,match_order_id,match_detail_id,quantity)
-        VALUES('00000000-0000-0000-0000-000000000001',1,3,1)`);
-      let bathQueries = 0;
-      const repo = new PgCncTelegramRepository({ transaction: async (run: (tx: unknown) => unknown) => run({
-        query: async (sql: string, params: unknown[]) => {
-          if (sql.includes('INSERT INTO command_idempotency_keys')) return { rows: [{ request_hash: 'hash', status: 'processing' }] };
-          if (sql.includes('WITH laminated_status_threshold')) {
-            bathQueries++;
-            return client.query(sql, params);
-          }
-          // Actual source selection, owner intersection, sequence write and packet
-          // read; only idempotency/session plumbing is stubbed. All writes pg_temp.
-          if (/WHERE external_packet_key|FROM cnc_telegram_packets p|WITH unique_order_keys|WITH next_sequence/.test(sql)) return client.query(sql, params);
-          return { rows: [] };
-        },
-      }) } as never);
-      await repo.ingest({ currentUser: { id: '158', role: 'admin', permissions: [] }, requestId: 'E2E-F01', dto: {
-        idempotencyKey: 'E2E-F01', externalPacketKey: 'E2E-F01',
-        source: { chatId: 'E2E-F01', messageId: 1, version: 1, createdAt: '2026-09-06T00:00:00Z', updatedAt: '2026-09-06T00:00:00Z' },
-        workday: '2026-09-06', completionStatus: 'completed', thumbsUp: true, items: [],
-      } });
-      expect(bathQueries).toBe(1);
-      expect((await client.query('SELECT cutting_sequence_no FROM pg_temp.cnc_telegram_packets')).rows[0].cutting_sequence_no)
-        .toBe(evidence ? 1 : null);
-    });
-
     it.each(['two_months', 'month', 'legacy'] as const)('returns a bath with no CNC or BASIS sources: %s', async mode => {
       await client.query('DELETE FROM pg_temp.cnc_telegram_packet_items; DELETE FROM pg_temp.cnc_telegram_packets');
       await seed(10, [3, 3], '2026-09-06T12:00:00+05');
