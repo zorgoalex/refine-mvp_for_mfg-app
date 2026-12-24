@@ -8,18 +8,24 @@ const digits = z.string().regex(/^[0-9]{1,20}$/);
 const iso = z.string().datetime({ offset: true });
 const messageId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
+/** Descriptive only: filtered to the claim's set by the backend, never a reason to reject the report. */
+const reportedReactions = z.array(z.string().max(64)).max(MAX_SAWN_REACTIONS).optional();
+
 const reactorSchema = z.object({
   peerType: z.enum(['user', 'channel', 'chat']),
   peerId: digits,
   displayName: z.string().max(200).nullable(),
   username: z.string().max(64).nullable(),
   reactedAt: iso.nullable(),
+  reactions: reportedReactions,
 }).strict();
 
 const reportMessageSchema = z.object({
   messageId,
   present: z.boolean(),
   thumbsCount: z.number().int().min(0).max(1_000_000),
+  /** Reactions of the set standing on the message; absent = unknown. */
+  reactions: reportedReactions,
   canSeeList: z.boolean().nullable(),
   authors: z.object({
     state: z.enum(['complete', 'partial', 'unavailable']),
@@ -53,6 +59,8 @@ export interface SawnSignalClaimResponse {
     /** Canonical reactions that mean «Распилено» (any of them); absent from an older backend → 👍. */
     reactions: string[];
     reactionsRevision: number;
+    /** The report accepts `reactions` of the message and of each author; an older backend does not send this. */
+    reactionDetails: true;
   };
 }
 
@@ -91,12 +99,17 @@ export interface SawnSignalListItem {
   packetId: string | null;
   cuttingSequenceNo: number | null;
   cutJobDisplayNumber: string | null;
+  /** What tells apart two files of one cutting: the program name and when the message was sent to the chat. */
+  programName: string | null;
+  sentAt: string | null;
   reactor: { peerType: 'user' | 'channel' | 'chat'; peerId: string; displayName: string | null; username: string | null } | null;
   reactedAt: string | null;
   firstObservedAt: string;
   clearedObservedAt: string | null;
   messageMissingObservedAt: string | null;
   origin: 'live' | 'baseline';
+  /** Reactions the person left (👍, 💯…); null = unknown. */
+  reactions: string[] | null;
   packetSignal: { packetSignalId: number; applyState: ApplyState; freshness: 'fresh' | 'late'; appliedAt: string | null;
     closedObservedAt: string | null } | null;
 }

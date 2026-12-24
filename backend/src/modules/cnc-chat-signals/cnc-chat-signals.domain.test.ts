@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  canonicalReaction, decideApply, diffEpisodes, initialApplyState, isValidSawnReaction, normalizeSawnReactions,
+  canonicalReaction, decideApply, diffEpisodes, episodeReactionChanges, initialApplyState, isValidSawnReaction, knownReactions,
+  normalizeSawnReactions,
   parseSawnReactionsSetting, resolveMessageRoles, roleOpensPacketSignal, sameReactionSet, signalFreshness, signalOrigin,
   type ApplyDecisionInput,
 } from './cnc-chat-signals.domain';
+import { parseSawnSignalReport } from './cnc-chat-signals.dto';
 
 const at = (iso: string) => new Date(iso);
 
@@ -195,5 +198,82 @@ describe('configurable «Распилено» reactions', () => {
       reactionsChangedAt: changedAt })).toBe('baseline');
     expect(signalOrigin({ ...base, sendFinishedAt: at('2026-12-15T10:00:00Z'), firstUnderRevision: false,
       reactionsChangedAt: changedAt })).toBe('live');
+  });
+});
+
+describe('which reaction was put (plan 2026-12-23)', () => {
+  const set = ['👍', '💯'];
+  const person = (peerId: string, reactions?: string[]) => ({ peerType: 'user' as const, peerId, displayName: null,
+    username: null, reactedAt: null, ...(reactions ? { reactions } : {}) });
+  const open = (reactions: string[] | null, peerId = '1') => [{ signalId: 5, peerType: 'user' as const, peerId, reactions }];
+  const changes = (input: Partial<Parameters<typeof episodeReactionChanges>[0]>) =>
+    episodeReactionChanges({ authors: null, messageReactions: null, open: [], closed: [], set, ...input });
+
+  it('keeps only reactions of the set, canonical, once, in the order of the set; nothing left is unknown', () => {
+    expect(knownReactions(['💯', '👍', '💯', '🔥'], set)).toEqual(['👍', '💯']);
+    expect(knownReactions(['❤️'], ['❤'])).toEqual(['❤']);
+    for (const unknown of [undefined, [], ['🔥']]) expect(knownReactions(unknown, set)).toBeNull();
+  });
+
+  it('a complete list replaces the value and fills an unknown one; the same value is not a change', () => {
+    const authors = { state: 'complete' as const, reactors: [person('1', ['💯'])] };
+    expect(changes({ authors, open: open(['👍']) })).toEqual([{ signalId: 5, before: ['👍'], after: ['💯'] }]);
+    expect(changes({ authors, open: open(null) })).toEqual([{ signalId: 5, before: null, after: ['💯'] }]);
+    expect(changes({ authors, open: open(['💯']) })).toEqual([]);
+  });
+
+  it('the same two reactions under a reordered set are not a change', () => {
+    expect(changes({ authors: { state: 'complete', reactors: [person('1', ['👍', '💯'])] }, set: ['💯', '👍'],
+      open: open(['👍', '💯']) })).toEqual([]);
+  });
+
+  it('a cut-off list never narrows a known value, and two of them are not merged', () => {
+    const partial = (reaction: string) => ({ state: 'partial' as const, reactors: [person('1', [reaction])] });
+    const messageReactions = ['👍', '💯'];
+    expect(changes({ authors: partial('💯'), messageReactions, open: open(['👍', '💯']) })).toEqual([]);
+    expect(changes({ authors: partial('👍'), messageReactions, open: open(null) })[0].after).toEqual(['👍']);
+    expect(changes({ authors: partial('💯'), messageReactions, open: open(['👍']) })).toEqual([]);
+    expect(changes({ authors: { state: 'complete', reactors: [person('1', ['💯', '👍'])] }, messageReactions,
+      open: open(['👍']) })[0].after).toEqual(['👍', '💯']);
+  });
+
+  it('a cut-off list is enough when a single reaction of the set stands on the message', () => {
+    expect(changes({ authors: { state: 'partial', reactors: [person('1', ['💯'])] }, messageReactions: ['💯'],
+      open: open(['👍']) })).toEqual([{ signalId: 5, before: ['👍'], after: ['💯'] }]);
+  });
+
+  it('unknown never replaces known: no fields, no authors, an unavailable list, a person not listed', () => {
+    for (const authors of [null, { state: 'complete' as const, reactors: [person('1')] },
+      { state: 'unavailable' as const, reactors: [person('1', ['💯'])] },
+      { state: 'complete' as const, reactors: [person('2', ['💯'])] }]) {
+      expect(changes({ authors, messageReactions: ['💯'], open: open(['👍']) })).toEqual([]);
+    }
+  });
+
+  it('an anonymous episode follows the message; an episode closed by this report is left alone', () => {
+    const anonymous = [{ signalId: 9, peerType: 'anonymous' as const, peerId: '0', reactions: ['👍'] }];
+    expect(changes({ messageReactions: ['👍', '💯'], open: anonymous })[0].after).toEqual(['👍', '💯']);
+    expect(changes({ messageReactions: null, open: anonymous })).toEqual([]);
+    expect(changes({ messageReactions: ['💯'], open: anonymous, closed: [9] })).toEqual([]);
+  });
+
+  it('the report is accepted with, without and with empty reactions in one batch; unknown fields stay rejected', () => {
+    const message = (messageId: number, extra: object = {}, reactor: object = {}) => ({ messageId, present: true, thumbsCount: 1,
+      canSeeList: true, readError: null, authors: { state: 'complete', reactors: [{ ...person('1'), ...reactor }] }, ...extra });
+    const report = (...messages: object[]) => ({ claimId: '00000000-0000-4000-8000-000000000325', claimToken: 'x'.repeat(32),
+      observedAt: '2026-12-24T10:00:00Z', messages });
+    const parsed = parseSawnSignalReport(report(message(1), message(2, { reactions: ['💯'] }, { reactions: ['💯'] }),
+      message(3, { reactions: [] }, { reactions: [] })));
+    expect(parsed.messages.map((entry) => entry.reactions)).toEqual([undefined, ['💯'], []]);
+    expect(parsed.messages.map((entry) => entry.authors?.reactors[0].reactions)).toEqual([undefined, ['💯'], []]);
+    expect(() => parseSawnSignalReport(report(message(1, { reaction: '💯' })))).toThrow();
+  });
+
+  it('accepts the very report the worker builds (shared fixture, compared with real output in the worker tests)', () => {
+    const report = JSON.parse(readFileSync(new URL(
+      '../../../../cnc-telegram-worker/tests/fixtures/sawn_signal_report.json', import.meta.url), 'utf8'));
+    const [message] = parseSawnSignalReport(report).messages;
+    expect(message.reactions).toEqual(['👍', '💯']);
+    expect(message.authors?.reactors.map((reactor) => reactor.reactions)).toEqual([['👍', '💯'], ['👍']]);
   });
 });

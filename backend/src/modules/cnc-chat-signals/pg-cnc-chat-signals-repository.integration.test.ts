@@ -9,6 +9,7 @@ import { getPermissionsForRole } from '../../permissions/permissions';
 import { enterMdfCommand, discardMdfCommandBoundary } from '../mdf-board/application/mdf-command-boundary';
 import { beginTransactionHooks, flushTransactionHooks, discardTransactionHooks } from '../../database/transaction-hooks';
 import { PgCncChatSignalsRepository, confirmResultOf } from './pg-cnc-chat-signals-repository';
+import { PgAuditLogRepository } from '../audit/adapters/pg-audit-log-repository';
 import { PgCncTelegramRepository, ingestCompletionUpdateSql } from '../cnc-telegram/adapters/pg-cnc-telegram-repository';
 
 const enabled = process.env.CNC_SAWN_SIGNAL_INTEGRATION === '1';
@@ -125,6 +126,7 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
     await client.query(migration('292_cnc_chat_sawn_signals.sql'));
     // 317 qualifies its tables with public. — here they are the isolated copies.
     await client.query(migration('317_cnc_chat_sawn_reactions.sql').replaceAll('public.', `${schema}.`));
+    await client.query(migration('325_cnc_chat_sawn_signal_reactions.sql').replaceAll('public.', `${schema}.`));
     await other.connect();
     await other.query(`SET search_path=${schema},public`);
   }, 60_000);
@@ -251,6 +253,9 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
     const found = await list({ cutJobDisplayNumber: 'В-312' });
     expect(found.total).toBe(1);
     expect(found.items.map((item) => item.cutJobDisplayNumber)).toEqual(['В-312']);
+    const [sent] = (await client.query(`SELECT m.send_finished_at, p.program_name FROM cnc_chat_signal_messages m
+      JOIN cnc_telegram_packets p ON p.packet_id=$1 WHERE m.message_id=101`, [packetId])).rows;
+    expect(found.items[0]).toMatchObject({ programName: sent.program_name, sentAt: new Date(sent.send_finished_at).toISOString() });
     const byCuttingNo = await list({ cutJobDisplayNumber: '292' });
     expect([byCuttingNo.total, byCuttingNo.items]).toEqual([0, []]);
     const id = Number((await packetSignal())[0].packet_signal_id);
@@ -987,6 +992,114 @@ describe.skipIf(!enabled)('«Распилено» from the CNC chat — real Pos
       expect(await repository.runReturnReset({ resetId: Number(reset.reset_id), actor: worker, requestId: 'E2E-r2' }))
         .toBe('cancelled_stale');
       expect(await barrier()).toBe(true);
+    });
+  });
+
+  describe('which reaction was put (plan 2026-12-23)', () => {
+    const HUNDRED = '💯';
+    type Person = { peerId: string; reactions?: string[] };
+    type Seen = { count: number; reactions?: string[]; state?: 'complete' | 'partial' | 'unavailable'; people?: Person[] };
+    const read = async (seen: Seen) => {
+      await client.query("UPDATE cnc_chat_signal_messages SET next_poll_at=now() - interval '1 second'");
+      const claim = await repository.claim({ currentUser: worker, lease, requestId: 'E2E-claim', reactionSetAware: true });
+      expect(claim.claim!.reactionDetails).toBe(true);
+      const report = { claimId: claim.claim!.claimId, claimToken: claim.claim!.claimToken, observedAt: new Date().toISOString(),
+        messages: claim.claim!.messages.map(({ messageId }) => {
+          const here = messageId === 101 ? seen : { count: 0 } as Seen;
+          return { messageId, present: true, thumbsCount: here.count, canSeeList: true, readError: null,
+            ...(here.reactions ? { reactions: here.reactions } : {}),
+            authors: here.state ? { state: here.state, reactors: (here.people ?? []).map((person) => ({
+              peerType: 'user' as const, displayName: `E2E-Тест ${person.peerId}`, username: null, reactedAt: null, ...person })) } : null };
+        }) };
+      await repository.report({ currentUser: worker, lease, requestId: 'E2E-report', report });
+      return report;
+    };
+    const journal = async () => (await client.query(
+      `SELECT signal_id::int AS id, reactor_peer_id AS who, reactions, cleared_observed_at IS NULL AS open
+         FROM cnc_chat_sawn_signals ORDER BY signal_id`)).rows;
+    const put = async () => (await journal()).map(({ who, reactions }) => [who, reactions]);
+    const audit = async (event: string) => (await client.query(
+      `SELECT audit_id, metadata_json AS metadata FROM audit_log WHERE event=$1 ORDER BY created_at`, [`cnc.chat_signal.${event}`])).rows;
+    beforeEach(async () => {
+      await repository.updateSettings({ actor: worker, reactions: ['👍', HUNDRED], expectedReactionsRevision: 0,
+        idempotencyKey: `E2E-react-${randomUUID()}`, requestId: 'E2E-settings' });
+    });
+
+    it('stores what each person put, drops a foreign emoji and shows it in the journal and in the audit', async () => {
+      await read({ count: 2, reactions: [HUNDRED, '👍'], state: 'complete',
+        people: [{ peerId: '1', reactions: ['👍'] }, { peerId: '2', reactions: ['🔥', HUNDRED] }] });
+      expect(await put()).toEqual([['1', ['👍']], ['2', [HUNDRED]]]);
+      const items = (await repository.list({ page: 1, pageSize: 50 } as never)).items;
+      expect(items.map((item) => item.reactions?.[0]).sort()).toEqual(['👍', HUNDRED].sort());
+      expect((await audit('reaction_observed')).map((row) => row.metadata.reactions).sort()).toEqual([['👍'], [HUNDRED]].sort());
+    });
+
+    it('👍 → 💯 of the same people: one audit event tied to both records; no new record, signal or notification', async () => {
+      const both = (reaction: string): Seen => ({ count: 2, reactions: [reaction], state: 'complete',
+        people: [{ peerId: '1', reactions: [reaction] }, { peerId: '2', reactions: [reaction] }] });
+      // 9 and 10: the order must be numeric, not the order of the text.
+      await client.query(`SELECT setval(pg_get_serial_sequence('${schema}.cnc_chat_sawn_signals','signal_id'), 8)`);
+      await read(both('👍'));
+      const before = { signals: await packetSignal(), outbox: await outbox(), ids: (await journal()).map((row) => row.id) };
+      expect(before.ids).toEqual([9, 10]);
+      const report = await read(both(HUNDRED));
+      expect(await put()).toEqual([['1', [HUNDRED]], ['2', [HUNDRED]]]);
+      expect({ signals: await packetSignal(), outbox: await outbox(), ids: (await journal()).map((row) => row.id) }).toEqual(before);
+      const events = await audit('reaction_changed_observed');
+      expect(events).toHaveLength(1);
+      expect(events[0].metadata.changes).toEqual(before.ids.map((signalId) => ({ signalId, before: ['👍'], after: [HUNDRED] })));
+      const related = (await client.query(`SELECT entity_id::int AS id FROM audit_log_related_entity
+        WHERE audit_id=$1 AND entity_type='cnc_chat_sawn_signal' ORDER BY entity_id`, [events[0].audit_id])).rows;
+      expect(related.map((row) => row.id)).toEqual(before.ids);
+      // The packet event of the same report shares its request id: the audit filter must not offer it either.
+      const shared = (await client.query(`SELECT DISTINCT entity_type FROM audit_log WHERE request_id='E2E-report'`)).rows;
+      expect(shared.length).toBeGreaterThan(1);
+      const options = (await new PgAuditLogRepository(database as never).filterOptions({ currentUser: undefined, requestId: 'E2E-o' })).data;
+      expect(options.requestIds).toContain('E2E-settings');
+      expect(options.requestIds).not.toContain('E2E-report');
+      expect((await repository.report({ currentUser: worker, lease, requestId: 'E2E-again', report })).replay).toBe(true);
+      expect(await audit('reaction_changed_observed')).toHaveLength(1);
+      // The message event just outside the 5000 newest rows, the packet event of the same request inside.
+      // The isolated copy of audit_log has no created_at default.
+      await client.query("UPDATE audit_log SET created_at=now() - interval '1 minute' WHERE created_at IS NULL");
+      await client.query(`INSERT INTO audit_log(event,entity_type,entity_id,request_id,source,created_at)
+        SELECT 'E2E', CASE n WHEN 0 THEN 'cnc_chat_message' ELSE 'cnc_telegram_packet' END, 'E2E',
+               CASE WHEN n IN (0, 5000) THEN 'E2E-far' ELSE 'E2E-bulk' END, 'E2E', now() + n * interval '1 ms'
+          FROM generate_series(0, 5000) n`);
+      const far = (await new PgAuditLogRepository(database as never).filterOptions({ currentUser: undefined, requestId: 'E2E-o' })).data;
+      expect(far.requestIds).toEqual(['E2E-bulk']);
+    });
+
+    it('an older worker leaves it unknown; a later reading fills it; a cut-off list or an old report does not spoil it', async () => {
+      const old: Seen = { count: 1, state: 'complete', people: [{ peerId: '1' }] };
+      await read(old);
+      expect(await put()).toEqual([['1', null]]);
+      await read({ count: 2, reactions: ['👍', HUNDRED], state: 'partial', people: [{ peerId: '1', reactions: ['👍'] }] });
+      expect(await put()).toEqual([['1', ['👍']]]);
+      await read({ count: 2, reactions: ['👍', HUNDRED], state: 'partial', people: [{ peerId: '1', reactions: [HUNDRED] }] });
+      await read(old);
+      expect(await put()).toEqual([['1', ['👍']]]);
+      expect(await audit('reaction_changed_observed')).toHaveLength(1);
+    });
+
+    it('hidden authors: the record shows the reactions standing on the message', async () => {
+      await read({ count: 1, reactions: [HUNDRED], state: 'unavailable' });
+      expect(await put()).toEqual([['0', [HUNDRED]]]);
+      await read({ count: 2, reactions: [HUNDRED, '👍'], state: 'unavailable' });
+      expect(await put()).toEqual([['0', ['👍', HUNDRED]]]);
+    });
+
+    const histories: unknown[] = [];
+    it.each([true, false])('the history of records, signals and notifications does not depend on the new fields (%s)', async (details) => {
+      const only = (reactions: string[]) => (details ? { reactions } : {});
+      await read({ count: 1, ...only(['👍']), state: 'complete', people: [{ peerId: '1', ...only(['👍']) }] });
+      await read({ count: 1, ...only([HUNDRED]), state: 'complete', people: [{ peerId: '1', ...only([HUNDRED]) }] });
+      await read({ count: 1, ...only([HUNDRED]), state: 'complete', people: [{ peerId: '2', ...only([HUNDRED]) }] });
+      await read({ count: 0 });
+      histories.push({ journal: (await journal()).map(({ who, open }) => ({ who, open })), outbox: await outbox(),
+        signals: (await packetSignal()).map(({ apply_state, origin, freshness }) => ({ apply_state, origin, freshness })) });
+      if (histories.length === 2) expect(histories[1]).toEqual(histories[0]);
+      expect((await journal()).map(({ who, open }) => [who, open])).toEqual([['1', false], ['2', false]]);
     });
   });
 });

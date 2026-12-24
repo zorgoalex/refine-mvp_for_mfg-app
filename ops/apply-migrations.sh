@@ -3153,6 +3153,9 @@ probe_file() {
     # 312: label print events that replace a «job without a label» (one partial expression index).
     312_label_print_events_supersedes_index*) probe_all \
       "$(q_idx idx_label_print_events_supersedes)" ;;
+    # 325: which reaction of the set each person left.
+    325_cnc_chat_sawn_signal_reactions*) probe_all \
+      "$(q_col cnc_chat_sawn_signals reactions)" ;;
     # 317: configurable «Распилено» chat reactions (revision of claims/observations, reset suppression flag).
     317_cnc_chat_sawn_reactions*) probe_all \
       "$(q_col cnc_chat_signal_messages reactions_revision)" \
@@ -3453,6 +3456,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     316_mdf_ledger_shadow*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    325_cnc_chat_sawn_signal_reactions*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     317_cnc_chat_sawn_reactions*)

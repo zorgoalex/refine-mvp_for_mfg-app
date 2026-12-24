@@ -80,7 +80,12 @@ const STATUS_AUTOMATION_ACTION_LABELS: Record<string, string> = {
   move_ldsp_board_card: 'Колонка доски «ЛДСП-работы»',
 };
 
+/** Entity types whose ids are technical (never shown): the journal names them by their label only. */
+export const ID_LESS_ENTITY_TYPES = new Set(['corel_connection', 'db_reader_agent', 'cnc_chat_message', 'cnc_chat_sawn_signal']);
+
 const ENTITY_LABELS: Record<string, string> = {
+  cnc_chat_message: 'Сообщение чата CNC',
+  cnc_chat_sawn_signal: 'Сигнал «Распилено»',
   corel_connection: 'Подключение CorelDRAW',
   db_reader_agent: 'Агент чтения БД',
   order: 'Заказ',
@@ -166,6 +171,7 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
   const changes: AuditReadableChange[] = [];
   const notes: string[] = [];
 
+  if (record.entityType === 'cnc_chat_message') addChatReactionChanges(metadata, changes);
   const paymentHandled = addPaymentSummary(record, before, after, diff, metadata, changes, notes);
   const bitrixHandled = addBitrixPaymentEffectSummary(record, before, after, metadata, changes, notes);
   addDetailTransferSummary(record, metadata, changes, notes);
@@ -190,6 +196,8 @@ export function buildAuditReadableSummary(record: AuditLogEventDto): AuditReadab
     const reason = stringValue(objectOrEmpty(record.after).reason);
     const why: Record<string, string> = { manual: 'отозван вручную', restore: 'отозван при восстановлении базы', system: 'отозван системой' };
     if (reason && why[reason]) notes.push(why[reason]);
+  } else if (changes.length === 0 && record.entityType && ID_LESS_ENTITY_TYPES.has(record.entityType)) {
+    // the event title says it all; no «изменено → изменено» row
   } else if (changes.length === 0) {
     changes.push({
       label: 'Изменение',
@@ -535,7 +543,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
   if (record.username) {
     return record.role ? `${record.username} (${record.role})` : record.username;
   }
-  if (record.entityType === 'corel_connection') return '—';
+  if (record.entityType === 'corel_connection' || record.entityType === 'cnc_chat_message') return '—';
   if (record.userId != null) return `Пользователь #${record.userId}`;
 
   const meta = metadata ?? objectOrEmpty(record.metadata);
@@ -551,6 +559,7 @@ export function auditActor(record: AuditLogEventDto, metadata?: JsonObject): str
 
 export function auditObject(record: AuditLogEventDto, metadata?: JsonObject): string {
   if (record.entityType === 'corel_connection') return 'Подключение CorelDRAW';
+  if (record.entityType === 'cnc_chat_message') return 'Сообщение чата CNC';
   if (record.entityType === 'db_reader_agent') {
     // the agent by its name from the audit snapshot, never its internal id
     const name = stringValue(objectOrEmpty(record.after).name) ?? stringValue(objectOrEmpty(record.before).name);
@@ -843,6 +852,7 @@ function auditEntityLabel(
   }
 
   const label = ENTITY_LABELS[entityType] ?? humanizeToken(entityType);
+  if (ID_LESS_ENTITY_TYPES.has(entityType)) return label;
   const name = stringValue(entityName);
   if (entityId && name) return `${label} ${name} (#${entityId})`;
   if (entityId) return `${label} #${entityId}`;
@@ -1112,6 +1122,16 @@ function formatIdList(ids: Array<number | string>): string {
   const visible = ids.slice(0, 8).map((id) => `#${String(id)}`);
   const suffix = ids.length > visible.length ? ` и ещё ${ids.length - visible.length}` : '';
   return `${visible.join(', ')}${suffix}`;
+}
+
+/** «Реакция: 👍 → 💯»; an unknown reading is named so. */
+function addChatReactionChanges(metadata: Record<string, unknown>, changes: AuditReadableChange[]): void {
+  if (!Array.isArray(metadata.changes)) return;
+  const text = (value: unknown) => (Array.isArray(value) && value.length > 0 ? value.map(String).join(' ') : 'неизвестно');
+  for (const item of metadata.changes) {
+    const change = objectOrEmpty(item);
+    changes.push({ label: 'Реакция', before: text(change.before), after: text(change.after) });
+  }
 }
 
 function dedupeChanges(changes: AuditReadableChange[]): AuditReadableChange[] {

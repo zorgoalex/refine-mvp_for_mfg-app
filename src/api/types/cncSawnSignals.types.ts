@@ -56,12 +56,17 @@ export interface CncSawnSignalItem {
   packetId: string | null;
   cuttingSequenceNo: number | null;
   cutJobDisplayNumber: string | null;
+  /** What tells apart two files of one cutting; absent from an older backend. */
+  programName?: string | null;
+  sentAt?: string | null;
   reactor: CncSawnSignalReactor | null;
   reactedAt: string | null;
   firstObservedAt: string;
   clearedObservedAt: string | null;
   messageMissingObservedAt: string | null;
   origin: CncSawnSignalOrigin;
+  /** Reactions the person left (👍, 💯…); null = unknown (old records, a hidden list). */
+  reactions: string[] | null;
   packetSignal: CncSawnPacketSignal | null;
 }
 
