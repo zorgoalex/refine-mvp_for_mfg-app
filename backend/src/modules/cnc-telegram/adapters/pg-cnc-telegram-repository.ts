@@ -7582,6 +7582,7 @@ async function loadBoundedToday(
     })),
     loadPeriodBazisCutSetCards(database, displayFrom, dateTo),
   ]);
+  await markChangedBathSheets(database, baths.cards);
   const columns = buildTodayColumns(mapPacketRows(packets.rows), baths.cards, basis);
   // The shown cards are final here (the history below never changes them): their digests are read
   // alongside the history instead of after it.
@@ -8000,6 +8001,35 @@ async function loadBathCards(
       })),
     })),
   };
+}
+
+/** The film a bath needs follows its sheets: the last earlier result of the same cut with another number of them. */
+async function markChangedBathSheets(database: DatabaseClient, baths: CncTelegramBathCardDto[]): Promise<void> {
+  if (baths.length === 0) return;
+  const { rows } = await database.query<{ cut_result_id: string | number; sheets: string | number }>(`
+    SELECT DISTINCT ON (shown.cut_result_id) shown.cut_result_id, counted.sheets
+    FROM unnest($1::bigint[], $2::int[]) AS shown(cut_result_id, sheets)
+    JOIN cut_result present ON present.cut_result_id = shown.cut_result_id
+    JOIN cut_result earlier ON earlier.cut_job_id = present.cut_job_id
+      AND (earlier.result_no, earlier.revision_no) < (present.result_no, present.revision_no)
+    JOIN cut_result_board_projection board
+      ON board.cut_result_id = earlier.cut_result_id AND board.is_vacuum = true
+    CROSS JOIN LATERAL (
+      SELECT count(DISTINCT sheet.cut_result_sheet_map_id)::int AS sheets
+      FROM cut_result_sheet_map sheet
+      JOIN cut_result_placement placement
+        ON placement.cut_result_sheet_map_id = sheet.cut_result_sheet_map_id
+       AND placement.order_hdf_detail_id IS NULL
+      WHERE sheet.cut_result_id = earlier.cut_result_id AND sheet.is_effective = true
+    ) counted
+    WHERE counted.sheets > 0 AND counted.sheets <> shown.sheets
+    ORDER BY shown.cut_result_id, earlier.result_no DESC, earlier.revision_no DESC`,
+  [baths.map(bath => bath.cutResultId), baths.map(bath => bath.sheets.length)]);
+  const sheets = new Map(rows.map(row => [Number(row.cut_result_id), Number(row.sheets)]));
+  for (const bath of baths) {
+    const previous = sheets.get(bath.cutResultId);
+    if (previous !== undefined) bath.previousSheetCount = previous;
+  }
 }
 
 function mapOriginalBathCards(

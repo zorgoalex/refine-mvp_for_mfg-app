@@ -177,6 +177,8 @@ export interface CncTelegramBathCard {
   itemQuantityTotal: number;
   items: CncTelegramBathItem[];
   sheets: CncTelegramBathSheet[];
+  /** Set only when the cut was recalculated and the number of its sheets changed. */
+  previousSheetCount?: number;
   /** Backend BACKEND_MDF_BATH_DUPLICATES_READ only: other ACTIVE baths sharing details («Разобрать дубль»). */
   duplicates?: CncTelegramBathDuplicate[];
   /** Backend BACKEND_MDF_BATH_DUPLICATES_READ only: valid «rework» marks of this bath. */

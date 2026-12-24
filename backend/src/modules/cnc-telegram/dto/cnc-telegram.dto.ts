@@ -222,6 +222,8 @@ export interface CncTelegramBathCardDto {
   itemQuantityTotal: number;
   items: CncTelegramBathItemDto[];
   sheets: CncTelegramBathSheetDto[];
+  /** Set only when the cut was recalculated and the number of its sheets changed. */
+  previousSheetCount?: number;
   /** BACKEND_MDF_BATH_DUPLICATES_READ only: other ACTIVE baths sharing details with this one («Разобрать дубль»). */
   duplicates?: CncTelegramBathDuplicateDto[];
   /** BACKEND_MDF_BATH_DUPLICATES_READ only: «rework» marks of this bath that are still valid (same pair digest). */

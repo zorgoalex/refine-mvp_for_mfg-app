@@ -302,6 +302,24 @@ describe.skipIf(!enabled)('MDF month actual PostgreSQL queries (temporary fixtur
     expect(large.columns.flatMap(column => column.packets)).toHaveLength(2);
   });
 
+  it('names the last different number of sheets of a recalculated bath', async () => {
+    const sheet = (id: number, result: number, effective = true) => client.query(`
+      INSERT INTO pg_temp.cut_result_sheet_map(cut_result_sheet_map_id,cut_result_id,cut_job_id,cut_group_id,variant,
+        sheet_index,sheet_ordinal,is_effective,sheet_width_mm,sheet_height_mm)
+        SELECT $1::bigint,$2,cut_job_id,1,'auto',$1::integer,$1::integer,$3,100,200
+        FROM pg_temp.cut_result WHERE cut_result_id=$2`, [id, result, effective]);
+    const place = (id: number, result: number) => client.query(`INSERT INTO pg_temp.cut_result_placement(cut_result_id,
+      cut_result_sheet_map_id,order_id,order_detail_id,instance,variant) VALUES($1,$2::bigint,1,1,$2::integer,'auto')`, [result, id]);
+    // Cut 1: two sheets, then one, then one again. Cut 4: one sheet, then one and a sheet that is not effective.
+    for (const [id, job] of [[1, 1], [2, 1], [3, 1], [4, 4], [5, 4]]) await seed(id, [1], `2026-09-06T1${id}:00:00+05`, job);
+    await sheet(101, 1); await place(101, 1);
+    await sheet(105, 5, false); await place(105, 5);
+    const { response } = await boundedLoad();
+    const baths = response.columns.flatMap(column => column.baths);
+    expect(baths.map(({ cutResultId, sheets, previousSheetCount }) => [cutResultId, sheets.length, previousSheetCount]).sort())
+      .toEqual([[3, 1, 2], [5, 1, undefined]]);
+  });
+
   it('does not disclose historical owner status outside the production-board read scope', async () => {
     const packetId = await oldPacket(10, '2026-08-01');
     await client.query(`UPDATE pg_temp.orders SET order_status_id=9;

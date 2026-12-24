@@ -131,7 +131,7 @@ vi.mock('react-dnd', () => ({
 }));
 vi.mock('react-dnd-touch-backend', () => ({ TouchBackend: {} }));
 vi.mock('antd', () => ({
-  Alert: 'mock-alert', Badge: 'span', Button: 'button', Checkbox: 'mock-checkbox', Collapse: 'mock-collapse',
+  Alert: 'mock-alert', Badge: 'span', Button: 'button', Checkbox: 'mock-checkbox', Collapse: Object.assign(() => null, { Panel: () => null }),
   DatePicker: Object.assign(() => null, { RangePicker: () => null }),
   Dropdown: 'mock-dropdown', Empty: 'mock-empty', Input: Object.assign(() => null, { Search: () => null }),
   Modal: ({ open, children }: React.PropsWithChildren<{ open?: boolean }>) => (open ? children : null),
@@ -1410,6 +1410,22 @@ describe('MDF board: manual moves and hidden columns', () => {
       expect(mdfCards(kind)).toEqual({ [terminal]: [id] });
       await close();
     }
+  });
+});
+
+describe('MDF board: a recalculated bath with another number of sheets', () => {
+  const recalculated = { ...bath('A'), previousSheetCount: 5, sheets: Array.from({ length: 7 }, (_, index) => ({
+    cutGroupId: 1, variant: 'auto' as const, sheetIndex: index, sheetNumber: index + 1, sheetWidthMm: 100, sheetHeightMm: 200,
+  })) };
+  const notes = () => host((props) => props.className === 'cnc-bath-card__sheet-change').map(textOf);
+
+  it.each([
+    ['baths', ['Листов было 5, стало 7']],
+    ['baths_laminated', []],
+  ] as const)('column %s shows %j', async (column, expected) => {
+    api.today.mockImplementation(async () => today([recalculated, bath('B')], column));
+    await open(mdfPage());
+    expect(notes()).toEqual(expected);
   });
 });
 

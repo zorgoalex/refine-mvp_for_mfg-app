@@ -2610,6 +2610,13 @@
   line-height: 1.6;
 }
 
+.cnc-bath-card__sheet-change {
+  color: #ad4e00;
+  font-size: 0.84em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 /* «Разобрать дубль»: badges on bath cards and the dialog. */
 .cnc-bath-card__duplicate-badges {
   display: inline-flex;

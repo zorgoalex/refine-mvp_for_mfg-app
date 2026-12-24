@@ -141,6 +141,7 @@ import {
   buildCncOrderFilterOptions,
   buildOrderStatusBoardDatasetKey,
   buildCncOrderMissingDetails,
+  CNC_COLUMNS,
   collectCncMdfOrderIds,
   collectCncOrderIds,
   DEFAULT_CNC_ORDER_SEARCH_PERIOD,
@@ -4282,6 +4283,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
                       content: (
                         <CncTelegramBathCardView
                           bath={bath}
+                          awaitsFilm={!CNC_COLUMNS[column.key]?.done}
                           relationState={getCncBathRelationState(bath, relationContext)}
                           relationsEnabled={relationsEnabled}
                           highlightEnabled={relationsEnabled}

@@ -878,6 +878,8 @@ CncTelegramPacketCard.displayName = 'CncTelegramPacketCard';
 
 interface CncTelegramBathCardViewProps {
   bath: CncTelegramBathCard;
+  /** The bath still waits for its film, so a changed number of sheets matters. */
+  awaitsFilm?: boolean;
   relationState: CncRelationCardState;
   relationsEnabled: boolean;
   highlightEnabled: boolean;
@@ -898,6 +900,7 @@ interface CncTelegramBathCardViewProps {
 
 export const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
   bath,
+  awaitsFilm = false,
   relationState,
   relationsEnabled,
   highlightEnabled,
@@ -921,6 +924,9 @@ export const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
   const [activeAuxView, setActiveAuxView] = useState<'items' | 'pdf' | null>(null);
   const minimal = displayMode === 'minimal' && !detailed;
   const bathCutNumber = formatCncBathCardCutNumber(bath);
+  const sheetChange = awaitsFilm && bath.previousSheetCount != null
+    ? `Листов было ${bath.previousSheetCount}, стало ${bath.sheets.length}`
+    : null;
 
   return (
     <div
@@ -947,6 +953,11 @@ export const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
             aria-label={`Номер карты раскроя ${bathCutNumber}`}
           >
             {bathCutNumber}
+            {sheetChange && (
+              <span className="cnc-bath-card__sheet-change" title={sheetChange} aria-label={sheetChange}>
+                {' '}{bath.previousSheetCount}→{bath.sheets.length} л.
+              </span>
+            )}
           </span>
           <MdfBathDuplicateBadges bath={bath} />
           </>
@@ -991,6 +1002,7 @@ export const CncTelegramBathCardView = memo<CncTelegramBathCardViewProps>(({
           </Tag>
         </div>
       </div>
+      {sheetChange && <div className="cnc-bath-card__sheet-change">{sheetChange}</div>}
 
       {!summaryOnly && (
         <>
