@@ -182,7 +182,6 @@ const packetManualTargetColumns = new WeakMap<CncTelegramPacketDto, string | nul
 
 interface PacketReplayRow extends QueryResultRow {
   packet_id: string;
-  source_version: string | number;
   payload_hash: string;
   cutting_sequence_no: string | number | null;
   completion_status: CncTelegramPacketDto['completionStatus'];
@@ -641,16 +640,21 @@ export class PgCncTelegramRepository
       const dto = buildManualSvgStructuredDto(command.dto);
       await lockSvgSourceFileIfPresent(tx, dto);
       const payloadHash = hashPayload(manualSvgSourcePayloadDto(dto));
-      const replayResponse = await reconcileManualSvgUploadIdempotency(tx, {
-        command,
-        dto,
-        payloadHash,
+      const replayResponse = await beginIdempotency(tx, {
+        command: MANUAL_SVG_COMMAND_NAME,
+        entityType: 'cnc_manual_svg_upload',
+        entityId: dto.externalPacketKey,
+        key: dto.idempotencyKey,
+        requestHash: manualSvgUploadRequestHash(command, dto, payloadHash),
+        userId: command.currentUser.id,
+        parse: manualSvgUploadResponseFromJson,
+        invalidResponseMessage: 'Stored manual SVG upload response is invalid',
       });
       if (replayResponse) return replayResponse;
 
       const replay = await tx.query<PacketReplayRow>(
         `
-        SELECT packet_id, source_version, payload_hash, cutting_sequence_no, completion_status, thumbs_up
+        SELECT packet_id, payload_hash, cutting_sequence_no, completion_status, thumbs_up
         FROM cnc_telegram_packets
         WHERE external_packet_key = $1
         FOR UPDATE
@@ -659,33 +663,15 @@ export class PgCncTelegramRepository
       );
       const existing = replay.rows[0] ?? null;
 
-      if (existing && dto.source.version < Number(existing.source_version)) {
-        const packet = await loadPacket(tx, existing.packet_id);
-        const response = manualSvgResponse({
-          packet,
-          requestId,
-          applied: false,
-          ignoredStaleSourceVersion: true,
-        }, false);
-        await completeIdempotency(tx, dto.idempotencyKey, response);
-        return response;
+      // A new command for an already active source file reuses its job/card,
+      // including informational jobs without a frozen cut result.
+      const reusedSourceFile = await reuseExistingManualSvgSourceFile(tx, { command, dto, requestId });
+      if (reusedSourceFile) {
+        await completeIdempotency(tx, dto.idempotencyKey, reusedSourceFile);
+        return reusedSourceFile;
       }
 
-      if (
-        existing &&
-        dto.source.version === Number(existing.source_version) &&
-        existing.payload_hash !== payloadHash
-      ) {
-        const reusedSourceFile = await reuseExistingManualSvgSourceFile(tx, {
-          command,
-          dto,
-          requestId,
-        });
-        if (reusedSourceFile) {
-          await completeIdempotency(tx, dto.idempotencyKey, reusedSourceFile);
-          return reusedSourceFile;
-        }
-        await failIdempotency(tx, dto.idempotencyKey);
+      if (existing && existing.payload_hash !== payloadHash) {
         throw new ApiError(
           409,
           'MANUAL_SVG_SOURCE_CONFLICT',
@@ -694,18 +680,7 @@ export class PgCncTelegramRepository
         );
       }
 
-      if (
-        existing &&
-        dto.source.version === Number(existing.source_version) &&
-        existing.payload_hash === payloadHash
-      ) {
-        // A new command for an already active source file reuses its job/card,
-        // including informational jobs without a frozen cut result.
-        const reusedSourceFile = await reuseExistingManualSvgSourceFile(tx, { command, dto, requestId });
-        if (reusedSourceFile) {
-          await completeIdempotency(tx, dto.idempotencyKey, reusedSourceFile);
-          return reusedSourceFile;
-        }
+      if (existing) {
         const prepared = await prepareManualSvgUploadDto(tx, dto, command.dto);
         const { resolvedDto, matchSourceDto } = prepared;
         await ensureStoredCutLayout(tx, existing.packet_id, dto.cutLayout ?? null);
@@ -736,19 +711,7 @@ export class PgCncTelegramRepository
           requestId,
           externalPacketKey: dto.externalPacketKey,
         });
-        await evaluateMdfBoardBathColumnAutomationForPacket(tx, {
-          packet,
-          actor: command.currentUser,
-          requestId,
-        });
-        if (command.dto.createMdfMachineFileCard && packetColumnKey(packet) === 'parsed') {
-          await dispatchMdfBoardEvent(tx, {
-            source: { kind: 'packet', id: packet.packetId },
-            actor: command.currentUser,
-            requestId,
-            sourceIdempotencyKey: `cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files`,
-          });
-        }
+        await runManualSvgFollowupAutomation(tx, { command, packet, requestId });
         const response = manualSvgResponse({
           packet,
           requestId,
@@ -758,18 +721,6 @@ export class PgCncTelegramRepository
         }, card.createdNow, filePersistence);
         await completeIdempotency(tx, dto.idempotencyKey, response);
         return response;
-      }
-
-      if (!existing) {
-        const reusedSourceFile = await reuseExistingManualSvgSourceFile(tx, {
-          command,
-          dto,
-          requestId,
-        });
-        if (reusedSourceFile) {
-          await completeIdempotency(tx, dto.idempotencyKey, reusedSourceFile);
-          return reusedSourceFile;
-        }
       }
 
       const prepared = await prepareManualSvgUploadDto(tx, dto, command.dto);
@@ -815,7 +766,6 @@ export class PgCncTelegramRepository
       if (command.dto.createMdfMachineFileCard) {
         mdfCardAuditId = await writeManualSvgMdfCardAudit(tx, {
           command,
-          beforePacket: null,
           packet,
           requestId,
           externalPacketKey: dto.externalPacketKey,
@@ -844,19 +794,7 @@ export class PgCncTelegramRepository
         requestId,
         externalPacketKey: dto.externalPacketKey,
       });
-      await evaluateMdfBoardBathColumnAutomationForPacket(tx, {
-        packet,
-        actor: command.currentUser,
-        requestId,
-      });
-      if (command.dto.createMdfMachineFileCard && packetColumnKey(packet) === 'parsed') {
-        await dispatchMdfBoardEvent(tx, {
-          source: { kind: 'packet', id: packet.packetId },
-          actor: command.currentUser,
-          requestId,
-          sourceIdempotencyKey: `cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files`,
-        });
-      }
+      await runManualSvgFollowupAutomation(tx, { command, packet, requestId });
 
       const response = manualSvgResponse({
         packet,
@@ -904,11 +842,15 @@ export class PgCncTelegramRepository
         category: input.category,
         sortOrder: input.sortOrder,
       });
-      const replay = await reconcileManualSvgPresetIdempotency(tx, {
-        idempotencyKey: command.idempotencyKey,
-        currentUserId: command.currentUser.id,
+      const replay = await beginIdempotency(tx, {
+        command: MANUAL_SVG_PRESET_COMMAND_NAME,
+        entityType: 'cnc_manual_svg_comment_preset',
         entityId: input.commentText.toLowerCase(),
+        key: command.idempotencyKey,
         requestHash,
+        userId: command.currentUser.id,
+        parse: manualSvgPresetResponseFromJson,
+        invalidResponseMessage: 'Stored manual SVG preset response is invalid',
       });
       if (replay) return replay;
 
@@ -932,7 +874,6 @@ export class PgCncTelegramRepository
       );
       const row = inserted.rows[0];
       if (!row) {
-        await failIdempotency(tx, command.idempotencyKey);
         throw new ApiError(
           409,
           'MANUAL_SVG_COMMENT_PRESET_DUPLICATE',
@@ -987,7 +928,20 @@ export class PgCncTelegramRepository
     return this.database.transaction(async (tx) => {
       await setSessionUser(tx, command.currentUser.id);
       const requestId = command.requestId || 'cnc-auto-cut-status-configure';
-      const replay = await reconcileCncAutoCutStatusConfigureIdempotency(tx, command);
+      const replay = await beginIdempotency(tx, {
+        command: CNC_AUTO_CUT_STATUS_CONFIGURE_COMMAND,
+        entityType: 'app_setting',
+        entityId: CNC_AUTO_CUT_STATUS_SETTING_KEY,
+        key: command.idempotencyKey,
+        requestHash: hashRequest({
+          actorUserId: command.currentUser.id,
+          commandName: CNC_AUTO_CUT_STATUS_CONFIGURE_COMMAND,
+          enabled: command.enabled,
+        }),
+        userId: command.currentUser.id,
+        parse: cncAutoCutStatusConfigureResponse,
+        invalidResponseMessage: 'Stored CNC auto cut status response is invalid',
+      });
       if (replay) return replay;
 
       await lockCncAutoCutStatus(tx);
@@ -1782,7 +1736,7 @@ async function ensureManualSvgMdfMachineFileCard(
     });
   }
   if (!await manualSvgMdfCardEventExists(tx, input.packet)) {
-    const createdAuditId = await writeManualSvgMdfCardAudit(tx, { ...input, beforePacket: null });
+    const createdAuditId = await writeManualSvgMdfCardAudit(tx, input);
     await enqueueManualSvgMdfCardEvent(tx, { ...input, auditId: createdAuditId });
     return { createdNow: true, auditId: auditId ?? createdAuditId };
   }
@@ -1808,6 +1762,26 @@ async function manualSvgMdfCardEventExists(
 
 function manualSvgMdfCardEventKey(packet: CncTelegramPacketDto): string {
   return `cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:mdf-card-created`;
+}
+
+async function runManualSvgFollowupAutomation(
+  tx: TransactionClient,
+  input: { command: ManualSvgUploadCommand; packet: CncTelegramPacketDto; requestId: string },
+): Promise<void> {
+  const { command, packet, requestId } = input;
+  await evaluateMdfBoardBathColumnAutomationForPacket(tx, {
+    packet,
+    actor: command.currentUser,
+    requestId,
+  });
+  if (command.dto.createMdfMachineFileCard && packetColumnKey(packet) === 'parsed') {
+    await dispatchMdfBoardEvent(tx, {
+      source: { kind: 'packet', id: packet.packetId },
+      actor: command.currentUser,
+      requestId,
+      sourceIdempotencyKey: `cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files`,
+    });
+  }
 }
 
 async function reuseExistingManualSvgSourceFile(
@@ -1905,16 +1879,9 @@ async function reuseExistingManualSvgSourceFile(
       .map((file) => [file.kind, sanitizeManualSvgFileName(file.fileName)])),
   });
   if (card.createdNow) {
-    await evaluateMdfBoardBathColumnAutomationForPacket(tx, {
-      packet: refreshedPacket, actor: input.command.currentUser, requestId: input.requestId,
+    await runManualSvgFollowupAutomation(tx, {
+      command: input.command, packet: refreshedPacket, requestId: input.requestId,
     });
-    if (packetColumnKey(refreshedPacket) === 'parsed') {
-      await dispatchMdfBoardEvent(tx, {
-        source: { kind: 'packet', id: refreshedPacket.packetId },
-        actor: input.command.currentUser, requestId: input.requestId,
-        sourceIdempotencyKey: `cnc-manual-svg:${refreshedPacket.packetId}:source-${refreshedPacket.sourceVersion}:machine-files`,
-      });
-    }
   }
   return manualSvgResponse({
     packet: refreshedPacket,
@@ -2579,7 +2546,6 @@ async function writeManualSvgMdfCardAudit(
   tx: TransactionClient,
   input: {
     command: ManualSvgUploadCommand;
-    beforePacket: CncTelegramPacketDto | null;
     packet: CncTelegramPacketDto;
     requestId: string;
     externalPacketKey: string;
@@ -2594,7 +2560,7 @@ async function writeManualSvgMdfCardAudit(
     actorRole: input.command.currentUser.role ?? null,
     requestId: input.requestId,
     source: MANUAL_SVG_SOURCE,
-    before: input.beforePacket ? packetAuditSnapshot(input.beforePacket) : null,
+    before: null,
     after: packetAuditSnapshot(input.packet),
     diff: {
       mdfMachineFileCardCreated: true,
@@ -6083,80 +6049,30 @@ function explicitOrderKeysFromComment(comment: string, orderKeys: string[]): str
   return matchedKeys;
 }
 
-async function reconcileManualSvgUploadIdempotency(
-  tx: TransactionClient,
-  input: {
-    command: ManualSvgUploadCommand;
-    dto: CncTelegramStructuredIngestDto;
-    payloadHash: string;
-  },
-): Promise<CncTelegramManualSvgUploadResponseDto | null> {
-  const requestHash = hashRequest({
-    actorUserId: input.command.currentUser.id,
+function manualSvgUploadRequestHash(
+  command: ManualSvgUploadCommand,
+  dto: CncTelegramStructuredIngestDto,
+  payloadHash: string,
+): string {
+  return hashRequest({
+    actorUserId: command.currentUser.id,
     commandName: MANUAL_SVG_COMMAND_NAME,
-    externalPacketKey: input.dto.externalPacketKey,
-    sourceVersion: input.dto.source.version,
-    selectedOrderIds: input.command.dto.selectedOrderIds,
-    createMdfMachineFileCard: input.command.dto.createMdfMachineFileCard,
-    matchMode: input.command.dto.matchMode,
-    requestedCutJobId: input.command.dto.requestedCutJobId ?? null,
-    sourceFiles: manualSvgSourceFileRequestSnapshot(input.command.dto.sourceFiles ?? []),
+    externalPacketKey: dto.externalPacketKey,
+    sourceVersion: dto.source.version,
+    selectedOrderIds: command.dto.selectedOrderIds,
+    createMdfMachineFileCard: command.dto.createMdfMachineFileCard,
+    matchMode: command.dto.matchMode,
+    requestedCutJobId: command.dto.requestedCutJobId ?? null,
+    sourceFiles: manualSvgSourceFileRequestSnapshot(command.dto.sourceFiles ?? []),
     generatedScreenshot: {
-      contrast: input.command.dto.generatedScreenshot?.contrast ?? null,
+      contrast: command.dto.generatedScreenshot?.contrast ?? null,
     },
     telegramSend: {
-      enabled: input.command.dto.telegramSend?.enabled === true,
-      message: input.command.dto.telegramSend?.message?.trim() ?? null,
+      enabled: command.dto.telegramSend?.enabled === true,
+      message: command.dto.telegramSend?.message?.trim() ?? null,
     },
-    payloadHash: input.payloadHash,
+    payloadHash,
   });
-  const inserted = await tx.query<IdempotencyRow>(
-    `
-    INSERT INTO command_idempotency_keys (
-      idempotency_key, command_name, actor_user_id, entity_type, entity_id, request_hash, status
-    )
-    VALUES ($1, $2, $3, 'cnc_manual_svg_upload', $4, $5, 'processing')
-    ON CONFLICT (idempotency_key) DO NOTHING
-    RETURNING request_hash, response_json, status
-    `,
-    [
-      input.dto.idempotencyKey,
-      MANUAL_SVG_COMMAND_NAME,
-      Number(input.command.currentUser.id),
-      input.dto.externalPacketKey,
-      requestHash,
-    ],
-  );
-  if (inserted.rows[0]) return null;
-
-  const existing = await tx.query<IdempotencyRow>(
-    `
-    SELECT request_hash, response_json, status
-    FROM command_idempotency_keys
-    WHERE idempotency_key = $1
-    FOR UPDATE
-    `,
-    [input.dto.idempotencyKey],
-  );
-  const row = existing.rows[0];
-  if (!row) throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.dto.idempotencyKey);
-  if (row.request_hash !== requestHash) {
-    throw idempotencyError('IDEMPOTENCY_KEY_REUSED', input.dto.idempotencyKey);
-  }
-  if (row.status === 'completed' && row.response_json) {
-    const response = manualSvgUploadResponseFromJson(row.response_json);
-    if (response) return response;
-    throw new ApiError(
-      500,
-      'IDEMPOTENCY_RESPONSE_INVALID',
-      'Stored manual SVG upload response is invalid',
-      { idempotencyKey: input.dto.idempotencyKey },
-    );
-  }
-  if (row.status === 'failed') {
-    throw idempotencyError('IDEMPOTENCY_FAILED', input.dto.idempotencyKey);
-  }
-  throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.dto.idempotencyKey);
 }
 
 function manualSvgSourceFileRequestSnapshot(
@@ -6178,28 +6094,34 @@ function manualSvgSourceFileRequestSnapshot(
     });
 }
 
-async function reconcileManualSvgPresetIdempotency(
+/** Claims the command key, or returns the stored response of the same completed command. */
+async function beginIdempotency<T>(
   tx: TransactionClient,
   input: {
-    idempotencyKey: string;
-    currentUserId: string;
+    command: string;
+    entityType: string;
     entityId: string;
+    key: string;
     requestHash: string;
+    userId: string;
+    parse: (value: IdempotencyRow['response_json']) => T | null;
+    invalidResponseMessage: string;
   },
-): Promise<CncTelegramManualSvgCommentPresetDto | null> {
+): Promise<T | null> {
   const inserted = await tx.query<IdempotencyRow>(
     `
     INSERT INTO command_idempotency_keys (
       idempotency_key, command_name, actor_user_id, entity_type, entity_id, request_hash, status
     )
-    VALUES ($1, $2, $3, 'cnc_manual_svg_comment_preset', $4, $5, 'processing')
+    VALUES ($1, $2, $3, $4, $5, $6, 'processing')
     ON CONFLICT (idempotency_key) DO NOTHING
     RETURNING request_hash, response_json, status
     `,
     [
-      input.idempotencyKey,
-      MANUAL_SVG_PRESET_COMMAND_NAME,
-      Number(input.currentUserId),
+      input.key,
+      input.command,
+      Number(input.userId),
+      input.entityType,
       input.entityId,
       input.requestHash,
     ],
@@ -6213,27 +6135,27 @@ async function reconcileManualSvgPresetIdempotency(
     WHERE idempotency_key = $1
     FOR UPDATE
     `,
-    [input.idempotencyKey],
+    [input.key],
   );
   const row = existing.rows[0];
-  if (!row) throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.idempotencyKey);
+  if (!row) throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.key);
   if (row.request_hash !== input.requestHash) {
-    throw idempotencyError('IDEMPOTENCY_KEY_REUSED', input.idempotencyKey);
+    throw idempotencyError('IDEMPOTENCY_KEY_REUSED', input.key);
   }
   if (row.status === 'completed' && row.response_json) {
-    const response = manualSvgPresetResponseFromJson(row.response_json);
+    const response = input.parse(row.response_json);
     if (response) return response;
     throw new ApiError(
       500,
       'IDEMPOTENCY_RESPONSE_INVALID',
-      'Stored manual SVG preset response is invalid',
-      { idempotencyKey: input.idempotencyKey },
+      input.invalidResponseMessage,
+      { idempotencyKey: input.key },
     );
   }
   if (row.status === 'failed') {
-    throw idempotencyError('IDEMPOTENCY_FAILED', input.idempotencyKey);
+    throw idempotencyError('IDEMPOTENCY_FAILED', input.key);
   }
-  throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.idempotencyKey);
+  throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', input.key);
 }
 
 function manualSvgUploadResponseFromJson(
@@ -6271,64 +6193,6 @@ function parseStoredJsonObject(value: IdempotencyRow['response_json']): Record<s
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   return parsed as Record<string, unknown>;
-}
-
-async function reconcileCncAutoCutStatusConfigureIdempotency(
-  tx: TransactionClient,
-  command: ConfigureCncAutoCutStatusCommand,
-): Promise<CncAutoCutStatusConfigureResponseDto | null> {
-  const requestHash = hashRequest({
-    actorUserId: command.currentUser.id,
-    commandName: CNC_AUTO_CUT_STATUS_CONFIGURE_COMMAND,
-    enabled: command.enabled,
-  });
-  const inserted = await tx.query<IdempotencyRow>(
-    `
-    INSERT INTO command_idempotency_keys (
-      idempotency_key, command_name, actor_user_id, entity_type, entity_id, request_hash, status
-    )
-    VALUES ($1, $2, $3, 'app_setting', $4, $5, 'processing')
-    ON CONFLICT (idempotency_key) DO NOTHING
-    RETURNING request_hash, response_json, status
-    `,
-    [
-      command.idempotencyKey,
-      CNC_AUTO_CUT_STATUS_CONFIGURE_COMMAND,
-      Number(command.currentUser.id),
-      CNC_AUTO_CUT_STATUS_SETTING_KEY,
-      requestHash,
-    ],
-  );
-  if (inserted.rows[0]) return null;
-
-  const existing = await tx.query<IdempotencyRow>(
-    `
-    SELECT request_hash, response_json, status
-    FROM command_idempotency_keys
-    WHERE idempotency_key = $1
-    FOR UPDATE
-    `,
-    [command.idempotencyKey],
-  );
-  const row = existing.rows[0];
-  if (!row) throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', command.idempotencyKey);
-  if (row.request_hash !== requestHash) {
-    throw idempotencyError('IDEMPOTENCY_KEY_REUSED', command.idempotencyKey);
-  }
-  if (row.status === 'completed' && row.response_json) {
-    const response = cncAutoCutStatusConfigureResponse(row.response_json);
-    if (response) return response;
-    throw new ApiError(
-      500,
-      'IDEMPOTENCY_RESPONSE_INVALID',
-      'Stored CNC auto cut status response is invalid',
-      { idempotencyKey: command.idempotencyKey },
-    );
-  }
-  if (row.status === 'failed') {
-    throw idempotencyError('IDEMPOTENCY_FAILED', command.idempotencyKey);
-  }
-  throw idempotencyError('IDEMPOTENCY_IN_PROGRESS', command.idempotencyKey);
 }
 
 function cncAutoCutStatusConfigureResponse(
@@ -6374,18 +6238,6 @@ async function completeIdempotency(
     WHERE idempotency_key = $1
     `,
     [idempotencyKey, JSON.stringify(response)],
-  );
-}
-
-async function failIdempotency(tx: TransactionClient, idempotencyKey: string): Promise<void> {
-  await tx.query(
-    `
-    UPDATE command_idempotency_keys
-    SET status = 'failed',
-        completed_at = now()
-    WHERE idempotency_key = $1
-    `,
-    [idempotencyKey],
   );
 }
 

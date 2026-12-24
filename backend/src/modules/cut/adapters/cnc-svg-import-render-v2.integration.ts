@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
@@ -87,7 +88,7 @@ describe.skipIf(!url)('SVG import writer with contract v2 (migration 231)', () =
     }
   });
 
-  async function upload(file: string) {
+  async function uploadBody(file: string) {
     const layout = layoutOf(file);
     const items = layout.items.map((item, i) => ({
       sourceItemKey: `item-${i}`, orderName: item.orderName, detailNumber: item.detailNumber,
@@ -102,17 +103,21 @@ describe.skipIf(!url)('SVG import writer with contract v2 (migration 231)', () =
       [orderNames],
     )).rows.map((row) => Number(row.order_id));
     expect(selectedOrderIds.length).toBeGreaterThan(0);
+    return { selectedOrderIds, cutLayout: layout, items };
+  }
+
+  const send = (body: unknown, key: string) => repo.manualSvgUpload({
+    currentUser: { id: userId, username: 'codex_playwright', role: 'admin', permissions: ['cut.manage', 'cut.view', 'orders.view'] } as never,
+    dto: parseManualSvgUpload(body, key),
+    requestId: `E2E-render-v2-${randomUUID()}`,
+  });
+
+  async function upload(file: string) {
     const programName = `E2E-render-v2-${randomUUID().slice(0, 8)}.svg`;
-    const dto = parseManualSvgUpload({
-      selectedOrderIds, createMdfMachineFileCard: false,
-      svgContentHash: createHash('sha256').update(randomUUID()).digest('hex'),
-      programName, cutLayout: layout, items,
+    const response = await send({
+      ...await uploadBody(file), createMdfMachineFileCard: false,
+      svgContentHash: createHash('sha256').update(randomUUID()).digest('hex'), programName,
     }, randomUUID());
-    const response = await repo.manualSvgUpload({
-      currentUser: { id: userId, username: 'codex_playwright', role: 'admin', permissions: ['cut.manage', 'cut.view', 'orders.view'] } as never,
-      dto,
-      requestId: `E2E-render-v2-${randomUUID()}`,
-    });
     expect(response.cutResultId, JSON.stringify({ ...response, packet: undefined }).slice(0, 1500)).not.toBeNull();
     const row = (await pool.query<{ snapshot_job: Snapshot; snapshot_manifest: any }>(
       'SELECT snapshot_job, snapshot_manifest FROM cut_result WHERE cut_result_id = $1', [response.cutResultId],
@@ -165,4 +170,44 @@ describe.skipIf(!url)('SVG import writer with contract v2 (migration 231)', () =
       }
     },
   );
+
+  it('answers a repeated upload from the stored response and reuses the job of the same file', async () => {
+    const file = 'stale-comment-size.svg';
+    // A trailing comment gives the file its own hash and leaves the drawing as it is.
+    const content = Buffer.concat([
+      readFileSync(resolve('tests/fixtures/svg-source-priority', file)), Buffer.from(`\n<!-- E2E ${randomUUID()} -->\n`),
+    ]);
+    const sha256 = createHash('sha256').update(content).digest('hex');
+    const fileName = `E2E-replay-${sha256.slice(0, 8)}.svg`;
+    const body = {
+      ...await uploadBody(file), createMdfMachineFileCard: true, svgContentHash: sha256, programName: fileName,
+      sourceFiles: [{
+        kind: 'svg', fileName, contentType: 'image/svg+xml', sizeBytes: content.length, sha256,
+        base64Content: content.toString('base64'),
+      }],
+    };
+    const facts = async () => (await pool.query(
+      `SELECT (SELECT count(*)::int FROM cnc_telegram_packets WHERE program_name = $1) AS packets,
+              (SELECT count(*)::int FROM cut_job WHERE selection_criteria->'sourceFiles' @> $2::jsonb) AS jobs,
+              (SELECT count(*)::int FROM outbox_events WHERE aggregate_id = (
+                 SELECT packet_id::text FROM cnc_telegram_packets WHERE program_name = $1)) AS events`,
+      [fileName, JSON.stringify([{ kind: 'svg', sha256 }])],
+    )).rows[0];
+    const key = randomUUID();
+
+    const first = await send(body, key);
+    expect(first.applied).toBe(true);
+    expect(first.createdMdfMachineFileCard).toBe(true);
+    const written = await facts();
+    expect(written).toMatchObject({ packets: 1, jobs: 1 });
+
+    expect(await send(body, key)).toEqual(JSON.parse(JSON.stringify(first)));
+    await expect(send({ ...body, comments: ['other content'] }, key))
+      .rejects.toMatchObject({ statusCode: 409, code: 'IDEMPOTENCY_KEY_REUSED' });
+
+    const again = await send(body, randomUUID());
+    expect(again).toMatchObject({ applied: false, ignoredStaleSourceVersion: false, cutJobId: first.cutJobId });
+    expect(again.skippedDuplicateSourceFile).toBeTruthy();
+    expect(await facts()).toEqual(written);
+  });
 });

@@ -201,9 +201,9 @@ describe('PgCncTelegramRepository', () => {
     const failConflictIndex = repositorySource.indexOf("'MANUAL_SVG_SOURCE_CONFLICT'", conflictIndex);
     const insertIndex = repositorySource.indexOf('const packetId = await insertPacket(tx, resolvedCommand, payloadHash);', reuseIndex);
     expect(reuseIndex).toBeGreaterThan(-1);
-    expect(reuseIndex).toBeGreaterThan(conflictIndex);
-    expect(failConflictIndex).toBeGreaterThan(reuseIndex);
-    expect(insertIndex).toBeGreaterThan(reuseIndex);
+    expect(conflictIndex).toBeGreaterThan(reuseIndex);
+    expect(failConflictIndex).toBeGreaterThan(conflictIndex);
+    expect(insertIndex).toBeGreaterThan(failConflictIndex);
     expect(repositorySource).toContain('findExistingSvgCutJobForSourceFile(tx, input.dto, null, {');
     // A rework is reused only under its own SVG file name; a new name makes a new job and card.
     // An ordinary upload prefers an ordinary job, and reuse keeps the job's SVG file name.
@@ -351,6 +351,75 @@ describe('PgCncTelegramRepository', () => {
     const events = queries.filter(q => /INSERT INTO outbox_events/i.test(q.text) && q.params[0] === 'cnc.manual_svg_upload.mdf_card_restored');
     expect(events).toHaveLength(2);
     expect(new Set(events.map(q => q.params[4])).size).toBe(2);
+  });
+
+  it('reuses the job of an already uploaded SVG file and runs its follow-up only for a new card', async () => {
+    const harness = manualSvgIdempotencyHarness();
+    const first = await harness.upload('manual-svg:test:file-1');
+    const second = await harness.upload('manual-svg:test:file-2');
+
+    expect(first).toMatchObject({
+      applied: false,
+      ignoredStaleSourceVersion: false,
+      createdMdfMachineFileCard: true,
+      cutJobId: 30,
+      storedFileCount: 2,
+      skippedDuplicateSourceFile: { status: 'skipped', cutJobId: 30 },
+    });
+    expect(second).toMatchObject({ createdMdfMachineFileCard: false, cutJobId: 30 });
+    expect(harness.count(/INSERT INTO cnc_telegram_packets/i)).toBe(0);
+    expect(harness.count(/INSERT INTO cut_job\s*\(/i)).toBe(0);
+    expect(harness.count(/WITH laminated_status_threshold AS/i)).toBe(1);
+    expect([...harness.keys.values()].map((row) => row.status)).toEqual(['completed', 'completed']);
+  });
+
+  it('replays the stored manual SVG upload response for the same key without repeating the upload', async () => {
+    const harness = manualSvgIdempotencyHarness();
+    const first = await harness.upload('manual-svg:test:replay');
+    harness.queries.length = 0;
+
+    expect(await harness.upload('manual-svg:test:replay')).toEqual(first);
+    expect(harness.count(/cnc_telegram_packets/i)).toBe(0);
+    expect(harness.count(/INSERT INTO (audit_log|outbox_events|cnc_manual_svg_upload_files)/i)).toBe(0);
+    expect(harness.count(/^\s*UPDATE\b/i)).toBe(0);
+  });
+
+  it('rejects a manual SVG upload key reused with other content', async () => {
+    const harness = manualSvgIdempotencyHarness();
+    await harness.upload('manual-svg:test:reused');
+    harness.queries.length = 0;
+
+    await expect(harness.upload('manual-svg:test:reused', { comments: ['другой комментарий'] }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED', statusCode: 409 });
+    expect(harness.count(/cnc_telegram_packets/i)).toBe(0);
+    expect(harness.keys.get('manual-svg:test:reused')?.status).toBe('completed');
+  });
+
+  it.each([
+    ['failed', null, 'IDEMPOTENCY_FAILED', 409],
+    ['processing', null, 'IDEMPOTENCY_IN_PROGRESS', 409],
+    ['completed', {}, 'IDEMPOTENCY_RESPONSE_INVALID', 500],
+  ])('does not repeat a manual SVG upload whose stored key is %s with response %j', async (status, response, code, statusCode) => {
+    const harness = manualSvgIdempotencyHarness();
+    await harness.upload('manual-svg:test:stored');
+    Object.assign(harness.keys.get('manual-svg:test:stored')!, { status, response_json: response });
+    harness.queries.length = 0;
+
+    await expect(harness.upload('manual-svg:test:stored')).rejects.toMatchObject({ code, statusCode });
+    expect(harness.count(/cnc_telegram_packets/i)).toBe(0);
+  });
+
+  it('rolls the key back with a failed manual SVG upload, so the same key can be retried', async () => {
+    const harness = manualSvgIdempotencyHarness({ existingPayloadHash: 'sha256:different', fileExists: false });
+
+    await expect(harness.upload('manual-svg:test:retry'))
+      .rejects.toMatchObject({ code: 'MANUAL_SVG_SOURCE_CONFLICT', statusCode: 409 });
+    expect(harness.keys.size).toBe(0);
+    expect(harness.count(/UPDATE command_idempotency_keys/i)).toBe(0);
+
+    harness.state.fileExists = true;
+    expect(await harness.upload('manual-svg:test:retry')).toMatchObject({ applied: false, cutJobId: 30 });
+    expect(harness.keys.get('manual-svg:test:retry')?.status).toBe('completed');
   });
 
   it('uses database current date for today when caller omits date', async () => {
@@ -584,7 +653,7 @@ describe('PgCncTelegramRepository', () => {
       /INSERT INTO command_idempotency_keys/i.test(query.text),
     );
     expect(idempotencyInsert?.params[1]).toBe('cnc.manual_svg_upload');
-    expect(idempotencyInsert?.text).toContain("'cnc_manual_svg_upload'");
+    expect(idempotencyInsert?.params[3]).toBe('cnc_manual_svg_upload');
     const matchQuery = queries.find((query) => /FROM orders o\s+JOIN order_details od/i.test(query.text));
     expect(matchQuery?.text).toContain('o.order_id = ANY($2::bigint[])');
     expect(matchQuery?.params[1]).toEqual([2689]);
@@ -764,8 +833,34 @@ describe('PgCncTelegramRepository', () => {
       /INSERT INTO command_idempotency_keys/i.test(query.text),
     );
     expect(idempotencyInsert?.params[1]).toBe('cnc.manual_svg_comment_preset.create');
+    expect(idempotencyInsert?.params[3]).toBe('cnc_manual_svg_comment_preset');
     expect(queries.some((query) => JSON.stringify(query.params).includes('cnc.manual_svg_comment_preset.created'))).toBe(true);
     expect(queries.some((query) => /UPDATE command_idempotency_keys/i.test(query.text))).toBe(true);
+  });
+
+  it('rejects a duplicate manual SVG comment preset without completing its key', async () => {
+    const queries: string[] = [];
+    const tx = {
+      query: vi.fn(async (text: string) => {
+        queries.push(text);
+        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
+          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
+        }
+        return { rows: [] };
+      }),
+    };
+    const repo = new PgCncTelegramRepository({
+      transaction: vi.fn((handler) => handler(tx)),
+    } as never);
+
+    await expect(repo.createManualSvgCommentPreset({
+      currentUser: user(),
+      idempotencyKey: 'manual-svg-preset:duplicate',
+      dto: { label: 'Переделка', commentText: 'переделка', category: 'rework' },
+      requestId: 'request-preset-duplicate',
+    })).rejects.toMatchObject({ code: 'MANUAL_SVG_COMMENT_PRESET_DUPLICATE', statusCode: 409 });
+    expect(queries.some((text) => /UPDATE command_idempotency_keys/i.test(text))).toBe(false);
+    expect(queries.some((text) => /INSERT INTO (audit_log|outbox_events)/i.test(text))).toBe(false);
   });
 
   it('returns only posted and completed columns for the daily CNC board', async () => {
@@ -2940,13 +3035,13 @@ describe('PgCncTelegramRepository', () => {
     expect(result.packet).toMatchObject({ svgCutJobId: 720, svgCutResultId: 724, svgCutImportStatus: 'imported' });
   });
 
-  it('does not consult ERP resolver before same-version payload conflict checks', async () => {
+  it('does not consult ERP resolver before payload conflict checks', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
         queries.push({ text, params });
         if (/FROM orders o\s+JOIN order_details od/i.test(text)) {
-          throw new Error('resolver should not run before source-version conflict checks');
+          throw new Error('resolver should not run before payload conflict checks');
         }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
@@ -2955,7 +3050,6 @@ describe('PgCncTelegramRepository', () => {
           return {
             rows: [{
               packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 1,
               payload_hash: 'sha256:different-raw-payload',
             }],
           };
@@ -3660,7 +3754,6 @@ async function runManualSvgMdfFollowupSequence(options: {
           rows: [{
             ...row(),
             packet_id: packetId,
-            source_version: 1,
             payload_hash: payloadHash,
             cutting_sequence_no: 91,
             completion_status: completed ? 'completed' : 'pending',
@@ -3755,6 +3848,97 @@ async function runManualSvgMdfFollowupSequence(options: {
     requestId: 'request-manual-svg-mdf-followup-2',
   });
   return { queries, first, second, hiddenAt };
+}
+
+/** Manual upload of an SVG file whose job exists; keys written by a failed transaction are rolled back. */
+function manualSvgIdempotencyHarness(options: { existingPayloadHash?: string; fileExists?: boolean } = {}) {
+  const packetId = '00000000-0000-0000-0000-000000000092';
+  const state = { fileExists: options.fileExists ?? true };
+  const queries: Array<{ text: string; params: readonly unknown[] }> = [];
+  const keys = new Map<string, { request_hash: unknown; response_json: unknown; status: string }>();
+  let mdfCardCreated = false;
+  const tx = {
+    query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
+      queries.push({ text, params });
+      if (/INSERT INTO command_idempotency_keys/i.test(text)) {
+        if (keys.has(String(params[0]))) return { rows: [] };
+        const row = { request_hash: params[5], response_json: null, status: 'processing' };
+        keys.set(String(params[0]), row);
+        return { rows: [row] };
+      }
+      if (/UPDATE command_idempotency_keys/i.test(text)) {
+        Object.assign(keys.get(String(params[0]))!, {
+          status: 'completed', response_json: JSON.parse(String(params[1])),
+        });
+        return { rows: [] };
+      }
+      if (/FROM command_idempotency_keys/i.test(text)) return { rows: [keys.get(String(params[0]))] };
+      if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
+        return {
+          rows: options.existingPayloadHash
+            ? [{ packet_id: packetId, payload_hash: options.existingPayloadHash }]
+            : [],
+        };
+      }
+      if (/WITH manual_file AS/i.test(text)) {
+        return {
+          rows: state.fileExists
+            ? [{ cut_job_id: 30, cut_job_display_number: '12', cut_result_id: 500, packet_id: packetId, file_name: 'manual.svg' }]
+            : [],
+        };
+      }
+      if (/SELECT selection_criteria\s+FROM cut_job/i.test(text)) return { rows: [{ selection_criteria: {} }] };
+      if (/p\.workday/i.test(text) && /p\.packet_id = \$1::uuid/i.test(text)) {
+        return { rows: [manualSvgPacketRow(packetId, false)] };
+      }
+      if (/SELECT EXISTS/i.test(text) && /FROM outbox_events/i.test(text)) return { rows: [{ exists: mdfCardCreated }] };
+      if (/INSERT INTO outbox_events/i.test(text)) {
+        if (params[0] === 'cnc.manual_svg_upload.mdf_card_created') mdfCardCreated = true;
+        return { rows: [] };
+      }
+      if (/INSERT INTO cnc_manual_svg_upload_files\s*\(/i.test(text)) {
+        return { rows: [{ file_id: `file-${String(params[1])}`, expires_at: '2026-09-11T00:00:00.000Z' }] };
+      }
+      if (/INSERT INTO audit_log/i.test(text)) return { rows: [{ audit_id: 'audit-manual-file' }] };
+      return { rows: [] };
+    }),
+  };
+  const repo = new PgCncTelegramRepository({
+    transaction: vi.fn(async (handler) => {
+      const before = [...keys].map(([key, row]) => [key, { ...row }] as const);
+      try {
+        return await handler(tx);
+      } catch (error) {
+        keys.clear();
+        before.forEach(([key, row]) => keys.set(key, row));
+        throw error;
+      }
+    }),
+  } as never);
+  const upload = (idempotencyKey: string, overrides: { comments?: string[] } = {}) => repo.manualSvgUpload({
+    currentUser: user(),
+    dto: {
+      ...manualSvgUploadDto(true, idempotencyKey),
+      sourceFiles: [
+        manualSvgUploadFileForTest('svg', 'manual.svg', 'image/svg+xml', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')),
+        manualSvgUploadFileForTest('screenshot', 'manual.png', 'image/png', PNG.sync.write(new PNG({ width: 1, height: 1 }))),
+      ],
+      ...overrides,
+    },
+    requestId: `request-${idempotencyKey}`,
+  });
+  return { state, queries, keys, upload, count: (pattern: RegExp) => queries.filter((query) => pattern.test(query.text)).length };
+}
+
+function manualSvgUploadFileForTest(kind: 'svg' | 'screenshot', fileName: string, contentType: string, raw: Buffer) {
+  return {
+    kind,
+    fileName,
+    contentType,
+    sizeBytes: raw.length,
+    sha256: createHash('sha256').update(raw).digest('hex'),
+    base64Content: raw.toString('base64'),
+  };
 }
 
 function manualSvgPacketRow(packetId: string, completed: boolean) {
