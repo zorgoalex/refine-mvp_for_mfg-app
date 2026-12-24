@@ -45,12 +45,6 @@ describe('MDF command transaction boundary', () => {
       .rejects.toMatchObject({ code: 'MDF_ENGINE_READ_ONLY', statusCode: 409 });
   });
 
-  it('keeps physical CNC receipt intake available in read_only, never legacy effects', async () => {
-    const f = transaction('read_only');
-    expect(await enterMdfCommand(f.tx, { writer: 'cnc-receipt', capability: 'cnc-receipt' }))
-      .toEqual({ mode: 'read_only', queued: true });
-  });
-
   it('shares one fence and mode snapshot across concurrent nested entry calls', async () => {
     const f = transaction('active');
     await Promise.all(Array.from({ length: 5 }, () => enterMdfCommand(f.tx,

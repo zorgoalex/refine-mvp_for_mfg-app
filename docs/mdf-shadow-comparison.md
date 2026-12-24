@@ -217,215 +217,28 @@ asynchronous queue, engine mode and historical baseline remain unchanged. Failed
 commands still roll back as a whole; no durable receipt-survival guarantee is
 introduced by this bridge.
 
-## Accepted-evidence allocation port (not enabled)
+## Removed accepted-evidence engine
 
-### Pinned automation execution port (not enabled)
+The engine that was meant to follow the shadow stage has been removed: accepted
+evidence allocation, the recalculation job worker (`BACKEND_MDF_JOB_WORKER`),
+publication, manual moves and BASIS set creation through its queue, and the
+browser client. It never ran in production. What remains:
 
-`executePinnedMdfAutomation(tx, input)` executes server-resolved MDF events using
-only the supplied durable rule pins. It is an internal transaction primitive,
-not a job handler, public command, scheduler or evidence acceptance operation.
-No production caller is registered for this accepted-job port. The opt-in live
-bridge above shares its private action engine, but not its evidence contract;
-deploying either does not switch the accounting engine.
-
-The owning handler must first verify active mode under the cutover lock, claim
-the durable job, load its original pins/actor, authorize scope, lock owners and
-sources in order, and resolve events from accepted evidence against fenced demand.
-Never pass request-body events or promote shadow receipts to accepted facts.
-Source IDs use the board format: packet UUID, decimal BASIS ID, `cut-result:<id>`
-for baths. Full batch syntax and consistent position ownership/demand are checked
-before effects, but syntax checks do not prove physical work.
-
-Rule rows are locked in ID order through transaction end. Only enabled rules
-whose versions still match the pins execute, in priority/ID order. Missing,
-disabled and edited pins produce `status_automation.rule_skipped` audit entries
-with expected/current version, actor, request and normalized order links. Newly
-created or enabled rules are never substituted. Pins must include intended
-downstream composition rules: an absent downstream pin executes nothing, even
-when a matching current rule exists.
-
-The same pinned set covers nested detail-to-order evaluation. MDF actions remain
-own-detail-only and advance-only; partial position quantities do not advance.
-Full order composition still governs order changes, excluding HDF. Existing
-business action audit and idempotent outbox are reused. Legacy MDF re-resolution,
-manual refresh and nested pinned executions are forbidden inside the boundary.
-The owning transaction/savepoint rolls back effects on failure; per-execution
-in-memory recursion guards are restored even after errors, allowing safe retry.
-
-`status=evaluated` is not job completion or publication; `disabled` means the
-automation flag prevented evaluation. This port neither accepts receipts nor
-changes heads, reservations, engine mode or board revisions. Frozen demand/event
-context, producer integration, acceptance, coherent publication and verified
-historical baseline remain prerequisites for an active worker.
-
-### Allocation execution
-
-`executeMdfAllocation(tx, jobId)` is an internal transactional accounting port,
-not a complete job handler, HTTP endpoint or registered scheduler. The shadow
-observer never calls it. Its existence does not make `active` safe to enable.
-
-The port requires a pending durable job, active engine mode and READ COMMITTED
-transaction. Actor/request come from the stored job. It discovers the connected
-owners through received/accepted membership and historical unreleased allocations,
-locks owners before source heads, and checks the closure again after waiting.
-Limits are 100 owners, 250 sources and 5,000 evidence/allocation rows (accepted and
-received revisions combined). Limits, invalid identities, structural corruption
-or a changed locked closure stop the transaction. Unverified accounting data is
-quarantined locally as described below, not a component-wide processing failure.
-All future acceptance commands must use the same owner-before-source lock order.
-
-Only accepted physical, non-rework CNC/BASIS cut evidence is reservable. Independent
-portions add; each reservation references an exact immutable evidence line. Baths
-are considered oldest first by original result creation time, and only complete
-sets reserve new stock. Existing reservations win over newly discovered older
-baths. Hidden/absent consumers do not free stock; an explicit correction must
-release or replace allocations. Full matching accepted physical lamination can
-change reservations to consumed. Rework baths require a separate supply policy
-and are not handled by this normal-stock port.
-
-Reservation and consumption emit `mdf_board.bath_supply_reserved` and
-`mdf_board.bath_supply_consumed` audit events with source, actor, request and
-normalized order/detail links. Repeating the same accounting step creates no
-duplicate reservations or audits. Failures roll back with the caller transaction.
-The owning job must still execute pinned rules, publish a coherent board revision,
-write its transition outbox and mark the job complete. None of those operations,
-nor acceptance/backfill, are performed by this port.
-
-### Dependency-local quarantine
-
-The port returns `quarantine` reasons with source kind/id, `positionKeys` and an
-explicit widened `orderIds` boundary when membership is unknown. It also returns
-`blockedPositionKeys`. These describe accounting uncertainty, not card visibility.
-`status=allocated` means the safe accounting pass ran; it does not mean every
-source is verified. The future owning handler must retain these reasons for
-explanation and reprocessing, not mark the whole component successfully resolved.
-
-- Pending/invalid CNC or BASIS evidence is excluded source-by-source. Confirmed
-  independent supply remains usable even for the same order position.
-- Existing allocations referencing excluded/invalid supply block the affected
-  position balance. They are never deleted, freed or reassigned.
-- An unverified bath blocks its possible consumption positions from accepted and
-  received revisions plus historical allocations. Missing revision membership
-  widens the boundary to known owners; if none can be bounded, the full locked
-  owner scope is explicitly quarantined.
-- Missing bath metadata, unsupported rework consumption, changed allocated bath
-  composition and unaccounted lamination are local blockers. Disjoint verified
-  positions in the same order can still progress.
-- A bath touching a blocked position cannot reserve a partial set or consume any
-  reservations. Its existing reservations on OTHER positions still debit stock.
-  Only final-ready baths with complete accepted lamination can consume.
-- Tentative plans are recalculated monotonically after new blockers; no tentative
-  reservation is persisted. Replay does not add reservations or duplicate audit.
-
-This policy is implemented in the dormant allocation port only. The diagnostic
-shadow comparator above retains its own conservative comparability rules; the
-live legacy handlers and UI are unchanged. Historical sources absent from the
-receipt graph still require baseline discovery. Neither quarantine nor these
-tests permit activation before producer coverage, baseline and cutover are ready.
-
-### Accepted-job execution and compact reader (disabled by default)
-
-Migration `174_mdf_execution_context.sql` adds sealed command-time context and
-owning MDF demand, plus compact source/member/position publication tables. It does
-not activate the engine or backfill historical evidence. Apply after migrations
-165 and 166; existing applied migrations must not be rewritten.
-
-`executeMdfAcceptedJob` combines strict allocation, pinned scoped rules and
-publication in the durable job transaction. Failures roll back effects while
-retaining the receipt for retry. Compatible forward revisions retain exact stock
-allocations; changed composition, quantities or missing proof require correction.
-
-`BACKEND_MDF_JOB_WORKER=false` controls the registered scheduler independently of
-notifications. It processes at most ten jobs sequentially per tick; active engine
-mode is a second mandatory gate. `BACKEND_MDF_PUBLISHED_READS=false` controls
-`GET /api/v1/orders/status-board/mdf`. Disabled reads return 503. Enabled reads
-use an authorized, read-only repeatable-read snapshot and do not enqueue work.
-The two-calendar-month period filters visibility, not accepted accounting history;
-an exact source focus can retrieve older cards. Unaccepted cards retain visibility
-with issues but provide no unverified production credit.
-
-Keep both flags false until live producers, corrections, frontend, verified
-historical baseline and the cutover procedure are connected and checked together.
-The current shadow producer does not supply execution context. Setting the engine
-to active directly is not a supported activation procedure.
-
-### Manual commands through the queue (activation still gated)
-
-Migration `175_mdf_command_placement.sql` adds sealed manual placement and an
-immutable actor-scoped command-result journal. Production-card PUT/DELETE can
-route to accepted accounting in active mode; legacy/shadow keep the existing
-command path. This does not complete producer/return/UI/baseline coverage or
-authorize enabling the engine.
-
-Active clients send `X-Mdf-Source-Token` from `cards[].commandToken` and a unique
-`Idempotency-Key`. Reuse both for an identical network retry. Token is null while
-the card is unverified or its head is newer than the publication. A 409 requires
-refresh/reconciliation, not a blind retry with changed parameters. Authorization
-is checked for every owning order, including on a saved-response replay.
-
-- `completed` for a file/BASIS records only the missing own cut quantity.
-- `baths_laminated` records only the missing own lamination quantity.
-- Terminal visual placement creates no physical proof; DELETE removes only
-  manual placement and preserves confirmed work.
-- Backward movement requires the separate production-correction workflow.
-  Unsupported history is never implicitly accepted from its old visual column.
-- Response `jobId` means durable queued work, not finished status changes.
-  Audit, receipt, rule pins and replay response commit or roll back together.
-
-Tagged command transactions acquire the shared cutover fence before business
-effects and explicitly use READ COMMITTED. Stricter isolation is rejected before
-starting: an advisory-lock wait under a repeatable snapshot could otherwise read
-the pre-cutover mode. This boundary must cover the remaining writers before any
-activation. Ordinary unsupported writers and serializable returns are not yet
-connected by this increment.
-
-### Browser command protocol and exact progress
-
-The typed publication client reads one uncached snapshot. It retains the auth
-generation from the start of the read; late responses from a replaced session
-cannot become command inputs. `prepareMdfPublishedCommand` freezes the displayed
-source identity, target, source token, idempotency key and session generation.
-Explicit retry reuses this command, never a newly fetched token. Concurrent
-clicks share the in-flight request. Active writes disable automatic auth replay;
-logout/identity changes abort the request and quarantine late responses. An
-abort does not prove server rollback: resolve uncertain outcomes by replaying
-the original command in the same session, or reconciliation after login.
-
-`GET /api/v1/orders/status-board/mdf?jobIds=<UUID,...>` accepts up to 20 IDs.
-`trackedJobs` returns their exact statuses independently of the visible period
-and current source head. Both pending and tracked jobs require current access to
-every owner in frozen evidence **and** frozen demand. Unknown/inaccessible jobs
-are omitted. Missing, pending, needs_attention and superseded are not done.
-Only explicit `done` for the requested job/source proves that job finished; it
-does not prove that a later independent command has not superseded its effect.
-Tracking results participate in ETag under the same read-only MVCC snapshot.
-
-The protocol is not attached to legacy-calculated cards. The full-page coherent
-reader, remaining writers/corrections and historical reconciliation still gate
-activation. The existing page distinguishes a queue receipt from an applied move
-and preserves a historical link's highlight across refresh without refocusing it.
-
-### New BASIS sources through the queue (activation still gated)
-
-In active mode, both BASIS creation commands (single order and multi-order
-picker) capture the saved MDF membership and complete owning-order demand in
-the same transaction as the set, audit, outbox and idempotent response. Selected
-details are locked before snapshotting. Only a source inserted in that exact
-transaction can use this path; existing sets require historical reconciliation.
-HDF sources and non-MDF materials are excluded. Creation supplies no physical cut
-quantity, even when a detail already has a later production status.
-
-Optional response `mdfJobId` identifies durable pending work. Once processed,
-the machine-files-present rule sees only positions belonging to that set. The
-published card can then use the separate manual confirmation command. Network
-replays return the same job, after rechecking access to every original owner.
-Active source IDs cannot reuse numbers retained in immutable production history.
-
-The remaining BASIS edits/deletions are explicitly classified as legacy-only:
-they retain existing behavior in legacy/shadow and reject before business writes
-in active/read_only until correction adapters are connected. This is a safety
-gate, not completed writer coverage. Keep the worker/read flags off and do not
-switch modes until all producer, correction, UI and baseline gates are complete.
+- The tables of migrations 165, 166, 174 and 175. Applied migrations are not
+  rewritten; only receipt intake of the shadow observer writes evidence and jobs.
+- The mode fence. Tagged commands take the shared cutover lock before business
+  effects under READ COMMITTED. Card moves and BASIS set mutations are
+  `legacy-only` writers: unchanged in `legacy`/`shadow`, rejected before any
+  write in `active` (503 `MDF_WRITER_NOT_CONNECTED`) and `read_only`
+  (409 `MDF_ENGINE_READ_ONLY`). There is no supported way to activate the engine.
+- `GET /api/v1/orders/status-board/mdf`, which returns 503 while
+  `BACKEND_MDF_PUBLISHED_READS=false` (the default). Nothing publishes data for
+  it any more; keep the flag off.
+- The optional headers `X-Mdf-Source-Token` and `Idempotency-Key` of card moves
+  and the optional `jobId`/`mdfJobId` response fields. The server no longer
+  returns these fields.
+- `executePinnedMdfAutomation`, the internal port of the pinned rule executor
+  described above. It has no production caller.
 
 ## Typed HDF result identities (migration 177)
 

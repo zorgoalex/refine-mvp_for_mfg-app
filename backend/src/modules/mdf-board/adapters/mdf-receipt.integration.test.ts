@@ -4,7 +4,6 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DatabaseClient } from '../../../database/database.types';
 import { recordMdfReceipt, type MdfReceiptInput } from '../application/mdf-receipt';
-import { MdfJobRunner } from '../application/mdf-job-runner';
 
 describe.skipIf(process.env.MDF_ENGINE_INTEGRATION !== '1')('MDF receipt PostgreSQL', () => {
   const schema = `e2e_mdf_receipt_${randomUUID().replaceAll('-', '')}`;
@@ -121,15 +120,5 @@ describe.skipIf(process.env.MDF_ENGINE_INTEGRATION !== '1')('MDF receipt Postgre
       expect(new Set(results.map(r => r.jobId)).size).toBe(1);
       expect((await client.query("SELECT count(*) n FROM mdf_evidence_lines WHERE source_id='E2E-race'")).rows[0].n).toBe('1');
     } finally { await other.end(); }
-  });
-  it('a committed receipt survives downstream SQL processing failure', async () => {
-    await client.query("UPDATE mdf_recalculation_jobs SET status='superseded' WHERE status='pending'");
-    const result = await save(receipt('worker'));
-    await client.query("UPDATE mdf_engine_state SET mode='active'");
-    const runner = new MdfJobRunner(database(client), async tx => { await tx.query('SELECT 1/0'); return 'done'; });
-    expect(await runner.processOne()).toEqual({ status: 'retry', jobId: result.jobId });
-    expect((await client.query("SELECT count(*) n FROM mdf_evidence_revisions WHERE source_id='E2E-worker'")).rows[0].n).toBe('1');
-    expect((await client.query('SELECT status,attempts FROM mdf_recalculation_jobs WHERE job_id=$1', [result.jobId])).rows[0])
-      .toEqual({ status: 'pending', attempts: 1 });
   });
 });

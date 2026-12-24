@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import type { QueryResultRow } from 'pg';
 import type { DatabaseClient } from '../../../database/database.types';
 import { mdfPositionKey, mdfQuantity } from '../domain/mdf-quantities';
-import type { MdfSourceKind } from './mdf-job-runner';
 import { mdfDemandDigest, snapshotMdfExecutionContext, type MdfExecutionContext } from '../domain/mdf-execution-context';
 import { isMdfEvidenceContract } from '../domain/mdf-evidence-contract';
 
+export type MdfSourceKind = 'packet' | 'bazisCutSet' | 'bath' | 'order' | 'orderDetail';
 export interface MdfReceiptLine {
   lineKey: string; orderId: number; detailId: number; quantity: number;
   stageCode: string; evidenceKind: 'physical' | 'declaration' | 'derived'; rework: boolean;

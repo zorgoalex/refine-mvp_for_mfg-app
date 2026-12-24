@@ -7,8 +7,9 @@ modify existing production statuses, or change current board APIs.
 ## Boundaries
 
 `backend/src/modules/mdf-board` contains pure per-position quantity arithmetic,
-a deterministic bath allocation planner and a transactional job runner primitive.
-No scheduler, HTTP command or replacement board reader is registered yet.
+a deterministic bath allocation planner, receipt intake and the shadow observer.
+The job runner, its scheduler and the allocation executor have been removed; see
+"Removed accepted-evidence engine" in `mdf-shadow-comparison.md`.
 Do not enable the engine by manually changing its mode.
 
 `BACKEND_MDF_SHADOW_INTAKE=true` connects the existing MDF event dispatch to a
@@ -32,9 +33,7 @@ existing owning-command audit remains unchanged. No extra notification is sent
 for a diagnostic observation. Disable the flag to stop intake without deleting
 history. Applied migrations165–167 are additive.
 
-Still required before active cutover: producers that bypass dispatch, frozen
-whole-order declarations, demand preflight, correction adapters, common resolver,
-allocation executor/worker, baseline and full-board shadow comparison. Legacy CNC
+There is no path to an active cutover of this engine any more. Legacy CNC
 processing is still inside its owning transaction: this increment does not yet
 make intake survive failure of that legacy processing.
 
@@ -47,8 +46,7 @@ pure calculator does not match material/positions or choose accepted versions.
 The allocation planner consumes normalized normal physical cut supply. It keeps
 existing reservations/consumption (including absent hidden baths), chooses oldest
 fully satisfiable baths and never partially reserves an unsatisfiable new bath.
-It cannot persist its own output: the command executor must lock and revalidate
-the complete affected set. Manual bath readiness is not synthetic physical supply.
+It cannot persist its own output and is used by the shadow comparison only. Manual bath readiness is not synthetic physical supply.
 
 ## Storage
 
@@ -68,21 +66,12 @@ Writers use READ COMMITTED and consistent lock order: domain owning orders first
 then source heads and evidence. Cross-source operations lock complete sorted
 sets before writing. No frontend or Hasura direct writes are supported.
 
-## Transactional job execution
+## Jobs and mode switching
 
-The runner is inactive in `legacy`, `shadow` and `read_only`. In `active`, it
-holds a transaction-level shared `mdf-engine-cutover` advisory lock and claims
-one due job with `FOR UPDATE SKIP LOCKED`. Mode switching must obtain the
-exclusive form of the same advisory lock before changing state.
-
-The injected handler owns authorization, source/correction fence validation,
-current rule-version checks, ordered domain locks, audit and notification outbox.
-It must write through the supplied transaction and must not perform external I/O.
-
-SQL failure rolls partial effects back to a savepoint while retaining the receipt
-and retry metadata. Backoff is 5/15/60/300 seconds, capped at 300. Deterministic
-`MdfNeedsAttention` errors stop automatic retry. Raw database errors are not stored.
-Connection failure rolls back the claim, leaving the original pending receipt.
+No code executes `mdf_recalculation_jobs` any more: the table stays, and shadow
+receipts still add rows that require attention. Any change of the engine mode
+must obtain the exclusive form of the transaction-level `mdf-engine-cutover`
+advisory lock first; tagged commands hold its shared form until they commit.
 
 ## Tests
 

@@ -4,12 +4,9 @@ import { ApiError } from '../../../common/errors/api-error';
 import { auditService } from '../../../common/audit/audit.service';
 import type { DatabaseClient, TransactionClient } from '../../../database/database.types';
 import { DatabaseService } from '../../../database/database.service';
-import { appendOrderReadScopeSql, buildOrderReadScopePredicate, normalizeActorUserId, orderAssignmentExistsSql, scopeNeedsActor } from '../../../permissions/policies/order-read-scope-sql';
-import { policyScopeSetsForUser } from '../../../permissions/policies/scope';
+import { appendOrderReadScopeSql } from '../../../permissions/policies/order-read-scope-sql';
 import type { CurrentUser } from '../../../permissions/current-user';
 import { assertSetOrdersLocked, lockOrderOwners, lockOrdersOfSet, syncSawStatusForDetails, type SawSyncResult } from '../../../shared/production-status/saw-status-sync';
-import { requireMdfCommandBoundary } from '../../mdf-board/application/mdf-command-boundary';
-import { captureNewMdfBazisSource, registerNewMdfBazisSource } from '../../mdf-board/adapters/mdf-bazis-source';
 import { evaluateMdfOrderMachineFilesPresentAutomation } from '../../status-automation/application/status-automation-runtime';
 import { buildBazisCutXls, buildBazisCutXlsFromTemplate } from '../application/bazis-xls-writer';
 import { ExportTemplatesService } from '../../export-templates/application/export-templates.service';
@@ -268,7 +265,6 @@ export class PgBazisCutRepository implements BazisCutRepositoryPort {
   async create(command: CreateBazisCutSetCommand): Promise<BazisCutMutationResultDto> {
     await this.assertOrderReadable(this.database, command.currentUser, command.orderId, command.requestId);
     return this.database.transaction(async (tx) => {
-      const boundary = await requireMdfCommandBoundary(tx,{ writer: 'bazis.create',capability: 'queued' });
       await setSessionUser(tx, command.currentUser);
       const detailIds = uniqueIds(command.detailIds);
       const hdfDetailIds = uniqueIds(command.hdfDetailIds ?? []);
@@ -277,18 +273,11 @@ export class PgBazisCutRepository implements BazisCutRepositoryPort {
       });
       const replay = await claimIdempotency<BazisCutMutationResultDto>(tx, command.idempotencyKey,
         'bazis_cut_set.create', actorId(command.currentUser), 'bazis_cut_set', 'pending', requestHash);
-      if (replay) {
-        if (boundary.queued) await authorizeCreationReplay(tx,command.currentUser,replay);
-        return replay;
-      }
+      if (replay) return replay;
       // The owners (the order, its bath neighbours) in one sorted lock before anything else, as every set command.
       await lockOrderOwners(tx, { orderIds: [command.orderId], detailIds, hdfDetailIds });
-      if (boundary.queued) {
-        await lockPickerOrders(tx,command.currentUser,[command.orderId],true);
-        await lockCreationDetails(tx,command.orderId,detailIds,hdfDetailIds);
-      }
 
-      const setId = await insertSetHeader(tx, 'БР', actorId(command.currentUser),boundary.queued);
+      const setId = await insertSetHeader(tx, 'БР', actorId(command.currentUser));
       await tx.query(
         'UPDATE bazis_cut_sets SET name=$2 WHERE bazis_cut_set_id=$1',
         [setId, buildBazisCutSetName(setId)],
@@ -299,26 +288,22 @@ export class PgBazisCutRepository implements BazisCutRepositoryPort {
       ];
       await insertSnapshots(tx, setId, snapshots, 0, actorId(command.currentUser));
       const set = await loadSet(tx, setId);
-      const mdfJobId = boundary.queued ? await captureNewMdfBazisSource(tx,{ setId,lockedOrderIds: [command.orderId],
-        user: command.currentUser,requestId: command.requestId ?? `bazis-create-${setId}` }) : undefined;
       const saw = await syncSaw(tx, command.currentUser, command.requestId, command.idempotencyKey, setId, detailIds);
-      const result = { set: await loadSet(tx, setId), addedCount: snapshots.length,...(mdfJobId ? { mdfJobId } : {}), ...sawWarnings(saw) };
+      const result = { set: await loadSet(tx, setId), addedCount: snapshots.length, ...sawWarnings(saw) };
       await recordMutation(tx, command.currentUser, command.requestId, 'bazis_cut_set.created', setId,
         command.idempotencyKey, null, summaryAudit(set), set, set.details,
         {
-          ...(mdfJobId ? { mdfJobId,mdfEvidence: 'membership_only' } : {}),
           addedDetailIds: snapshots.map((item) => item.provenance.sourceOrderDetailId).filter((id): id is number => id !== null),
           addedHdfDetailIds: snapshots.map((item) => item.provenance.sourceOrderHdfDetailId).filter((id): id is number => id !== null),
         });
-      if (!boundary.queued) await evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'created');
+      await evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'created');
       await completeIdempotency(tx, command.idempotencyKey, result);
       return result;
-    },{ mdf: { writer: 'bazis.create',capability: 'queued' } });
+    },{ mdf: { writer: 'bazis.create',capability: 'legacy-only' } });
   }
 
   async createFromPicker(command: CreateBazisCutSetFromPickerCommand): Promise<BazisCutMutationResultDto> {
     return this.database.transaction(async (tx) => {
-      const boundary = await requireMdfCommandBoundary(tx,{ writer: 'bazis.create-picker',capability: 'queued' });
       await setSessionUser(tx, command.currentUser);
       const criteria = normalizeBazisCutPickerCriteria(command.criteria);
       const requested = normalizePickerDetails(command.details);
@@ -327,10 +312,7 @@ export class PgBazisCutRepository implements BazisCutRepositoryPort {
       });
       const replay = await claimIdempotency<BazisCutMutationResultDto>(tx, command.idempotencyKey,
         'bazis_cut_set.create_from_picker', actorId(command.currentUser), 'bazis_cut_set', 'pending', requestHash);
-      if (replay) {
-        if (boundary.queued) await authorizeCreationReplay(tx,command.currentUser,replay);
-        return replay;
-      }
+      if (replay) return replay;
 
       const canonicalHash = hashBazisCutPickerCriteria(criteria);
       if (canonicalHash !== command.criteriaHash) throw pickerSelectionStale();
@@ -341,7 +323,7 @@ export class PgBazisCutRepository implements BazisCutRepositoryPort {
       const orderIds = uniqueIds(initial.rows.map((row) => toNumber(row.order_id)));
       // The owners (these orders and their bath neighbours) in one sorted lock first, as every set command.
       await lockOrderOwners(tx, { orderIds, detailIds: requested.map((item) => item.detailId) });
-      await lockPickerOrders(tx, command.currentUser, orderIds,boundary.queued);
+      await lockPickerOrders(tx, command.currentUser, orderIds);
       await lockPickerDetails(tx, requested.map((item) => item.detailId));
 
       const fresh = await picker.loadSelection(command.currentUser, criteria, requested.map((item) => item.detailId));
@@ -349,25 +331,22 @@ export class PgBazisCutRepository implements BazisCutRepositoryPort {
       const detailIds = fresh.rows.map((row) => toNumber(row.detail_id));
       const snapshots = await loadSnapshots(tx, null, detailIds);
 
-      const setId = await insertSetHeader(tx, 'БР', actorId(command.currentUser),boundary.queued);
+      const setId = await insertSetHeader(tx, 'БР', actorId(command.currentUser));
       await tx.query('UPDATE bazis_cut_sets SET name=$2 WHERE bazis_cut_set_id=$1',
         [setId, buildBazisCutSetName(setId)]);
       await insertSnapshots(tx, setId, snapshots, 0, actorId(command.currentUser));
       const set = await loadSet(tx, setId);
-      const mdfJobId = boundary.queued ? await captureNewMdfBazisSource(tx,{ setId,lockedOrderIds: orderIds,
-        user: command.currentUser,requestId: command.requestId ?? `bazis-create-picker-${setId}` }) : undefined;
       const saw = await syncSaw(tx, command.currentUser, command.requestId, command.idempotencyKey, setId, detailIds);
-      const result = { set: await loadSet(tx, setId), addedCount: snapshots.length,...(mdfJobId ? { mdfJobId } : {}), ...sawWarnings(saw) };
+      const result = { set: await loadSet(tx, setId), addedCount: snapshots.length, ...sawWarnings(saw) };
       await recordMutation(tx, command.currentUser, command.requestId, 'bazis_cut_set.created', setId,
         command.idempotencyKey, null, summaryAudit(set), set, set.details, {
           creationSource: 'picker', criteriaHash: canonicalHash,
-          ...(mdfJobId ? { mdfJobId,mdfEvidence: 'membership_only' } : {}),
           addedDetailIds: snapshots.map((item) => item.provenance.sourceOrderDetailId),
         });
-      if (!boundary.queued) await evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'created');
+      await evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'created');
       await completeIdempotency(tx, command.idempotencyKey, result);
       return result;
-    },{ mdf: { writer: 'bazis.create-picker',capability: 'queued' } });
+    },{ mdf: { writer: 'bazis.create-picker',capability: 'legacy-only' } });
   }
 
   async rename(command: RenameBazisCutSetCommand): Promise<BazisCutMutationResultDto> {
@@ -954,16 +933,10 @@ async function insertSnapshots(client: DatabaseClient, setId: number, snapshots:
   }
 }
 
-async function insertSetHeader(client: TransactionClient, name: string, userId: number | null, queued = false): Promise<number> {
+async function insertSetHeader(client: TransactionClient, name: string, userId: number | null): Promise<number> {
   await client.query('LOCK TABLE bazis_cut_sets IN SHARE ROW EXCLUSIVE MODE');
   const inserted = await client.query<{ bazis_cut_set_id: string | number }>(
-    queued ? `WITH next_id AS (
-       SELECT GREATEST(COALESCE((SELECT MAX(bazis_cut_set_id)::numeric FROM bazis_cut_sets),0),
-         COALESCE((SELECT MAX(source_id::numeric) FROM mdf_source_heads
-           WHERE source_kind='bazisCutSet' AND source_id ~ '^[1-9][0-9]*$'),0))+1 AS id
-     ) INSERT INTO bazis_cut_sets(bazis_cut_set_id,name,created_by,updated_by)
-       SELECT id::bigint,$1,$2,$2 FROM next_id WHERE id<=9007199254740991 RETURNING bazis_cut_set_id`
-    : `WITH next_id AS (
+    `WITH next_id AS (
        SELECT candidate AS bazis_cut_set_id
        FROM generate_series(
          1::bigint,
@@ -980,9 +953,7 @@ async function insertSetHeader(client: TransactionClient, name: string, userId: 
      RETURNING bazis_cut_set_id`,
     [name, userId],
   );
-  if (!inserted.rows.length) throw new ApiError(409,'BAZIS_CUT_ID_EXHAUSTED','Не удалось выделить идентификатор набора');
   const setId = toNumber(inserted.rows[0].bazis_cut_set_id);
-  if (queued) registerNewMdfBazisSource(client,setId);
   await client.query(
     `SELECT setval(
        pg_get_serial_sequence('bazis_cut_sets','bazis_cut_set_id'),
@@ -1288,43 +1259,16 @@ async function lockPickerOrders(
   client: DatabaseClient,
   user: CurrentUser,
   orderIds: readonly number[],
-  currentPolicy = false,
 ): Promise<void> {
   const params: unknown[] = [[...orderIds]];
-  // Active commands/replays must honor resolved per-user scope, not only the
-  // legacy role default used by the old picker SQL.
-  let predicate: string;
-  if (currentPolicy) {
-    if (!user.permissions.includes('cut.manage') || !user.permissions.includes('orders.view')) throw pickerSelectionStale();
-    const scope = policyScopeSetsForUser(user).orders.view;
-    const actor = scopeNeedsActor(scope) ? params.push(normalizeActorUserId(user.id)) : null;
-    predicate = buildOrderReadScopePredicate(scope,actor,actor === null ? 'FALSE' : orderAssignmentExistsSql('o',actor),'o');
-  } else predicate = appendOrderReadScopeSql(params, user, 'o').predicate;
+  const scope = appendOrderReadScopeSql(params, user, 'o');
   const result = await client.query<OrderScopeRow>(
     `SELECT o.order_id FROM orders o
-     WHERE o.order_id=ANY($1::bigint[]) AND o.delete_flag=false AND ${predicate}
+     WHERE o.order_id=ANY($1::bigint[]) AND o.delete_flag=false AND ${scope.predicate}
      ORDER BY o.order_id FOR UPDATE`,
     params,
   );
   if (result.rows.length !== orderIds.length) throw pickerSelectionStale();
-}
-
-async function authorizeCreationReplay(tx: TransactionClient, user: CurrentUser, response: BazisCutMutationResultDto): Promise<void> {
-  const ids = response.set.details.map(d => d.sourceOrderId);
-  if (!ids.length || ids.some(id => id === null || !Number.isSafeInteger(id) || id <= 0)) throw pickerSelectionStale();
-  await lockPickerOrders(tx,user,uniqueNullable(ids),true);
-}
-
-async function lockCreationDetails(tx: TransactionClient, orderId: number, detailIds: number[], hdfDetailIds: number[]): Promise<void> {
-  // Owner before details, normal before HDF, deterministic ordering. Querying
-  // snapshots alone is not a lock: concurrent raw detail writers must wait too.
-  for (const [table,key,ids] of [['order_details','detail_id',detailIds],
-    ['order_hdf_details','order_hdf_detail_id',hdfDetailIds]] as const) {
-    if (!ids.length) continue;
-    const rows = (await tx.query(`SELECT ${key} FROM ${table} WHERE order_id=$1
-      AND ${key}=ANY($2::bigint[]) AND NOT delete_flag ORDER BY ${key} FOR UPDATE`,[orderId,ids])).rows;
-    if (rows.length !== ids.length) throw new ApiError(404,'ORDER_NOT_FOUND','Order not found',{ orderId });
-  }
 }
 
 async function lockPickerDetails(client: DatabaseClient, detailIds: readonly number[]): Promise<void> {

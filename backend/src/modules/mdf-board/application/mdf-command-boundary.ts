@@ -5,7 +5,7 @@ export type MdfEngineMode = 'legacy' | 'shadow' | 'active' | 'read_only';
 export interface MdfCommandWriter {
   /** Server-defined owner, never an HTTP parameter or inferred SQL classification. */
   writer: string;
-  capability: 'legacy-only' | 'queued' | 'cnc-receipt';
+  capability: 'legacy-only' | 'queued';
 }
 const modes = new WeakMap<TransactionClient, Promise<MdfEngineMode>>();
 
@@ -39,14 +39,14 @@ export async function requireMdfCommandBoundary(tx: TransactionClient, input: Md
 export function discardMdfCommandBoundary(tx: TransactionClient): void { modes.delete(tx); }
 
 function checkCapability(mode: MdfEngineMode, input: MdfCommandWriter) {
-  if (mode === 'read_only' && input.capability !== 'cnc-receipt') {
+  if (mode === 'read_only') {
     throw new ApiError(409, 'MDF_ENGINE_READ_ONLY', 'Производственный учёт временно доступен только для чтения');
   }
   if (mode === 'active' && input.capability === 'legacy-only') {
     throw new ApiError(503, 'MDF_WRITER_NOT_CONNECTED', 'Команда ещё не подключена к новому производственному учёту',
       { writer: input.writer });
   }
-  return { mode, queued: mode === 'active' || mode === 'read_only' };
+  return { mode, queued: mode === 'active' };
 }
 
 async function loadMode(tx: TransactionClient): Promise<MdfEngineMode> {

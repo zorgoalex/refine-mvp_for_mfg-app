@@ -9,9 +9,6 @@ const runtimeMocks = vi.hoisted(() => ({
   observe: vi.fn(async () => undefined),
 }));
 vi.mock('../../mdf-board/application/mdf-shadow', () => ({ observeMdfShadowCommand: runtimeMocks.observe }));
-vi.mock('../../mdf-board/application/mdf-command-boundary', () => ({
-  requireMdfCommandBoundary: vi.fn(async () => ({ mode: 'legacy',queued: false })),
-}));
 vi.mock('./mdf-return-snapshot', () => ({
   returnSourceOwners: vi.fn(async () => [1001]),
   loadReturnSnapshot: runtimeMocks.snapshot,
@@ -26,6 +23,19 @@ describe('PgMdfBoardManualMoveRepository', () => {
     runtimeMocks.evaluateMdfBoardColumnAutomation.mockClear();
     runtimeMocks.observe.mockClear();
     runtimeMocks.snapshot.mockResolvedValue({cards:[{kind:'packet',id:'packet-1',column:'parsed'}]});
+  });
+
+  it.each(['packet','order'] as const)('enters the mode fence as a legacy-only writer for %s cards', async cardKind => {
+    const transaction = vi.fn(async (_handler: unknown, _options?: unknown) => undefined);
+    const repo = new PgMdfBoardManualMoveRepository({ transaction } as unknown as
+      ConstructorParameters<typeof PgMdfBoardManualMoveRepository>[0]);
+    const card = { currentUser: user(), cardKind, cardId: '1', requestId: 'req-1' };
+    await repo.upsert({ ...card, targetColumn: 'completed' });
+    await repo.delete(card);
+    expect(transaction.mock.calls.map(call => call[1])).toEqual([
+      { mdf: { writer: 'mdf.manual.upsert', capability: 'legacy-only' } },
+      { mdf: { writer: 'mdf.manual.clear', capability: 'legacy-only' } },
+    ]);
   });
 
   it('creates a shared move, writes audit, and emits MDF board automation per related order', async () => {
