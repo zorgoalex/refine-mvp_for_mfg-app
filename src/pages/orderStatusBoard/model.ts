@@ -21,6 +21,53 @@ import {
   cncPacketHasOtherMaterialMarker,
 } from './cncDetailedMachine';
 
+export type CncTelegramTodayDisplayColumnKey =
+  | CncTelegramTodayColumn['key']
+  | 'orders'
+  | 'orders_ready'
+  | 'orders_issued';
+
+interface CncColumnRule {
+  title: string;
+  /** Which cards the column takes. */
+  family: 'machine' | 'bath' | 'order';
+  /** Cards here count as cut (machine) or rolled (bath). */
+  done?: true;
+  /** Finished cards: shown by a separate switch, and a card the server puts here ignores manual moves. */
+  terminal?: true;
+}
+
+/**
+ * The rules of every MDF board column, in the order of the board and of the move menu.
+ * Read it with `?.`: a newer server may send a column that is not here yet.
+ */
+export const CNC_COLUMNS: Record<CncTelegramTodayDisplayColumnKey, CncColumnRule> = {
+  parsed: { title: 'Файлы на станке', family: 'machine' },
+  completed: { title: 'Распилено', family: 'machine', done: true },
+  completed_laminated: { title: 'Распиленные файлы', family: 'machine', done: true, terminal: true },
+  baths: { title: 'Карты ванн', family: 'bath' },
+  baths_ready: { title: 'Готовы к закатке', family: 'bath' },
+  baths_laminated: { title: 'Закатаны', family: 'bath', done: true },
+  completed_baths: { title: 'Завершенные ванны', family: 'bath', done: true, terminal: true },
+  orders: { title: 'Заказы', family: 'order' },
+  orders_ready: { title: 'Готов к выдаче', family: 'order' },
+  orders_issued: { title: 'Выдан', family: 'order' },
+};
+
+export const CNC_COLUMN_KEYS = Object.keys(CNC_COLUMNS) as CncTelegramTodayDisplayColumnKey[];
+
+export function isCncBathColumnKey(key: CncTelegramTodayDisplayColumnKey): boolean {
+  return CNC_COLUMNS[key]?.family === 'bath';
+}
+
+export function isCncOrderColumnKey(key: string): key is 'orders' | 'orders_ready' | 'orders_issued' {
+  return CNC_COLUMNS[key as CncTelegramTodayDisplayColumnKey]?.family === 'order';
+}
+
+export function isCncTerminalColumnKey(key: CncTelegramTodayDisplayColumnKey): boolean {
+  return CNC_COLUMNS[key]?.terminal === true;
+}
+
 const COMPLETED_ORDER_STATUS_NAMES = new Set<string>(['завершен', 'завершён']);
 export interface MdfBoardHiddenStatusesSetting {
   productionStatusIds?: number[];
@@ -40,6 +87,7 @@ export const MDF_BOARD_HIDDEN_CARD_KINDS: readonly MdfBoardHiddenCardKind[] = [
   'bath',
 ] as const;
 
+// «Завершённые» is spelled in another way than in CNC_COLUMNS, whose title is the one on the screen.
 const MDF_BOARD_HIDDEN_COLUMN_TITLES: Partial<
   Record<CncTelegramTodayColumn['key'], string>
 > = {
@@ -371,7 +419,7 @@ export interface CncSearchedOrderItem {
 // non-MDF files (cream cards) and non-MDF Bazis-cut positions are shown on the
 // board but are not MDF work.
 export function splitCncSearchedOrderItems(
-  column: { key: string } & Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>,
+  column: { key: CncTelegramTodayDisplayColumnKey } & Pick<CncTelegramTodayColumn, 'packets' | 'baths' | 'bazisCutSets'>,
   orderFilters: readonly string[],
 ): { mdf: CncSearchedOrderItem[]; other: CncSearchedOrderItem[] } {
   const orderKeys = cncOrderFilterKeys(orderFilters);
@@ -731,28 +779,13 @@ export function applyMdfBoardHiddenCardRulesToColumns(
     sourceColumn: CncTelegramTodayColumn['key'],
   ) => CncTelegramTodayColumn['key'],
 ): CncTelegramTodayColumn[] {
-  const hasCardRules = Array.isArray(setting?.cardRules);
-  const rulesByKind = new Map<MdfBoardHiddenCardKind, Set<number>>(
-    hasCardRules
-      ? normalizeMdfBoardHiddenCardRules(setting).map((rule) => [
-        rule.cardKind,
-        new Set(rule.orderStatusIds),
-      ])
-      : MDF_BOARD_HIDDEN_CARD_KINDS.map((cardKind) => [cardKind, new Set([1])]),
-  );
-  const orderStatusIdByOrderId = new Map<number, number>(
-    orderCards.flatMap((card) => {
-      if (!isPositiveInteger(card.orderId)) return [];
-      if (hasCardRules) {
-        return isPositiveInteger(card.orderStatusId)
-          ? [[card.orderId, card.orderStatusId] as const]
-          : [];
-      }
-      return isCncOrderHiddenFromMdfBoard(card, legacyHiddenOrderStatusIds)
-        ? [[card.orderId, 1] as const]
-        : [];
-    }),
-  );
+  const isHidden = buildMdfHiddenOrderRule(setting, legacyHiddenOrderStatusIds);
+  const orderCardById = new Map(orderCards.map((card) => [card.orderId, card]));
+  const allOrdersHidden = (kind: MdfBoardHiddenCardKind, orderIds: readonly number[]) =>
+    orderIds.length > 0 && orderIds.every((orderId) => {
+      const card = orderCardById.get(orderId);
+      return card !== undefined && isHidden(kind, card);
+    });
 
   const byKey = new Map<CncTelegramTodayColumn['key'], CncTelegramTodayColumn>();
   const ensureColumn = (key: CncTelegramTodayColumn['key']): CncTelegramTodayColumn => {
@@ -782,24 +815,14 @@ export function applyMdfBoardHiddenCardRulesToColumns(
     }
 
     for (const bazisCutSet of column.bazisCutSets ?? []) {
-      const target = mdfBoardHiddenCardRuleMatches(
-        'bazisCutSet',
-        collectBazisCutSetOrderIds(bazisCutSet),
-        rulesByKind,
-        orderStatusIdByOrderId,
-      )
+      const target = allOrdersHidden('bazisCutSet', collectBazisCutSetOrderIds(bazisCutSet))
         ? 'completed_laminated'
         : column.key;
       ensureColumn(target).bazisCutSets?.push(bazisCutSet);
     }
 
     for (const bath of column.baths) {
-      const target = mdfBoardHiddenCardRuleMatches(
-        'bath',
-        collectBathOrderIds(bath),
-        rulesByKind,
-        orderStatusIdByOrderId,
-      )
+      const target = allOrdersHidden('bath', collectBathOrderIds(bath))
         ? 'completed_baths'
         : column.key;
       ensureColumn(target).baths.push(bath);
@@ -828,40 +851,31 @@ export function applyMdfHiddenRulesToReadinessSources(
   setting: MdfBoardHiddenStatusesSetting | null | undefined,
 ): CncHistoricalReadinessSource[] {
   const current = new Map(cards.map(card => [card.orderId, card]));
-  const hasRules = Array.isArray(setting?.cardRules);
-  const rules = new Map(hasRules
-    ? normalizeMdfBoardHiddenCardRules(setting).map(rule => [rule.cardKind, new Set(rule.orderStatusIds)] as const)
-    : MDF_BOARD_HIDDEN_CARD_KINDS.map(kind => [kind, new Set([1])] as const));
-  const legacyIds = resolveMdfBoardHiddenOrderStatusIds(setting);
-  return sources.map(source => {
-    if (source.kind === 'packet') return source;
-    const statuses = new Map<number, number>();
-    for (const linked of source.linkedOrders) {
-      if (linked.orderId === null) continue;
-      const owner = current.get(linked.orderId) ?? linked;
-      const statusId = hasRules ? owner.orderStatusId
-        : isCncOrderHiddenFromMdfBoard(owner, legacyIds) ? 1 : null;
-      if (isPositiveInteger(statusId)) statuses.set(linked.orderId, statusId);
-    }
-    const ids = source.linkedOrders.map(owner => owner.orderId);
-    const matches = ids.every(isPositiveInteger)
-      && mdfBoardHiddenCardRuleMatches(source.kind, ids, rules, statuses);
-    return matches ? { ...source, column: source.kind === 'bath' ? 'completed_baths' : 'completed_laminated' } : source;
+  const isHidden = buildMdfHiddenOrderRule(setting, resolveMdfBoardHiddenOrderStatusIds(setting));
+  return sources.map((source) => {
+    const { kind, linkedOrders } = source;
+    if (kind === 'packet') return source;
+    const allOrdersHidden = linkedOrders.length > 0 && linkedOrders.every((linked) =>
+      isPositiveInteger(linked.orderId) && isHidden(kind, current.get(linked.orderId) ?? linked));
+    return allOrdersHidden
+      ? { ...source, column: kind === 'bath' ? 'completed_baths' : 'completed_laminated' }
+      : source;
   });
 }
 
-function mdfBoardHiddenCardRuleMatches(
-  cardKind: MdfBoardHiddenCardKind,
-  orderIds: readonly number[],
-  rulesByKind: ReadonlyMap<MdfBoardHiddenCardKind, ReadonlySet<number>>,
-  orderStatusIdByOrderId: ReadonlyMap<number, number>,
-): boolean {
-  const allowedStatusIds = rulesByKind.get(cardKind);
-  if (!allowedStatusIds || allowedStatusIds.size === 0 || orderIds.length === 0) return false;
-  return orderIds.every((orderId) => {
-    const orderStatusId = orderStatusIdByOrderId.get(orderId);
-    return isPositiveInteger(orderStatusId) && allowedStatusIds.has(orderStatusId);
-  });
+/** Is one order hidden for this card kind: by the card rules when they are set, else by its order status. */
+function buildMdfHiddenOrderRule(
+  setting: MdfBoardHiddenStatusesSetting | null | undefined,
+  hiddenOrderStatusIds: ReadonlySet<number> | undefined,
+): (kind: MdfBoardHiddenCardKind, order: Parameters<typeof isCncOrderHiddenFromMdfBoard>[0]) => boolean {
+  if (!Array.isArray(setting?.cardRules)) {
+    return (_kind, order) => isCncOrderHiddenFromMdfBoard(order, hiddenOrderStatusIds);
+  }
+  const statusIdsByKind = new Map(
+    normalizeMdfBoardHiddenCardRules(setting).map((rule) => [rule.cardKind, new Set(rule.orderStatusIds)]),
+  );
+  return (kind, order) =>
+    isPositiveInteger(order.orderStatusId) && statusIdsByKind.get(kind)?.has(order.orderStatusId) === true;
 }
 
 function collectBazisCutSetOrderIds(bazisCutSet: CncTelegramBazisCutSetCard): number[] {
@@ -873,13 +887,6 @@ function collectBathOrderIds(bath: CncTelegramBathCard): number[] {
   if (bath.compositionComplete === false) return [];
   const orderIds = bath.items.map((item) => item.orderId);
   return orderIds.every(isPositiveInteger) ? normalizePositiveIntegerArray(orderIds) : [];
-}
-
-function isCncBathColumnKey(key: string): boolean {
-  return key === 'baths'
-    || key === 'baths_ready'
-    || key === 'baths_laminated'
-    || key === 'completed_baths';
 }
 
 export function collectCncOrderIds(columns: CncTelegramTodayColumn[]): number[] {

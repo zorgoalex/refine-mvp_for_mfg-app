@@ -162,6 +162,8 @@ import {
   cncOrderDetailSourceKeys,
   collectCncMdfOrderIds,
   collectCncOrderIds,
+  CNC_COLUMN_KEYS,
+  CNC_COLUMNS,
   DEFAULT_CNC_ORDER_SEARCH_PERIOD,
   DEFAULT_MDF_ORDER_CARD_SORT,
   DEFAULT_ORDER_STATUS_BOARD_SORT,
@@ -175,8 +177,11 @@ import {
   filterCncOrderCardsByPlannedOrderDate,
   filterCncTodayColumnsByOrders,
   filterCncTodayColumnsByPlannedOrderDate,
+  isCncBathColumnKey,
   isCncCardSummaryOnly,
+  isCncOrderColumnKey,
   isCncOrderHiddenFromMdfBoard,
+  isCncTerminalColumnKey,
   mergeOrderStatusBoardColumnPage,
   nonNegativeInteger,
   parseOrderStatusBoardViewState,
@@ -189,6 +194,7 @@ import {
   type CncOrderMissingDetail,
   type CncOrderSearchPeriod,
   type CncSearchedOrderItem,
+  type CncTelegramTodayDisplayColumnKey,
   type MdfBoardHiddenStatusesSetting,
   type OrderStatusBoardViewState,
 } from './model';
@@ -3749,12 +3755,6 @@ interface CncTelegramTodayColumnsProps {
   mdfHybrid?: { board: MdfHybridBoard; snapshot: MdfPublishedSnapshot } | null;
 }
 
-export type CncTelegramTodayDisplayColumnKey =
-  | CncTelegramTodayColumn['key']
-  | 'orders'
-  | 'orders_ready'
-  | 'orders_issued';
-
 type CncOrderDisplayColumnKey = Extract<
   CncTelegramTodayDisplayColumnKey,
   'orders' | 'orders_ready' | 'orders_issued'
@@ -4103,9 +4103,7 @@ const CncTelegramTodayColumns: React.FC<CncTelegramTodayColumnsProps> = ({
   }, []);
   const orderReadinessByOrderId = useMemo(
     () => {
-      const legacy = buildCncOrderReadiness(
-        applyCncManualMovesToColumns(readinessColumns, manualMoves), manualMoves, historicalReadinessSources,
-      );
+      const legacy = buildCncOrderReadiness(readinessColumns, manualMoves, historicalReadinessSources);
       // Hybrid: the same formula with the engine's MDF facts; unknown when the two reads disagree.
       return mdfHybrid
         ? buildMdfHybridOrderReadiness({ legacy, orderCards, snapshot: mdfHybrid.snapshot })
@@ -9041,55 +9039,32 @@ function resolveCncManualTarget(
   return target && isCncManualMoveAllowed(kind, target) ? target : autoColumn;
 }
 
+const CNC_CARD_COLUMN_FAMILY = {
+  packet: 'machine',
+  bazisCutSet: 'machine',
+  bath: 'bath',
+  order: 'order',
+} as const;
+
 export function cncManualMoveDestinations(
   kind: CncManualCardKind,
   sourceColumn: CncTelegramTodayDisplayColumnKey,
 ): Array<{ key: CncTelegramTodayDisplayColumnKey; title: string }> {
-  if (
-    (kind === 'packet' || kind === 'bazisCutSet')
-    && sourceColumn !== 'parsed'
-    && sourceColumn !== 'completed'
-    && sourceColumn !== 'completed_laminated'
-  ) {
-    return [];
-  }
-  const keys: Record<CncManualCardKind, CncTelegramTodayDisplayColumnKey[]> = {
-    packet: ['parsed', 'completed', 'completed_laminated'],
-    bazisCutSet: ['parsed', 'completed', 'completed_laminated'],
-    bath: ['baths', 'baths_ready', 'baths_laminated', 'completed_baths'],
-    order: ['orders', 'orders_ready', 'orders_issued'],
-  };
-  return keys[kind]
-    .filter((key) => key !== sourceColumn)
-    .map((key) => ({ key, title: cncColumnTitleByKey(key) }));
+  if (!isCncManualMoveAllowed(kind, sourceColumn)) return [];
+  return CNC_COLUMN_KEYS
+    .filter((key) => key !== sourceColumn && isCncManualMoveAllowed(kind, key))
+    .map((key) => ({ key, title: CNC_COLUMNS[key].title }));
 }
 
 export function isCncManualMoveAllowed(
   kind: CncManualCardKind,
   targetColumn: CncTelegramTodayDisplayColumnKey,
 ): boolean {
-  if (kind === 'packet' || kind === 'bazisCutSet') {
-    return targetColumn === 'parsed'
-      || targetColumn === 'completed'
-      || targetColumn === 'completed_laminated';
-  }
-  if (kind === 'bath') return isCncBathColumnKey(targetColumn);
-  return isCncOrderColumnKey(targetColumn);
+  return CNC_COLUMNS[targetColumn]?.family === CNC_CARD_COLUMN_FAMILY[kind];
 }
 
 function isCncManualColumnKey(value: string): value is CncTelegramTodayDisplayColumnKey {
-  return [
-    'parsed',
-    'completed',
-    'baths',
-    'baths_ready',
-    'completed_laminated',
-    'baths_laminated',
-    'completed_baths',
-    'orders',
-    'orders_ready',
-    'orders_issued',
-  ].includes(value);
+  return (CNC_COLUMN_KEYS as string[]).includes(value);
 }
 
 function isCncManualCardKind(value: string): value is CncManualCardKind {
@@ -9206,106 +9181,66 @@ export function buildCncOrderReadiness(
 ): Map<number, CncOrderReadiness> {
   const orders = new Map<number, Map<string, CncReadinessDetailTotals>>();
   const seenBathIds = new Set<string>();
-  const getDetail = (
-    orderId: number | null | undefined,
-    detailId: number | null | undefined,
-    detailNumber: number | null | undefined,
+  // Every source adds its items here. CNC files and BASIS sets contain independent portions of a position.
+  const addItem = (
+    kind: CncHistoricalReadinessSource['kind'],
+    column: CncTelegramTodayDisplayColumnKey,
+    item: {
+      orderId: number | null;
+      detailId: number | null;
+      detailNumber: number | null;
+      quantity: number;
+    },
     fallbackKey: string,
   ) => {
-    if (!Number.isInteger(orderId) || (orderId ?? 0) <= 0) return null;
-    const key = orderId as number;
-    let orderDetails = orders.get(key);
-    if (!orderDetails) {
-      orderDetails = new Map();
-      orders.set(key, orderDetails);
+    const orderId = positiveIntegerOrNull(item.orderId);
+    if (orderId === null) return;
+    const details = orders.get(orderId) ?? new Map<string, CncReadinessDetailTotals>();
+    orders.set(orderId, details);
+    const detailKey = cncReadinessDetailKey(item.detailId, item.detailNumber, fallbackKey);
+    const totals = details.get(detailKey) ?? { source: 0, cut: 0, bath: 0, rolled: 0 };
+    details.set(detailKey, totals);
+    const quantity = nonNegativeInteger(item.quantity);
+    const doneQuantity = CNC_COLUMNS[column]?.done ? quantity : 0;
+    if (kind === 'bath') {
+      totals.bath += quantity;
+      totals.rolled += doneQuantity;
+    } else {
+      totals.source += quantity;
+      totals.cut += doneQuantity;
     }
-    const detailKey = cncReadinessDetailKey(detailId, detailNumber, fallbackKey);
-    let current = orderDetails.get(detailKey);
-    if (current) return current;
-    current = {
-      bathTotal: 0,
-      packetTotal: 0,
-      packetCut: 0,
-      bazisCutTotal: 0,
-      bazisCutReady: 0,
-      rolled: 0,
-    };
-    orderDetails.set(detailKey, current);
-    return current;
   };
 
   for (const column of columns) {
     for (const packet of column.packets) {
       if (packet.rework) continue;
       if (!cncPacketCountsForMdfReadiness(packet)) continue;
-      const packetTarget = resolveCncManualTarget(
-        'packet',
-        packet.packetId,
-        column.key,
-        manualMoves,
-      );
+      const target = resolveCncManualTarget('packet', packet.packetId, column.key, manualMoves);
       for (const [index, item] of packet.items.entries()) {
-        const detail = getDetail(
-          item.matchOrderId ?? item.orderId,
-          item.matchDetailId,
-          item.detailNumber,
-          `packet:${packet.packetId}:${item.packetItemId}:${index}`,
-        );
-        if (!detail) continue;
-        const quantity = nonNegativeInteger(item.quantity);
-        detail.packetTotal += quantity;
-        if (packetTarget === 'completed' || packetTarget === 'completed_laminated') {
-          detail.packetCut += quantity;
-        }
+        addItem('packet', target, {
+          orderId: item.matchOrderId ?? item.orderId,
+          detailId: item.matchDetailId,
+          detailNumber: item.detailNumber,
+          quantity: item.quantity,
+        }, `packet:${packet.packetId}:${item.packetItemId}:${index}`);
       }
     }
 
     for (const bazisCutSet of column.bazisCutSets ?? []) {
-      const packetTarget = resolveCncManualTarget(
-        'bazisCutSet',
-        String(bazisCutSet.bazisCutSetId),
-        column.key,
-        manualMoves,
-      );
+      const setId = String(bazisCutSet.bazisCutSetId);
+      const target = resolveCncManualTarget('bazisCutSet', setId, column.key, manualMoves);
       for (const [index, item] of bazisCutSet.items.entries()) {
         if (!cncMaterialNameIsMdf(item.materialName)) continue;
-        const detail = getDetail(
-          item.orderId,
-          item.detailId,
-          item.detailNumber,
-          `bazis:${bazisCutSet.bazisCutSetId}:${index}`,
-        );
-        if (!detail) continue;
-        const quantity = nonNegativeInteger(item.quantity);
-        detail.bazisCutTotal += quantity;
-        if (packetTarget === 'completed' || packetTarget === 'completed_laminated') {
-          detail.bazisCutReady += quantity;
-        }
+        addItem('bazisCutSet', target, item, `bazis:${setId}:${index}`);
       }
     }
 
     for (const bath of column.baths) {
       if (seenBathIds.has(bath.bathCardId)) continue;
       seenBathIds.add(bath.bathCardId);
-      const bathTarget = resolveCncManualTarget(
-        'bath',
-        bath.bathCardId,
-        column.key,
-        manualMoves,
-      );
+      const target = resolveCncManualTarget('bath', bath.bathCardId, column.key, manualMoves);
       for (const [index, item] of bath.items.entries()) {
-        const detail = getDetail(
-          item.orderId,
-          item.detailId,
-          item.detailNumber,
-          `bath:${bath.bathCardId}:${item.bathItemId}:${index}`,
-        );
-        if (!detail) continue;
-        const quantity = nonNegativeInteger(item.quantity);
-        detail.bathTotal += quantity;
-        if (bathTarget === 'baths_laminated' || bathTarget === 'completed_baths') {
-          detail.rolled += quantity;
-        }
+        addItem('bath', target, item, `bath:${bath.bathCardId}:${item.bathItemId}:${index}`);
       }
     }
   }
@@ -9321,62 +9256,37 @@ export function buildCncOrderReadiness(
     seenSources.add(key);
     const target = resolveCncManualTarget(source.kind, source.cardId, source.column, manualMoves);
     for (const [index, item] of source.items.entries()) {
-      const detail = getDetail(item.orderId, item.detailId, item.detailNumber, `history:${key}:${index}`);
-      if (!detail) continue;
-      const quantity = nonNegativeInteger(item.quantity);
-      if (source.kind === 'bath') {
-        detail.bathTotal += quantity;
-        if (target === 'baths_laminated' || target === 'completed_baths') detail.rolled += quantity;
-      } else if (source.kind === 'packet') {
-        detail.packetTotal += quantity;
-        if (target === 'completed' || target === 'completed_laminated') detail.packetCut += quantity;
-      } else {
-        detail.bazisCutTotal += quantity;
-        if (target === 'completed' || target === 'completed_laminated') detail.bazisCutReady += quantity;
-      }
+      addItem(source.kind, target, item, `history:${key}:${index}`);
     }
   }
 
   const result = new Map<number, CncOrderReadiness>();
   for (const [orderId, details] of orders) {
-    const order = Array.from(details.values()).reduce(
-      (accumulator, detail) => {
-        // CNC files and BASIS sets contain independent portions of a position.
-        const sourceTotal = detail.packetTotal + detail.bazisCutTotal;
-        const sourceCut = Math.min(
-          detail.packetCut + detail.bazisCutReady,
-          sourceTotal,
-        );
-        accumulator.total += Math.max(sourceTotal, detail.bathTotal);
-        accumulator.cut += Math.max(0, sourceCut - detail.rolled);
-        accumulator.rolled += detail.rolled;
-        return accumulator;
-      },
-      { total: 0, cut: 0, rolled: 0 },
-    );
-    const totalDetails = order.total;
-    const rolledDetails = order.rolled;
-    const cutDetails = order.cut;
+    let totalDetails = 0;
+    let cutDetails = 0;
+    let rolledDetails = 0;
+    for (const { source, cut, bath, rolled } of details.values()) {
+      totalDetails += Math.max(source, bath);
+      cutDetails += Math.max(0, cut - rolled);
+      rolledDetails += rolled;
+    }
     result.set(orderId, {
       totalDetails,
       cutDetails,
       rolledDetails,
       remainingDetails: Math.max(0, totalDetails - cutDetails - rolledDetails),
-      positionQuantities: new Map(Array.from(details, ([key, detail]) => [key, {
-        cut: detail.packetCut + detail.bazisCutReady,
-        rolled: detail.rolled,
-      }])),
+      positionQuantities: new Map(Array.from(details, ([key, { cut, rolled }]) => [key, { cut, rolled }])),
     });
   }
   return result;
 }
 
 interface CncReadinessDetailTotals {
-  bathTotal: number;
-  packetTotal: number;
-  packetCut: number;
-  bazisCutTotal: number;
-  bazisCutReady: number;
+  /** Details in CNC files and BASIS sets, and how many of them are cut. */
+  source: number;
+  cut: number;
+  /** Details in baths, and how many of them are rolled. */
+  bath: number;
   rolled: number;
 }
 
@@ -9425,32 +9335,27 @@ export function splitCncOrderCardsByManualColumn(
   return result;
 }
 
+const CNC_ORDER_COLUMN_BY_STATUS_NAME = new Map<string, CncOrderDisplayColumnKey>([
+  ['в производстве', 'orders'],
+  ['готов', 'orders_ready'],
+  ['готов к выдаче', 'orders_ready'],
+  ['выдан', 'orders_issued'],
+]);
+
 export function resolveCncOrderStatusColumn(
   card: Pick<OrderStatusBoardCard, 'orderStatusName'>,
 ): CncOrderDisplayColumnKey | null {
-  const statusName = normalizeCncOrderStatusName(card.orderStatusName);
-  if (statusName === 'выдан') return 'orders_issued';
-  if (statusName === 'готов к выдаче' || statusName === 'готов') return 'orders_ready';
-  if (statusName === 'в производстве') return 'orders';
-  return null;
+  return CNC_ORDER_COLUMN_BY_STATUS_NAME.get(normalizeCncOrderStatusName(card.orderStatusName)) ?? null;
 }
 
 export function resolveCncOrderTargetStatus(
   statuses: ReadonlyArray<{ id: number; name: string }>,
   targetColumn: CncTelegramTodayDisplayColumnKey,
 ): { id: number; name: string } | null {
-  const acceptedNames = targetColumn === 'orders_issued'
-    ? new Set(['выдан'])
-    : targetColumn === 'orders_ready'
-      ? new Set(['готов', 'готов к выдаче'])
-      : targetColumn === 'orders'
-        ? new Set(['в производстве'])
-        : null;
-  if (!acceptedNames) return null;
   const matches = statuses.filter((status) =>
     Number.isSafeInteger(status.id)
     && status.id > 0
-    && acceptedNames.has(normalizeCncOrderStatusName(status.name)),
+    && CNC_ORDER_COLUMN_BY_STATUS_NAME.get(normalizeCncOrderStatusName(status.name)) === targetColumn,
   );
   return matches.length === 1 ? matches[0] : null;
 }
@@ -9701,19 +9606,7 @@ function cncColumnTitleByKey(
   columnKey: CncTelegramTodayDisplayColumnKey,
   fallback = '',
 ): string {
-  const titles: Record<CncTelegramTodayDisplayColumnKey, string> = {
-    parsed: 'Файлы на станке',
-    completed: 'Распилено',
-    baths: 'Карты ванн',
-    baths_ready: 'Готовы к закатке',
-    baths_laminated: 'Закатаны',
-    orders: 'Заказы',
-    orders_ready: 'Готов к выдаче',
-    orders_issued: 'Выдан',
-    completed_laminated: 'Распиленные файлы',
-    completed_baths: 'Завершенные ванны',
-  };
-  return titles[columnKey] ?? fallback;
+  return CNC_COLUMNS[columnKey]?.title ?? fallback;
 }
 
 interface CncColumnTotals {
@@ -9821,25 +9714,6 @@ function sumCncTotalItems(items: readonly CncSearchedOrderItem[]): { details: nu
     },
     { details: 0, areaM2: 0 },
   );
-}
-
-function isCncBathColumnKey(
-  columnKey: CncTelegramTodayDisplayColumnKey,
-): boolean {
-  return columnKey === 'baths'
-    || columnKey === 'baths_ready'
-    || columnKey === 'baths_laminated'
-    || columnKey === 'completed_baths';
-}
-
-function isCncOrderColumnKey(columnKey: string): columnKey is 'orders' | 'orders_ready' | 'orders_issued' {
-  return columnKey === 'orders' || columnKey === 'orders_ready' || columnKey === 'orders_issued';
-}
-
-function isCncTerminalColumnKey(
-  columnKey: CncTelegramTodayDisplayColumnKey,
-): boolean {
-  return columnKey === 'completed_laminated' || columnKey === 'completed_baths';
 }
 
 function cncItemAreaM2(item: CncSearchedOrderItem, quantity: number): number {

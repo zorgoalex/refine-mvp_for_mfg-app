@@ -162,7 +162,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('CncManualCardFrame');
     expect(page).toContain('isCncManualMoveAllowed(item.kind, columnKey)');
     expect(page).toContain('includeTerminalManualMoves: terminalColumnsVisible');
-    expect(page).toContain('applyCncManualMovesToColumns(readinessColumns, manualMoves)');
+    expect(page).toContain('buildCncOrderReadiness(readinessColumns, manualMoves, historicalReadinessSources)');
     expect(page).toContain('orderStatusBoardApi.listMdfManualMoves');
     expect(page).toContain('orderStatusBoardApi.upsertMdfManualMove');
     expect(page).toContain('fetchCncManualMoves');
@@ -292,8 +292,9 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('collectCncOrderIds(cncPeriodColumns)');
     expect(page).toContain('resolveCncOrderStatusColumn(card) === null');
     expect(page).toContain('const orderColumn = resolveCncOrderStatusColumn(card)\n      ??');
-    expect(page).toContain("if (statusName === 'выдан') return 'orders_issued';");
-    expect(page).toContain("if (statusName === 'готов к выдаче' || statusName === 'готов') return 'orders_ready';");
+    expect(page).toContain("['выдан', 'orders_issued'],");
+    expect(page).toContain("['готов', 'orders_ready'],");
+    expect(page).toContain("['готов к выдаче', 'orders_ready'],");
   });
 
   it('keeps order status badge in the header and overdue as a clock icon', () => {
@@ -707,9 +708,9 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('cncTelegramApi.consumePrefetchedToday');
     expect(page).not.toContain('workday ? { date: workday } : {}');
     expect(page).toContain('<CncTelegramTodayColumns');
-    expect(page).toContain("parsed: 'Файлы на станке'");
+    expect(model).toContain("parsed: { title: 'Файлы на станке'");
     expect(page).toContain('CncTelegramBathCardView');
-    expect(page).toContain("baths_ready: 'Готовы к закатке'");
+    expect(model).toContain("baths_ready: { title: 'Готовы к закатке'");
     expect(page).toContain('CNC_HISTORY_DAYS = 7');
     expect(page).toContain('aria-label="Дата CNC-работ"');
     expect(page).toContain('buildCncOrderFilterOptions');
@@ -786,8 +787,8 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toContain('.cnc-order-card__missing-summary::after');
     expect(css).toContain('.cnc-order-card__missing[open] .cnc-order-card__missing-summary::after');
     expect(page).toContain('cncColumnDisplayTitle(column)');
-    expect(page).toContain("baths: 'Карты ванн'");
-    expect(page).toContain("baths_ready: 'Готовы к закатке'");
+    expect(model).toContain("baths: { title: 'Карты ванн'");
+    expect(model).toContain("baths_ready: { title: 'Готовы к закатке'");
     expect(page).not.toContain('Строка не сопоставлена с ERP');
     expect(page).not.toContain('items={[{');
     expect(page).not.toContain("board: 'cnc");
@@ -1248,7 +1249,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(page).toContain('cncRelationsEnabled');
     expect(page).toContain('? buildCncRelationContext(cncShownDataColumns, cncOrderCards, activeCncRelation)');
     expect(page).toContain('? CNC_ORDER_DISPLAY_COLUMN_KEYS.map((key) => {');
-    expect(page).toContain("orders: 'Заказы'");
+    expect(model).toContain("orders: { title: 'Заказы'");
     expect(page).toContain('orderStatusBoardApi.consumePrefetchedGet(');
     expect(page).toContain('cncOrderStatusBoardQuery(chunk, sortPreference)');
     expect(page).toContain("operationalWindow: 'two_months'");
@@ -1337,11 +1338,11 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(css).toContain('.cnc-today-column--baths');
     expect(css).toContain('.cnc-today-column--baths_ready');
     expect(css).toContain('.cnc-today-column--baths_laminated');
-    expect(page).toContain("completed_baths: 'Завершенные ванны'");
+    expect(model).toContain("completed_baths: { title: 'Завершенные ванны'");
     expect(css).toContain('.cnc-today-column--orders_ready');
     expect(css).toContain('.cnc-today-column--orders_issued');
-    expect(page).toContain("orders_ready: 'Готов к выдаче'");
-    expect(page).toContain("orders_issued: 'Выдан'");
+    expect(model).toContain("orders_ready: { title: 'Готов к выдаче'");
+    expect(model).toContain("orders_issued: { title: 'Выдан'");
     expect(page).toContain('Распилено {cncReadiness.cutDetails}');
     expect(page).toContain('if (packet.rework) continue;');
     expect(page).toContain('if (!cncPacketCountsForMdfReadiness(packet)) continue;');
@@ -1519,7 +1520,7 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(columnVisibility).toContain("order: 'statusBoardOrder'");
     expect(columnVisibility).toContain("production: 'statusBoardProduction'");
     expect(columnVisibility).toContain("cnc_today: 'statusBoardCnc'");
-    expect(columnVisibility).toContain("{ key: 'orders', label: 'Заказы' }");
+    expect(model).toContain("orders: { title: 'Заказы'");
     expect(columnSettings).toContain('Настройка применяется только для вашей учётной записи.');
     expect(columnSettings).toContain('Настроить колонки доски');
     expect(columnSettings).toContain('<Checkbox');
@@ -1573,11 +1574,11 @@ describe('OrderStatusBoardPage UX guards', () => {
     expect(settings).toContain('updateCncMobileColumnScale(value as CncMobileColumnScale)');
     expect(page).toContain("'--status-board-cnc-mobile-font-scale'");
     expect(page).toContain("'--status-board-cnc-mobile-column-scale'");
-    expect(page).toContain("completed_laminated: 'Распиленные файлы'");
-    expect(page).toContain("completed_baths: 'Завершенные ванны'");
-    expect(page).toContain("baths_laminated: 'Закатаны'");
-    expect(page).toContain("orders_ready: 'Готов к выдаче'");
-    expect(page).toContain("orders_issued: 'Выдан'");
+    expect(model).toContain("completed_laminated: { title: 'Распиленные файлы'");
+    expect(model).toContain("completed_baths: { title: 'Завершенные ванны'");
+    expect(model).toContain("baths_laminated: { title: 'Закатаны'");
+    expect(model).toContain("orders_ready: { title: 'Готов к выдаче'");
+    expect(model).toContain("orders_issued: { title: 'Выдан'");
     expect(page).toContain('...terminalColumns');
     expect(page).toContain('cncMuted={mutedOrderIds.has(card.orderId)}');
     expect(css).toMatch(

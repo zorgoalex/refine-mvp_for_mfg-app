@@ -10,7 +10,7 @@
  *     compareCncOrderBoardCards (+ helpers), resolveCncManualTarget,
  *     isCncManualMoveAllowed, cncManualMoveStorageKey
  * and from `src/pages/orderStatusBoard/model.ts`:
- *   - indexCncOrderComposition, cncOrderDetailSourceKeys
+ *   - CNC_COLUMNS, indexCncOrderComposition, cncOrderDetailSourceKeys
  * and from `src/pages/orderStatusBoard/cncDetailedMachine.ts`:
  *   - cncMaterialNameIsMdf, cncPacketCountsForMdfReadiness
  *
@@ -212,32 +212,36 @@ export function legacyManualMoveStorageKey(kind: LegacyManualCardKind, cardId: s
   return `${kind}:${cardId}`;
 }
 
-function isOrderColumnKey(columnKey: string): columnKey is LegacyOrderColumnKey {
-  return columnKey === 'orders' || columnKey === 'orders_ready' || columnKey === 'orders_issued';
-}
+/** model.ts `CNC_COLUMNS` without the titles. */
+const LEGACY_COLUMNS: Record<LegacyDisplayColumnKey, {
+  family: 'machine' | 'bath' | 'order';
+  done?: true;
+  terminal?: true;
+}> = {
+  parsed: { family: 'machine' },
+  completed: { family: 'machine', done: true },
+  completed_laminated: { family: 'machine', done: true, terminal: true },
+  baths: { family: 'bath' },
+  baths_ready: { family: 'bath' },
+  baths_laminated: { family: 'bath', done: true },
+  completed_baths: { family: 'bath', done: true, terminal: true },
+  orders: { family: 'order' },
+  orders_ready: { family: 'order' },
+  orders_issued: { family: 'order' },
+};
 
-function isBathColumnKey(columnKey: LegacyDisplayColumnKey): boolean {
-  return columnKey === 'baths'
-    || columnKey === 'baths_ready'
-    || columnKey === 'baths_laminated'
-    || columnKey === 'completed_baths';
-}
-
-function isTerminalColumnKey(columnKey: LegacyDisplayColumnKey): boolean {
-  return columnKey === 'completed_laminated' || columnKey === 'completed_baths';
-}
+const LEGACY_CARD_COLUMN_FAMILY = {
+  packet: 'machine',
+  bazisCutSet: 'machine',
+  bath: 'bath',
+  order: 'order',
+} as const;
 
 export function isLegacyManualMoveAllowed(
   kind: LegacyManualCardKind,
   targetColumn: LegacyDisplayColumnKey,
 ): boolean {
-  if (kind === 'packet' || kind === 'bazisCutSet') {
-    return targetColumn === 'parsed'
-      || targetColumn === 'completed'
-      || targetColumn === 'completed_laminated';
-  }
-  if (kind === 'bath') return isBathColumnKey(targetColumn);
-  return isOrderColumnKey(targetColumn);
+  return LEGACY_COLUMNS[targetColumn]?.family === LEGACY_CARD_COLUMN_FAMILY[kind];
 }
 
 /** Browser `resolveCncManualTarget`: the column a source card is shown in after its manual move. */
@@ -247,7 +251,7 @@ export function resolveLegacyManualTarget(
   autoColumn: LegacyDisplayColumnKey,
   manualMoves: LegacyManualMoveState,
 ): LegacyDisplayColumnKey {
-  if (kind === 'order' || isTerminalColumnKey(autoColumn)) return autoColumn;
+  if (kind === 'order' || LEGACY_COLUMNS[autoColumn]?.terminal) return autoColumn;
   const target = manualMoves[legacyManualMoveStorageKey(kind, cardId)];
   return target && isLegacyManualMoveAllowed(kind, target) ? target : autoColumn;
 }
@@ -294,11 +298,11 @@ export function legacyOrderDetailSourceKeys(
 // ---------------------------------------------------------------------------
 
 interface ReadinessDetailTotals {
-  bathTotal: number;
-  packetTotal: number;
-  packetCut: number;
-  bazisCutTotal: number;
-  bazisCutReady: number;
+  /** Details in CNC files and BASIS sets, and how many of them are cut. */
+  source: number;
+  cut: number;
+  /** Details in baths, and how many of them are rolled. */
+  bath: number;
   rolled: number;
 }
 
@@ -321,106 +325,66 @@ export function buildLegacyOrderReadiness(
 ): Map<number, LegacyOrderReadiness> {
   const orders = new Map<number, Map<string, ReadinessDetailTotals>>();
   const seenBathIds = new Set<string>();
-  const getDetail = (
-    orderId: number | null | undefined,
-    detailId: number | null | undefined,
-    detailNumber: number | null | undefined,
+  // Every source adds its items here. CNC files and BASIS sets contain independent portions of a position.
+  const addItem = (
+    kind: LegacyHistoricalReadinessSource['kind'],
+    column: LegacyDisplayColumnKey,
+    item: {
+      orderId: number | null;
+      detailId: number | null;
+      detailNumber: number | null;
+      quantity: number;
+    },
     fallbackKey: string,
   ) => {
-    if (!Number.isInteger(orderId) || (orderId ?? 0) <= 0) return null;
-    const key = orderId as number;
-    let orderDetails = orders.get(key);
-    if (!orderDetails) {
-      orderDetails = new Map();
-      orders.set(key, orderDetails);
+    const orderId = positiveIntegerOrNull(item.orderId);
+    if (orderId === null) return;
+    const details = orders.get(orderId) ?? new Map<string, ReadinessDetailTotals>();
+    orders.set(orderId, details);
+    const detailKey = legacyReadinessDetailKey(item.detailId, item.detailNumber, fallbackKey);
+    const totals = details.get(detailKey) ?? { source: 0, cut: 0, bath: 0, rolled: 0 };
+    details.set(detailKey, totals);
+    const quantity = nonNegativeInteger(item.quantity);
+    const doneQuantity = LEGACY_COLUMNS[column]?.done ? quantity : 0;
+    if (kind === 'bath') {
+      totals.bath += quantity;
+      totals.rolled += doneQuantity;
+    } else {
+      totals.source += quantity;
+      totals.cut += doneQuantity;
     }
-    const detailKey = legacyReadinessDetailKey(detailId, detailNumber, fallbackKey);
-    let current = orderDetails.get(detailKey);
-    if (current) return current;
-    current = {
-      bathTotal: 0,
-      packetTotal: 0,
-      packetCut: 0,
-      bazisCutTotal: 0,
-      bazisCutReady: 0,
-      rolled: 0,
-    };
-    orderDetails.set(detailKey, current);
-    return current;
   };
 
   for (const column of columns) {
     for (const packet of column.packets) {
       if (packet.rework) continue;
       if (!legacyPacketCountsForMdfReadiness(packet)) continue;
-      const packetTarget = resolveLegacyManualTarget(
-        'packet',
-        packet.packetId,
-        column.key,
-        manualMoves,
-      );
+      const target = resolveLegacyManualTarget('packet', packet.packetId, column.key, manualMoves);
       for (const [index, item] of packet.items.entries()) {
-        const detail = getDetail(
-          item.matchOrderId ?? item.orderId,
-          item.matchDetailId,
-          item.detailNumber,
-          `packet:${packet.packetId}:${item.packetItemId}:${index}`,
-        );
-        if (!detail) continue;
-        const quantity = nonNegativeInteger(item.quantity);
-        detail.packetTotal += quantity;
-        if (packetTarget === 'completed' || packetTarget === 'completed_laminated') {
-          detail.packetCut += quantity;
-        }
+        addItem('packet', target, {
+          orderId: item.matchOrderId ?? item.orderId,
+          detailId: item.matchDetailId,
+          detailNumber: item.detailNumber,
+          quantity: item.quantity,
+        }, `packet:${packet.packetId}:${item.packetItemId}:${index}`);
       }
     }
 
     for (const bazisCutSet of column.bazisCutSets ?? []) {
-      const packetTarget = resolveLegacyManualTarget(
-        'bazisCutSet',
-        String(bazisCutSet.bazisCutSetId),
-        column.key,
-        manualMoves,
-      );
+      const setId = String(bazisCutSet.bazisCutSetId);
+      const target = resolveLegacyManualTarget('bazisCutSet', setId, column.key, manualMoves);
       for (const [index, item] of bazisCutSet.items.entries()) {
         if (!legacyMaterialNameIsMdf(item.materialName)) continue;
-        const detail = getDetail(
-          item.orderId,
-          item.detailId,
-          item.detailNumber,
-          `bazis:${bazisCutSet.bazisCutSetId}:${index}`,
-        );
-        if (!detail) continue;
-        const quantity = nonNegativeInteger(item.quantity);
-        detail.bazisCutTotal += quantity;
-        if (packetTarget === 'completed' || packetTarget === 'completed_laminated') {
-          detail.bazisCutReady += quantity;
-        }
+        addItem('bazisCutSet', target, item, `bazis:${setId}:${index}`);
       }
     }
 
     for (const bath of column.baths) {
       if (seenBathIds.has(bath.bathCardId)) continue;
       seenBathIds.add(bath.bathCardId);
-      const bathTarget = resolveLegacyManualTarget(
-        'bath',
-        bath.bathCardId,
-        column.key,
-        manualMoves,
-      );
+      const target = resolveLegacyManualTarget('bath', bath.bathCardId, column.key, manualMoves);
       for (const [index, item] of bath.items.entries()) {
-        const detail = getDetail(
-          item.orderId,
-          item.detailId,
-          item.detailNumber,
-          `bath:${bath.bathCardId}:${item.bathItemId}:${index}`,
-        );
-        if (!detail) continue;
-        const quantity = nonNegativeInteger(item.quantity);
-        detail.bathTotal += quantity;
-        if (bathTarget === 'baths_laminated' || bathTarget === 'completed_baths') {
-          detail.rolled += quantity;
-        }
+        addItem('bath', target, item, `bath:${bath.bathCardId}:${item.bathItemId}:${index}`);
       }
     }
   }
@@ -436,51 +400,26 @@ export function buildLegacyOrderReadiness(
     seenSources.add(key);
     const target = resolveLegacyManualTarget(source.kind, source.cardId, source.column, manualMoves);
     for (const [index, item] of source.items.entries()) {
-      const detail = getDetail(item.orderId, item.detailId, item.detailNumber, `history:${key}:${index}`);
-      if (!detail) continue;
-      const quantity = nonNegativeInteger(item.quantity);
-      if (source.kind === 'bath') {
-        detail.bathTotal += quantity;
-        if (target === 'baths_laminated' || target === 'completed_baths') detail.rolled += quantity;
-      } else if (source.kind === 'packet') {
-        detail.packetTotal += quantity;
-        if (target === 'completed' || target === 'completed_laminated') detail.packetCut += quantity;
-      } else {
-        detail.bazisCutTotal += quantity;
-        if (target === 'completed' || target === 'completed_laminated') detail.bazisCutReady += quantity;
-      }
+      addItem(source.kind, target, item, `history:${key}:${index}`);
     }
   }
 
   const result = new Map<number, LegacyOrderReadiness>();
   for (const [orderId, details] of orders) {
-    const order = Array.from(details.values()).reduce(
-      (accumulator, detail) => {
-        // CNC files and BASIS sets contain independent portions of a position.
-        const sourceTotal = detail.packetTotal + detail.bazisCutTotal;
-        const sourceCut = Math.min(
-          detail.packetCut + detail.bazisCutReady,
-          sourceTotal,
-        );
-        accumulator.total += Math.max(sourceTotal, detail.bathTotal);
-        accumulator.cut += Math.max(0, sourceCut - detail.rolled);
-        accumulator.rolled += detail.rolled;
-        return accumulator;
-      },
-      { total: 0, cut: 0, rolled: 0 },
-    );
-    const totalDetails = order.total;
-    const rolledDetails = order.rolled;
-    const cutDetails = order.cut;
+    let totalDetails = 0;
+    let cutDetails = 0;
+    let rolledDetails = 0;
+    for (const { source, cut, bath, rolled } of details.values()) {
+      totalDetails += Math.max(source, bath);
+      cutDetails += Math.max(0, cut - rolled);
+      rolledDetails += rolled;
+    }
     result.set(orderId, {
       totalDetails,
       cutDetails,
       rolledDetails,
       remainingDetails: Math.max(0, totalDetails - cutDetails - rolledDetails),
-      positionQuantities: new Map(Array.from(details, ([key, detail]) => [key, {
-        cut: detail.packetCut + detail.bazisCutReady,
-        rolled: detail.rolled,
-      }])),
+      positionQuantities: new Map(Array.from(details, ([key, { cut, rolled }]) => [key, { cut, rolled }])),
     });
   }
   return result;
@@ -566,14 +505,17 @@ export function normalizeLegacyOrderStatusName(value: string | null | undefined)
   return (value ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru-RU');
 }
 
+const LEGACY_ORDER_COLUMN_BY_STATUS_NAME = new Map<string, LegacyOrderColumnKey>([
+  ['в производстве', 'orders'],
+  ['готов', 'orders_ready'],
+  ['готов к выдаче', 'orders_ready'],
+  ['выдан', 'orders_issued'],
+]);
+
 export function resolveLegacyOrderStatusColumn(
   card: Pick<LegacyOrderCard, 'orderStatusName'>,
 ): LegacyOrderColumnKey | null {
-  const statusName = normalizeLegacyOrderStatusName(card.orderStatusName);
-  if (statusName === 'выдан') return 'orders_issued';
-  if (statusName === 'готов к выдаче' || statusName === 'готов') return 'orders_ready';
-  if (statusName === 'в производстве') return 'orders';
-  return null;
+  return LEGACY_ORDER_COLUMN_BY_STATUS_NAME.get(normalizeLegacyOrderStatusName(card.orderStatusName)) ?? null;
 }
 
 function formatOrderNumber(card: Pick<LegacyOrderCard, 'orderId'> & Partial<Pick<LegacyOrderCard, 'orderName'>>): string {

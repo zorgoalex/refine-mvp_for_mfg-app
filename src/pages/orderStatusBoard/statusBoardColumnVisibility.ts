@@ -1,5 +1,5 @@
 import type { OrderDetailColumnDefinition } from '../orders/components/tables/OrderDetailColumnSettings';
-import type { OrderStatusBoardVisualFlow } from './model';
+import { CNC_COLUMN_KEYS, CNC_COLUMNS, isCncTerminalColumnKey, type OrderStatusBoardVisualFlow } from './model';
 
 export const STATUS_BOARD_COLUMN_PREFERENCE_KEYS: Record<
   OrderStatusBoardVisualFlow,
@@ -16,21 +16,12 @@ export const STATUS_BOARD_LABELS: Record<OrderStatusBoardVisualFlow, string> = {
   cnc_today: 'МДФ-работы',
 };
 
-export const CNC_STATUS_BOARD_COLUMN_DEFINITIONS: OrderDetailColumnDefinition[] = [
-  { key: 'parsed', label: 'Файлы на станке' },
-  { key: 'completed', label: 'Распилено' },
-  { key: 'baths', label: 'Карты ванн' },
-  { key: 'baths_ready', label: 'Готовы к закатке' },
-  { key: 'baths_laminated', label: 'Закатаны' },
-  { key: 'orders', label: 'Заказы' },
-  { key: 'orders_ready', label: 'Готов к выдаче' },
-  { key: 'orders_issued', label: 'Выдан' },
-];
+export const CNC_STATUS_BOARD_COLUMN_DEFINITIONS: OrderDetailColumnDefinition[] = CNC_COLUMN_KEYS
+  .filter((key) => !isCncTerminalColumnKey(key))
+  .map((key) => ({ key, label: CNC_COLUMNS[key].title }));
 
-export const CNC_TERMINAL_COLUMN_DEFINITIONS = [
-  { key: 'completed_laminated', label: 'Распиленные файлы' },
-  { key: 'completed_baths', label: 'Завершенные ванны' },
-] as const;
+export const CNC_TERMINAL_COLUMN_DEFINITIONS = (['completed_laminated', 'completed_baths'] as const)
+  .map((key) => ({ key, label: CNC_COLUMNS[key].title }));
 
 export function filterVisibleStatusBoardColumns<T extends { key: string }>(
   columns: readonly T[],

@@ -154,7 +154,8 @@ export function generateReadinessBoard(seed: number): ReadinessBoard {
       kind,
       cardId: `${{ packet: 'P', bazisCutSet: '', bath: 'V' }[kind]}${int(1, 5)}`,
       column: kind === 'bath' ? pick(BATH_COLUMNS) : pick(FILE_COLUMNS),
-      linkedOrders: owners.map((orderId) => ({ orderId, ...pick(STATUSES) })),
+      // As the server sends it: one entry, so one status, per order.
+      linkedOrders: [...new Set(owners)].map((orderId) => ({ orderId, ...pick(STATUSES) })),
       items,
     };
   });
