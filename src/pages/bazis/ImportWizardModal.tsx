@@ -1,7 +1,7 @@
 import { humanNameError } from '@shared/human-name';
 import { decodeXmlText } from '@shared/xml-text';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { InboxOutlined, LinkOutlined, LoadingOutlined, CheckCircleOutlined, MinusOutlined } from '@ant-design/icons';
+import { InboxOutlined, LinkOutlined, LoadingOutlined, CheckCircleOutlined, CloudUploadOutlined, MinusOutlined } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useSelect } from '../../ui/refineSelect';
 import { Alert, Button, Descriptions, Input, Modal, Radio, Select, Space, Spin, Steps, Tree, Typography, Upload, message } from 'antd';
@@ -141,6 +141,8 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
   const [summary, setSummary] = useState<SummaryState | null>(null);
   const [unmappedMaterials, setUnmappedMaterials] = useState<UnmappedMaterialRow[]>([]);
   const [mappingValues, setMappingValues] = useState<Record<string, MaterialMappingValue>>({});
+  // Rows filled by likeness of the names (MaterialMappingStep), until the person changes them or a saved mapping comes.
+  const [autoMappingKeys, setAutoMappingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [mappingLoading, setMappingLoading] = useState(false);
 
   const orderFormData = useOrderFormData();
@@ -160,7 +162,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
     const items: Array<{ key: StepKey; title: string; icon: React.ReactNode }> = [
       { key: 'file', title: 'Файл', icon: <InboxOutlined /> },
       { key: 'binding', title: 'Привязка', icon: <LinkOutlined /> },
-      { key: 'import', title: 'Импорт', icon: <LoadingOutlined /> },
+      { key: 'import', title: 'Импорт', icon: importLoading ? <LoadingOutlined /> : <CloudUploadOutlined /> },
     ];
 
     if (unmappedMaterials.length > 0) {
@@ -169,9 +171,17 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
 
     items.push({ key: 'summary', title: 'Готово', icon: <CheckCircleOutlined /> });
     return items;
-  }, [unmappedMaterials.length]);
+  }, [importLoading, unmappedMaterials.length]);
 
   const currentStepIndex = steps.findIndex((step) => step.key === currentStep);
+
+  // People work with names: the ERP project is shown by its code and name, never by its internal number.
+  const erpProjectLabel = (projectId: number, fallbackName?: string | null): string | null => {
+    const project = erpProjects.find((item) => item.projectId === projectId);
+    if (project) return `${project.code} · ${project.name}`;
+    if (fallbackName?.trim()) return fallbackName.trim();
+    return bindingMode === 'new' && summary?.projectId === projectId && newProjectName.trim() ? newProjectName.trim() : null;
+  };
 
   useEffect(() => {
     if (!isTabActive && open && !minimized) {
@@ -210,6 +220,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
     setSummary(null);
     setUnmappedMaterials([]);
     setMappingValues({});
+    setAutoMappingKeys(new Set());
     setMappingLoading(false);
   }, []);
 
@@ -422,10 +433,14 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
           return;
         }
 
+        // A saved mapping wins over a value picked by likeness; the person's own choice wins over both.
+        const saved = buildMappingValueState(response);
+        const auto = autoMappingKeysRef.current;
         setMappingValues((prev) => ({
-          ...buildMappingValueState(response),
-          ...prev,
+          ...saved,
+          ...Object.fromEntries(Object.entries(prev).filter(([key]) => !(auto.has(key) && key in saved))),
         }));
+        setAutoMappingKeys((prev) => new Set([...prev].filter((key) => !(key in saved))));
       } catch {
         // Non-blocking.
       }
@@ -437,6 +452,22 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       cancelled = true;
     };
   }, [currentStep, unmappedMaterials]);
+
+  const autoMappingKeysRef = useRef(autoMappingKeys);
+  autoMappingKeysRef.current = autoMappingKeys;
+  const mappingValuesRef = useRef(mappingValues);
+  mappingValuesRef.current = mappingValues;
+  const handleMappingChange = useCallback((mappingKey: string, nextValue: MaterialMappingValue, meta?: { auto: boolean }) => {
+    // A value picked by likeness never replaces one that is already there.
+    if (meta?.auto && mappingValuesRef.current[mappingKey] != null) return;
+    setMappingValues((prev) => ({ ...prev, [mappingKey]: nextValue }));
+    setAutoMappingKeys((prev) => {
+      if (Boolean(meta?.auto) === prev.has(mappingKey)) return prev;
+      const next = new Set(prev);
+      if (meta?.auto) next.add(mappingKey); else next.delete(mappingKey);
+      return next;
+    });
+  }, []);
 
   const applyImportResponse = (response: BazisImportResponse) => {
     setSummary({
@@ -558,6 +589,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       setSummary(null);
       setUnmappedMaterials([]);
       setMappingValues({});
+      setAutoMappingKeys(new Set());
       setImportErrorText(null);
       setCurrentStep('binding');
       return;
@@ -692,7 +724,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                 onChange={(value) => setSelectedBazisProjectId(value)}
                 options={bazisProjects.map((item) => ({
                   value: item.bazisProjectId,
-                  label: `${item.name} · ERP #${item.projectId}`,
+                  label: erpProjectLabel(item.projectId, item.projectName) ? `${item.name} · ${erpProjectLabel(item.projectId, item.projectName)}` : item.name,
                 }))}
               />
             ) : null}
@@ -819,9 +851,8 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
           <MaterialMappingStep
             items={unmappedMaterials}
             values={mappingValues}
-            onChange={(mappingKey, nextValue) => {
-              setMappingValues((prev) => ({ ...prev, [mappingKey]: nextValue }));
-            }}
+            autoKeys={autoMappingKeys}
+            onChange={handleMappingChange}
           />
         ) : null}
 
@@ -836,8 +867,8 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
 
             <Descriptions bordered size="small" column={1}>
               <Descriptions.Item label="XML-проект">{summary.bazisProjectName}</Descriptions.Item>
-              <Descriptions.Item label="ERP-проект">#{summary.projectId}</Descriptions.Item>
-              <Descriptions.Item label="Ревизия">#{summary.revisionNo}</Descriptions.Item>
+              <Descriptions.Item label="ERP-проект">{erpProjectLabel(summary.projectId) ?? '—'}</Descriptions.Item>
+              <Descriptions.Item label="Ревизия">{summary.revisionNo}</Descriptions.Item>
               {Object.entries(summary.summary).map(([key, value]) => {
                 const breakdownKey = SUMMARY_BREAKDOWN_KEYS[key];
                 const items = breakdownKey ? preview?.breakdown?.[breakdownKey] ?? [] : [];

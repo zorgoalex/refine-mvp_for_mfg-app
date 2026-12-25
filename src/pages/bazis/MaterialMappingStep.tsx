@@ -1,5 +1,6 @@
 import { Table } from '../../ui/tooltipDelay';
-import React, { useMemo } from 'react';
+import { suggestFuzzyMatch } from '@shared/fuzzy-match';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useList } from '@refinedev/core';
 import { Alert, Select, Space, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -39,7 +40,10 @@ interface MaterialMappingStepProps {
   items: UnmappedMaterialRow[];
   /** Keyed by materialMappingKey(row) — НЕ по одному имени. */
   values: Record<string, MaterialMappingValue>;
-  onChange: (mappingKey: string, nextValue: MaterialMappingValue) => void;
+  /** `auto` — the value was picked by likeness of the names, not by the person. */
+  onChange: (mappingKey: string, nextValue: MaterialMappingValue, meta?: { auto: boolean }) => void;
+  /** Rows whose value was picked automatically and not confirmed or changed yet. */
+  autoKeys?: ReadonlySet<string>;
 }
 
 interface SheetMaterialRecord {
@@ -67,6 +71,7 @@ export const MaterialMappingStep: React.FC<MaterialMappingStepProps> = ({
   items,
   values,
   onChange,
+  autoKeys,
 }) => {
   const orderFormData = useOrderFormData();
   const useBackendReferences = orderFormData.enabled;
@@ -143,6 +148,29 @@ export const MaterialMappingStep: React.FC<MaterialMappingStepProps> = ({
     }));
   }, [millingTypesData?.data, orderFormData.references.millingTypes, useBackendReferences]);
 
+  // A row without a value gets the reference entry whose name is the most alike (once per row, when its list is
+  // loaded): the person checks it instead of searching the list.
+  const suggestedKeysRef = useRef(new Set<string>());
+  useEffect(() => {
+    const optionsByKind = { sheet: sheetOptions, film: filmOptions, edge: edgeOptions, milling: millingOptions };
+    for (const item of items) {
+      const key = materialMappingKey(item);
+      const sourceKind = normalizeKind(item.kindGuess);
+      if (sourceKind == null || suggestedKeysRef.current.has(key)) continue;
+      const options = optionsByKind[sourceKind];
+      if (options.length === 0) continue;
+      suggestedKeysRef.current.add(key);
+      if (values[key] != null) continue;
+      const match = suggestFuzzyMatch(
+        item.name,
+        options.map((option) => ({ value: Number(option.value), label: String(option.label ?? '') })),
+      );
+      if (match && Number.isInteger(match.value)) {
+        onChange(key, { targetKind: sourceKind, targetId: match.value }, { auto: true });
+      }
+    }
+  }, [edgeOptions, filmOptions, items, millingOptions, onChange, sheetOptions, values]);
+
   const columns = useMemo<ColumnsType<UnmappedMaterialRow>>(
     () => [
       {
@@ -184,6 +212,7 @@ export const MaterialMappingStep: React.FC<MaterialMappingStepProps> = ({
           }
 
           return (
+            <Space direction="vertical" size={2} style={{ width: '100%' }}>
             <Select
               style={{ width: '100%' }}
               showSearch
@@ -211,11 +240,15 @@ export const MaterialMappingStep: React.FC<MaterialMappingStepProps> = ({
                 });
               }}
             />
+            {autoKeys?.has(materialMappingKey(record)) ? (
+              <Text type="secondary" style={{ fontSize: 12 }}>Подобрано автоматически — проверьте</Text>
+            ) : null}
+            </Space>
           );
         },
       },
     ],
-    [edgeOptions, filmOptions, millingOptions, onChange, sheetOptions, values],
+    [autoKeys, edgeOptions, filmOptions, millingOptions, onChange, sheetOptions, values],
   );
 
   if (useBackendReferences && orderFormData.error) {
@@ -227,7 +260,7 @@ export const MaterialMappingStep: React.FC<MaterialMappingStepProps> = ({
       <Alert
         type="info"
         showIcon
-        message="Сопоставьте материалы и фрезеровки Базиса со справочниками ERP или явно пропустите ненужные позиции."
+        message="Сопоставьте материалы и фрезеровки Базиса со справочниками ERP или явно пропустите ненужные позиции. Похожие по названию позиции справочника подставлены автоматически — проверьте их."
       />
       <Table
         rowKey={(record) => materialMappingKey(record)}

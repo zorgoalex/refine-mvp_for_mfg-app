@@ -78,6 +78,8 @@ describe.each([true, false])('material options backend=%s', enabled => {
     act(() => selects[1].props.onChange('ignore'));
     act(() => selects[2].props.onChange(4));
     expect(onChange.mock.calls).toEqual([
+      // the row without a value got the entry with the most alike name
+      ['edge:тест', { targetKind: 'edge', targetId: 4 }, { auto: true }],
       ['sheet:тест', { targetKind: 'sheet', targetId: 1 }],
       ['film:тест', { targetKind: 'ignore', targetId: null }],
       ['edge:тест', { targetKind: 'edge', targetId: 4 }],
@@ -98,6 +100,26 @@ describe.each([true, false])('milling mapping backend=%s', enabled => {
     ]);
     act(() => select.props.onChange(666));
     expect(onChange).toHaveBeenCalledWith('milling:выборка по фото', { targetKind: 'milling', targetId: 666 });
+  });
+});
+
+describe('automatic choice by likeness of the names', () => {
+  it('fills a row without a value once, marks it and leaves filled rows alone', () => {
+    const onChange = vi.fn();
+    const rows = [
+      { name: 'Выборка по фото', kindGuess: 'milling', usageCount: 4 },
+      { name: 'Тест  ПЛЁНКИ', kindGuess: 'film', usageCount: 2 },
+      { name: 'Орех тёмный', kindGuess: 'edge', usageCount: 1 },
+    ];
+    const values = { 'film:тест  плёнки': { targetKind: 'ignore' as const, targetId: null } };
+    act(() => { tree = create(<MaterialMappingStep items={rows} values={values} onChange={onChange} autoKeys={new Set(['milling:выборка по фото'])} />); });
+    expect(onChange.mock.calls).toEqual([
+      ['milling:выборка по фото', { targetKind: 'milling', targetId: 666 }, { auto: true }],
+    ]);
+    // a re-render (new values) does not suggest again
+    act(() => tree.update(<MaterialMappingStep items={rows} values={{ ...values }} onChange={onChange} autoKeys={new Set(['milling:выборка по фото'])} />));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(tree.root.findAll((node) => (node.type as unknown) === 'span' && node.children.join('') === 'Подобрано автоматически — проверьте')).toHaveLength(1);
   });
 });
 

@@ -100,12 +100,15 @@ export function parseXmlPreview(xmlText: string): XmlPreviewResult {
     if (objectType === 'Панель') recordMaterial('лист', mainName);
     if (objectType === 'Фурнитура') recordMaterial('фурнитура', mainName);
 
-    for (const faceKey of ['ОблицовкаПласти1', 'ОблицовкаПласти2']) {
-      const face = childByTag(element, faceKey);
-      if (!face) continue;
-      for (const plast of directChildren(face, 'Пласть')) {
-        recordMaterial('плёнка', formatBazisFaceFilmName(textOfChild(plast, 'Наименование')));
-      }
+    // Плёнка из свойств панели («Пленка», иначе «Пленка (обр)»), иначе плёнки пластей — тот же выбор, что в backend.
+    const faceFilms = faceFilmNames(element);
+    const propertyFilm = objectType === 'Панель'
+      ? pickBazisPanelPropertyFilmName(userPropertyValue(element, 'пленка') ?? userPropertyValue(element, 'пленка (обр)'), faceFilms)
+      : null;
+    if (propertyFilm) {
+      recordMaterial('плёнка', propertyFilm);
+    } else {
+      for (const film of faceFilms) recordMaterial('плёнка', formatBazisFaceFilmName(film));
     }
 
     for (const edgeKey of ['СписокКромок1', 'СписокКромок2', 'СписокКромок3', 'СписокКромок4']) {
@@ -184,6 +187,57 @@ export function formatBazisFaceFilmName(value: string | null): string | null {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   return lines.length > 0 ? lines.join('; ') : null;
+}
+
+function filmLines(value: string): string[] {
+  return value.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+function normalizeFilmName(value: string): string {
+  return value.trim().toLocaleLowerCase('ru-RU').replace(/ё/g, 'е').replace(/\s+/g, ' ');
+}
+
+/** Названия плёнок обеих пластей панели, как они записаны в XML. */
+function faceFilmNames(element: Element): string[] {
+  const names: string[] = [];
+  for (const faceKey of ['ОблицовкаПласти1', 'ОблицовкаПласти2']) {
+    const face = childByTag(element, faceKey);
+    if (!face) continue;
+    for (const plast of directChildren(face, 'Пласть')) {
+      const name = textOfChild(plast, 'Наименование');
+      if (name) names.push(name);
+    }
+  }
+  return names;
+}
+
+function userPropertyValue(element: Element, acceptedName: string): string | null {
+  const nested = childByTag(element, 'ПользовательскиеСвойства');
+  const properties = [...(nested ? directChildren(nested, 'Свойство') : []), ...directChildren(element, 'Свойство')];
+  for (const property of properties) {
+    const name = textOfChild(property, 'Имя') ?? textOfChild(property, 'Наименование');
+    if (!name || normalizeFilmName(name) !== acceptedName) continue;
+    const value = textOfChild(property, 'Значение');
+    if (value) return value;
+  }
+  return null;
+}
+
+/**
+ * Зеркало backend bazisPanelPropertyFilmName: плёнка из свойства «Пленка», иначе «Пленка (обр)»; если на пласти та же
+ * плёнка записана с поставщиком — берётся «Название; Поставщик».
+ */
+export function pickBazisPanelPropertyFilmName(propertyFilm: string | null, faceFilms: readonly string[]): string | null {
+  if (!propertyFilm) return null;
+  const lines = filmLines(propertyFilm);
+  if (lines.length === 0) return null;
+  if (lines.length > 1) return lines.join('; ');
+  const wanted = normalizeFilmName(lines[0]);
+  for (const film of faceFilms) {
+    const faceLines = filmLines(film);
+    if (faceLines.length > 1 && normalizeFilmName(faceLines[0]) === wanted) return faceLines.join('; ');
+  }
+  return propertyFilm;
 }
 
 /** «Радиусная вытяжка.b3d» → «Радиусная вытяжка» (зеркало backend). */
