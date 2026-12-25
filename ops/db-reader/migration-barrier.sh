@@ -177,10 +177,14 @@ dbr_replica_container() {
 
 dbr_replica_psql() {
   # same superuser and database as the primary (the replica is a physical copy); local socket inside the container
+  # The query travels in the environment, so the command needs no stdin — and must not inherit one: `timeout` runs
+  # its child in a background process group, where `docker exec -i` reading the operator's terminal is stopped by
+  # SIGTTIN for good and the limit never fires (a production run hung this way with the connector paused).
+  # Hence no -i, stdin from /dev/null, and -k so that even a stopped child ends.
   local replica="$1" sql="$2"
-  timeout 30 docker exec -i -e DBR_U="$DBR_SUPERUSER" -e DBR_D="$DBR_DATABASE" -e DBR_Q="$sql" \
+  timeout -k 5 30 docker exec -e DBR_U="$DBR_SUPERUSER" -e DBR_D="$DBR_DATABASE" -e DBR_Q="$sql" \
     -e PGOPTIONS="$(dbr_replica_pgoptions)" "$replica" \
-    sh -c 'psql -X -U "$DBR_U" -d "$DBR_D" -v ON_ERROR_STOP=1 -qtA -c "$DBR_Q"'
+    sh -c 'psql -X -U "$DBR_U" -d "$DBR_D" -v ON_ERROR_STOP=1 -qtA -c "$DBR_Q"' </dev/null
 }
 
 # Pause owned by this run + drain of the replica. Returns 1 (with the pause kept) when anything is unconfirmed.
