@@ -21,7 +21,7 @@ import {
   getBackendOrderOneIfEnabled,
   getBackendOrdersListIfEnabled,
 } from '../query/orderPrimaryBootstrap';
-import { millingTypeIdsOf, ORDER_MILLING_FILTER_FIELD } from '../query/orderMillingFilter';
+import { filterIdsOf, ORDER_DETAIL_FILTERS, ORDER_FILM_FILTER_FIELD, ORDER_MY_ORDERS_FILTER_FIELD } from '../query/orderMillingFilter';
 import { canMutateHasuraResource, canQueryHasuraResource, type HasuraWriteOperation } from './resourcePermissions';
 import { getCurrentUserRoleKey } from './resourceVisibility';
 import { financialFieldPath, flattenFinancialRows, flattenFinancials, selectionWithFinancials } from './hasuraFinancials';
@@ -1268,6 +1268,8 @@ const mapOperator = (op: string) => {
       return "_ilike";
     case "in":
       return "_in";
+    case "null":
+      return "_is_null";
     default:
       return "_eq";
   }
@@ -1284,22 +1286,36 @@ const normalizeContains = (op: string, value: any) => {
  * «Фрезеровка» of the orders list when the other filters need Hasura (amounts, Базис-проект, another author):
  * orders_view has no relation to the details, so the orders with such a detail are found first and narrow the list by id.
  */
-const resolveOrderMillingFilter = async (filters: any[]): Promise<any[]> => {
-  const rest = filters.filter((filter) => filter?.field !== ORDER_MILLING_FILTER_FIELD);
-  const millingTypeIds = filters
-    .filter((filter) => filter?.field === ORDER_MILLING_FILTER_FIELD)
-    .flatMap((filter) => millingTypeIdsOf(filter.value));
-  if (millingTypeIds.length === 0) return rest;
-  const data = await gqlRequest(`
+const resolveOrderDetailFilters = async (filters: any[]): Promise<any[]> => {
+  let result = filters;
+  for (const { field, column } of ORDER_DETAIL_FILTERS) {
+    let ids = filters.filter((filter) => filter?.field === field).flatMap((filter) => filterIdsOf(filter.value));
+    result = result.filter((filter) => filter?.field !== field);
+    if (ids.length === 0) continue;
+    if (column === 'sheet_material_type_id' && !featureFlags.sheetMaterialsReads) {
+      throw new Error('Фильтр по материалу недоступен');
+    }
+    if (field === ORDER_FILM_FILTER_FIELD) {
+      // Old details keep the merged duplicates of a film: the chosen film stands for them too (as in the backend).
+      // A saved link may hold a film merged since: its canonical film stands for the whole set.
+      type FilmRow = { film_id: number; canonical_film_id: number | null };
+      const chosen: { films?: FilmRow[] } = await gqlRequest(`query { films(where: { film_id: { _in: [${ids.join(', ')}] } }) { film_id canonical_film_id } }`);
+      ids = [...new Set([...ids, ...(chosen.films ?? []).map((row) => row.canonical_film_id ?? row.film_id)])];
+      const merged: { films?: FilmRow[] } = await gqlRequest(`query { films(where: { canonical_film_id: { _in: [${ids.join(', ')}] } }) { film_id } }`);
+      ids = [...new Set([...ids, ...(merged.films ?? []).map((row) => row.film_id)])];
+    }
+    const data = await gqlRequest(`
     query {
       order_details(
         distinct_on: [order_id], order_by: [{ order_id: asc }],
-        where: { delete_flag: { _eq: false }, milling_type_id: { _in: [${millingTypeIds.join(', ')}] } }
+        where: { delete_flag: { _eq: false }, ${column}: { _in: [${ids.join(', ')}] } }
       ) { order_id }
     }
   `);
-  const orderIds = (data.order_details ?? []).map((row: { order_id: number }) => row.order_id);
-  return [...rest, { field: 'order_id', operator: 'in', value: orderIds }];
+    const orderIds = (data.order_details ?? []).map((row: { order_id: number }) => row.order_id);
+    result = [...result, { field: 'order_id', operator: 'in', value: orderIds }];
+  }
+  return result;
 };
 
 const buildWhere = (resource: string, filters?: any[]) => {
@@ -1921,7 +1937,11 @@ export const dataProvider = (_apiUrl: string) => {
       }
 
       if (resource === 'orders_view') {
-        enhancedFilters = await resolveOrderMillingFilter(enhancedFilters);
+        enhancedFilters = await resolveOrderDetailFilters(enhancedFilters.map((filter: any) => (
+          filter?.field === ORDER_MY_ORDERS_FILTER_FIELD && String(filter.value) === 'true'
+            ? { field: 'manager_id', operator: 'eq', value: Number(authSession.getUser()?.id ?? 0) }
+            : filter
+        )));
       }
 
       const where = buildWhere(resource, enhancedFilters);

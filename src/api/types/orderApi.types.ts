@@ -373,6 +373,13 @@ export type OrderSortBy =
   | 'finalAmount'
   | 'paidAmount'
   | 'debtAmount'
+  | 'priority'
+  | 'partsCount'
+  | 'totalArea'
+  | 'totalAmount'
+  | 'discount'
+  | 'surcharge'
+  | 'paymentDate'
   | 'updatedAt'
   | 'deletedAt';
 
@@ -394,8 +401,19 @@ export interface OrderListQuery {
   plannedCompletionDateFrom?: DateOnlyString;
   plannedCompletionDateTo?: DateOnlyString;
   onlyMyOrders?: boolean;
+  /** Money bounds of the order (inclusive); need orders.view_financials. */
+  finalAmountMin?: number;
+  finalAmountMax?: number;
+  paidAmountMin?: number;
+  paidAmountMax?: number;
+  /** Exact name of the order's current Bazis project (its latest live link). */
+  dowelingOrderName?: string;
+  /** User who created the order (onlyMyOrders is about the manager). */
+  createdBy?: number;
   /** Заказы, где есть хотя бы одна деталь с одной из этих фрезеровок. */
   millingTypeIds?: number[];
+  sheetMaterialTypeIds?: number[];
+  filmIds?: number[];
   groupIds?: string[];
   groupMode?: 'any' | 'all' | 'primary' | 'none';
   /** true — только удалённые (корзина); требует orders.delete на backend. */

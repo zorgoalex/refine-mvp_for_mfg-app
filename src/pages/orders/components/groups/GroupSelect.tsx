@@ -1,9 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Select } from 'antd';
 import type { SelectProps } from 'antd';
 import { groupsApi } from '../../../../api/groupsApi';
 import type { GroupLookupItem, GroupRef } from '../../../../api/types/groupApi.types';
 import { useOrderAsyncReadGuard } from '../../../../query/orderLifecycleQueries';
+
+const groupLabel = (group: { code: string; name: string }) => `${group.code} · ${group.name}`;
+
+/** Options of the select: every chosen group has one — with «—» while its name is unknown, never the internal id. */
+export function groupSelectOptions(
+  found: ReadonlyArray<{ id: string; code: string; name: string }>,
+  chosen: readonly string[],
+  names: ReadonlyMap<string, string>,
+): { value: string; label: string }[] {
+  const merged = new Map(found.map((group) => [group.id, groupLabel(group)]));
+  for (const id of chosen) if (!merged.has(id)) merged.set(id, names.get(id) ?? '—');
+  return [...merged].map(([value, label]) => ({ value, label }));
+}
 
 interface GroupSelectProps extends Omit<SelectProps<string | string[]>, 'options' | 'onSearch'> {
   mode?: 'multiple';
@@ -35,16 +48,35 @@ export const GroupSelect: React.FC<GroupSelectProps> = ({ value, mode, selectedG
     });
   }, [readGuard.active, readGuard.capture, readGuard.isCurrent, readScopeKey, search]);
 
-  const options = useMemo(() => {
-    const merged = new Map<string, { value: string; label: string }>();
-    for (const group of selectedGroups) {
-      merged.set(group.id, { value: group.id, label: `${group.code} · ${group.name}` });
+  // Names of the chosen groups: seen in a lookup, or read one by one (a restored filter may hold more than the lookup)
+  const chosen = (Array.isArray(value) ? value : value ? [value] : []).map(String);
+  const namesGuard = useOrderAsyncReadGuard('group-names');
+  const names = useRef({ scope: '', labels: new Map<string, string>(), asked: new Set<string>() });
+  const [, showNames] = useState(0);
+  if (names.current.scope !== namesGuard.authNamespace) {
+    names.current = { scope: namesGuard.authNamespace, labels: new Map(), asked: new Set() };
+  }
+  const found = [...selectedGroups, ...items];
+  for (const group of found) names.current.labels.set(group.id, groupLabel(group));
+  const lookupDone = itemsState?.scopeKey === readScopeKey;
+  const unnamed = lookupDone ? chosen.filter((id) => !names.current.labels.has(id)).join(',') : '';
+
+  useEffect(() => {
+    if (!unnamed || !namesGuard.active) return;
+    const token = namesGuard.capture();
+    if (!token) return;
+    const store = names.current;
+    for (const id of unnamed.split(',')) {
+      if (store.asked.has(id)) continue;
+      store.asked.add(id);
+      void groupsApi.getGroup(id).then((group) => {
+        store.labels.set(id, groupLabel(group));
+        if (namesGuard.isCurrent(token)) showNames((count) => count + 1);
+      }).catch(() => undefined); // stays «—»
     }
-    for (const group of items) {
-      merged.set(group.id, { value: group.id, label: `${group.code} · ${group.name}` });
-    }
-    return [...merged.values()];
-  }, [items, selectedGroups]);
+  }, [namesGuard.active, namesGuard.capture, namesGuard.isCurrent, unnamed]);
+
+  const options = groupSelectOptions(found, chosen, names.current.labels);
 
   return (
     <Select

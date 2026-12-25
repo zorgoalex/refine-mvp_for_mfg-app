@@ -765,6 +765,25 @@ describe('OrdersController read endpoints', () => {
     });
   });
 
+  it('parses the amount bounds, the Bazis project name and the author', () => {
+    expect(parseOrderListQuery({ finalAmountMin: '1000.5', finalAmountMax: '0', paidAmountMin: '-1', dowelingOrderName: 'D-1', createdBy: '9' }))
+      .toMatchObject({ finalAmountMin: 1000.5, finalAmountMax: 0, paidAmountMin: -1, paidAmountMax: undefined, dowelingOrderName: 'D-1', createdBy: 9 });
+    for (const bad of ['9000000000.001', 'x', '1e5', 'NaN', 'Infinity', '1,5']) {
+      expect(() => parseOrderListQuery({ finalAmountMin: bad })).toThrow(ApiError);
+    }
+    expect(() => parseOrderListQuery({ createdBy: '0' })).toThrow(ApiError);
+    expect(() => parseOrderListQuery({ dowelingOrderName: 'x'.repeat(201) })).toThrow(ApiError);
+  });
+
+  it('parses the material and film filters: deduplicated positive ids, at most 200', () => {
+    for (const field of ['sheetMaterialTypeIds', 'filmIds'] as const) {
+      expect(parseOrderListQuery({ [field]: '40000, 7,7' })[field]).toEqual([40000, 7]);
+      expect(parseOrderListQuery({ [field]: '' })[field]).toBeUndefined();
+      for (const bad of ['0', '-1', '1.5', 'x', '1,,2', '99999999999999999']) expect(() => parseOrderListQuery({ [field]: bad })).toThrow(ApiError);
+      expect(() => parseOrderListQuery({ [field]: Array.from({ length: 201 }, (_, i) => i + 1).join(',') })).toThrow(ApiError);
+    }
+  });
+
   it('parses millingTypeIds: deduplicated positive smallints, at most 200', () => {
     expect(parseOrderListQuery({ millingTypeIds: '2, 7,2' }).millingTypeIds).toEqual([2, 7]);
     expect(parseOrderListQuery({ millingTypeIds: ' ' }).millingTypeIds).toBeUndefined();

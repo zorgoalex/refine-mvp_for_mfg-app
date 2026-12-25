@@ -4,6 +4,7 @@ import type { QueryResultRow } from 'pg';
 import { appendOrderReadVisibilitySql } from '../../../permissions/policies/order-read-scope-sql';
 import { readOrderCatalogLines } from './pg-order-catalog-lines';
 import { mapProductionSummary, type ProductionSummaryRow } from '../../../shared/production-status/production-summary';
+import { ApiError } from '../../../common/errors/api-error';
 import type { DatabaseClient } from '../../../database/database.types';
 import type { OrderFormDataResponseDto } from '../dto/order-form-data.dto';
 import type {
@@ -47,6 +48,13 @@ const SORT_COLUMNS: Record<OrderListSortBy, string> = {
   finalAmount: 'o.final_amount',
   paidAmount: 'o.paid_amount',
   debtAmount: '(o.final_amount - o.paid_amount)',
+  priority: 'o.priority',
+  partsCount: 'o.parts_count',
+  totalArea: 'o.total_area',
+  totalAmount: 'o.total_amount',
+  discount: 'o.discount',
+  surcharge: 'o.surcharge',
+  paymentDate: 'o.payment_date',
   updatedAt: 'o.updated_at',
 };
 
@@ -66,6 +74,13 @@ const PAGE_SORT_COLUMNS: Record<OrderListSortBy, string> = {
   finalAmount: 'o.final_amount',
   paidAmount: 'o.paid_amount',
   debtAmount: '(o.final_amount - o.paid_amount)',
+  priority: 'o.priority',
+  partsCount: 'o.parts_count',
+  totalArea: 'o.total_area',
+  totalAmount: 'o.total_amount',
+  discount: 'o.discount',
+  surcharge: 'o.surcharge',
+  paymentDate: 'o.payment_date',
   updatedAt: 'o.updated_at',
 };
 
@@ -1487,6 +1502,34 @@ export class PgOrderReadRepository
       );
     }
 
+    for (const [column, operator, amount] of [
+      ['final_amount', '>=', command.query.finalAmountMin],
+      ['final_amount', '<=', command.query.finalAmountMax],
+      ['paid_amount', '>=', command.query.paidAmountMin],
+      ['paid_amount', '<=', command.query.paidAmountMax],
+    ] as const) {
+      if (amount !== undefined) clauses.push(`o.${column} ${operator} $${params.push(amount)}::numeric`);
+    }
+
+    if (command.query.createdBy) {
+      clauses.push(`o.created_by = $${params.push(command.query.createdBy)}`);
+    }
+
+    if (command.query.dowelingOrderName) {
+      // The same link as in the list column (and orders_view): the latest live one, not any of the history.
+      clauses.push(`
+        (
+          SELECT dl_filter.doweling_order_name
+          FROM public.order_doweling_links l_filter
+          JOIN public.doweling_orders dl_filter ON dl_filter.doweling_order_id = l_filter.doweling_order_id
+          WHERE l_filter.order_id = o.order_id
+            AND l_filter.delete_flag = false
+          ORDER BY l_filter.order_doweling_link_id DESC
+          LIMIT 1
+        ) = $${params.push(command.query.dowelingOrderName)}
+      `);
+    }
+
     if (command.query.millingTypeIds?.length) {
       clauses.push(`
         EXISTS (
@@ -1495,6 +1538,41 @@ export class PgOrderReadRepository
           WHERE od_milling.order_id = o.order_id
             AND od_milling.delete_flag = false
             AND od_milling.milling_type_id = ANY($${params.push(command.query.millingTypeIds)}::smallint[])
+        )
+      `);
+    }
+
+    if (command.query.sheetMaterialTypeIds?.length) {
+      // Without the sheet columns (migration 029) the filter has nothing to match: refused, not a broken query
+      if (!this.sheetOrdersReads) {
+        throw new ApiError(422, 'VALIDATION_ERROR', 'Order query validation failed', {
+          errors: [{ field: 'sheetMaterialTypeIds', message: 'sheetMaterialTypeIds is not available: sheet order reads are off' }],
+        });
+      }
+      clauses.push(`
+        EXISTS (
+          SELECT 1
+          FROM public.order_details od_material
+          WHERE od_material.order_id = o.order_id
+            AND od_material.delete_flag = false
+            AND od_material.sheet_material_type_id = ANY($${params.push(command.query.sheetMaterialTypeIds)}::bigint[])
+        )
+      `);
+    }
+
+    if (command.query.filmIds?.length) {
+      clauses.push(`
+        EXISTS (
+          SELECT 1
+          FROM public.order_details od_film
+          WHERE od_film.order_id = o.order_id
+            AND od_film.delete_flag = false
+            AND od_film.film_id IN (
+              SELECT f_filter.film_id FROM public.films f_chosen
+              JOIN public.films f_filter ON f_filter.film_id = COALESCE(f_chosen.canonical_film_id, f_chosen.film_id)
+                OR f_filter.canonical_film_id = COALESCE(f_chosen.canonical_film_id, f_chosen.film_id)
+              WHERE f_chosen.film_id = ANY($${params.push(command.query.filmIds)}::bigint[])
+            )
         )
       `);
     }

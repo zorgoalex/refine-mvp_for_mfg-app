@@ -29,6 +29,10 @@ const FINANCIAL_ORDER_SORT_FIELDS = new Set<OrderListSortBy>([
   'finalAmount',
   'paidAmount',
   'debtAmount',
+  'totalAmount',
+  'discount',
+  'surcharge',
+  'paymentDate',
 ]);
 const PACKER_ALLOWED_ORDER_STATUS_NAMES = new Set(['готов к выдаче', 'выдан']);
 
@@ -212,7 +216,11 @@ export class OrderQueryService {
   private rejectFinancialListControls(command: ListOrdersCommand): void {
     if (
       FINANCIAL_ORDER_SORT_FIELDS.has(command.query.sortBy) ||
-      command.query.paymentStatusId !== undefined
+      command.query.paymentStatusId !== undefined ||
+      command.query.finalAmountMin !== undefined ||
+      command.query.finalAmountMax !== undefined ||
+      command.query.paidAmountMin !== undefined ||
+      command.query.paidAmountMax !== undefined
     ) {
       throw new ApiError(403, 'PERMISSION_DENIED', 'Недостаточно прав для выполнения действия', {
         requiredPermissions: ['orders.view_financials'],

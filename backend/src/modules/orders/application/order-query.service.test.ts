@@ -167,6 +167,14 @@ describe('OrderQueryService', () => {
 
   it.each([
     { sortBy: 'paymentStatusName' as const },
+    { sortBy: 'totalAmount' as const },
+    { sortBy: 'discount' as const },
+    { sortBy: 'surcharge' as const },
+    { sortBy: 'paymentDate' as const },
+    { finalAmountMin: 0 },
+    { finalAmountMax: 1 },
+    { paidAmountMin: 0 },
+    { paidAmountMax: 1 },
     { sortBy: 'finalAmount' as const },
     { sortBy: 'paidAmount' as const },
     { sortBy: 'debtAmount' as const },

@@ -19,6 +19,13 @@ export const ORDER_LIST_SORT_FIELDS = [
   'finalAmount',
   'paidAmount',
   'debtAmount',
+  'priority',
+  'partsCount',
+  'totalArea',
+  'totalAmount',
+  'discount',
+  'surcharge',
+  'paymentDate',
   'updatedAt',
 ] as const;
 
@@ -44,8 +51,20 @@ export interface OrderListQuery {
   onlyMyOrders: boolean;
   deleted?: boolean;
   deletedScopeUserId?: string;
+  /** Money bounds of the order (inclusive); need orders.view_financials. */
+  finalAmountMin?: number;
+  finalAmountMax?: number;
+  paidAmountMin?: number;
+  paidAmountMax?: number;
+  /** Exact name of the order's current Bazis project (its latest live link). */
+  dowelingOrderName?: string;
+  /** User who created the order (onlyMyOrders is about the manager). */
+  createdBy?: number;
   /** Orders with at least one live detail of any of these milling types. */
   millingTypeIds?: number[];
+  sheetMaterialTypeIds?: number[];
+  /** A film stands for its merged duplicates too (films.canonical_film_id). */
+  filmIds?: number[];
   groupIds?: string[];
   groupMode?: OrderGroupFilterMode;
 }

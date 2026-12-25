@@ -3,6 +3,7 @@ import type { CalendarOrder } from '../types/calendar';
 import {
   applyCalendarFilters,
   calendarMillingKinds,
+  calendarStageOptions,
   cleanCalendarFilters,
   getCalendarActiveFilterCount,
   matchesCalendarFilters,
@@ -138,6 +139,19 @@ describe('calendarFilters', () => {
     const cleaned = cleanCalendarFilters({ orderStatusNames: ['Выдан', ' Выдан '], millingKinds: ['Выборка', 'Модерн'] });
     expect(cleaned).toEqual({ orderStatusNames: ['Выдан'], millingKinds: ['Модерн', 'Выборка'] });
     expect(getCalendarActiveFilterCount(cleaned)).toBe(2);
+  });
+
+  it('production stages are the letters of the card: any of the chosen ones', () => {
+    const cards = [['drawn', 'cut'], ['drawn'], []].map((codes, index) => ({ ...board[index], passedProductionCodes: codes }));
+    const shown = (codes: string[]) => applyCalendarFilters(cards, { productionStageCodes: codes }).map((row) => row.order_id);
+    expect(shown(['cut'])).toEqual([1]);
+    expect(shown(['cut', 'drawn'])).toEqual([1, 2]);
+    expect(shown(['packed'])).toEqual([]);
+    expect(shown([])).toEqual([1, 2, 3]);
+    expect(cleanCalendarFilters({ productionStageCodes: ['cut', ' cut '] })).toEqual({ productionStageCodes: ['cut'] });
+    expect(calendarStageOptions({ displayOrderCodes: ['drawn'], codeToLetter: { drawn: 'О', x: 'Х' }, codeToName: { x: 'ХДФ', drawn: 'Отрисован' } }))
+      .toEqual([{ value: 'drawn', label: 'О — Отрисован' }, { value: 'x', label: 'Х — ХДФ' }]);
+    expect(calendarStageOptions(undefined)).toEqual([]);
   });
 
   it('trims empty values before counting active filters', () => {

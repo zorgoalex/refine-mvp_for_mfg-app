@@ -5,7 +5,9 @@ const getOrderById = vi.fn();
 const deleteOrder = vi.fn();
 
 describe('dataProvider backend orders read routing', () => {
+  let sheetMaterialsReads = true;
   beforeEach(() => {
+    sheetMaterialsReads = true;
     vi.resetModules();
     listOrders.mockReset();
     getOrderById.mockReset();
@@ -24,6 +26,7 @@ describe('dataProvider backend orders read routing', () => {
         useBackendUsers: false,
         useBackendVlm: false,
         useBackendReferences: false,
+        get sheetMaterialsReads() { return sheetMaterialsReads; },
         enableLegacyHasura: true,
       },
     }));
@@ -65,7 +68,8 @@ describe('dataProvider backend orders read routing', () => {
       resource: 'orders_view', pagination: { current: 1, pageSize: 20 },
       filters: [
         { field: 'milling_type_ids', operator: 'in', value: ['2', '7'] },
-        { field: 'doweling_order_name', operator: 'eq', value: 'D-1' },
+        { field: 'design_engineer', operator: 'eq', value: 'Иванов' },
+        { field: 'only_my_orders', operator: 'eq', value: 'true' },
       ],
     });
     vi.doUnmock('../config/runtimeConfig');
@@ -74,9 +78,59 @@ describe('dataProvider backend orders read routing', () => {
     expect(bodies).toHaveLength(2);
     expect(bodies[0]).toMatch(/delete_flag: \{ _eq: false \}, milling_type_id: \{ _in: \[2, 7\] \}/);
     expect(bodies[1]).toContain('order_id: { _in: [5,9] }');
-    expect(bodies[1]).toContain('doweling_order_name');
+    expect(bodies[1]).toContain('design_engineer: { _eq: "Иванов" }');
     expect(bodies[1]).not.toContain('milling_type_ids');
+    expect(bodies[1]).toContain('manager_id: { _eq: 7 }');
     expect(result.total).toBe(1);
+  });
+
+  /** getList with a filter only Hasura knows: the queries sent, answered by `reply`. */
+  const legacyList = async (filters: { field: string; operator: string; value: unknown }[], reply: (query: string) => unknown) => {
+    const { authSession } = await import('../api/authSession');
+    authSession.setUser({ id: '7', username: 'manager', role: 'manager', permissions: ['orders.view'] });
+    vi.doMock('../config/runtimeConfig', async (original) => ({
+      ...(await original<typeof import('../config/runtimeConfig')>()), getRuntimeHasuraUrl: () => 'https://hasura.test/v1/graphql',
+    }));
+    const bodies: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const { query } = JSON.parse(init.body) as { query: string };
+      bodies.push(query);
+      return { ok: true, status: 200, statusText: 'OK', json: async () => ({ data: reply(query) }) };
+    }));
+    try {
+      const { dataProvider } = await import('./dataProvider');
+      await dataProvider('').getList({
+        resource: 'orders_view', pagination: { current: 1, pageSize: 20 },
+        filters: [...filters, { field: 'design_engineer', operator: 'eq', value: 'Иванов' }] as never,
+      });
+    } finally {
+      vi.doUnmock('../config/runtimeConfig');
+    }
+    return bodies;
+  };
+  const emptyList = { orders_view: [], orders_view_aggregate: { aggregate: { count: 0 } } };
+
+  it('legacy path: a film merged since stands for its canonical film with all duplicates; material and film both narrow', async () => {
+    const bodies = await legacyList([
+      { field: 'sheet_material_type_ids', operator: 'in', value: ['3'] },
+      { field: 'film_ids', operator: 'in', value: ['17'] },
+    ], (query) => {
+      if (query.includes('films(where: { film_id')) return { films: [{ film_id: 17, canonical_film_id: 42 }] };
+      if (query.includes('films(where: { canonical_film_id')) return { films: [{ film_id: 17 }, { film_id: 18 }] };
+      if (query.includes('sheet_material_type_id:')) return { order_details: [{ order_id: 5 }] };
+      if (query.includes('distinct_on')) return { order_details: [] };
+      return emptyList;
+    });
+    const film = bodies.find((body) => body.includes('distinct_on') && body.includes(' film_id: { _in'));
+    expect(film).toMatch(/film_id: \{ _in: \[17, 42, 18\] \}/);
+    expect(bodies.at(-1)).toContain('order_id: { _in: [5] }');
+    expect(bodies.at(-1)).toContain('order_id: { _in: [] }');
+  });
+
+  it('legacy path: the material filter is refused while sheet reads are off', async () => {
+    sheetMaterialsReads = false;
+    await expect(legacyList([{ field: 'sheet_material_type_ids', operator: 'in', value: ['3'] }], () => emptyList))
+      .rejects.toThrow('Фильтр по материалу недоступен');
   });
 
   it('routes orders_view getList to /api/v1 orders query shape when filters are supported', async () => {
@@ -153,7 +207,7 @@ describe('dataProvider backend orders read routing', () => {
       filters: [
         { field: 'order_name', operator: 'contains', value: 'Order A' },
         { field: 'client_id', operator: 'eq', value: 12 },
-        { field: 'created_by', operator: 'eq', value: 7 },
+        { field: 'only_my_orders', operator: 'eq', value: 'true' },
         { field: 'group_ids', operator: 'in', value: ['11111111-1111-4111-8111-111111111111'] },
         { field: 'group_mode', operator: 'eq', value: 'primary' },
       ],

@@ -79,8 +79,8 @@ import {
   type SnapshotUnmappedReferenceRow,
 } from "./orderSnapshotReferenceMapping";
 import { buildOrderListFilterFormSync } from "./orderListFilterFormSync";
-import { MillingTypeFilterSelect } from "./MillingTypeFilterSelect";
-import { ORDER_MILLING_FILTER_FIELD } from "../../query/orderMillingFilter";
+import { DetailFilterSelect, detailFilterRules, NamedFilterSelect } from "./DetailFilterSelect";
+import { ORDER_DETAIL_FILTERS, ORDER_MY_ORDERS_FILTER_FIELD } from "../../query/orderMillingFilter";
 import { findOrderByName, countOrdersAfter } from "../../api/reports/ordersSearchReportApi";
 import { HasuraReportError } from "../../api/hasuraReportClient";
 import { canQueryUsersResource } from "../../utils/resourcePermissions";
@@ -475,12 +475,8 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
     form.setFieldsValue(orderFilterFormSync.values);
     setGroupMode(orderFilterFormSync.groupMode);
     setShowResultCount(orderFilterFormSync.hasActiveFilters);
-    setShowMyOrders(Boolean(
-      currentUser?.id
-      && orderFilterFormSync.values.created_by !== undefined
-      && Number(orderFilterFormSync.values.created_by) === Number(currentUser.id),
-    ));
-  }, [currentUser?.id, form, orderFilterFormSync]);
+    setShowMyOrders(orderFilterFormSync.onlyMyOrders);
+  }, [form, orderFilterFormSync]);
 
   // Автоскролл к найденной строке после загрузки данных
   useEffect(() => {
@@ -608,6 +604,7 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
     resource: "clients",
     optionLabel: "client_name",
     optionValue: "client_id",
+    defaultValue: orderFilterFormSync.values.client_id,
     queryOptions: { enabled: isActive && canViewReferences },
   });
 
@@ -615,6 +612,7 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
     resource: "users",
     optionLabel: "username",
     optionValue: "user_id",
+    defaultValue: orderFilterFormSync.values.created_by,
     queryOptions: {
       enabled: isActive && canViewUsers,
     },
@@ -652,6 +650,33 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
     queryOptions: { enabled: isActive && canViewReferences },
   });
 
+  // Без backend материал деталей читается из Hasura только при включённом чтении листовых материалов
+  const canFilterByMaterial = useBackendOrdersRead || featureFlags.sheetMaterialsReads;
+  const { selectProps: materialFilterSelectProps } = useSelect({
+    resource: "sheet_material_types",
+    optionLabel: "name",
+    optionValue: "sheet_material_type_id",
+    filters: [{ field: "is_active", operator: "in", value: [true, false] }],
+    sorters: [{ field: "name", order: "asc" }],
+    pagination: { mode: "off" },
+    queryOptions: { enabled: isActive && canViewReferences && canFilterByMaterial },
+  });
+
+  // Плёнок тысячи — ищет сервер. Дубли (canonical_film_id) не предлагаются: выбранная плёнка отбирает и их детали
+  const { selectProps: filmFilterSelectProps } = useSelect({
+    resource: "films",
+    queryOptions: { enabled: isActive && canViewReferences },
+    optionLabel: "film_name",
+    optionValue: "film_id",
+    filters: [
+      { field: "is_active", operator: "in", value: [true, false] },
+      { field: "canonical_film_id", operator: "null", value: true },
+    ],
+    sorters: [{ field: "film_name", order: "asc" }],
+    pagination: { mode: "server", pageSize: 50 },
+    defaultValue: orderFilterFormSync.values.film_ids,
+  });
+
   // Применение фильтров
   const handleFilter = (values: any) => {
     const newFilters: any[] = [];
@@ -670,17 +695,12 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
       newFilters.push({ field: "client_id", operator: "eq", value: values.client_id });
     }
 
-    // Если выбрано "created_by" в расширенных фильтрах - используем его
-    // Иначе сохраняем фильтр "Мои заказы" если он активен
+    // «Создано» — автор заказа; быстрый фильтр «Мои заказы» — менеджер, он сохраняется отдельно
     if (canViewUsers && hasValue(values.created_by)) {
       newFilters.push({ field: "created_by", operator: "eq", value: values.created_by });
-      // Сбрасываем чекбокс если выбран другой пользователь
-      if (Number(values.created_by) !== Number(currentUser?.id)) {
-        setShowMyOrders(false);
-      }
-    } else if (showMyOrders && currentUser?.id) {
-      // Сохраняем быстрый фильтр "Мои заказы"
-      newFilters.push({ field: "created_by", operator: "eq", value: Number(currentUser.id) });
+    }
+    if (showMyOrders && currentUser?.id) {
+      newFilters.push({ field: ORDER_MY_ORDERS_FILTER_FIELD, operator: "eq", value: true });
     }
 
     if (hasValue(values.order_status_name)) {
@@ -719,8 +739,12 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
       newFilters.push({ field: "doweling_order_name", operator: "eq", value: values.doweling_order_name });
     }
 
-    if (Array.isArray(values.milling_type_ids) && values.milling_type_ids.length > 0) {
-      newFilters.push({ field: ORDER_MILLING_FILTER_FIELD, operator: "in", value: values.milling_type_ids });
+    if (canViewReferences) {
+      for (const { field } of ORDER_DETAIL_FILTERS) {
+        if (Array.isArray(values[field]) && values[field].length > 0) {
+          newFilters.push({ field, operator: "in", value: values[field] });
+        }
+      }
     }
 
     if (useBackendOrdersRead && values.group_mode === "none") {
@@ -751,13 +775,13 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
     if (checked && currentUser?.id) {
       // Добавляем фильтр по текущему пользователю
       const newFilters = [
-        ...(filters || []).filter((f: any) => f.field !== "created_by"),
-        { field: "created_by", operator: "eq" as const, value: Number(currentUser.id) },
+        ...(filters || []).filter((f: any) => f.field !== ORDER_MY_ORDERS_FILTER_FIELD),
+        { field: ORDER_MY_ORDERS_FILTER_FIELD, operator: "eq" as const, value: true },
       ];
       setFilters(newFilters, "replace");
     } else {
-      // Убираем фильтр по created_by, сохраняя остальные
-      const newFilters = (filters || []).filter((f: any) => f.field !== "created_by");
+      // Убираем фильтр по менеджеру, сохраняя остальные
+      const newFilters = (filters || []).filter((f: any) => f.field !== ORDER_MY_ORDERS_FILTER_FIELD);
       setFilters(newFilters, "replace");
     }
     setCurrent(1); // Сброс на первую страницу
@@ -1730,6 +1754,9 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
                 {filtersVisible ? "Скрыть фильтры" : hasActiveOrderFilters ? "Фильтры активны" : "Фильтры"}
               </Button>
             </Badge>
+            {hasActiveOrderFilters && (
+              <Button icon={<ClearOutlined />} onClick={handleClearFilters}>Сбросить фильтры</Button>
+            )}
             {isWorkbench && !isMobile && !isTablet && workbenchImportItems.length > 0 ? (
               // «Импорт» (мокап 03): создать заказ из файла — открывается форма нового заказа с нужным импортом
               <Dropdown trigger={["click"]} menu={{ items: workbenchImportItems }}>
@@ -1885,29 +1912,13 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
                 </Col>
                 <Col xs={24} sm={12} md={6} lg={4}>
                   <Form.Item name="client_id" label="Клиент">
-                    <Select
-                      {...clientSelectProps}
-                      allowClear
-                      placeholder="Выберите"
-                      showSearch
-                      filterOption={(input, option) =>
-                        (option?.label ?? "").toString().toLowerCase().includes(input.toLowerCase())
-                      }
-                    />
+                    <NamedFilterSelect {...clientSelectProps} placeholder="Выберите" />
                   </Form.Item>
                 </Col>
                 {canViewUsers && (
                   <Col xs={24} sm={12} md={6} lg={3}>
                     <Form.Item name="created_by" label="Создано">
-                      <Select
-                        {...userSelectProps}
-                        allowClear
-                        placeholder="Пользователь"
-                        showSearch
-                        filterOption={(input, option) =>
-                          (option?.label ?? "").toString().toLowerCase().includes(input.toLowerCase())
-                        }
-                      />
+                      <NamedFilterSelect {...userSelectProps} placeholder="Пользователь" />
                     </Form.Item>
                   </Col>
                 )}
@@ -1964,8 +1975,22 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
                 </Col>
                 {canViewReferences && (
                   <Col xs={24} sm={12} md={8} lg={5}>
-                    <Form.Item name="milling_type_ids" label="Фрезеровка">
-                      <MillingTypeFilterSelect {...millingTypeSelectProps} />
+                    <Form.Item name="milling_type_ids" label="Фрезеровка" rules={detailFilterRules}>
+                      <DetailFilterSelect {...millingTypeSelectProps} onSearch={undefined} placeholder="Есть деталь с фрезеровкой" />
+                    </Form.Item>
+                  </Col>
+                )}
+                {canViewReferences && canFilterByMaterial && (
+                  <Col xs={24} sm={12} md={8} lg={5}>
+                    <Form.Item name="sheet_material_type_ids" label="Материал" rules={detailFilterRules}>
+                      <DetailFilterSelect {...materialFilterSelectProps} onSearch={undefined} placeholder="Есть деталь из материала" />
+                    </Form.Item>
+                  </Col>
+                )}
+                {canViewReferences && (
+                  <Col xs={24} sm={12} md={8} lg={5}>
+                    <Form.Item name="film_ids" label="Плёнка" rules={detailFilterRules}>
+                      <DetailFilterSelect {...filmFilterSelectProps} placeholder="Есть деталь с плёнкой" />
                     </Form.Item>
                   </Col>
                 )}

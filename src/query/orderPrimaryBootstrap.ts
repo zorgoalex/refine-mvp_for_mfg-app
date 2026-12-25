@@ -34,7 +34,12 @@ import {
   prefetchOrderFormData,
 } from './orderFormDataCache';
 import { orderPrimaryQueryKey } from './orderQueryKeys';
-import { millingTypeIdsOf, ORDER_MILLING_FILTER_FIELD } from './orderMillingFilter';
+import {
+  filterIdsOf, filterListOf, ORDER_DETAIL_FILTERS, ORDER_FILM_FILTER_FIELD, ORDER_MATERIAL_FILTER_FIELD,
+  ORDER_MILLING_FILTER_FIELD, ORDER_MY_ORDERS_FILTER_FIELD,
+} from './orderMillingFilter';
+import { isHasuraFinancialField } from '../utils/hasuraFinancials';
+import { canViewOrderFinancials } from '../utils/orderFinancialVisibility';
 
 type AnyObject = Record<string, any>;
 
@@ -65,6 +70,13 @@ const ORDER_SORT_FIELD_MAP: Record<string, OrderSortBy> = {
   final_amount: 'finalAmount',
   paid_amount: 'paidAmount',
   debt_amount: 'debtAmount',
+  priority: 'priority',
+  parts_count: 'partsCount',
+  total_area: 'totalArea',
+  total_amount: 'totalAmount',
+  discount: 'discount',
+  surcharge: 'surcharge',
+  payment_date: 'paymentDate',
   updated_at: 'updatedAt',
 };
 
@@ -194,7 +206,9 @@ export function mapOrdersViewQueryToBackend(
     page: pagination?.current ?? 1,
     pageSize: pagination?.pageSize ?? 10,
   };
-  const sorter = sorters?.find((item) => ORDER_SORT_FIELD_MAP[item.field]);
+  // A saved link may sort by money the user may not see: the backend answers 403, so such a sort is dropped
+  const sorter = sorters?.find((item) => ORDER_SORT_FIELD_MAP[item.field]
+    && ((!isHasuraFinancialField('orders_view', item.field) && item.field !== 'debt_amount') || canViewOrderFinancials(authSession.getUser())));
   if (sorter) {
     query.sortBy = ORDER_SORT_FIELD_MAP[sorter.field];
     query.sortOrder = (sorter.order === 'asc' ? 'asc' : 'desc') as SortOrder;
@@ -223,20 +237,37 @@ export function mapOrdersViewQueryToBackend(
         else if (filter.operator === 'lte') query.plannedCompletionDateTo = String(value);
         else return null;
         break;
+      // «Мои заказы»: the orders the user manages; «Создано» is another filter — the author
+      case ORDER_MY_ORDERS_FILTER_FIELD:
+        if (String(value) === 'true') query.onlyMyOrders = true;
+        break;
       case 'created_by':
-        if (currentUser?.id && Number(value) === Number(currentUser.id)) query.onlyMyOrders = true;
+        if (filter.operator !== 'eq') return null;
+        query.createdBy = Number(value);
+        break;
+      case 'final_amount':
+        if (filter.operator === 'gte') query.finalAmountMin = Number(value);
+        else if (filter.operator === 'lte') query.finalAmountMax = Number(value);
         else return null;
         break;
-      case ORDER_MILLING_FILTER_FIELD: {
-        const millingTypeIds = millingTypeIdsOf(value);
-        if (millingTypeIds.length > 0) query.millingTypeIds = millingTypeIds;
+      case 'paid_amount':
+        if (filter.operator === 'gte') query.paidAmountMin = Number(value);
+        else if (filter.operator === 'lte') query.paidAmountMax = Number(value);
+        else return null;
+        break;
+      case 'doweling_order_name':
+        if (filter.operator !== 'eq') return null;
+        query.dowelingOrderName = String(value);
+        break;
+      case ORDER_MILLING_FILTER_FIELD:
+      case ORDER_MATERIAL_FILTER_FIELD:
+      case ORDER_FILM_FILTER_FIELD: {
+        const ids = filterIdsOf(value);
+        const param = ORDER_DETAIL_FILTERS.find((item) => item.field === filter.field)?.param;
+        if (param && ids.length > 0) query[param] = ids;
         break;
       }
-      case 'group_ids': {
-        const groupIds = Array.isArray(value) ? value.map(String) : String(value).split(',');
-        query.groupIds = groupIds.map((item) => item.trim()).filter(Boolean);
-        break;
-      }
+      case 'group_ids': query.groupIds = filterListOf(value); break;
       case 'group_mode':
         if (value === 'any' || value === 'all' || value === 'primary' || value === 'none') {
           query.groupMode = value;

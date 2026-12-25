@@ -269,6 +269,23 @@ describe('PgOrderReadRepository', () => {
     expect(listQuery?.params).toEqual(['%МП-1024-77%', 'МП-1024-77%', 'МП-1024', '77%', 77, 10, 0]);
   });
 
+  it('filters by amounts (zero is a bound), the author and the current Bazis project', async () => {
+    const database = createDatabase();
+    const repository = new PgOrderReadRepository(database.service);
+
+    await repository.listOrders({
+      currentUser: currentUser('42'),
+      query: { page: 1, pageSize: 10, orderStatusId: 4, finalAmountMin: 1000.5, finalAmountMax: 0, paidAmountMin: 1, paidAmountMax: 2, createdBy: 9, dowelingOrderName: 'D-1' },
+    });
+
+    const listQuery = database.queries.find((query) => query.text.includes('LIMIT $'));
+    for (const clause of ['o.order_status_id = $1', 'o.final_amount >= $2::numeric', 'o.final_amount <= $3::numeric', 'o.paid_amount >= $4::numeric', 'o.paid_amount <= $5::numeric', 'o.created_by = $6']) {
+      expect(listQuery?.text).toContain(clause);
+    }
+    expect(listQuery?.text).toMatch(/ORDER BY l_filter\.order_doweling_link_id DESC\s+LIMIT 1\s+\) = \$7/);
+    expect(listQuery?.params).toEqual([4, 1000.5, 0, 1, 2, 9, 'D-1', 10, 0]);
+  });
+
   it('filters by milling types: a live detail of any of them, in the list and in the count', async () => {
     const database = createDatabase();
     const repository = new PgOrderReadRepository(database.service);
@@ -284,6 +301,26 @@ describe('PgOrderReadRepository', () => {
       expect(query?.text).toMatch(/EXISTS \(\s*SELECT 1\s*FROM public\.order_details od_milling\s*WHERE od_milling\.order_id = o\.order_id\s*AND od_milling\.delete_flag = false\s*AND od_milling\.milling_type_id = ANY\(\$2::smallint\[\]\)/);
     }
     expect(listQuery?.params).toEqual([4, [2, 7], 10, 0]);
+  });
+
+  it('filters by materials and films (a film with its merged duplicates), in the list and in the count', async () => {
+    const database = createDatabase();
+    const repository = new PgOrderReadRepository(database.service);
+
+    await repository.listOrders({
+      currentUser: currentUser('42'),
+      query: { page: 1, pageSize: 10, sheetMaterialTypeIds: [3], filmIds: [40000, 7] },
+    });
+
+    const listQuery = database.queries.find((query) => query.text.includes('LIMIT'));
+    const countQuery = database.queries.find((query) => query.text.includes('COUNT(*)::int'));
+    for (const query of [listQuery, countQuery]) {
+      expect(query?.text).toMatch(/od_material\.delete_flag = false\s*AND od_material\.sheet_material_type_id = ANY\(\$1::bigint\[\]\)/);
+      expect(query?.text).toMatch(/od_film\.delete_flag = false\s*AND od_film\.film_id IN/);
+      // The chosen film may itself have been merged since (a saved link): its canonical film stands for the whole set
+      expect(query?.text).toMatch(/f_filter\.film_id = COALESCE\(f_chosen\.canonical_film_id, f_chosen\.film_id\)\s*OR f_filter\.canonical_film_id = COALESCE\(f_chosen\.canonical_film_id, f_chosen\.film_id\)\s*WHERE f_chosen\.film_id = ANY\(\$2::bigint\[\]\)/);
+    }
+    expect(listQuery?.params).toEqual([[3], [40000, 7], 10, 0]);
   });
 
   it('keeps plain numeric search out of project-code branches', async () => {
@@ -631,6 +668,15 @@ describe('PgOrderReadRepository sheetOrdersReads gate', () => {
     await repository.getOrderFormData({ currentUser: currentUser('42') });
     return database.queries.map((q) => q.text).join('\n');
   }
+
+  it('refuses the material filter when the flag is off, before any query', async () => {
+    const database = createDatabase();
+    const repository = new PgOrderReadRepository(database.service, false);
+    await expect(repository.listOrders({
+      currentUser: currentUser('42'), query: { page: 1, pageSize: 10, sheetMaterialTypeIds: [3] },
+    })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(database.queries).toHaveLength(0);
+  });
 
   it('omits ALL migration-029 sheet schema when the flag is off', async () => {
     const sql = await collectSql(false);

@@ -75,7 +75,7 @@ import {
   isPackerUser,
 } from '../../../utils/packerStatusAccess';
 import { useOrderFinancialVisibility } from '../../../hooks/useOrderFinancialVisibility';
-import { CALENDAR_MILLING_KINDS, cleanCalendarFilters } from '../utils/calendarFilters';
+import { CALENDAR_MILLING_KINDS, calendarStageOptions, cleanCalendarFilters } from '../utils/calendarFilters';
 import { can } from '../../../utils/permissions';
 import { isTabletTier, useDeviceTier } from '../../../hooks/useDeviceTier';
 
@@ -359,7 +359,9 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
     paymentStatusName,
     orderStatusNames,
     millingKinds,
+    productionStageCodes,
   } = filters;
+  const stageOptions = useMemo(() => calendarStageOptions(productionWorkflowDisplay), [productionWorkflowDisplay]);
 
   useEffect(() => {
     if (!filtersOpen) return;
@@ -371,6 +373,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       paymentStatusName,
       orderStatusNames,
       millingKinds,
+      productionStageCodes,
     });
   }, [
     clientQuery,
@@ -382,6 +385,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
     orderQuery,
     orderStatusNames,
     paymentStatusName,
+    productionStageCodes,
   ]);
 
   const updateFilters = useCallback((patch: Pick<CalendarFilters, 'quickSearch'>) => {
@@ -390,6 +394,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       ...cleanCalendarFilters({ ...filters, ...patch }),
       ...(filters.orderStatusNames && { orderStatusNames: filters.orderStatusNames }),
       ...(filters.millingKinds && { millingKinds: filters.millingKinds }),
+      ...(filters.productionStageCodes && { productionStageCodes: filters.productionStageCodes }),
     });
   }, [filters, onFiltersChange]);
 
@@ -407,6 +412,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       paymentStatusName: values.paymentStatusName,
       orderStatusNames: values.orderStatusNames,
       millingKinds: values.millingKinds,
+      productionStageCodes: values.productionStageCodes,
     }));
   }, [filters.quickSearch, onFiltersChange]);
 
@@ -1044,6 +1050,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
               ordersOf={visibleOrdersOf}
               periodLabel={periodLabel}
               filters={filters}
+              stageNames={productionWorkflowDisplay?.codeToName}
               productionOnly={productionOnly}
               showFinancials={canViewFinancials}
               viewLabel={viewMode === ViewMode.COMPACT ? 'Компактно' : viewMode === ViewMode.BRIEF ? 'Кратко' : 'Подробно'}
@@ -1297,7 +1304,6 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
                     <Select
                       mode="multiple"
                       allowClear
-                      maxTagCount="responsive"
                       placeholder="Как на карточке"
                       options={MILLING_KIND_OPTIONS}
                       filterOption={selectFilterOption}
@@ -1310,13 +1316,25 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
                   <Select
                     mode="multiple"
                     allowClear
-                    maxTagCount="responsive"
                     placeholder="Статус"
                     options={orderStatusOptions}
                     filterOption={selectFilterOption}
                   />
                 </Form.Item>
               </Col>
+              {stageOptions.length > 0 && (
+                <Col xs={24} sm={12} md={8} lg={4}>
+                  <Form.Item name="productionStageCodes" label="Производственный статус">
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      placeholder="Буквы внизу карточки"
+                      options={stageOptions}
+                      filterOption={selectFilterOption}
+                    />
+                  </Form.Item>
+                </Col>
+              )}
               {canViewFinancials ? (
                 <Col xs={24} sm={12} md={8} lg={4}>
                   <Form.Item name="paymentStatusName" label="Статус оплаты">

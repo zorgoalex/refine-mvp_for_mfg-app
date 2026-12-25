@@ -5683,6 +5683,13 @@ paths:
               - finalAmount
               - paidAmount
               - debtAmount
+              - priority
+              - partsCount
+              - totalArea
+              - totalAmount
+              - discount
+              - surcharge
+              - paymentDate
               - updatedAt
             default: updatedAt
         - name: sortOrder
@@ -5767,10 +5774,61 @@ paths:
           description: true — только удалённые заказы; требует orders.delete.
           schema:
             type: boolean
+        - name: finalAmountMin
+          in: query
+          required: false
+          description: Final amount from (inclusive); requires orders.view_financials. Plain decimal, up to 12 integer and 2 fractional digits.
+          schema:
+            type: number
+        - name: finalAmountMax
+          in: query
+          required: false
+          description: Final amount to (inclusive); requires orders.view_financials. Plain decimal, up to 12 integer and 2 fractional digits.
+          schema:
+            type: number
+        - name: paidAmountMin
+          in: query
+          required: false
+          description: Paid amount from (inclusive); requires orders.view_financials. Plain decimal, up to 12 integer and 2 fractional digits.
+          schema:
+            type: number
+        - name: paidAmountMax
+          in: query
+          required: false
+          description: Paid amount to (inclusive); requires orders.view_financials. Plain decimal, up to 12 integer and 2 fractional digits.
+          schema:
+            type: number
+        - name: dowelingOrderName
+          in: query
+          required: false
+          description: Exact name of the current Bazis project of the order.
+          schema:
+            type: string
+            maxLength: 200
+        - name: createdBy
+          in: query
+          required: false
+          description: ID of the user who created the order.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
         - name: millingTypeIds
           in: query
           required: false
           description: Comma-separated milling type IDs (at most 200) — orders with at least one detail of any of them.
+          schema:
+            type: string
+        - name: sheetMaterialTypeIds
+          in: query
+          required: false
+          description: Comma-separated sheet material type IDs (at most 200) — orders with at least one detail of any of them.
+          schema:
+            type: string
+        - name: filmIds
+          in: query
+          required: false
+          description: Comma-separated film IDs (at most 200) — orders with at least one detail with any of them or their merged duplicates.
           schema:
             type: string
         - name: groupIds

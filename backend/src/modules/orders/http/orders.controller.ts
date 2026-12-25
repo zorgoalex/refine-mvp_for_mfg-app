@@ -1106,7 +1106,15 @@ export class OrdersController {
   @ApiQuery({ name: 'plannedCompletionDateTo', required: false, type: String, description: 'Planned completion end date filter', schema: swaggerSchema(dateOnlySwaggerSchema) })
   @ApiQuery({ name: 'onlyMyOrders', required: false, type: Boolean, description: 'Only orders assigned to the current user' })
   @ApiQuery({ name: 'deleted', required: false, type: Boolean, description: 'True to list only deleted orders; requires orders.delete' })
+  @ApiQuery({ name: 'finalAmountMin', required: false, type: Number, description: 'Final amount from (inclusive); requires orders.view_financials' })
+  @ApiQuery({ name: 'finalAmountMax', required: false, type: Number, description: 'Final amount to (inclusive); requires orders.view_financials' })
+  @ApiQuery({ name: 'paidAmountMin', required: false, type: Number, description: 'Paid amount from (inclusive); requires orders.view_financials' })
+  @ApiQuery({ name: 'paidAmountMax', required: false, type: Number, description: 'Paid amount to (inclusive); requires orders.view_financials' })
+  @ApiQuery({ name: 'dowelingOrderName', required: false, type: String, description: 'Exact name of the current Bazis project of the order' })
+  @ApiQuery({ name: 'createdBy', required: false, type: Number, description: 'ID of the user who created the order' })
   @ApiQuery({ name: 'millingTypeIds', required: false, type: String, description: 'Comma-separated milling type IDs: orders with at least one detail of any of them' })
+  @ApiQuery({ name: 'sheetMaterialTypeIds', required: false, type: String, description: 'Comma-separated sheet material type IDs: orders with at least one detail of any of them' })
+  @ApiQuery({ name: 'filmIds', required: false, type: String, description: 'Comma-separated film IDs: orders with at least one detail with any of them or their merged duplicates' })
   @ApiQuery({ name: 'groupIds', required: false, type: String, description: 'Comma-separated current group UUID filters' })
   @ApiQuery({ name: 'groupMode', required: false, enum: ['any', 'all', 'primary', 'none'], description: 'Group filter mode' })
   @ApiResponse({ status: 200, description: 'Order list', schema: swaggerSchema(orderListResponseSwaggerSchema) })
@@ -1735,7 +1743,15 @@ export function parseOrderListQuery(
     ),
     onlyMyOrders: parseBoolean(query.onlyMyOrders, false),
     deleted: parseOptionalBoolean(query.deleted, 'deleted'),
-    millingTypeIds: parseMillingTypeIds(query.millingTypeIds),
+    finalAmountMin: parseOptionalAmount(query.finalAmountMin, 'finalAmountMin'),
+    finalAmountMax: parseOptionalAmount(query.finalAmountMax, 'finalAmountMax'),
+    paidAmountMin: parseOptionalAmount(query.paidAmountMin, 'paidAmountMin'),
+    paidAmountMax: parseOptionalAmount(query.paidAmountMax, 'paidAmountMax'),
+    dowelingOrderName: parseDowelingOrderName(query.dowelingOrderName),
+    createdBy: parseOptionalPositiveInteger(query.createdBy, 'createdBy'),
+    millingTypeIds: parseIdList(query.millingTypeIds, 'millingTypeIds', MAX_SMALLINT),
+    sheetMaterialTypeIds: parseIdList(query.sheetMaterialTypeIds, 'sheetMaterialTypeIds'),
+    filmIds: parseIdList(query.filmIds, 'filmIds'),
     groupIds: parseGroupIds(query.groupIds),
     groupMode: parseGroupMode(query.groupMode),
   };
@@ -2020,22 +2036,36 @@ function parseOptionalBoolean(
   throw validationError(field, `${field} must be true or false`);
 }
 
-const MAX_MILLING_TYPE_IDS = 200;
+function parseOptionalAmount(value: string | string[] | undefined, field: string): number | undefined {
+  const raw = singleValue(value)?.trim();
+  if (!raw) return undefined;
+  if (!/^-?\d{1,12}(\.\d{1,2})?$/.test(raw)) throw validationError(field, `${field} must be a decimal number`);
+  return Number(raw);
+}
+
+function parseDowelingOrderName(value: string | string[] | undefined): string | undefined {
+  const name = singleValue(value);
+  if (!name) return undefined;
+  if (name.length > 200) throw validationError('dowelingOrderName', 'dowelingOrderName must be 200 characters or fewer');
+  return name;
+}
+
+const MAX_DETAIL_FILTER_IDS = 200;
 /** milling_types.milling_type_id is a smallint. */
 const MAX_SMALLINT = 32767;
 
-function parseMillingTypeIds(value: string | string[] | undefined): number[] | undefined {
+function parseIdList(value: string | string[] | undefined, field: string, max = Number.MAX_SAFE_INTEGER): number[] | undefined {
   const raw = singleValue(value)?.trim();
   if (!raw) return undefined;
 
   const items = raw.split(',').map((item) => item.trim());
-  if (items.some((item) => !/^[1-9]\d{0,4}$/.test(item) || Number(item) > MAX_SMALLINT)) {
-    throw validationError('millingTypeIds', 'millingTypeIds must be comma-separated positive integers');
+  if (items.some((item) => !/^[1-9]\d{0,15}$/.test(item) || Number(item) > max)) {
+    throw validationError(field, `${field} must be comma-separated positive integers`);
   }
 
   const ids = [...new Set(items.map(Number))];
-  if (ids.length > MAX_MILLING_TYPE_IDS) {
-    throw validationError('millingTypeIds', `millingTypeIds supports at most ${MAX_MILLING_TYPE_IDS} IDs`);
+  if (ids.length > MAX_DETAIL_FILTER_IDS) {
+    throw validationError(field, `${field} supports at most ${MAX_DETAIL_FILTER_IDS} IDs`);
   }
   return ids;
 }
