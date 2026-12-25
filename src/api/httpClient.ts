@@ -135,7 +135,9 @@ async function request<T>(
 
   if (!response.ok) {
     const body = (await readJsonBody(response)) as BackendErrorBody | null;
-    throw createApiErrorFromBody(response.status, response.statusText, body);
+    const error = createApiErrorFromBody(response.status, response.statusText, body);
+    if (response.status === 429) error.retryAfter = response.headers?.get?.('Retry-After') ?? undefined;
+    throw error;
   }
 
   if (response.status === 204) {

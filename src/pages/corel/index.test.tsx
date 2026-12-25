@@ -23,6 +23,10 @@ it('shows only a name and a disabled confirmation until a code is entered', () =
   const html = renderToStaticMarkup(<CorelConnection />);
   expect(html).toContain('constructor');
   expect(html).toContain('corel-code');
+  expect(html).toContain('На смену (до 24 часов)');
+  expect(html).toContain('Разрешить на 30 минут');
+  expect(html).not.toMatch(/<input[^>]*checked/);
+  expect(html).toContain('перед передачей смены');
   expect(html).toMatch(/<button[^>]*disabled/);
   expect(html).not.toContain('917223');
   expect(post).not.toHaveBeenCalled();

@@ -174,6 +174,7 @@ export const AUDIT_EVENT_TITLES: Record<string, string> = {
   'auth.refresh.reuse_detected': 'Обнаружено повторное использование токена обновления',
   'corel.pair.started': 'Запрошен код подключения CorelDRAW',
   'corel.pair.approval_requested': 'Запрошено подтверждение CorelDRAW',
+  'corel.pair.cancel_requested': 'Запрошена отмена подключения CorelDRAW',
   'corel.pair.exchange_requested': 'Запрошен обмен кода CorelDRAW',
   'corel.session.revoked': 'Отключён CorelDRAW',
   'db_reader.agent.created': 'Выдан ключ агенту чтения БД',

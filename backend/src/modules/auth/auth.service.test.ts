@@ -86,6 +86,18 @@ describe('AuthService login contract', () => {
     isActive: true,
   };
 
+  it('passes the previous cookie to the session manager only and keeps the previous id internal', async () => {
+    const ports = createPorts(activeUser);
+    const create = ports.sessions.createLoginSession;
+    ports.sessions.createLoginSession = async (user, context) => {
+      expect(context.previousRefreshToken).toBe('previous-cookie');
+      return { ...await create(user, context), previousSessionId: 'old-parent' };
+    };
+    const result = await new AuthService(ports).login({ username: activeUser.username, password: 'pass' }, 'previous-cookie');
+    expect(result.previousSessionId).toBe('old-parent');
+    expect(JSON.stringify(result.response)).not.toMatch(/previous-cookie|old-parent|refresh_secret/);
+  });
+
   it('returns access token, user and permissions without refresh token in response', async () => {
     const tokenIssueCalls: unknown[] = [];
     const result = await new AuthService(

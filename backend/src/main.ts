@@ -49,9 +49,6 @@ async function bootstrap(): Promise<void> {
     }),
   });
 
-  app.use(`${normalizeApiPrefix(apiPrefix)}/corel`,
-    corelIngress(config.get('BACKEND_ENABLE_COREL', { infer: true })));
-
   // RUM is a tiny, fixed-shape payload. Mount its parser first so oversized
   // unauthenticated or invalid traffic cannot consume the global 50 MiB budget.
   app.use(
@@ -114,6 +111,11 @@ async function bootstrap(): Promise<void> {
       void app.get(DbReaderQueryLog, { strict: false }).denied('ingress', reason, clientIp, requestId);
     },
   });
+  app.use(`${normalizeApiPrefix(apiPrefix)}/corel`,
+    corelIngress(config.get('BACKEND_ENABLE_COREL', { infer: true })));
+  app.use(`${normalizeApiPrefix(apiPrefix)}/auth/corel`,
+    corelIngress(config.get('BACKEND_ENABLE_COREL', { infer: true }), 'browser'));
+
   app.use(json({ limit: '50mb' }));
   app.use(urlencoded({ limit: '50mb', extended: true }));
   app.use(createRequestIdMiddleware(config.get('REQUEST_ID_HEADER', { infer: true })));

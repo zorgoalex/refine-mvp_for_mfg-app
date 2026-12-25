@@ -7,10 +7,19 @@ import type { AuthService } from '../auth.service';
 import type { AuthResponse, LoginCommand, LoginResult } from '../auth.types';
 import { REFRESH_COOKIE_NAME } from '../refresh-cookie';
 import type { AuthSessionHttpPort, LogoutCommand, RefreshCommand } from './auth-session-http.port';
-import { AuthController, readCookie, validateLoginBody } from './auth.controller';
+import { AuthController, previousLoginCookie, readCookie, validateLoginBody } from './auth.controller';
 import type { AuthRuntimeConfigService } from './auth-runtime-config.service';
 import type { RateLimitService } from '../../../rate-limit/rate-limit.service';
 import { scopeSetsFromPolicy } from '../../../permissions/policies/scope-sets';
+
+it('ignores a previous login when Corel is off or its cookie cannot be decoded', () => {
+  const logins = { onReplacement: undefined as (() => void) | undefined, replaced() {} };
+  const header = REFRESH_COOKIE_NAME + '=previous';
+  expect(previousLoginCookie(logins, header)).toBeUndefined();
+  logins.onReplacement = () => {};
+  expect(previousLoginCookie(logins, REFRESH_COOKIE_NAME + '=%XY')).toBeUndefined();
+  expect(previousLoginCookie(logins, header)).toBe('previous');
+});
 
 interface CookieWrite {
   name: string;

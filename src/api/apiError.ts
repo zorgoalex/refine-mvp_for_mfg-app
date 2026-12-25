@@ -26,6 +26,7 @@ export interface BackendErrorBody {
 }
 
 export class ApiError extends Error {
+  retryAfter?: string;
   code: ApiErrorCode;
   status: number;
   // Refine's HttpError uses statusCode; backend callers use status.

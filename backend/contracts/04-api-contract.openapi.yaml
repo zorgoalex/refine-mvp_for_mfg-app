@@ -98,16 +98,16 @@ paths:
         '422': {"description": "Проверьте параметры и размер ответа", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
         '429': {"description": "Лимит запросов", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
         '503': {"description": "Чтение недоступно", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}, "headers": {"Retry-After": {"description": "Если есть, через сколько секунд повторить запрос", "schema": {"type": "integer", "minimum": 1}}}}
-  /api/v1/corel/approve:
+  /api/v1/auth/corel/approve:
     post:
       operationId: "corelApprove"
       tags: ["CorelDRAW"]
-      security: [{"bearerAuth": []}]
+      security: [{"bearerAuth": [], "refreshCookie": []}]
       x-permissions: ["orders.view", "orders.export"]
-      summary: "Разрешить доступ из браузера"
-      requestBody: {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"code": {"type": "string", "pattern": "^[A-F0-9]{10}$"}, "expect": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}}, "required": ["code", "expect"], "additionalProperties": false}}}}
+      summary: "Подтвердить или отменить подключение в браузере"
+      requestBody: {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"code": {"type": "string", "pattern": "^[A-F0-9]{10}$"}, "expect": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "shift": {"type": "boolean", "default": false, "description": "До 24 часов с момента обмена вместо 30 минут. Выбор сотрудника при подтверждении."}, "cancel": {"type": "boolean", "enum": [true], "description": "Отменить ожидающий запрос. Ответ approved=false."}}, "required": ["code", "expect"], "additionalProperties": false, "not": {"required": ["shift", "cancel"]}}}}}
       responses:
-        '200': {"description": "Разрешить доступ из браузера", "content": {"application/json": {"schema": {"type": "object", "properties": {"approved": {"type": "boolean"}}, "required": ["approved"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '200': {"description": "Решение принято. При отмене approved=false", "content": {"application/json": {"schema": {"type": "object", "properties": {"approved": {"type": "boolean"}}, "required": ["approved"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
         '400': {"description": "Некорректный JSON", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
         '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
         '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
@@ -124,9 +124,9 @@ paths:
       tags: ["CorelDRAW"]
       security: [{"corelPair": []}]
       x-permissions: ["orders.view", "orders.export"]
-      summary: "Обменять секрет на токен на 30 минут"
+      summary: "Обменять секрет на токен на 30 минут или до 24 часов при shift=true"
       responses:
-        '200': {"description": "Обменять секрет на токен на 30 минут", "content": {"application/json": {"schema": {"type": "object", "properties": {"token": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "required": ["token"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
+        '200': {"description": "Обменять секрет на токен на 30 минут или до 24 часов при shift=true", "content": {"application/json": {"schema": {"type": "object", "properties": {"token": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}, "required": ["token"], "additionalProperties": false}}}, "headers": {"Cache-Control": {"schema": {"type": "string", "enum": ["no-store"]}}}}
         '401': {"description": "Повторите вход", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
         '403': {"description": "Недостаточно прав", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
         '404': {"description": "Функция отключена или заказ недоступен", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiErrorEnvelope"}}}}
@@ -25272,7 +25272,7 @@ components:
     refreshCookie:
       type: apiKey
       in: cookie
-      name: refresh_token
+      name: erp_refresh_token
       description: HttpOnly refresh token cookie. Не доступен frontend JavaScript-коду.
 
   headers:

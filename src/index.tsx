@@ -1,3 +1,4 @@
+import { captureCorelLaunch } from "./pages/corel/launch";
 import React from "react";
 import { installWorkspaceStateLifecycle } from "./workspace/workspaceStateLifecycle";
 import ReactDOM from "react-dom/client";
@@ -13,6 +14,8 @@ import {
   type VitePreloadErrorEvent,
 } from "./utils/staleChunkReload";
 import { resolveOrderLifecycleCohort } from "./performance/orderLifecycleCohortStore";
+
+captureCorelLaunch();
 
 window.addEventListener('vite:preloadError', (event) => {
   handleVitePreloadError(event as VitePreloadErrorEvent);

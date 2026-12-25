@@ -121,7 +121,7 @@ export class WorkosAuthService {
    * email-based auto-link here (pre-account-hijacking): identities are
    * created only by the explicit link flow below or admin provisioning.
    */
-  async loginWithCode(command: WorkosLoginCommand): Promise<LoginResult> {
+  async loginWithCode(command: WorkosLoginCommand, previousRefreshToken?: string): Promise<LoginResult> {
     let identity: WorkosIdentity;
 
     try {
@@ -179,6 +179,7 @@ export class WorkosAuthService {
 
     try {
       session = await this.ports.sessions.createLoginSession(user, {
+        previousRefreshToken,
         userAgent: command.userAgent,
         ipAddress: command.ipAddress,
         requestId: command.requestId,
@@ -214,6 +215,8 @@ export class WorkosAuthService {
     return {
       response: this.toAuthResponse(currentUser, accessToken),
       refreshToken: session.refreshToken,
+      sessionId: session.sessionId,
+      previousSessionId: session.previousSessionId,
       refreshTokenExpiresAt: session.refreshTokenExpiresAt,
     };
   }

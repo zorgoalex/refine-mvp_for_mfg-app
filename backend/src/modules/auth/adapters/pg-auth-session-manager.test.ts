@@ -15,6 +15,25 @@ class FixedTokenService extends TokenService {
 }
 
 describe('PgAuthSessionManager', () => {
+  it.each([undefined, 'prior-login'])('identifies the previous login by hash only (cookie=%s)', async previousRefreshToken => {
+    const database = createDatabase({ refreshRow: { previous_id: 'prior-id' } });
+    const session = await createManager(database.service).createLoginSession({
+      id: '42', username: 'manager', roleId: 10, passwordHash: 'hash', isActive: true, loginPolicy: 'both',
+    }, { previousRefreshToken });
+    const insert = database.queries.find(q => q.text.includes('INSERT INTO refresh_tokens'))!;
+    if (previousRefreshToken) {
+      expect(insert.text).toContain('rt.token_hash = $8');
+      expect(insert.params[7]).toBe(new TokenService().hashRefreshToken(previousRefreshToken, 'test-refresh-pepper-with-at-least-32'));
+      expect(JSON.stringify(database.queries)).not.toContain(previousRefreshToken);
+      expect(session.previousSessionId).toBe('prior-id');
+    } else {
+      expect(insert.params).toHaveLength(7);
+      expect(insert.text).not.toContain('previous_id');
+      expect(session.previousSessionId).toBeUndefined();
+    }
+    expect(JSON.stringify(findAudit(database.queries, 'auth.login.success'))).not.toContain('prior-id');
+  });
+
   it('creates auth session and hashed refresh token in one transaction', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-05-01T12:00:00.000Z'));

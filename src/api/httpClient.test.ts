@@ -19,6 +19,12 @@ describe('httpClient', () => {
     resetRuntimeConfigForTests();
   });
 
+  it('passes the server retry delay through on HTTP 429', async () => {
+    mockFetch(new Response(null, { status: 429, headers: { 'Retry-After': '8' } }));
+    await expect(httpClient.post('/api/v1/auth/corel/approve', {}, { skipAuthRefresh: true }))
+      .rejects.toMatchObject({ status: 429, retryAfter: '8' });
+  });
+
   it('adds Authorization header and credentials include', async () => {
     const fetchMock = mockFetch(
       jsonResponse(200, { ok: true }),

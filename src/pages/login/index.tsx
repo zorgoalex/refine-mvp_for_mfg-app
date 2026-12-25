@@ -5,6 +5,7 @@ import { useLogin } from "@refinedev/core";
 import { featureFlags } from "../../config/featureFlags";
 import { SSO_LOGOUT_WARNING_KEY } from "../../authProvider";
 import { resolvePostLoginTarget } from "./postLoginTarget";
+import { corelReturnTarget } from "../corel/launch";
 import { useWorkosSso } from "./useWorkosSso";
 import { useOptionalUiVariant } from "../../ui-variant/UiVariantProvider";
 import { consumeSessionExpiredNotice } from "../../components/AuthSessionExpiryBridge";
@@ -15,9 +16,13 @@ const { Title, Text } = Typography;
 
 /** One-shot: read and clear the SSO-logout warning left by authProvider. */
 function consumeSsoLogoutWarning(): boolean {
-  const raised = sessionStorage.getItem(SSO_LOGOUT_WARNING_KEY) === "1";
-  sessionStorage.removeItem(SSO_LOGOUT_WARNING_KEY);
-  return raised;
+  try {
+    const raised = sessionStorage.getItem(SSO_LOGOUT_WARNING_KEY) === "1";
+    sessionStorage.removeItem(SSO_LOGOUT_WARNING_KEY);
+    return raised;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -38,7 +43,7 @@ export const LoginPage: React.FC = () => {
     mutationOptions: {
       onSuccess: (result) => {
         if (result.success) {
-          window.location.assign(postLoginTarget.current);
+          window.location.assign(corelReturnTarget(postLoginTarget.current));
           return;
         }
         setLoginError(result.error?.message ?? "Не удалось войти в систему");

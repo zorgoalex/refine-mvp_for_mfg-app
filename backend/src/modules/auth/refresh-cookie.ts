@@ -60,3 +60,19 @@ export function createClearRefreshCookie(
     },
   };
 }
+
+export function readCookie(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) {
+    return null;
+  }
+
+  const cookies = cookieHeader.split(';').map((cookie) => cookie.trim());
+  const prefix = `${name}=`;
+  const rawCookie = cookies.find((cookie) => cookie.startsWith(prefix));
+
+  if (!rawCookie) {
+    return null;
+  }
+
+  return decodeURIComponent(rawCookie.slice(prefix.length));
+}

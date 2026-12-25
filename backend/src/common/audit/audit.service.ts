@@ -8,14 +8,14 @@ interface AuditRow extends QueryResultRow {
   audit_id: string;
 }
 
-const AUDIT_INSERT = `
+const auditInsert = (stable: boolean) => `
   INSERT INTO audit_log (
     event, entity_type, entity_id, user_id, username, role_code, role,
     request_id, source,
     related_order_id, related_client_id, related_payment_id,
     related_production_event_id, related_deadline_id, related_user_id,
     status_field, status_id, status_name, status_code, stage_code,
-    before_json, after_json, diff_json, metadata_json
+    before_json, after_json, diff_json, metadata_json${stable ? ', audit_id' : ''}
   )
   VALUES (
     $1, $2, $3, $4, $5, $6, $6,
@@ -23,10 +23,13 @@ const AUDIT_INSERT = `
     $9, $10, $11,
     $12, $13, $14,
     $15, $16, $17, $18, $19,
-    $20::jsonb, $21::jsonb, $22::jsonb, $23::jsonb
+    $20::jsonb, $21::jsonb, $22::jsonb, $23::jsonb${stable ? ', $24::uuid' : ''}
   )
+${stable ? '  ON CONFLICT (audit_id) DO NOTHING' : ''}
   RETURNING audit_id
 `;
+const AUDIT_INSERT = auditInsert(false);
+const RETRYABLE_AUDIT_INSERT = auditInsert(true);
 
 /**
  * VLM usage-count keys: integers that would otherwise collide with /token/i.
@@ -46,8 +49,14 @@ function redactJson(value?: Record<string, unknown> | null): string | null {
  * outside a write transaction.
  */
 export class AuditService {
-  async record(client: DatabaseClient, event: AuditEvent): Promise<string> {
-    const result = await client.query<AuditRow>(AUDIT_INSERT, [
+  /** stableId is for single-row writes under autocommit or READ COMMITTED only.
+   * Conflict verification needs a fresh snapshot after the INSERT. */
+  async record(client: DatabaseClient, event: AuditEvent, stableId?: string): Promise<string> {
+    // A server-generated id can be reused after a lost commit acknowledgement.
+    // Only single-row events are eligible for this retry protocol.
+    if (stableId !== undefined && event.relatedEntities?.length) throw new Error('Expected single-row audit');
+    const sql = stableId === undefined ? AUDIT_INSERT : RETRYABLE_AUDIT_INSERT;
+    const result = await client.query<AuditRow>(sql, [
       event.event,
       event.entityType,
       String(event.entityId),
@@ -71,7 +80,18 @@ export class AuditService {
       redactJson(event.after),
       redactJson(event.diff),
       redactJson(event.metadata),
+      ...(stableId === undefined ? [] : [stableId]),
     ]);
+    if (stableId !== undefined && !result.rows.length) {
+      // Separate statement for a fresh READ COMMITTED snapshot after a concurrent insert.
+      const existing = await client.query<AuditRow>(`
+        SELECT audit_id FROM audit_log
+        WHERE audit_id = $1::uuid AND event = $2 AND entity_type = $3 AND entity_id = $4
+          AND user_id IS NOT DISTINCT FROM $5::bigint AND source = $6
+      `, [stableId, event.event, event.entityType, String(event.entityId), event.actorUserId ?? null, event.source]);
+      if (existing.rows[0]?.audit_id !== stableId) throw new Error('Audit event mismatch');
+      return stableId;
+    }
     const auditId = result.rows[0]?.audit_id ?? '';
     if (auditId) {
       await insertRelatedEntities(client, auditId, event.relatedEntities ?? []);

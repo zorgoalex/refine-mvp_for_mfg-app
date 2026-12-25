@@ -5,11 +5,11 @@ import type { BackendEnv } from '../../config/env.validation';
 import { DatabaseService } from '../../database/database.service';
 import { currentUserFromAuthorization } from '../../permissions/current-user-from-authorization';
 import { PermissionsService } from '../../permissions/permissions.service';
-import { missing, scopeParams, unavailable, verifyOrders } from './corel.queries';
+import { key, missing, scopeParams, unavailable, verifyOrders } from './corel.queries';
 
 export type Principal = { id: string; sessionId: string; username: string; role: string };
 export const unauthorized = () => new ApiError(401, 'COREL_LOGIN', 'Повторите вход');
-export const forbidden = () => new ApiError(403, 'COREL_DENIED', 'Нет доступа к экспорту заказов');
+export const forbidden = () => new ApiError(403, 'COREL_DENIED', 'Нет доступа к заказам через CorelDRAW');
 
 @Injectable()
 export class CorelAccess {
@@ -18,6 +18,21 @@ export class CorelAccess {
     @Inject(PermissionsService) private readonly permissions: PermissionsService,
     @Inject(ConfigService) private readonly config: ConfigService<BackendEnv, true>,
   ) {}
+
+  private get pilots(): Set<string> {
+    const raw = this.config.get('COREL_PILOT_USER_IDS', { infer: true });
+    const ids = new Set<string>();
+    if (!raw) return ids;
+    for (const id of raw.split(',')) {
+      if (!key.safeParse(id).success || ids.has(id)) return new Set();
+      ids.add(id);
+    }
+    return ids;
+  }
+
+  get pilotConfigured(): boolean {
+    return this.pilots.size > 0;
+  }
 
   check(actor: Principal, ids: string[] = [], single = false) {
     return this.db.readSnapshot(async tx => {
@@ -29,6 +44,7 @@ export class CorelAccess {
       if (!session.rows.length) throw unauthorized();
       const grants = await this.permissions.loadUserAuthorization(actor.id, tx);
       if (!grants?.roleIsActive || grants.isServiceAccount || grants.userId !== actor.id || !grants.isActive) throw forbidden();
+      if (!this.pilots.has(grants.userId)) throw forbidden();
       const user = currentUserFromAuthorization(grants, actor);
       if (!user.permissions.includes('orders.view') || !user.permissions.includes('orders.export')) throw forbidden();
       if (ids.length) {

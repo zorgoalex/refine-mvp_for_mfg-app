@@ -4,6 +4,7 @@ import { Button, Card, Spin, Typography } from "antd";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { authApi } from "../../api/authApi";
 import { ApiError } from "../../api/httpClient";
+import { afterCorelSso, rebindCorelSso } from "../corel/launch";
 
 // Module-level guard: the AuthKit code is single-use, and React StrictMode in
 // dev double-mounts this page, so a ref inside the component is not enough.
@@ -64,6 +65,7 @@ export const WorkosCallbackPage: React.FC = () => {
     setAccountSelectionError(null);
     try {
       const url = await authApi.workosAuthorizeUrl({ selectAccount: true });
+      rebindCorelSso(searchParams.get("state"), url);
       window.location.assign(url);
     } catch {
       setAccountSelectionError("Не удалось открыть выбор SSO-аккаунта. Попробуйте ещё раз.");
@@ -98,14 +100,16 @@ export const WorkosCallbackPage: React.FC = () => {
 
     // Link mode only when the stored intent matches THIS flow's state; a
     // stale flag from an aborted link attempt is discarded, not trusted.
-    const isLink = sessionStorage.getItem(LINK_INTENT_KEY) === state;
-    const isInvitation = sessionStorage.getItem(INVITATION_INTENT_KEY) === state;
-    if (!isLink) {
-      // Mismatched (dead) intent from some earlier aborted flow.
-      sessionStorage.removeItem(LINK_INTENT_KEY);
-    }
-    if (!isInvitation) {
-      sessionStorage.removeItem(INVITATION_INTENT_KEY);
+    let isLink = false;
+    let isInvitation = false;
+    try {
+      isLink = sessionStorage.getItem(LINK_INTENT_KEY) === state;
+      isInvitation = sessionStorage.getItem(INVITATION_INTENT_KEY) === state;
+      if (!isLink) sessionStorage.removeItem(LINK_INTENT_KEY);
+      if (!isInvitation) sessionStorage.removeItem(INVITATION_INTENT_KEY);
+    } catch {
+      // Only a stored match can select a special flow. If storage is blocked
+      // the login endpoint still requires a signed state with mode "login".
     }
 
     // The code is promoted to 'settled' (and the link intent cleared) ONLY
@@ -122,12 +126,10 @@ export const WorkosCallbackPage: React.FC = () => {
 
       if (consumed) {
         consumedCodes.set(code, "settled");
-        if (isLink) {
-          sessionStorage.removeItem(LINK_INTENT_KEY);
-        }
-        if (isInvitation) {
-          sessionStorage.removeItem(INVITATION_INTENT_KEY);
-        }
+        try {
+          if (isLink) sessionStorage.removeItem(LINK_INTENT_KEY);
+          if (isInvitation) sessionStorage.removeItem(INVITATION_INTENT_KEY);
+        } catch { /* A completed exchange remains consumed even if storage changed. */ }
         return;
       }
       // Transport fault or a pre-exchange backend denial: nothing consumed
@@ -164,7 +166,9 @@ export const WorkosCallbackPage: React.FC = () => {
       // the cookie-backed session and resolves the per-user UI shell before
       // the first authenticated paint.
       await exchange(() => authApi.workosCallback(code, state));
-      window.location.replace("/");
+      const target = afterCorelSso(state);
+      if (target === "/corel-connect") window.location.replace(target);
+      else window.location.replace("/");
     };
 
     run().catch((exchangeError: unknown) => {
