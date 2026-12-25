@@ -644,6 +644,13 @@ export const envSchema = z
       .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
       .optional(),
     /**
+     * Clients of ERP created from 1C counterparties of the saw orders that match nobody: off | dry_run (report only) | on.
+     * Default off. The author is the account of the automatic links; its role also needs clients.create (migration 323).
+     */
+    BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE: z.enum(['off', 'dry_run', 'on']).default('off'),
+    /** Automatic creations in all: the background stops there until the owner has looked at them and raises it. */
+    BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE_MAX_TOTAL: z.coerce.number().int().min(0).max(100_000).default(5),
+    /**
      * Number series of the 1C customer orders that are ERP orders (`<series>-<order_name>`), e.g. «Ф25».
      * Letters and digits only; empty = the rule is off (only manual links resolve an ERP order).
      */
@@ -1348,6 +1355,21 @@ export const envSchema = z
         code: 'custom',
         path: ['BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID'],
         message: 'required when BACKEND_CLIENT_COUNTERPARTY_AUTOLINK is dry_run or on',
+      });
+    }
+    if (env.BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE !== 'off' && !env.BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID'],
+        message: 'required when BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE is dry_run or on',
+      });
+    }
+    // The locks of the two passes (links, creations) may keep a connection each, and the work inside needs one more.
+    if (env.BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE !== 'off' && env.DATABASE_POOL_MAX < 3) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DATABASE_POOL_MAX'],
+        message: 'must be at least 3 when BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE is dry_run or on',
       });
     }
     if (env.BACKEND_ONEC_PAYMENT_AUTO_MATCH && !env.BACKEND_ONEC_PAYMENT_MATCH_ACTOR_USER_ID) {

@@ -29,6 +29,9 @@ describe('partyContactsApi wire contract', () => {
     await partyContactsApi.setClientCounterparty(7, { refKey1c: 'k', expectedRefKey1c: null });
     await partyContactsApi.clientCounterpartyMatches();
     await partyContactsApi.confirmClientCounterparties([{ clientId: 7, refKey1c: 'k' }]);
+    await partyContactsApi.counterpartiesWithoutClient();
+    await partyContactsApi.createClientsFromCounterparties([{ refKey1c: 'k', decisionVersion: 'v', clientName: null }]);
+    await partyContactsApi.linkCounterpartyToClient({ refKey1c: 'k', clientId: 7, decisionVersion: 'v' });
 
     const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit | undefined]>;
     expect(calls.map(([url, init]) => `${init?.method} ${decodeURIComponent(String(url))}`)).toEqual([
@@ -48,11 +51,15 @@ describe('partyContactsApi wire contract', () => {
       'PUT /api/v1/clients/7/counterparty',
       'GET /api/v1/client-counterparty-matches',
       'POST /api/v1/client-counterparty-matches/confirm',
+      'GET /api/v1/client-counterparty-creation',
+      'POST /api/v1/client-counterparty-creation',
+      'POST /api/v1/client-counterparty-creation/link',
     ]);
     expect(JSON.parse(calls[1][1]?.body as string)).toEqual(body);
     expect(JSON.parse(calls[8][1]?.body as string)).toEqual({ refKey1c: null, expectedRefKey1c: 'k' });
     expect(JSON.parse(calls[9][1]?.body as string)).toEqual({ refKey1c: 'k' });
     expect(JSON.parse(calls[13][1]?.body as string)).toEqual({ refKey1c: 'k', expectedRefKey1c: null });
     expect(JSON.parse(calls[15][1]?.body as string)).toEqual({ pairs: [{ clientId: 7, refKey1c: 'k' }] });
+    expect(JSON.parse(calls[17][1]?.body as string)).toEqual({ items: [{ refKey1c: 'k', decisionVersion: 'v', clientName: null }] });
   });
 });

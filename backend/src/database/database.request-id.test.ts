@@ -62,6 +62,19 @@ describe('DatabaseService request id for database-side audit', () => {
     ]);
   });
 
+  it('lets the handler lock its tables before the request id: the SELECT would fix the snapshot of the transaction', async () => {
+    const contexts = new RequestContextService();
+    const db = new DatabaseService(config, telemetry, contexts);
+    await contexts.run({ requestId: 'req_lock', method: 'POST', route: '/api/v1/*' }, () => db.transaction(async (tx) => {
+      await tx.query('LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE NOWAIT');
+      await tx.query('SELECT work');
+    }, { isolation: 'serializable' }));
+    expect(state.calls.map((call) => call.sql)).toEqual([
+      'BEGIN', 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE', 'LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE NOWAIT',
+      "SELECT set_config('erp.request_id', $1, true)", 'SELECT work', 'COMMIT',
+    ]);
+  });
+
   it('sets the request id once and first when the handler queries concurrently', async () => {
     const contexts = new RequestContextService();
     const db = new DatabaseService(config, telemetry, contexts);

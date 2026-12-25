@@ -39,8 +39,9 @@ function spareSnapshotFollowers(pool: Pool): number {
 }
 
 // PostgreSQL rejects SET TRANSACTION ISOLATION LEVEL after the first query;
-// COMMIT/ROLLBACK end the transaction and need no setup.
-const SKIPS_DEFERRED = /^\s*(SET\s+TRANSACTION|COMMIT|ROLLBACK)\b/i;
+// COMMIT/ROLLBACK end the transaction and need no setup. LOCK TABLE takes no snapshot, a SELECT before it does: a
+// SERIALIZABLE handler that freezes its tables first must see every writer the lock waited for or found finished.
+const SKIPS_DEFERRED = /^\s*(SET\s+TRANSACTION|LOCK\s+TABLE|COMMIT|ROLLBACK)\b/i;
 
 class PgTransactionClient implements TransactionClient {
   private deferred?: { text: string; params: readonly unknown[] };
@@ -51,8 +52,8 @@ class PgTransactionClient implements TransactionClient {
     private readonly telemetry: PerformanceQueryTelemetryService,
   ) {}
 
-  // Runs right before the handler's first query that is not SET TRANSACTION,
-  // so handlers can still choose their isolation level first.
+  // Runs right before the handler's first query that is not SET TRANSACTION or LOCK TABLE,
+  // so handlers can still choose their isolation level and freeze their tables first.
   deferUntilFirstQuery(text: string, params: readonly unknown[]): void {
     this.deferred = { text, params };
   }

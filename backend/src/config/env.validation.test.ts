@@ -49,6 +49,14 @@ describe('backend env validation', () => {
     });
   });
 
+  it('the automatic clients from 1C need their account and three connections', () => {
+    const on = { BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE: 'dry_run', BACKEND_CLIENT_COUNTERPARTY_AUTOLINK_ACTOR_USER_ID: '50' };
+    expect(validateEnv({ ...on, DATABASE_POOL_MAX: '3' }).BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE).toBe('dry_run');
+    expect(() => validateEnv({ ...on, DATABASE_POOL_MAX: '2' })).toThrow(/DATABASE_POOL_MAX/);
+    expect(() => validateEnv({ BACKEND_CLIENT_COUNTERPARTY_AUTOCREATE: 'on' })).toThrow(/AUTOLINK_ACTOR_USER_ID/);
+    expect(validateEnv({ DATABASE_POOL_MAX: '1' }).DATABASE_POOL_MAX).toBe(1);
+  });
+
   it('parses numeric and boolean env values', () => {
     expect(
       validateEnv({

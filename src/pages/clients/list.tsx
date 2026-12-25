@@ -16,6 +16,8 @@ import { formatDate } from "../../utils/dateFormat";
 import { can } from "../../utils/permissions";
 import { ClientCounterpartyBulkModal } from "./ClientCounterpartyBulkModal";
 import { canChooseCounterparty } from "./clientCounterpartyModel";
+import { CounterpartiesWithoutClientModal } from "./CounterpartiesWithoutClientModal";
+import { canCreateFromCounterparty } from "./counterpartiesWithoutClientModel";
 import { useReferenceHeaderFilters } from "../../components/referenceFilters/useReferenceHeaderFilters";
 import { ReferenceFilterBar } from "../../components/referenceFilters/ReferenceFilterBar";
 import type { ReferenceFilterConfig } from "../../components/referenceFilters/referenceFilterModel";
@@ -48,6 +50,7 @@ export const ClientList: React.FC<IResourceComponentsProps> = () => {
   const [searchValue, setSearchValue] = useState<string>("");
   const [highlightedClientId, setHighlightedClientId] = useState<number | null>(null);
   const [matchingOpen, setMatchingOpen] = useState(false);
+  const [withoutClientOpen, setWithoutClientOpen] = useState(false);
   const invalidate = useInvalidate();
 
   const table = useTable({
@@ -209,6 +212,9 @@ export const ClientList: React.FC<IResourceComponentsProps> = () => {
           {canChooseCounterparty(can) ? (
             <Button style={{ marginRight: 8 }} onClick={() => setMatchingOpen(true)}>Сопоставить с 1С</Button>
           ) : null}
+          {canCreateFromCounterparty(can) ? (
+            <Button style={{ marginRight: 8 }} onClick={() => setWithoutClientOpen(true)}>Контрагенты 1С без клиента</Button>
+          ) : null}
           <CreateButton>Создать</CreateButton>
         </>
       )}
@@ -301,6 +307,11 @@ export const ClientList: React.FC<IResourceComponentsProps> = () => {
       <ClientCounterpartyBulkModal
         open={matchingOpen}
         onClose={() => setMatchingOpen(false)}
+        onChanged={() => { void invalidate({ resource: "clients", invalidates: ["list"] }); }}
+      />
+      <CounterpartiesWithoutClientModal
+        open={withoutClientOpen}
+        onClose={() => setWithoutClientOpen(false)}
         onChanged={() => { void invalidate({ resource: "clients", invalidates: ["list"] }); }}
       />
     </List>

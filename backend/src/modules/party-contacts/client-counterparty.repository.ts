@@ -6,6 +6,7 @@ import type { DatabaseClient, TransactionClient } from '../../database/database.
 import type { CurrentUser } from '../../permissions/current-user';
 import { livePersonalSnapshotJoin, normalizedName, normalizedPhone } from '../onec-agent/domain/onec-matching-sql';
 import { assertNotHeldByOnecWrite } from '../onec-agent/onec-write-reservation';
+import { withoutNumbers } from './client-counterparty-creation.sql';
 import { dropClientOnecCopy } from './supplier-onec-contacts.repository';
 
 const SOURCE = 'erp_party_contacts';
@@ -340,8 +341,8 @@ export class ClientCounterpartyRepository {
         actorUserId: actorId, actorUsername: actor.username, actorRole: actor.role, requestId, source: SOURCE,
         relatedClientId: clientId,
         relatedEntities: [{ entityType: 'client', entityId: clientId }],
-        before: { refKey1c: row.ref, counterpartyName: before?.name ?? null },
-        after: { refKey1c, counterpartyName: after?.name ?? null },
+        before: { refKey1c: row.ref, counterpartyName: withoutNumbers(before?.name ?? null) },
+        after: { refKey1c, counterpartyName: withoutNumbers(after?.name ?? null) },
         // The name and the code identify the counterparty; BIN/IIN is personal data and stays out of the audit.
         metadata: { counterpartyCode: (after ?? before)?.code ?? null, via, removedOnecContacts },
       });
@@ -455,13 +456,13 @@ export class ClientCounterpartyRepository {
     await auditService.record(tx, {
       ...common, event: 'client.counterparty_unlinked', entityId: input.fromClientId, relatedClientId: input.fromClientId,
       relatedEntities: [{ entityType: 'client', entityId: input.fromClientId }, { entityType: 'client', entityId: input.toClientId }, { entityType: 'client_merge', entityId: input.mergeId }],
-      before: { refKey1c: ref, counterpartyName: card?.name ?? null }, after: { refKey1c: null, counterpartyName: null },
+      before: { refKey1c: ref, counterpartyName: withoutNumbers(card?.name ?? null) }, after: { refKey1c: null, counterpartyName: null },
       metadata: { ...metadata, otherClientId: input.toClientId },
     });
     await auditService.record(tx, {
       ...common, event: 'client.counterparty_linked', entityId: input.toClientId, relatedClientId: input.toClientId,
       relatedEntities: [{ entityType: 'client', entityId: input.toClientId }, { entityType: 'client', entityId: input.fromClientId }, { entityType: 'client_merge', entityId: input.mergeId }],
-      before: { refKey1c: null, counterpartyName: null }, after: { refKey1c: ref, counterpartyName: card?.name ?? null },
+      before: { refKey1c: null, counterpartyName: null }, after: { refKey1c: ref, counterpartyName: withoutNumbers(card?.name ?? null) },
       metadata: { ...metadata, otherClientId: input.fromClientId },
     });
   }

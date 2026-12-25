@@ -130,6 +130,65 @@ export interface ClientConfirmResult {
 export type ClientOnecDocumentGroup = 'orders' | 'shipments' | 'receipts' | 'refunds';
 export type ClientOnecDocumentState = 'posted' | 'not_posted' | 'deleted' | 'missing';
 
+/** At most this many clients are created by one request. */
+export const CLIENT_CREATE_MAX = 50;
+
+export type CreationReason = 'name' | 'phone' | 'bin' | 'order' | 'erp_key' | 'erp_sent' | 'similar';
+export type CreationGroup = 'match' | 'similar' | 'new';
+
+export interface CreationClient {
+  clientId: number;
+  clientName: string;
+  isActive: boolean;
+  /** Linked to another counterparty: this one cannot be linked to it. */
+  linked: boolean;
+  reasons: CreationReason[];
+  exact: boolean;
+}
+
+/** A 1C counterparty of the saw orders that no ERP client is linked to. */
+export interface CreationCandidate {
+  refKey1c: string;
+  name: string | null;
+  code: string | null;
+  bin: string | null;
+  phones: string[];
+  personType: 'individual' | 'legal';
+  sawOrders: number;
+  lastOrderDate: string | null;
+  group: CreationGroup;
+  twinInOnec: boolean;
+  /** Another 1C base has the same key: nothing can be created or linked from here. */
+  keyInTwoBases: boolean;
+  /** An order of it is not loaded from 1C yet: a match by an order may be missing. */
+  ordersLoading: boolean;
+  madeByErp: boolean;
+  /** A write of ERP into 1C had the same name or phone, or a person chose this counterparty for it; it is not known to have created it. */
+  sentByErp: boolean;
+  /** A phone or another long number is typed into the 1C name: a person gives the name of the client. */
+  numberInName: boolean;
+  heldByOnecWrite: boolean;
+  /** The background would create it by itself. */
+  autoEligible: boolean;
+  clients: CreationClient[];
+  /** A client matches by an order the reader may not see. */
+  hiddenMatch: boolean;
+  decisionVersion: string;
+}
+
+export interface CreationList {
+  available: boolean;
+  /** The 1C data are complete and fresh: «no matches» may be believed. */
+  complete: boolean;
+  candidates: CreationCandidate[];
+  autocreate: { mode: 'off' | 'dry_run' | 'on'; finishedAt: string | null; skipped: string | null; eligible: number; created: number; maxTotal: number };
+}
+
+export type CreateStatus =
+  | 'created' | 'already' | 'changed' | 'name_taken' | 'name_required' | 'hidden_match' | 'key_in_two_bases' | 'bulk_refused' | 'busy' | 'unknown' | 'forbidden' | 'uncertain';
+export type CreationLinkStatus = 'linked' | 'already' | 'changed' | 'client_linked' | 'hidden_match' | 'key_in_two_bases' | 'busy' | 'unknown' | 'forbidden' | 'uncertain';
+export interface CreationResult<S extends string> { refKey1c: string; status: S; clientId: number | null; clientName: string | null }
+
 /** One 1C document of the counterparty of a client. Money only for a user who may see order financials. */
 export interface ClientOnecDocument {
   id: string;
@@ -209,4 +268,10 @@ export const partyContactsApi = {
   /** At most CLIENT_CONFIRM_MAX pairs; a pair that is no longer possible is reported and skipped. */
   confirmClientCounterparties: (pairs: Array<{ clientId: number; refKey1c: string }>) =>
     httpClient.post<{ results: ClientConfirmResult[] }>(apiRoutes.partyContacts.clientCounterpartyMatchesConfirm, { pairs }),
+  counterpartiesWithoutClient: () => httpClient.get<CreationList>(apiRoutes.partyContacts.clientCounterpartyCreation),
+  /** At most CLIENT_CREATE_MAX; each works only while what the person saw (`decisionVersion`) still holds. */
+  createClientsFromCounterparties: (items: Array<{ refKey1c: string; decisionVersion: string; clientName: string | null }>) =>
+    httpClient.post<{ results: Array<CreationResult<CreateStatus>> }>(apiRoutes.partyContacts.clientCounterpartyCreation, { items }),
+  linkCounterpartyToClient: (body: { refKey1c: string; clientId: number; decisionVersion: string }) =>
+    httpClient.post<CreationResult<CreationLinkStatus>>(apiRoutes.partyContacts.clientCounterpartyCreationLink, body),
 };

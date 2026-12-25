@@ -6,6 +6,7 @@ import type { TransactionClient } from '../../database/database.types';
 import { PermissionsService } from '../../permissions/permissions.service';
 import type { UserAuthorizationSnapshot } from '../../permissions/user-authorization-snapshot';
 import { autolinkCandidatesSql, eligible, type AutolinkCandidateRow } from './client-counterparty-autolink.sql';
+import { withoutNumbers } from './client-counterparty-creation.sql';
 import { dropClientOnecCopy, type ContactsActor } from './supplier-onec-contacts.repository';
 import { heldByOnecWrite } from '../onec-agent/onec-write-reservation';
 
@@ -157,7 +158,7 @@ export class ClientCounterpartyAutolinkRepository {
         ...evidence.onecDocumentIds.map((documentId) => ({ entityType: 'onec_document', entityId: documentId })),
       ],
       before: { refKey1c: null, counterpartyName: null },
-      after: { refKey1c, counterpartyName: counterparty?.name ?? null },
+      after: { refKey1c, counterpartyName: withoutNumbers(counterparty?.name ?? null) },
       // Signals only: phones and BIN/IIN are personal data and stay out of the audit.
       metadata: {
         counterpartyCode: counterparty?.code ?? null, via: 'auto', reasons: evidence.reasons, passId, correlationId: passId, removedOnecContacts,
