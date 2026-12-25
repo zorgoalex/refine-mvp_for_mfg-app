@@ -52,6 +52,7 @@ import { RequestContextModule } from './common/request-context/request-context.m
 import { PerformanceModule } from './performance/performance.module';
 import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
 import { OnecAgentModule } from './modules/onec-agent/onec-agent.module';
+import { MessengerModule } from './modules/messenger/messenger.module';
 import { MdfBoardModule } from './modules/mdf-board/mdf-board.module';
 import { ReferenceCatalogImportModule } from './modules/reference-catalog-import/reference-catalog-import.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
@@ -115,6 +116,7 @@ import { MdfLedgerModule } from './modules/mdf-ledger/mdf-ledger.module';
     PermissionsModule,
     WhatsAppModule,
     OnecAgentModule,
+    MessengerModule,
     MdfBoardModule,
     ReferenceCatalogImportModule,
     InventoryModule,

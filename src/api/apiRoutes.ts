@@ -27,6 +27,10 @@ export const apiRoutes = {
     rumSummary: backendApiPath('/performance/rum-summary'),
     queryHistograms: backendApiPath('/performance/query-histograms'),
   },
+  messenger: {
+    session: backendApiPath('/messenger/session'),
+    look: backendApiPath('/messenger/look'),
+  },
   auth: {
     login: backendApiPath('/auth/login'),
     refresh: backendApiPath('/auth/refresh'),

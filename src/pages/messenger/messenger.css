@@ -1,0 +1,33 @@
+.messenger-page {
+  position: relative;
+  min-height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--evo-border, rgba(128, 128, 128, 0.25));
+  border-radius: var(--evo-radius-lg, 8px);
+  background: var(--evo-surface, transparent);
+}
+
+.messenger-page__frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* The chat paints itself several times while it starts: it is shown once it looks like the ERP. */
+.messenger-page__frame[data-ready='false'] {
+  visibility: hidden;
+}
+
+.messenger-page__status {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* The frame ends at the bottom of the window: no page scroll next to the scroll of the chat. */
+:root .evolution-shell .evolution-shell__content.ant-layout-content[data-modern-route='messenger'] {
+  min-height: 0;
+  padding-bottom: 0;
+}

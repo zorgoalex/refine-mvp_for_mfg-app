@@ -31,13 +31,14 @@ import {
 } from './workos/workos-auth.controller';
 import { WorkosAuthService } from './workos/workos-auth.service';
 import { PermissionsModule } from '../../permissions/permissions.module';
+import { MessengerModule } from '../messenger/messenger.module';
 import { TaskBoardHandoffController } from './handoff/task-board-handoff.controller';
 import { TaskBoardHandoffService } from './handoff/task-board-handoff.service';
 
 export const AUTH_SCHEMA_CAPABILITIES = Symbol('AUTH_SCHEMA_CAPABILITIES');
 
 @Module({
-  imports: [DatabaseModule, PermissionsModule],
+  imports: [DatabaseModule, PermissionsModule, MessengerModule],
   controllers: [AuthController, WorkosAuthController, TaskBoardHandoffController],
   exports: [BrowserLogins],
   providers: [

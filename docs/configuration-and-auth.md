@@ -116,6 +116,9 @@ token не попадают. `/api/v1/me` их не возвращает.
 Vercel `RUNTIME_CONFIG_TASK_BOARD_URL` (runtime config `ui.taskBoardUrl`, по умолчанию
 `https://tasks.mebelkz.app`; принимается только абсолютный http(s)-адрес без логина и пароля).
 
+«Чат» включается парой `BACKEND_ENABLE_MESSENGER` (backend) и `RUNTIME_CONFIG_MESSENGER` (Vercel), см.
+[messenger.md](messenger.md).
+
 ### Вход на доску задач без пароля (одноразовый код)
 
 Включается двумя выключателями, по умолчанию оба выключены:

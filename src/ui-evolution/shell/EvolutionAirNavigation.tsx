@@ -7,6 +7,7 @@ import {
   CreditCardOutlined,
   FileTextOutlined,
   InboxOutlined,
+  MessageOutlined,
   LineChartOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
@@ -121,6 +122,13 @@ export const EvolutionAirNavigation: React.FC = () => {
       route: statusBoardRoute,
       icon: <AppstoreOutlined />,
       active: sider.selectedKey === 'order-status-board',
+    },
+    {
+      key: 'messenger',
+      label: 'Чат',
+      route: sider.messengerRoute ?? '',
+      icon: <MessageOutlined />,
+      active: sider.selectedKey === 'messenger',
     },
     {
       key: 'materials',

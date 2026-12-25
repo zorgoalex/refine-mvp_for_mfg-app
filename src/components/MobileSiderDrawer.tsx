@@ -30,6 +30,7 @@ const RESOURCE_LABELS: Record<string, string> = {
   orders_view: "Заказы",
   calendar: "Календарь",
   'order-status-board': "Доски статусов",
+  messenger: "Чат",
   'mdf-work-board': "МДФ-работы",
   groups: "Группы",
   projects: "Проекты",

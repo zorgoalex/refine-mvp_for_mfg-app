@@ -22,6 +22,8 @@ servers:
     description: Production backend placeholder
 
 tags:
+  - name: Messenger
+    description: «Чат» — Mattermost внутри ERP под учётной записью ERP
   - name: Employees
     description: Сотрудники и их рабочие контакты
   - name: Party contacts
@@ -4975,6 +4977,108 @@ paths:
                 $ref: '#/components/schemas/LogoutResponse'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /api/v1/messenger/session:
+    post:
+      tags: [Messenger]
+      operationId: messengerOpenSession
+      summary: Войти в чат под учётной записью ERP
+      description: |
+        Готовит учётную запись чата и возвращает одноразовый адрес для фрейма (живёт 30 с). Включается
+        BACKEND_ENABLE_MESSENGER, иначе 404.
+      x-rate-limit: messenger_session
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessengerPalette'
+      responses:
+        '201':
+          description: Одноразовый адрес для фрейма
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: {type: string, format: uri}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Сессия ERP или пользователь больше не активны (MESSENGER_ACCESS_DENIED)
+        '404':
+          description: Чат выключен
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
+  /api/v1/messenger/look:
+    post:
+      tags: [Messenger]
+      operationId: messengerUpdateLook
+      summary: Перекрасить открытый чат после смены темы ERP
+      x-rate-limit: messenger_look
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessengerPalette'
+      responses:
+        '204':
+          description: Цвета приняты
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Чат выключен
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
+  /api/v1/messenger/enter:
+    get:
+      tags: [Messenger]
+      operationId: messengerEnter
+      summary: Обменять одноразовый код на cookies чата
+      description: Открывается фреймом как /erp-enter на домене чата; на других доменах отвечает 404.
+      security: []
+      parameters:
+        - in: query
+          name: code
+          required: true
+          schema: {type: string}
+      responses:
+        '303':
+          description: Вход выполнен, переход в чат
+        '400':
+          description: Код неизвестен, использован или просрочен
+        '404':
+          description: Чат выключен или другой домен
+
+  /api/v1/messenger/signed-out:
+    get:
+      tags: [Messenger]
+      operationId: messengerSignedOut
+      summary: Страница вместо формы входа чата
+      description: Просит страницу ERP вокруг фрейма войти в чат заново; открывается только на домене чата.
+      security: []
+      responses:
+        '200':
+          description: HTML-страница
+          content:
+            text/html:
+              schema: {type: string}
+        '404':
+          description: Чат выключен или другой домен
 
   /api/v1/auth/handoff-codes:
     post:
@@ -25692,6 +25796,22 @@ components:
                   requestId: req_01HZX8K5T3M2F5F7K9A2S1QW3E
 
   schemas:
+    MessengerPalette:
+      type: object
+      additionalProperties: false
+      description: Цвета экрана ERP, из которых строится тема чата
+      required: [dark, surface, surfaceMuted, text, primary, success, warning, danger, hover]
+      properties:
+        dark: {type: boolean}
+        surface: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        surfaceMuted: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        text: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        primary: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        success: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        warning: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        danger: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+        hover: {type: string, pattern: '^#[0-9a-fA-F]{6}$'}
+
     CorelOrder:
       type: object
       additionalProperties: false

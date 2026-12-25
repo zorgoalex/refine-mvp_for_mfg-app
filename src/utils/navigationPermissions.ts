@@ -21,6 +21,7 @@ export const SETTINGS_CATEGORY_PERMISSIONS: PermissionName[] = [
 ];
 
 export const TASK_BOARD_RESOURCE = 'task_board';
+export const MESSENGER_RESOURCE = 'messenger';
 
 export const RESOURCE_PERMISSION_MAP: Record<string, PermissionName[]> = {
   orders_view: ['orders.view'],
@@ -139,6 +140,8 @@ export function canViewNavigationResource(
   }
   // «Доска задач» opens the task board in a new tab: every signed-in user sees it, the board decides who gets in.
   if (resourceName === TASK_BOARD_RESOURCE) return true;
+  // «Чат» is for every signed-in user; its resource exists only while the feature is on.
+  if (resourceName === MESSENGER_RESOURCE) return true;
   if (FINANCIAL_NAVIGATION_RESOURCES.has(resourceName) && financialLayerVisible === false) {
     return false;
   }

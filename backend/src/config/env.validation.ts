@@ -585,6 +585,33 @@ export const envSchema = z
       .optional()
       .transform((value) => value ?? 30),
     /**
+     * «Чат»: Mattermost in a frame of the ERP, signed in with the ERP account (docs/messenger.md). Off — its API
+     * answers 404. On requires BACKEND_ENABLE_AUTH and the address, the token and the secret below.
+     */
+    BACKEND_ENABLE_MESSENGER: booleanFromEnv.default(false),
+    /** The messenger origin the browser opens; its path /erp-enter must lead to this backend. */
+    BACKEND_MESSENGER_PUBLIC_URL: z.union([
+      z.string().trim().refine((value) => {
+        if (!URL.canParse(value)) return false;
+        const url = new URL(value);
+        return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value.replace(/\/$/, '');
+      }, 'BACKEND_MESSENGER_PUBLIC_URL must be an origin: scheme and host only'),
+      emptyTrimmedStringFromEnv,
+    ]).optional(),
+    /** The messenger as this backend reaches it (the Compose network). */
+    BACKEND_MESSENGER_INTERNAL_URL: z
+      .union([z.string().trim().url(), emptyTrimmedStringFromEnv])
+      .optional()
+      .transform((value) => value ?? 'http://messenger:8065'),
+    /** The access token of the messenger's service administrator (ops/messenger/bootstrap.sh prints it). */
+    BACKEND_MESSENGER_ADMIN_TOKEN: optionalTrimmedStringFromEnv,
+    /** The accounts of the ERP users in the messenger are derived from it: changing it makes new accounts. */
+    BACKEND_MESSENGER_USER_SECRET: z.union([z.string().trim().min(32).max(512), emptyTrimmedStringFromEnv]).optional(),
+    BACKEND_MESSENGER_TEAM: z
+      .union([z.string().trim().regex(/^[a-z][a-z0-9-]{1,63}$/), emptyTrimmedStringFromEnv])
+      .optional()
+      .transform((value) => value ?? 'erp'),
+    /**
      * «ЛДСП-работы»: the board of saw orders by production stage. It shows the orders of «Заказы Базис-распила»,
      * so it works only together with BACKEND_ENABLE_BAZIS_SAW_ORDERS. Off — its API answers 503.
      */
@@ -1093,6 +1120,42 @@ export const envSchema = z
     }
     // BACKEND_ONEC_MONITOR_OWNER is ignored while BACKEND_ENABLE_ONEC_AGENT=false,
     // so a one-flag rollback never blocks backend startup.
+
+    if (env.BACKEND_ENABLE_MESSENGER) {
+      const required = [
+        ['BACKEND_ENABLE_AUTH', env.BACKEND_ENABLE_AUTH],
+        ['BACKEND_MESSENGER_PUBLIC_URL', env.BACKEND_MESSENGER_PUBLIC_URL],
+        ['BACKEND_MESSENGER_ADMIN_TOKEN', env.BACKEND_MESSENGER_ADMIN_TOKEN],
+        ['BACKEND_MESSENGER_USER_SECRET', env.BACKEND_MESSENGER_USER_SECRET],
+      ] as const;
+      for (const [name, value] of required) {
+        if (!value) {
+          ctx.addIssue({ code: 'custom', message: `${name} is required when BACKEND_ENABLE_MESSENGER is true`, path: [name] });
+        }
+      }
+      if (
+        env.BACKEND_MESSENGER_USER_SECRET
+        && (env.BACKEND_MESSENGER_USER_SECRET === env.JWT_ACCESS_SECRET
+          || env.BACKEND_MESSENGER_USER_SECRET === env.REFRESH_TOKEN_PEPPER)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_MESSENGER_USER_SECRET must differ from JWT_ACCESS_SECRET and REFRESH_TOKEN_PEPPER',
+          path: ['BACKEND_MESSENGER_USER_SECRET'],
+        });
+      }
+      if (
+        (env.NODE_ENV === 'production' || env.NODE_ENV === 'staging')
+        && env.BACKEND_MESSENGER_PUBLIC_URL
+        && new URL(env.BACKEND_MESSENGER_PUBLIC_URL).protocol !== 'https:'
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'BACKEND_MESSENGER_PUBLIC_URL must be https in staging/production',
+          path: ['BACKEND_MESSENGER_PUBLIC_URL'],
+        });
+      }
+    }
 
     if (env.BACKEND_ENABLE_TASK_BOARD_HANDOFF) {
       if (!env.BACKEND_ENABLE_AUTH) {

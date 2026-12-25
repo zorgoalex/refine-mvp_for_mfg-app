@@ -1,0 +1,142 @@
+export interface MattermostUser {
+  id: string;
+  username: string;
+  email: string;
+  first_name: string;
+  delete_at: number;
+}
+
+export interface MattermostSession {
+  userId: string;
+  token: string;
+  csrf: string;
+  maxAgeSeconds: number;
+}
+
+export interface MattermostPreference {
+  user_id: string;
+  category: string;
+  name: string;
+  value: string;
+}
+
+export interface MattermostClientOptions {
+  baseUrl: string;
+  adminToken: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/** An answer of the messenger other than 2xx. `code` is its error id; the body may hold personal data and is dropped. */
+export class MattermostApiError extends Error {
+  constructor(readonly status: number, readonly code: string, operation: string) {
+    super(`Mattermost ${operation}: ${status} ${code}`);
+  }
+}
+
+const PAGE_SIZE = 200;
+
+/** The few calls of the Mattermost REST API v4 the ERP needs. */
+export class MattermostClient {
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(private readonly options: MattermostClientOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? 10_000;
+  }
+
+  async findUserByEmail(email: string): Promise<MattermostUser | null> {
+    try {
+      return await this.json<MattermostUser>('GET', `/users/email/${encodeURIComponent(email)}`);
+    } catch (error) {
+      if (error instanceof MattermostApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async listUsers(): Promise<MattermostUser[]> {
+    const users: MattermostUser[] = [];
+    for (let page = 0; ; page += 1) {
+      const batch = await this.json<MattermostUser[]>('GET', `/users?page=${page}&per_page=${PAGE_SIZE}`);
+      users.push(...batch);
+      if (batch.length < PAGE_SIZE) return users;
+    }
+  }
+
+  createUser(input: { username: string; email: string; password: string; first_name: string }): Promise<MattermostUser> {
+    return this.json<MattermostUser>('POST', '/users', { ...input, locale: 'ru' });
+  }
+
+  async renameUser(userId: string, firstName: string): Promise<void> {
+    await this.send('PUT', `/users/${userId}/patch`, { first_name: firstName, last_name: '' });
+  }
+
+  /** Switching off also ends every session of the user. */
+  async setUserActive(userId: string, active: boolean): Promise<void> {
+    await this.send('PUT', `/users/${userId}/active`, { active });
+  }
+
+  async setPassword(userId: string, password: string): Promise<void> {
+    await this.send('PUT', `/users/${userId}/password`, { new_password: password });
+  }
+
+  async teamIdByName(name: string): Promise<string> {
+    return (await this.json<{ id: string }>('GET', `/teams/name/${encodeURIComponent(name)}`)).id;
+  }
+
+  /** Already a member — the messenger answers success as well. */
+  async addTeamMember(teamId: string, userId: string): Promise<void> {
+    await this.send('POST', `/teams/${teamId}/members`, { team_id: teamId, user_id: userId });
+  }
+
+  async savePreferences(userId: string, preferences: MattermostPreference[]): Promise<void> {
+    await this.send('PUT', `/users/${userId}/preferences`, preferences);
+  }
+
+  async revokeSessions(userId: string): Promise<void> {
+    await this.send('POST', `/users/${userId}/sessions/revoke/all`);
+  }
+
+  /** An ordinary web session: the same three values the messenger gives a browser after its own sign-in form. */
+  async login(email: string, password: string): Promise<MattermostSession> {
+    const response = await this.send('POST', '/users/login', { login_id: email, password }, false);
+    const cookies = new Map(response.headers.getSetCookie().map((line) => {
+      const [pair = ''] = line.split(';');
+      const separator = pair.indexOf('=');
+      return [pair.slice(0, separator), { value: pair.slice(separator + 1), line }] as const;
+    }));
+    const token = cookies.get('MMAUTHTOKEN');
+    const userId = cookies.get('MMUSERID');
+    const csrf = cookies.get('MMCSRF');
+    const maxAge = /;\s*max-age=(\d+)/i.exec(token?.line ?? '');
+    if (!token?.value || !userId?.value || !csrf?.value || !maxAge) {
+      throw new MattermostApiError(502, 'session_cookies_missing', 'POST /users/login');
+    }
+    return { token: token.value, userId: userId.value, csrf: csrf.value, maxAgeSeconds: Number(maxAge[1]) };
+  }
+
+  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return await (await this.send(method, path, body)).json() as T;
+  }
+
+  private async send(method: string, path: string, body?: unknown, asAdmin = true): Promise<Response> {
+    const response = await this.fetchImpl(`${this.options.baseUrl.replace(/\/+$/, '')}/api/v4${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        // without the administrator only the sign-in is called; it sets cookies only for a request of a web page
+        ...(asAdmin ? { Authorization: `Bearer ${this.options.adminToken}` } : { 'X-Requested-With': 'XMLHttpRequest' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!response.ok) {
+      const answer = await response.json().catch(() => null) as { id?: unknown } | null;
+      // the path without ids and addresses: the message goes to the log
+      const operation = `${method} ${path.split('?')[0]!.split('/').slice(0, 2).join('/')}`;
+      throw new MattermostApiError(response.status, typeof answer?.id === 'string' ? answer.id : 'unknown', operation);
+    }
+    return response;
+  }
+}

@@ -166,7 +166,8 @@ export const CustomSider: React.FC = () => {
             selectedKeys={
               sider.selectedKey === "orders_view" ||
               sider.selectedKey === "calendar" ||
-              sider.selectedKey === "order-status-board"
+              sider.selectedKey === "order-status-board" ||
+              sider.selectedKey === "messenger"
                 ? [sider.selectedKey]
                 : []
             }

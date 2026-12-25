@@ -1,0 +1,147 @@
+# «Чат»: Mattermost Team Edition inside the ERP (docs/messenger.md). Not part of the regular deployment yet:
+#   docker compose -f docker-compose.yml -f ops/templates/docker-compose.messenger.yml up -d messenger
+services:
+  messenger_db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: messenger
+      POSTGRES_USER: messenger
+      POSTGRES_PASSWORD: ${MESSENGER_DB_PASSWORD:?MESSENGER_DB_PASSWORD is required}
+      TZ: Asia/Almaty
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=40"]
+    volumes:
+      - messenger-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U messenger -d messenger"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    networks:
+      - back
+    cpus: ${MESSENGER_DB_CPUS:-1.0}
+    mem_limit: ${MESSENGER_DB_MEM_LIMIT:-384m}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  messenger:
+    image: mattermost/mattermost-team-edition:${MESSENGER_VERSION:-12.2.1}
+    restart: unless-stopped
+    depends_on:
+      messenger_db:
+        condition: service_healthy
+    expose:
+      - "8065"
+    environment:
+      TZ: Asia/Almaty
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://messenger:${MESSENGER_DB_PASSWORD}@messenger_db:5432/messenger?sslmode=disable
+      MM_SQLSETTINGS_MAXOPENCONNS: "20"
+      MM_SQLSETTINGS_MAXIDLECONNS: "5"
+      MM_SERVICESETTINGS_SITEURL: https://${MESSENGER_FQDN:?MESSENGER_FQDN is required}
+      # The ERP pages that may show the chat in a frame: origins separated by a space.
+      MM_SERVICESETTINGS_FRAMEANCESTORS: ${MESSENGER_FRAME_ANCESTORS:-${FRONTEND_ORIGIN}}
+      # mmctl --local (ops/messenger/bootstrap.sh) through a socket inside the container.
+      MM_SERVICESETTINGS_ENABLELOCALMODE: "true"
+      # The token of the service administrator the ERP backend works with.
+      MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS: "true"
+      # A session is ended by the ERP sign-out, by switching the user off, or by this lifetime at the latest.
+      MM_SERVICESETTINGS_SESSIONLENGTHWEBINHOURS: "12"
+      MM_SERVICESETTINGS_EXTENDSESSIONLENGTHWITHACTIVITY: "false"
+      # Accounts come from the ERP only; their sign-in addresses are generated and hidden.
+      MM_TEAMSETTINGS_ENABLEOPENSERVER: "false"
+      MM_TEAMSETTINGS_ENABLEUSERCREATION: "false"
+      MM_EMAILSETTINGS_ENABLESIGNUPWITHEMAIL: "false"
+      MM_EMAILSETTINGS_ENABLESIGNINWITHEMAIL: "true"
+      MM_EMAILSETTINGS_ENABLESIGNINWITHUSERNAME: "false"
+      MM_EMAILSETTINGS_SENDEMAILNOTIFICATIONS: "false"
+      MM_EMAILSETTINGS_ENABLEPREVIEWMODEBANNER: "false"
+      MM_PRIVACYSETTINGS_SHOWEMAILADDRESS: "false"
+      MM_PRIVACYSETTINGS_SHOWFULLNAME: "true"
+      MM_TEAMSETTINGS_TEAMMATENAMEDISPLAY: full_name
+      MM_TEAMSETTINGS_SITENAME: Чат
+      MM_LOCALIZATIONSETTINGS_DEFAULTSERVERLOCALE: ru
+      MM_LOCALIZATIONSETTINGS_DEFAULTCLIENTLOCALE: ru
+      # No product tours, advertising, telemetry or calls to the vendor's services.
+      MM_SERVICESETTINGS_ENABLETUTORIAL: "false"
+      MM_SERVICESETTINGS_ENABLEONBOARDINGFLOW: "false"
+      MM_SERVICESETTINGS_ENABLEDESKTOPLANDINGPAGE: "false"
+      MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
+      MM_LOGSETTINGS_ENABLESENTRY: "false"
+      MM_LOGSETTINGS_ENABLEFILE: "false"
+      MM_ANNOUNCEMENTSETTINGS_ADMINNOTICESENABLED: "false"
+      MM_ANNOUNCEMENTSETTINGS_USERNOTICESENABLED: "false"
+      MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
+      # Only ops/messenger/erp-look: the ERP look of the chat.
+      MM_PLUGINSETTINGS_ENABLEUPLOADS: "true"
+      MM_PLUGINSETTINGS_ENABLEMARKETPLACE: "false"
+      MM_PLUGINSETTINGS_AUTOMATICPREPACKAGEDPLUGINS: "false"
+      MM_FILESETTINGS_MAXFILESIZE: "${MESSENGER_MAX_FILE_BYTES:-52428800}"
+      # Attachments: `local` is the volume messenger-data, `amazons3` is any S3-compatible storage. After a switch run
+      # ops/messenger/bootstrap.sh again: the ERP look is kept in the same storage.
+      MM_FILESETTINGS_DRIVERNAME: ${MESSENGER_FILE_DRIVER:-local}
+      MM_FILESETTINGS_AMAZONS3ENDPOINT: ${MESSENGER_S3_ENDPOINT:-}
+      MM_FILESETTINGS_AMAZONS3REGION: ${MESSENGER_S3_REGION:-}
+      MM_FILESETTINGS_AMAZONS3BUCKET: ${MESSENGER_S3_BUCKET:-}
+      MM_FILESETTINGS_AMAZONS3ACCESSKEYID: ${MESSENGER_S3_ACCESS_KEY:-}
+      MM_FILESETTINGS_AMAZONS3SECRETACCESSKEY: ${MESSENGER_S3_SECRET_KEY:-}
+      MM_FILESETTINGS_AMAZONS3SSL: "${MESSENGER_S3_SSL:-true}"
+    healthcheck:
+      # Not the check of the image (`system status`): it fails while the file storage is away, and Traefik drops an
+      # unhealthy container, so a storage outage would take the whole chat down with it.
+      test: ["CMD", "/mattermost/bin/mmctl", "--local", "config", "get", "ServiceSettings.SiteURL"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
+    volumes:
+      - messenger-config:/mattermost/config
+      - messenger-data:/mattermost/data
+      - messenger-plugins:/mattermost/plugins
+      - messenger-client-plugins:/mattermost/client/plugins
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${EDGE_NETWORK_NAME:-erp_edge}
+      - traefik.http.routers.messenger.rule=Host(`${MESSENGER_FQDN}`)
+      - traefik.http.routers.messenger.entrypoints=websecure
+      - traefik.http.routers.messenger.tls.certresolver=letsencrypt
+      - traefik.http.routers.messenger.service=messenger
+      - traefik.http.services.messenger.loadbalancer.server.port=8065
+      # The entry by the one-time code belongs to the ERP backend, on the messenger host: it sets the cookies there.
+      - traefik.http.routers.messenger-enter.rule=Host(`${MESSENGER_FQDN}`) && Path(`/erp-enter`)
+      - traefik.http.routers.messenger-enter.entrypoints=websecure
+      - traefik.http.routers.messenger-enter.tls.certresolver=letsencrypt
+      - traefik.http.routers.messenger-enter.service=backend
+      - traefik.http.routers.messenger-enter.middlewares=messenger-enter-path
+      - traefik.http.middlewares.messenger-enter-path.replacepath.path=/api/v1/messenger/enter
+      # Instead of the messenger's sign-in form: a page that asks the ERP page around the chat to sign in again. A chat
+      # whose session has ended reloads itself as /?redirect_to=<where it was>.
+      - traefik.http.routers.messenger-login.rule=Host(`${MESSENGER_FQDN}`) && (Path(`/login`) || (Path(`/`) && QueryRegexp(`redirect_to`, `.+`)))
+      - traefik.http.routers.messenger-login.entrypoints=websecure
+      - traefik.http.routers.messenger-login.tls.certresolver=letsencrypt
+      - traefik.http.routers.messenger-login.service=backend
+      - traefik.http.routers.messenger-login.middlewares=messenger-login-path
+      - traefik.http.middlewares.messenger-login-path.replacepath.path=/api/v1/messenger/signed-out
+    networks:
+      - back
+      - edge
+    cpus: ${MESSENGER_CPUS:-2.0}
+    mem_limit: ${MESSENGER_MEM_LIMIT:-1024m}
+    pids_limit: ${MESSENGER_PIDS_LIMIT:-512}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  messenger-db:
+  messenger-config:
+  messenger-data:
+  messenger-plugins:
+  messenger-client-plugins:
