@@ -60,6 +60,7 @@ import {
   attachXmlToCard,
   createCardForXml,
   detachXmlFromCard,
+  fillCardDesignEngineer,
   linkOrderToCard,
   lockCard,
   lockXmlProjectWithCard,
@@ -93,17 +94,18 @@ import type {
 import {
   BazisAddToOrderConflictError,
   BazisIdempotencyFailedError,
-  BazisUnmappedMaterialsError,
   BazisIdempotencyInProgressError,
   BazisIdempotencyKeyReusedError,
-  BazisNodeNotFoundError,
   BazisNoPanelsSelectedError,
+  BazisNodeNotFoundError,
+  BazisProjectCardChangedError,
   BazisProjectCardMismatchError,
   BazisProjectHasOrdersError,
   BazisProjectNotFoundError,
-  BazisRevisionNotFoundError,
   BazisReferenceNotFoundError,
   BazisRevisionDuplicateError,
+  BazisRevisionNotFoundError,
+  BazisUnmappedMaterialsError,
 } from '../errors/bazis.errors';
 
 const SOURCE = 'backend-bazis-command';
@@ -580,6 +582,8 @@ export class PgBazisRepository implements BazisRepositoryPort {
 
       // The card of the XML project (route /bazis/cards/imports only).
       let cardId: number | null = cardState?.linkedCardId ?? null;
+      // The card the XML project ends up with: the linked one, the requested one, the adopted candidate or a new one.
+      let finalCard: LockedCard | null = cardId === null ? null : cardState?.cards.get(cardId) ?? null;
       if (cardsRoute && cardId === null && bazisProjectId != null && projectId != null) {
         const groupClientId = cardState?.groupClientId ?? Number((await tx.query<{ client_id: string | number }>(
           'SELECT client_id FROM projects WHERE project_id = $1', [projectId])).rows[0].client_id);
@@ -595,11 +599,14 @@ export class PgBazisRepository implements BazisRepositoryPort {
           }
           await attachXmlToCard(cardContext, { bazisProjectId, projectId, card: requestedCard, origin: 'bazis_import' });
           cardId = requestedCard.cardId;
+          finalCard = requestedCard;
         } else if (resolution.kind === 'adopt') {
           await assertCardWritable(cardContext, resolution.card.cardId);
           await attachXmlToCard(cardContext, { bazisProjectId, projectId, card: resolution.card, origin: 'adopt' });
           cardId = resolution.card.cardId;
-        } else if (effectiveDesignEngineerId != null && command.currentUser.permissions.includes('doweling.create')) {
+          finalCard = resolution.card;
+        } else if (command.currentUser.permissions.includes('doweling.create')) {
+          // Without a design engineer too (migration 326): «Экспорт фасадов» carries none, it is set later.
           const card = await createCardForXml(cardContext, {
             bazisProjectId,
             projectId,
@@ -613,11 +620,20 @@ export class PgBazisRepository implements BazisRepositoryPort {
             createdKey: `bazis-import-card-${bazisProjectId}`,
           });
           cardId = card.cardId;
+          finalCard = card;
         } else {
-          warnings.push(effectiveDesignEngineerId == null
-            ? 'Карточка Базис-проекта не создана: не указан конструктор'
-            : 'Карточка Базис-проекта не создана: нет права на создание');
+          warnings.push('Карточка Базис-проекта не создана: нет права на создание');
         }
+      }
+      // A card without a design engineer takes the one of this revision (a later XML with «Разработчик», or the manual
+      // engineer of the XML project); the right to write an existing card is checked above.
+      if (finalCard && bazisProjectId != null && effectiveDesignEngineerId != null) {
+        await fillCardDesignEngineer(cardContext, {
+          card: finalCard, designEngineerId: effectiveDesignEngineerId, origin: 'bazis_import', bazisProjectId,
+        });
+      }
+      if (finalCard && !finalCard.deleted && finalCard.designEngineerId === null) {
+        warnings.push('У Базис-проекта не указан конструктор: выберите его на странице XML-проекта');
       }
 
       const dupSame = await tx.query<{ revision_no: number | string }>(
@@ -1351,13 +1367,30 @@ export class PgBazisRepository implements BazisRepositoryPort {
 
       // An XML project without a card gets one once it has a design engineer (§0a): the single candidate of its client
       // is adopted, otherwise a card is created — with doweling.create; without it the XML project stays without a card.
-      if (input.designEngineerId != null && cardState.linkedCardId === null) {
+      // A card that has no design engineer yet (migration 326) — the linked one or the adopted candidate — takes this
+      // one; a card with an engineer and an inactive card stay as they are.
+      if (input.designEngineerId != null) {
         const cardContext: CardWriteContext = { database: this.database, tx, currentUser: input.currentUser, requestId, source: SOURCE };
         const resolution = resolveCard(cardState);
-        if (resolution.kind === 'adopt') {
+        if (resolution.kind === 'linked') {
+          // Without the right to change cards only the XML project gets the engineer (as before migration 326): the
+          // card keeps none until someone who may write it sets one.
+          if (!resolution.card.deleted && resolution.card.designEngineerId === null
+            && input.currentUser.permissions.includes('doweling.update')) {
+            await assertCardWritable(cardContext, resolution.card.cardId);
+            await fillCardDesignEngineer(cardContext, {
+              card: resolution.card, designEngineerId: input.designEngineerId, origin: 'bazis_design_engineer',
+              bazisProjectId: input.bazisProjectId,
+            });
+          }
+        } else if (resolution.kind === 'adopt') {
           await assertCardWritable(cardContext, resolution.card.cardId);
           await attachXmlToCard(cardContext, {
             bazisProjectId: input.bazisProjectId, projectId: cardState.projectId, card: resolution.card, origin: 'adopt',
+          });
+          await fillCardDesignEngineer(cardContext, {
+            card: resolution.card, designEngineerId: input.designEngineerId, origin: 'bazis_design_engineer',
+            bazisProjectId: input.bazisProjectId,
           });
         } else if (resolution.kind === 'none' && input.currentUser.permissions.includes('doweling.create')) {
           const project = await tx.query<{ name: string }>('SELECT name FROM bazis_projects WHERE bazis_project_id = $1', [input.bazisProjectId]);
@@ -3398,6 +3431,15 @@ export class PgBazisRepository implements BazisRepositoryPort {
       source: SOURCE,
     };
     const cardState = await lockXmlProjectWithCard(input.tx, input.revision.bazisProjectId);
+    // The design engineer was read before the transaction; under the lock of the XML project it must still be the
+    // same one: an import in between may have cleared or replaced it, and it is written to the card and to the audit.
+    const lockedEngineer = await input.tx.query<{ design_engineer_id: string | number | null }>(
+      'SELECT design_engineer_id FROM bazis_projects WHERE bazis_project_id = $1',
+      [input.revision.bazisProjectId],
+    );
+    if (nullableNumber(lockedEngineer.rows[0]?.design_engineer_id ?? null) !== input.revision.designEngineerId) {
+      throw new BazisProjectCardChangedError(input.revision.bazisProjectId);
+    }
     const resolution = resolveCard(cardState);
     if (resolution.kind === 'none') {
       assertCardCreatable(input.command.currentUser);
@@ -3500,6 +3542,13 @@ export class PgBazisRepository implements BazisRepositoryPort {
           origin: 'adopt',
         });
       }
+      // An order is not linked to a card without a design engineer: the card takes the one of the XML project first.
+      await fillCardDesignEngineer(cardContext, {
+        card: resolution.card,
+        designEngineerId: input.revision.designEngineerId,
+        origin: 'bazis_create_order',
+        bazisProjectId: input.revision.bazisProjectId,
+      });
       await linkOrderToCard(cardContext, {
         card: resolution.card,
         orderId: input.created.orderId,
@@ -3623,7 +3672,7 @@ function assertBazisProjectHasDesignEngineer(revision: {
     throw new ApiError(
       422,
       'VALIDATION_ERROR',
-      'Укажите конструктора в карточке Базис-проекта перед созданием ERP-заказа',
+      'Укажите конструктора на странице XML-проекта перед созданием ERP-заказа',
       { field: 'designEngineerId' },
     );
   }

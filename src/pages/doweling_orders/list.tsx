@@ -194,6 +194,7 @@ export const DowelOrderList: React.FC<IResourceComponentsProps> = () => {
           dataIndex="design_engineer"
           title="Конструктор"
           width={120}
+          render={(value: string | null) => value || "—"}
         />
         <Table.Column
           dataIndex="operator"

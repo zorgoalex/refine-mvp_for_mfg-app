@@ -54,7 +54,8 @@ export interface UpdateDowelingOrderRequestDto {
   dowelingOrderName: string;
   dowelingOrderDate: string;
   paymentStatusId?: number;
-  designEngineerId: number;
+  /** `null` only for a card that has no design engineer yet (created by an XML import); a set one cannot be removed. */
+  designEngineerId: number | null;
   productionStatusId: number | null;
   operatorId: number | null;
   issueDate: string | null;

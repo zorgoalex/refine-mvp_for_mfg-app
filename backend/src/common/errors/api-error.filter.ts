@@ -55,6 +55,12 @@ export class ApiErrorFilter implements ExceptionFilter {
       return;
     }
 
+    const engineerKept = dowelingDesignEngineerKeptError(exception);
+    if (engineerKept) {
+      response.status(engineerKept.statusCode).json(formatApiError(engineerKept, requestId));
+      return;
+    }
+
     const guard = mapDatabaseGuardError(exception);
     if (guard) {
       response.status(guard.statusCode).json(formatApiError(guard, requestId));
@@ -98,6 +104,16 @@ export function bazisProjectClientError(exception: unknown): ApiError | null {
     'Клиент Базис-проекта не совпадает с клиентом заказа. Отвяжите Базис-проект или выберите заказ того же клиента', {
       dowelingOrderId: card ? Number(card) : null,
     });
+}
+
+/**
+ * The trigger of migration 326: a set design engineer of a Bazis project card cannot be removed. Any writer that
+ * reaches it (an order save of an older client, a restore) answers 422 instead of 500.
+ */
+export function dowelingDesignEngineerKeptError(exception: unknown): ApiError | null {
+  const error = exception as { code?: unknown; constraint?: unknown } | null;
+  if (!error || error.code !== '23514' || error.constraint !== 'chk_doweling_orders_design_engineer_kept') return null;
+  return new ApiError(422, 'VALIDATION_ERROR', 'Конструктора Базис-проекта нельзя убрать', { field: 'designEngineerId' });
 }
 
 function describeException(exception: unknown): string {

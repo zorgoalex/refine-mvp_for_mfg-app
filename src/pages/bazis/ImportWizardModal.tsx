@@ -3,6 +3,7 @@ import { decodeXmlText } from '@shared/xml-text';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { InboxOutlined, LinkOutlined, LoadingOutlined, CheckCircleOutlined, CloudUploadOutlined, MinusOutlined } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useInvalidate } from '@refinedev/core';
 import { useSelect } from '../../ui/refineSelect';
 import { Alert, Button, Descriptions, Input, Modal, Radio, Select, Space, Spin, Steps, Tree, Typography, Upload, message } from 'antd';
 import { ApiError } from '../../api/apiError';
@@ -108,6 +109,9 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
   const [minimized, setMinimized] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const invalidate = useInvalidate();
+  const invalidateRef = useRef(invalidate);
+  invalidateRef.current = invalidate;
   const { isActive: isTabActive } = useKeepAlive();
   const [xmlFile, setXmlFile] = useState<File | null>(null);
   const [bindingMode, setBindingMode] = useState<BindingMode>('bazis');
@@ -368,6 +372,10 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
         }
 
         applyImportResponse(response);
+        // An import may create the Bazis project card or give it its design engineer: open card lists and views follow.
+        // The whole resource: a detail invalidation without the id of the card does not reach an open card.
+        void invalidateRef.current({ resource: 'doweling_orders', invalidates: ['resourceAll'] });
+        void invalidateRef.current({ resource: 'doweling_orders_view', invalidates: ['resourceAll'] });
         onImportedRef.current();
       } catch (error) {
         if (cancelled) {

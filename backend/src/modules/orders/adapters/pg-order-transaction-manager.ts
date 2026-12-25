@@ -1554,11 +1554,13 @@ class PgOrderWriteUnitOfWork implements OrderWriteUnitOfWork {
         }
       }
 
-      if (link.designEngineerId !== undefined) {
-        const engineerUpdate = await this.tx.query(
+      {
+        // The card must be active and linked to this order whatever the link says about the engineer: an omitted or
+        // `null` engineer (a card without one, migration 326) writes nothing, but must not link an inactive card.
+        const card = await this.tx.query<{ design_engineer_id: string | number | null; client_id: string | number | null }>(
           `
-          UPDATE doweling_orders d
-          SET design_engineer_id = $3
+          SELECT d.design_engineer_id, d.client_id
+          FROM doweling_orders d
           WHERE d.doweling_order_id = $2
             AND d.delete_flag = false
             AND EXISTS (
@@ -1568,17 +1570,39 @@ class PgOrderWriteUnitOfWork implements OrderWriteUnitOfWork {
                 AND odl.doweling_order_id = d.doweling_order_id
                 AND odl.delete_flag = false
             )
+          FOR UPDATE OF d
           `,
-          [orderId, link.dowelingOrderId, link.designEngineerId],
+          [orderId, link.dowelingOrderId],
         );
 
-        if (engineerUpdate.rowCount === 0) {
+        if (card.rowCount === 0) {
           throw new ApiError(
             422,
             'DOWELING_ORDER_NOT_LINKED',
             'Doweling order is not linked to order',
             { orderId, dowelingOrderId: link.dowelingOrderId },
           );
+        }
+
+        const previousEngineerId = card.rows[0].design_engineer_id === null ? null : Number(card.rows[0].design_engineer_id);
+        // Only a number is written: an order save never removes the design engineer of a card.
+        if (typeof link.designEngineerId === 'number' && link.designEngineerId !== previousEngineerId) {
+          const updated = await this.tx.query<{ version: number }>(
+            'UPDATE doweling_orders SET design_engineer_id = $2 WHERE doweling_order_id = $1 RETURNING version',
+            [link.dowelingOrderId, link.designEngineerId],
+          );
+          if (actor) {
+            await recordCardDesignEngineerChange(this.tx, {
+              orderId,
+              dowelingOrderId: link.dowelingOrderId,
+              clientId: card.rows[0].client_id === null ? null : Number(card.rows[0].client_id),
+              from: previousEngineerId,
+              to: link.designEngineerId,
+              version: Number(updated.rows[0].version),
+              currentUser: actor.currentUser,
+              requestId: actor.requestId && actor.requestId.length > 0 ? actor.requestId : 'order-save',
+            });
+          }
         }
       }
     }
@@ -2911,6 +2935,66 @@ function toNullableString(value: string | number | null | undefined): string | n
 }
 
 /**
+ * The design engineer of a Bazis project card changed by an order save (the table of linked Bazis projects): the card
+ * gets its own `doweling.updated` and `doweling_order.updated`, keyed by the version after the write — one event per
+ * change. The caller holds the lock of the card and has checked `doweling.update` (assertDowelingLinkChangesAllowed).
+ */
+async function recordCardDesignEngineerChange(
+  tx: TransactionClient,
+  input: {
+    orderId: number;
+    dowelingOrderId: number;
+    clientId: number | null;
+    from: number | null;
+    to: number;
+    version: number;
+    currentUser: CurrentUser;
+    requestId: string;
+  },
+): Promise<void> {
+  const auditId = await auditService.record(tx, {
+    event: 'doweling.updated',
+    entityType: 'doweling_order',
+    entityId: String(input.dowelingOrderId),
+    actorUserId: input.currentUser.id,
+    actorUsername: input.currentUser.username,
+    actorRole: input.currentUser.role,
+    requestId: input.requestId,
+    source: 'backend-orders-command',
+    relatedOrderId: input.orderId,
+    ...(input.clientId === null ? {} : { relatedClientId: input.clientId }),
+    before: { designEngineerId: input.from },
+    after: { designEngineerId: input.to },
+    diff: { designEngineerId: { from: input.from, to: input.to } },
+    metadata: {
+      action: 'order_design_engineer',
+      dowelingOrderId: input.dowelingOrderId,
+      orderId: input.orderId,
+      version: input.version,
+      requestId: input.requestId,
+    },
+    relatedEntities: [
+      { entityType: 'doweling_order', entityId: input.dowelingOrderId },
+      { entityType: 'order', entityId: input.orderId },
+      { entityType: 'employee', entityId: input.to },
+    ],
+  });
+  const key = `order-card-engineer-${input.dowelingOrderId}-${input.version}`;
+  await tx.query(
+    `
+    INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload_json, idempotency_key)
+    VALUES ('doweling_order.updated', 'doweling_order', $1, $2::jsonb, $3)
+    ON CONFLICT (idempotency_key) DO NOTHING
+    `,
+    [String(input.dowelingOrderId), JSON.stringify({
+      eventType: 'doweling_order.updated', dowelingOrderId: input.dowelingOrderId, action: 'order_design_engineer',
+      changedFields: ['designEngineerId'], designEngineerId: input.to, orderId: input.orderId, version: input.version,
+      auditId, actorUserId: input.currentUser.id, requestId: input.requestId, idempotencyKey: key,
+    }), key],
+  );
+}
+
+/**
  * Doweling orders whose links or design engineer this save changes, compared with the stored links of the order.
  * Every doweling order the save touches is locked FOR UPDATE in id order BEFORE the comparison (the order row is already
  * locked by the save): the comparison cannot go stale before the writes, and two saves that touch the same doweling
@@ -2942,7 +3026,7 @@ async function changedDowelingOrderIds(
   }
   const engineers = new Map(
     (
-      await tx.query<{ doweling_order_id: string | number; design_engineer_id: string | number }>(
+      await tx.query<{ doweling_order_id: string | number; design_engineer_id: string | number | null }>(
         `
         SELECT doweling_order_id, design_engineer_id
         FROM doweling_orders
@@ -2952,7 +3036,7 @@ async function changedDowelingOrderIds(
         `,
         [[...touched].sort((a, b) => a - b)],
       )
-    ).rows.map((row) => [Number(row.doweling_order_id), Number(row.design_engineer_id)]),
+    ).rows.map((row) => [Number(row.doweling_order_id), row.design_engineer_id === null ? null : Number(row.design_engineer_id)]),
   );
 
   const activeDoweling = new Set(stored.filter((row) => row.active).map((row) => row.dowelingOrderId));

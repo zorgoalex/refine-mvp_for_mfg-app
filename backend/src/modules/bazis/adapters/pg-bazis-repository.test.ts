@@ -79,6 +79,83 @@ describe('PgBazisRepository.importRevision into a Bazis project card (route /baz
     expect(cardLock?.params?.[0]).toEqual([300, 301]);
   });
 
+  describe('without a design engineer (migration 326: «Экспорт фасадов» carries none)', () => {
+    const noEngineer = (cards: { dowelingOrderId: number | null; idempotencyKey: string }, overrides: Record<string, unknown> = {}) => ({
+      ...importCommand({ parsed: parsedRevision({ designEngineerName: null } as never) }),
+      cards,
+      ...overrides,
+    });
+    const fillOf = (database: ReturnType<typeof createDatabase>) => database.queries
+      .filter((query) => normalizeSql(query.text).startsWith('UPDATE doweling_orders SET design_engineer_id = $2, operator_id = COALESCE(operator_id, $2), version = version + 1'));
+
+    it('creates the card with no engineer and no operator, and tells where to set the engineer', async () => {
+      const database = createDatabase();
+      const repository = new PgBazisRepository(database.service);
+
+      const response = await repository.importRevision(noEngineer({ dowelingOrderId: null, idempotencyKey: 'import-key-ne-1' }) as never);
+
+      expect(response.dowelingOrderId).toBe(555);
+      const insert = database.queries.find((query) => normalizeSql(query.text).startsWith('INSERT INTO doweling_orders'));
+      // name, production status, engineer (= operator), parts, client, client source
+      expect(insert?.params?.slice(1)).toEqual([null, null, 0, 5, 'manual']);
+      expect(database.queries.some((query) => query.params?.[0] === 'doweling.created')).toBe(true);
+      expect(fillOf(database)).toEqual([]);
+      expect(response.warnings).toEqual(['У Базис-проекта не указан конструктор: выберите его на странице XML-проекта']);
+    });
+
+    it('creates no card without doweling.create and says so', async () => {
+      const database = createDatabase();
+      const repository = new PgBazisRepository(database.service);
+      const user = { ...currentUser('manager'), permissions: currentUser('manager').permissions.filter((p) => p !== 'doweling.create') };
+
+      const response = await repository.importRevision(noEngineer({ dowelingOrderId: null, idempotencyKey: 'import-key-ne-2' }, { currentUser: user }) as never);
+
+      expect(response.dowelingOrderId ?? null).toBeNull();
+      expect(normalizedSql(database.queries)).not.toContain('INSERT INTO doweling_orders');
+      expect(response.warnings).toEqual(['Карточка Базис-проекта не создана: нет права на создание']);
+    });
+
+    it('a later revision with an engineer fills the card that has none — once, with the events of the card', async () => {
+      const database = createDatabase({ card: { cardId: 300, cardEngineerId: null }, importExistingProject: { design_engineer_id: null, design_engineer_source: null }, activeEmployees: [{ employee_id: 10, full_name: 'Тапен Жамит' }] } as never);
+      const repository = new PgBazisRepository(database.service);
+
+      const response = await repository.importRevision(cardsCommand(
+        { dowelingOrderId: null, idempotencyKey: 'import-key-ne-3' }, { projectId: null, bazisProjectId: 41 },
+      ) as never);
+
+      expect(fillOf(database).map((query) => query.params)).toEqual([[300, 10]]);
+      const outbox = database.queries.find((query) => query.params?.[3] === 'card-engineer-set-300-5');
+      expect(JSON.parse(String(outbox?.params?.[2]))).toMatchObject({
+        eventType: 'doweling_order.updated', action: 'design_engineer_set', origin: 'bazis_import', designEngineerId: 10, operatorId: 10, version: 5,
+      });
+      expect(response.warnings ?? []).not.toContain('У Базис-проекта не указан конструктор: выберите его на странице XML-проекта');
+    });
+
+    it('leaves a card that has an engineer alone and does not warn about it', async () => {
+      const database = createDatabase({ card: { cardId: 300 }, importExistingProject: { design_engineer_id: null, design_engineer_source: null } });
+      const repository = new PgBazisRepository(database.service);
+
+      const response = await repository.importRevision(noEngineer(
+        { dowelingOrderId: null, idempotencyKey: 'import-key-ne-4' }, { projectId: null, bazisProjectId: 41 },
+      ) as never);
+
+      expect(fillOf(database)).toEqual([]);
+      expect(response.warnings ?? []).toEqual([]);
+    });
+
+    it('warns when the card of the XML project still has no engineer after the import', async () => {
+      const database = createDatabase({ card: { cardId: 300, cardEngineerId: null }, importExistingProject: { design_engineer_id: null, design_engineer_source: null } });
+      const repository = new PgBazisRepository(database.service);
+
+      const response = await repository.importRevision(noEngineer(
+        { dowelingOrderId: null, idempotencyKey: 'import-key-ne-5' }, { projectId: null, bazisProjectId: 41 },
+      ) as never);
+
+      expect(fillOf(database)).toEqual([]);
+      expect(response.warnings).toEqual(['У Базис-проекта не указан конструктор: выберите его на странице XML-проекта']);
+    });
+  });
+
   it('checks the right on the card of the XML project on the legacy route too', async () => {
     const database = createDatabase({ card: { cardId: 300 } });
     const repository = new PgBazisRepository(database.service);
@@ -1254,6 +1331,59 @@ describe('PgBazisRepository.createOrderFromRevision', () => {
       expect(database.queries.some((query) => query.params?.[0] === 'doweling.created')).toBe(false);
       expect(database.queries.some((query) => query.params?.[0] === 'doweling.updated')).toBe(true);
       expect(database.queries.find((query) => query.params?.[3] === 'bazis-card-order-linked-9001-300')).toBeDefined();
+    });
+
+    it('a card without a design engineer takes the one of the XML project before the order is linked to it', async () => {
+      const database = createDatabase({ createOrderState: panelState(), card: { cardId: 300, cardEngineerId: null } });
+      const repository = new PgBazisRepository(database.service, hookOnly(database) as never);
+
+      await repository.createOrderFromRevision(createOrderCommand());
+
+      const texts = database.queries.map((query) => normalizeSql(query.text));
+      const fill = texts.findIndex((text) => text.startsWith('UPDATE doweling_orders SET design_engineer_id = $2, operator_id = COALESCE(operator_id, $2), version = version + 1'));
+      const link = texts.findIndex((text) => text.startsWith('INSERT INTO order_doweling_links'));
+      expect(fill).toBeGreaterThan(-1);
+      expect(link).toBeGreaterThan(fill);
+      expect(database.queries[fill].params?.[0]).toBe(300);
+      expect(database.queries.find((query) => query.params?.[3] === 'card-engineer-set-300-5')).toBeDefined();
+    });
+
+    it('writes the link of the order and the card once: a draft that already linked this card gets no second row', async () => {
+      const database = createDatabase({ createOrderState: panelState(), card: { cardId: 300 } });
+      const repository = new PgBazisRepository(database.service, hookOnly(database) as never);
+
+      await repository.createOrderFromRevision(createOrderCommand());
+
+      const link = database.queries.find((query) => normalizeSql(query.text).startsWith('INSERT INTO order_doweling_links'));
+      expect(normalizeSql(link!.text)).toBe(
+        'INSERT INTO order_doweling_links (order_id, doweling_order_id) SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM order_doweling_links WHERE order_id = $1 AND doweling_order_id = $2)',
+      );
+    });
+
+    it('a draft that already linked this card: the audit of the link still says the order was added', async () => {
+      // the order form saved the link before the hook: the card already shows the new order 9001
+      const database = createDatabase({ createOrderState: panelState(), card: { cardId: 300, cardOrderIds: [9001] } });
+      const repository = new PgBazisRepository(database.service, hookOnly(database) as never);
+
+      await repository.createOrderFromRevision(createOrderCommand());
+
+      const outbox = database.queries.find((query) => query.params?.[3] === 'bazis-card-order-linked-9001-300');
+      expect(JSON.parse(String(outbox?.params?.[2]))).toMatchObject({ addedOrderIds: [9001], orderIds: [9001] });
+      const audit = database.queries.filter((query) => query.params?.[0] === 'doweling.updated')
+        .find((query) => query.params?.some((value) => typeof value === 'string' && value.includes('"orderIds"')));
+      expect(audit?.params?.some((value) => typeof value === 'string' && value.includes('"orderIds":{"from":[],"to":[9001]}'))).toBe(true);
+    });
+
+    it('refuses when the design engineer of the XML project changed between the read and the lock (an import in between)', async () => {
+      for (const projectEngineerId of [null, 12]) {
+        const database = createDatabase({ createOrderState: panelState(), card: { cardId: 300, cardEngineerId: null, projectEngineerId } });
+        const repository = new PgBazisRepository(database.service, hookOnly(database) as never);
+
+        await expect(repository.createOrderFromRevision(createOrderCommand())).rejects.toMatchObject({ statusCode: 409, code: 'BAZIS_PROJECT_CARD_CHANGED' });
+        const texts = database.queries.map((query) => normalizeSql(query.text));
+        expect(texts.some((text) => text.startsWith('UPDATE doweling_orders SET design_engineer_id'))).toBe(false);
+        expect(texts.some((text) => text.startsWith('INSERT INTO order_doweling_links'))).toBe(false);
+      }
     });
 
     it('refuses with 409 BAZIS_PROJECT_CARD_CONFLICT when several cards are candidates', async () => {
@@ -3846,6 +3976,8 @@ function createDatabase(
     projectRevisionRows?: Array<Record<string, unknown>>;
     card?: CardMockState;
     importState?: { storedResponse?: Record<string, unknown>; storedHash?: string };
+    /** The XML project a new revision is imported into (import with `bazisProjectId`). */
+    importExistingProject?: { design_engineer_id: number | null; design_engineer_source: 'xml' | 'manual' | null };
     createOrderState?: {
       idempotencyConflict?: boolean;
       existingIdempotencyRow?: {
@@ -4097,6 +4229,9 @@ function createDatabase(
 
       if (normalized.startsWith('INSERT INTO bazis_projects')) {
         return { rows: [{ bazis_project_id: 41 }], rowCount: 1 };
+      }
+      if (options.importExistingProject && normalized.startsWith('SELECT bazis_project_id, project_id, name, design_engineer_id, design_engineer_source FROM bazis_projects WHERE bazis_project_id = $1 FOR UPDATE')) {
+        return { rows: [{ bazis_project_id: params?.[0], project_id: 77, name: '1457', ...options.importExistingProject }], rowCount: 1 };
       }
       if (normalized.startsWith('SELECT bazis_project_id, project_id, name FROM bazis_projects')) {
         return { rows: [], rowCount: 0 };
@@ -4447,13 +4582,24 @@ interface CardMockState {
   cardClientId?: number;
   cardDeleted?: boolean;
   cardOrderIds?: number[];
+  /** The design engineer of the mocked cards; `null` — a card without one (migration 326). Default 7. */
+  cardEngineerId?: number | null;
+  /** The operator of the mocked cards; default — the engineer. */
+  cardOperatorId?: number | null;
+  /** `bazis_projects.design_engineer_id` read under the lock by the order creation; default 88 (baseRevisionRow). */
+  projectEngineerId?: number | null;
 }
 function bazisCardMock(normalized: string, params: readonly unknown[], state: CardMockState = {}) {
   const clientId = state.clientId ?? 5;
   const cardRow = (id: number) => ({
     doweling_order_id: id, client_id: state.cardClientId ?? clientId, client_source: 'manual',
     delete_flag: state.cardDeleted ?? false, version: 3, doweling_order_name: 'Карточка ' + id,
+    design_engineer_id: state.cardEngineerId === undefined ? 7 : state.cardEngineerId,
+    operator_id: state.cardOperatorId !== undefined ? state.cardOperatorId : state.cardEngineerId === undefined ? 7 : state.cardEngineerId,
   });
+  if (normalized.startsWith('SELECT design_engineer_id FROM bazis_projects WHERE bazis_project_id = $1')) {
+    return { rows: [{ design_engineer_id: state.projectEngineerId === undefined ? 88 : state.projectEngineerId }], rowCount: 1 };
+  }
   if (normalized.startsWith('SELECT bp.bazis_project_id, bp.project_id, bp.doweling_order_id, p.client_id FROM bazis_projects bp')) {
     return { rows: [{ bazis_project_id: params[0], project_id: 77, doweling_order_id: state.cardId ?? null, client_id: clientId }], rowCount: 1 };
   }
@@ -4467,15 +4613,18 @@ function bazisCardMock(normalized: string, params: readonly unknown[], state: Ca
   if (normalized.startsWith('SELECT project_id FROM projects WHERE project_id = $1 FOR SHARE')) {
     return { rows: [{ project_id: params[0] }], rowCount: 1 };
   }
-  if (normalized.startsWith('SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name FROM doweling_orders WHERE doweling_order_id = ANY')) {
+  if (normalized.startsWith('SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name, design_engineer_id, operator_id FROM doweling_orders WHERE doweling_order_id = ANY')) {
     const rows = (params[0] as number[]).map(cardRow);
     return { rows, rowCount: rows.length };
   }
-  if (normalized.startsWith('SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name FROM doweling_orders WHERE doweling_order_id = $1')) {
+  if (normalized.startsWith('SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name, design_engineer_id, operator_id FROM doweling_orders WHERE doweling_order_id = $1')) {
     return { rows: [cardRow(Number(params[0]))], rowCount: 1 };
   }
   if (normalized.startsWith('INSERT INTO doweling_orders (doweling_order_name, doweling_order_date, payment_status_id, production_status_id, design_engineer_id,')) {
-    return { rows: [{ ...cardRow(555), client_id: params[4], doweling_order_name: params[0], version: 0 }], rowCount: 1 };
+    return { rows: [{ ...cardRow(555), client_id: params[4], doweling_order_name: params[0], version: 0, design_engineer_id: params[2], operator_id: params[2] }], rowCount: 1 };
+  }
+  if (normalized.startsWith('UPDATE doweling_orders SET design_engineer_id = $2, operator_id = COALESCE(operator_id, $2), version = version + 1')) {
+    return { rows: [{ version: 5, operator_id: state.cardOperatorId ?? params[1] }], rowCount: 1 };
   }
   if (normalized.startsWith('UPDATE doweling_orders SET version = version + 1')) {
     return { rows: [{ version: 4 }], rowCount: 1 };
@@ -5052,6 +5201,78 @@ describe('PgBazisRepository.setProjectDesignEngineer', () => {
       .toEqual([41, 300]);
     expect(database.queries.some((query) => query.params?.[0] === 'doweling.created')).toBe(false);
     expect(database.queries.find((query) => query.params?.[3] === 'bazis-card-xml-attached-41-4')).toBeDefined();
+  });
+
+  describe('a card without a design engineer (migration 326)', () => {
+    const state = (card: Record<string, unknown>) => ({
+      card,
+      projectDesignEngineerState: {
+        existingRow: { project_id: 77, design_engineer_id: null, design_engineer_name: null, design_engineer_xml_name: null, design_engineer_source: null },
+        employeeRow: { full_name: 'Тапен Жамит' },
+      },
+    } as never);
+    const fillOf = (database: ReturnType<typeof createDatabase>) => database.queries
+      .filter((query) => normalizeSql(query.text).startsWith('UPDATE doweling_orders SET design_engineer_id = $2, operator_id = COALESCE(operator_id, $2), version = version + 1'));
+    const set = (database: ReturnType<typeof createDatabase>, user = currentUser('admin')) => new PgBazisRepository(database.service)
+      .setProjectDesignEngineer({ currentUser: user, requestId: 'req-engineer-fill', bazisProjectId: 41, designEngineerId: 10 });
+
+    it('the linked card takes the engineer of the XML project: one write, audit of both fields, one event', async () => {
+      const database = createDatabase(state({ cardId: 300, cardEngineerId: null }));
+      await set(database);
+
+      expect(fillOf(database).map((query) => query.params)).toEqual([[300, 10]]);
+      const audit = database.queries.find((query) => query.params?.[0] === 'doweling.updated');
+      expect(audit).toBeDefined();
+      const outbox = database.queries.find((query) => query.params?.[3] === 'card-engineer-set-300-5');
+      expect(JSON.parse(String(outbox?.params?.[2]))).toMatchObject({ origin: 'bazis_design_engineer', designEngineerId: 10, operatorId: 10 });
+      expect(normalizedSql(database.queries)).not.toContain('INSERT INTO doweling_orders');
+    });
+
+    it('the adopted candidate without an engineer is attached and filled', async () => {
+      const database = createDatabase(state({ candidates: [300], cardEngineerId: null }));
+      await set(database);
+
+      expect(database.queries.find((query) => query.params?.[3] === 'bazis-card-xml-attached-41-4')).toBeDefined();
+      expect(fillOf(database).map((query) => query.params)).toEqual([[300, 10]]);
+    });
+
+    it('a card with an engineer and an inactive card stay as they are', async () => {
+      const withEngineer = createDatabase(state({ cardId: 300 }));
+      await set(withEngineer);
+      expect(fillOf(withEngineer)).toEqual([]);
+
+      const inactive = createDatabase(state({ cardId: 300, cardEngineerId: null, cardDeleted: true }));
+      await set(inactive);
+      expect(fillOf(inactive)).toEqual([]);
+    });
+
+    it('without the right to change cards only the XML project gets the engineer; the card is left alone', async () => {
+      const database = createDatabase(state({ cardId: 300, cardEngineerId: null }));
+      const user = { ...currentUser('admin'), permissions: currentUser('admin').permissions.filter((p) => p !== 'doweling.update') };
+
+      await expect(set(database, user)).resolves.toMatchObject({ designEngineerId: 10 });
+      expect(fillOf(database)).toEqual([]);
+      expect(database.queries.some((query) => normalizeSql(query.text).startsWith('UPDATE bazis_projects SET design_engineer_id = $2'))).toBe(true);
+    });
+
+    it('audits what really changed: the engineer, and the operator only when the card had none', async () => {
+      const auditOf = (database: ReturnType<typeof createDatabase>) => database.queries.find((query) => query.params?.[0] === 'doweling.updated')?.params ?? [];
+      const json = (params: readonly unknown[], needle: string) => params.map((value) => (typeof value === 'string' && value.startsWith('{') ? JSON.parse(value) : null))
+        .find((value) => value && needle in value);
+
+      const both = createDatabase(state({ cardId: 300, cardEngineerId: null }));
+      await set(both);
+      expect(json(auditOf(both), 'designEngineerId')).toEqual({ designEngineerId: null, operatorId: null });
+      expect(auditOf(both).some((value) => typeof value === 'string' && value.includes('"operatorId":{"from":null,"to":10}'))).toBe(true);
+
+      // the card already has an operator: it stays, and is not in the diff
+      const kept = createDatabase(state({ cardId: 300, cardEngineerId: null, cardOperatorId: 4 }));
+      await set(kept);
+      expect(auditOf(kept).some((value) => typeof value === 'string' && value.includes('operatorId'))).toBe(false);
+      expect(auditOf(kept).some((value) => typeof value === 'string' && value.includes('"designEngineerId":{"from":null,"to":10}'))).toBe(true);
+      const outbox = kept.queries.find((query) => query.params?.[3] === 'card-engineer-set-300-5');
+      expect(JSON.parse(String(outbox?.params?.[2]))).toMatchObject({ designEngineerId: 10, operatorId: 4 });
+    });
   });
 
   it('validates the active employee and writes a manual audited selection', async () => {

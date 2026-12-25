@@ -3350,6 +3350,10 @@ probe_file() {
     # 325: which reaction of the set each person left.
     325_cnc_chat_sawn_signal_reactions*) probe_all \
       "$(q_col cnc_chat_sawn_signals reactions)" ;;
+    # 326: a Bazis project card may have no design engineer; a set one cannot be removed (trigger).
+    326_doweling_order_design_engineer_optional*) probe_all \
+      "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.doweling_orders'::regclass AND attname = 'design_engineer_id' AND NOT attnotnull);" \
+      "SELECT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgname = 'trg_doweling_orders_keep_design_engineer' AND t.tgrelid = 'public.doweling_orders'::regclass AND p.proname = 'doweling_orders_keep_design_engineer' AND p.pronamespace = 'public'::regnamespace AND t.tgenabled IN ('O', 'A') AND NOT t.tgisinternal AND (t.tgtype & 1) = 1 AND (t.tgtype & 2) = 2 AND (t.tgtype & 16) = 16);" ;;
     # 317: configurable «Распилено» chat reactions (revision of claims/observations, reset suppression flag).
     317_cnc_chat_sawn_reactions*) probe_all \
       "$(q_col cnc_chat_signal_messages reactions_revision)" \
@@ -3802,6 +3806,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     325_cnc_chat_sawn_signal_reactions*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    326_doweling_order_design_engineer_optional*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     317_cnc_chat_sawn_reactions*)

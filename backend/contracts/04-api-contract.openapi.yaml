@@ -10795,7 +10795,7 @@ paths:
                 dowelingOrderName: { type: string, minLength: 1, maxLength: 200 }
                 dowelingOrderDate: { type: string, format: date }
                 paymentStatusId: { type: integer }
-                designEngineerId: { type: integer }
+                designEngineerId: { type: integer, nullable: true, description: 'null only for a card that has no design engineer yet; a set one cannot be removed (422)' }
                 productionStatusId: { type: integer, nullable: true }
                 operatorId: { type: integer, nullable: true }
                 issueDate: { type: string, format: date, nullable: true }

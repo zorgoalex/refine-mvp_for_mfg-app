@@ -293,6 +293,9 @@ export const BazisProjectViewPage: React.FC = () => {
     try {
       const updated = await bazisApi.setProjectDesignEngineer(projectCard.bazisProjectId, nextId);
       setProjectCard((current) => current ? { ...current, ...updated } : current);
+      // The card of the XML project may have got its first design engineer by this.
+      void invalidate({ resource: 'doweling_orders', invalidates: ['resourceAll'] });
+      void invalidate({ resource: 'doweling_orders_view', invalidates: ['resourceAll'] });
       message.success(nextId == null ? 'Конструктор очищен' : 'Конструктор обновлён');
     } catch (error) {
       message.error(error instanceof Error ? error.message : 'Не удалось изменить конструктора');

@@ -114,6 +114,13 @@ describe('PATCH /doweling-orders/:id payload', () => {
     });
   });
 
+  it('accepts no design engineer (a card created by an XML import); the create still requires one', () => {
+    expect(parseUpdateDowelingRequest({ ...validUpdate, designEngineerId: null })).toMatchObject({ designEngineerId: null });
+    expect(() => parseUpdateDowelingRequest({ ...validUpdate, designEngineerId: undefined })).toThrow(expect.objectContaining({ statusCode: 422 }));
+    expect(() => parseUpdateDowelingRequest({ ...validUpdate, designEngineerId: 0 })).toThrow(expect.objectContaining({ statusCode: 422 }));
+    expect(() => parseCreateDowelingRequest({ ...validBody, designEngineerId: null })).toThrow(expect.objectContaining({ statusCode: 422 }));
+  });
+
   it.each([
     ['an inactive doweling order with orders', { isActive: false }],
     ['duplicate orders', { orderIds: [101, 101] }],

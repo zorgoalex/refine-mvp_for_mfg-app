@@ -150,6 +150,39 @@ maybe('doweling writes on PostgreSQL', () => {
     expect((await pool.query('SELECT 1 FROM audit_log WHERE request_id = $1', [requestId])).rowCount).toBe(0);
   });
 
+  it('a card without a design engineer (migration 326): saved as it is, gets one, and never loses a set one', async () => {
+    // an XML import without «Разработчик» creates the card with no engineer
+    const id = Number((await pool.query(
+      `SELECT set_session_user('1'); INSERT INTO doweling_orders (doweling_order_name, payment_status_id, design_engineer_id)
+       VALUES ('E2E-Тест присадка ${randomUUID().slice(0, 8)}', 1, NULL) RETURNING doweling_order_id AS id`,
+    ) as unknown as Array<{ rows: Array<{ id: string }> }>)[1].rows[0].id);
+    const engineer = async () => (await pool.query('SELECT design_engineer_id FROM doweling_orders WHERE doweling_order_id = $1', [id])).rows[0].design_engineer_id;
+    expect(await engineer()).toBeNull();
+
+    // NULL → NULL: another field changes, the engineer stays empty
+    const kept = await update(id, body(0, { designEngineerId: null, partsCount: 3 }));
+    expect(kept).toMatchObject({ changed: true });
+    expect(await engineer()).toBeNull();
+
+    // a stale card answers 409, not the engineer rule
+    await expect(update(id, body(0, { designEngineerId: null }))).rejects.toMatchObject({ statusCode: 409, code: 'DOWELING_VERSION_CONFLICT' });
+
+    // NULL → id, with the audit of the change
+    const requestId = randomUUID();
+    const version = (await state(id)).version;
+    await update(id, body(version, { designEngineerId: 1, partsCount: 3 }), admin(), requestId);
+    expect(Number(await engineer())).toBe(1);
+    const audit = (await pool.query("SELECT diff_json FROM audit_log WHERE request_id = $1 AND event = 'doweling.updated'", [requestId])).rows[0];
+    expect(audit.diff_json.designEngineerId).toEqual({ from: null, to: 1 });
+
+    // id → NULL is refused by the command (422) and by the database
+    await expect(update(id, body((await state(id)).version, { designEngineerId: null, partsCount: 3 })))
+      .rejects.toMatchObject({ statusCode: 422, code: 'VALIDATION_ERROR', details: { field: 'designEngineerId' } });
+    await expect(pool.query('UPDATE doweling_orders SET design_engineer_id = NULL WHERE doweling_order_id = $1', [id]))
+      .rejects.toMatchObject({ constraint: 'chk_doweling_orders_design_engineer_kept' });
+    expect(Number(await engineer())).toBe(1);
+  });
+
   it('a stale version is a 409 — also when another writer (order save, Hasura) changed only a link', async () => {
     const id = await newDoweling([101]);
     await expect(update(id, body(5, { orderIds: [101] }))).rejects.toMatchObject({

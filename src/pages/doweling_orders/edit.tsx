@@ -308,7 +308,9 @@ export const DowelOrderEdit: React.FC<IResourceComponentsProps> = () => {
         <Form.Item
           label="Конструктор"
           name="design_engineer_id"
-          rules={[{ required: true, message: "Обязательное поле" }]}
+          // A card created by an XML import may have no design engineer yet: it can be saved as it is; a set one stays required.
+          rules={[{ required: record?.design_engineer_id != null, message: "Обязательное поле" }]}
+          extra={record && record.design_engineer_id == null ? "Конструктор ещё не указан" : undefined}
         >
           <Select
             {...employeeSelectProps}

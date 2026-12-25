@@ -259,7 +259,9 @@ describe('PgOrderTransactionManager', () => {
       params: [51, 100],
     });
     expect(sql).toContain('INSERT INTO order_doweling_links');
-    expect(sql).toContain('UPDATE doweling_orders d SET design_engineer_id = $3');
+    // the card is read active and linked whatever the engineer is; only a number is written
+    expect(sql).toContain('SELECT d.design_engineer_id, d.client_id FROM doweling_orders d WHERE d.doweling_order_id = $2 AND d.delete_flag = false');
+    expect(sql).toContain('FOR UPDATE OF d');
     expect(sql).toContain('d.delete_flag = false');
     expect(sql).toContain('odl.order_id = $1');
     expect(sql).toContain('odl.doweling_order_id = d.doweling_order_id');
@@ -271,14 +273,14 @@ describe('PgOrderTransactionManager', () => {
       params: [[52], 100],
     });
     expect(sql).not.toContain('DELETE FROM order_doweling_links');
+    const engineerWrites = database.queries.filter((query) => normalizeSql(query.text).startsWith('UPDATE doweling_orders SET design_engineer_id = $2'));
+    // 44: 3 → 7 is written; 45: `null` writes nothing (a set design engineer is never removed by an order save),
+    // but its card is still checked to be active and linked
+    expect(engineerWrites.map((query) => query.params)).toEqual([[44, 7]]);
     expect(
-      database.queries.some(
-        (query) =>
-          normalizeSql(query.text).startsWith('UPDATE doweling_orders d SET design_engineer_id') &&
-          query.params[0] === 100 &&
-          query.params[1] === 45 &&
-          query.params[2] === null,
-      ),
+      database.queries.some((query) =>
+        normalizeSql(query.text).startsWith('SELECT d.design_engineer_id, d.client_id FROM doweling_orders d')
+        && query.params[0] === 100 && query.params[1] === 45),
     ).toBe(true);
     expect(database.queries.some((query) => query.params.includes('new workshop'))).toBe(true);
     expect(database.queries.some((query) => query.params.includes('new-link'))).toBe(true);
@@ -305,11 +307,66 @@ describe('PgOrderTransactionManager', () => {
 
     await manager.runInTransaction((uow) => uow.upsertDowelingLinks(100, [linkWithoutEngineer]));
 
-    expect(
-      database.queries.some((query) =>
-        normalizeSql(query.text).startsWith('UPDATE doweling_orders d SET design_engineer_id'),
+    // nothing is written to the card, but it is still checked to be active and linked
+    expect(database.queries.some((query) => normalizeSql(query.text).startsWith('UPDATE doweling_orders'))).toBe(false);
+    expect(database.queries.some((query) =>
+      normalizeSql(query.text).startsWith('SELECT d.design_engineer_id, d.client_id FROM doweling_orders d') && query.params[1] === 46)).toBe(true);
+  });
+
+  it('an inactive or unlinked card is refused when the link says nothing about the design engineer', async () => {
+    const database = createDatabase({ dowelingEngineerRowCount: 0 });
+    const manager = new PgOrderTransactionManager(database.service);
+
+    await expect(
+      manager.runInTransaction((uow) => uow.upsertDowelingLinks(100, [{ dowelingOrderId: 46, refKey1c: 'omitted-engineer' }])),
+    ).rejects.toMatchObject({ statusCode: 422, code: 'DOWELING_ORDER_NOT_LINKED' });
+  });
+
+  it('an inactive or unlinked card is refused even when the link carries no design engineer (null)', async () => {
+    const database = createDatabase({ dowelingEngineerRowCount: 0 });
+    const manager = new PgOrderTransactionManager(database.service);
+
+    await expect(
+      manager.runInTransaction((uow) =>
+        uow.upsertDowelingLinks(100, [dowelingLink({ dowelingOrderId: 46, designEngineerId: null })]),
       ),
-    ).toBe(false);
+    ).rejects.toMatchObject({ statusCode: 422, code: 'DOWELING_ORDER_NOT_LINKED' });
+  });
+
+  it('the design engineer of a card changed by an order save gets the events of the card, once and only on a change', async () => {
+    const actor = { currentUser: { id: '9', username: 'manager', role: 'manager', roleId: 10, permissions: [] } as never, requestId: 'req-1' };
+    const outboxOf = (database: ReturnType<typeof createDatabase>) => database.queries
+      .filter((query) => normalizeSql(query.text).startsWith("INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload_json, idempotency_key) VALUES ('doweling_order.updated'")
+        && String(query.params[2]).startsWith('order-card-engineer-'));
+
+    // a card without a design engineer gets its first one
+    const first = createDatabase({ dowelingCardEngineerId: null });
+    await new PgOrderTransactionManager(first.service).runInTransaction((uow) =>
+      uow.upsertDowelingLinks(100, [dowelingLink({ id: 51, dowelingOrderId: 44, designEngineerId: 7 })], actor));
+    expect(outboxOf(first).map((query) => query.params[2])).toEqual(['order-card-engineer-44-8']);
+    const payload = JSON.parse(String(outboxOf(first)[0].params[1]));
+    expect(payload).toMatchObject({ dowelingOrderId: 44, action: 'order_design_engineer', designEngineerId: 7, orderId: 100, version: 8 });
+    const auditOf = (database: ReturnType<typeof createDatabase>) => database.queries.find((query) => query.params?.[0] === 'doweling.updated')?.params ?? [];
+    const firstAudit = auditOf(first);
+    expect(firstAudit).toContain('doweling_order');
+    expect(firstAudit).toContain('44');
+    expect(firstAudit).toContain(100); // related order
+    expect(firstAudit).toContain(5); // related client
+    expect(firstAudit.some((value) => typeof value === 'string' && value.includes('"designEngineerId":{"from":null,"to":7}'))).toBe(true);
+
+    // one engineer replaced by another: the same events, with the previous one in the diff
+    const replaced = createDatabase({ dowelingCardEngineerId: 3 });
+    await new PgOrderTransactionManager(replaced.service).runInTransaction((uow) =>
+      uow.upsertDowelingLinks(100, [dowelingLink({ id: 51, dowelingOrderId: 44, designEngineerId: 7 })], actor));
+    expect(auditOf(replaced).some((value) => typeof value === 'string' && value.includes('"designEngineerId":{"from":3,"to":7}'))).toBe(true);
+    expect(outboxOf(replaced)).toHaveLength(1);
+
+    // the same engineer again: nothing is written and no event
+    const same = createDatabase({ dowelingCardEngineerId: 7 });
+    await new PgOrderTransactionManager(same.service).runInTransaction((uow) =>
+      uow.upsertDowelingLinks(100, [dowelingLink({ id: 51, dowelingOrderId: 44, designEngineerId: 7 })], actor));
+    expect(same.queries.some((query) => normalizeSql(query.text).startsWith('UPDATE doweling_orders SET design_engineer_id'))).toBe(false);
+    expect(outboxOf(same)).toEqual([]);
   });
 
   it('rejects doweling engineer updates when the active order link is missing', async () => {
@@ -1468,6 +1525,8 @@ function createDatabase(
   options: {
     childCount?: number;
     dowelingEngineerRowCount?: number;
+    /** The design engineer the linked card has; `null` — a card without one (migration 326). Default 3. */
+    dowelingCardEngineerId?: number | null;
     dowelingLinkKeptRowCount?: number;
     existingIdempotencyResponse?: OrderDto;
     existingRestoreIdempotencyResponse?: { order: OrderDto; auditId?: string; requestId: string };
@@ -1748,8 +1807,14 @@ function createDatabase(
         return { rows: [], rowCount: options.restoredRowCount ?? 1 };
       }
 
-      if (normalized.startsWith('UPDATE doweling_orders')) {
-        return { rows: [], rowCount: options.dowelingEngineerRowCount ?? 1 };
+      if (normalized.startsWith('SELECT d.design_engineer_id, d.client_id FROM doweling_orders d')) {
+        const found = (options.dowelingEngineerRowCount ?? 1) > 0;
+        const engineer = options.dowelingCardEngineerId === undefined ? 3 : options.dowelingCardEngineerId;
+        return { rows: found ? [{ design_engineer_id: engineer, client_id: 5 }] : [], rowCount: found ? 1 : 0 };
+      }
+
+      if (normalized.startsWith('UPDATE doweling_orders SET design_engineer_id = $2')) {
+        return { rows: [{ version: 8 }], rowCount: 1 };
       }
 
       return { rows: [], rowCount: 1 };

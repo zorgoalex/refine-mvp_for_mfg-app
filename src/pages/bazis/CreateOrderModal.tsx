@@ -172,6 +172,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           }
           return;
         }
+        if (error.code === 'BAZIS_PROJECT_CARD_CHANGED') {
+          // Карточку или конструктора XML-проекта изменили во время создания: попытка отменена целиком и пометила
+          // idempotency-ключ failed — повтор требует нового.
+          setIdempotencyKey(createUuid());
+          message.warning(`${error.message}: нажмите «Создать» ещё раз`);
+          return;
+        }
         if (error.code === 'BAZIS_IDEMPOTENCY_IN_PROGRESS') {
           message.warning('Команда выполняется, повторите через минуту');
           return;

@@ -41,7 +41,8 @@ export interface UpdateDowelingOrderRequest {
   dowelingOrderDate: string;
   /** Money (access groups «финансы»): all of these or none; none keeps the money; any needs orders.view_financials. */
   paymentStatusId?: number;
-  designEngineerId: number;
+  /** `null` only for a card that has no design engineer yet. */
+  designEngineerId: number | null;
   productionStatusId: number | null;
   operatorId: number | null;
   issueDate: string | null;

@@ -130,7 +130,9 @@ export function buildUpdateDowelingRequest(
     expectedVersion: context.expectedVersion,
     dowelingOrderName: String(values.doweling_order_name ?? '').trim(),
     dowelingOrderDate: values.doweling_order_date || context.fallbackDate,
-    designEngineerId: toNumberOrNull(values.design_engineer_id) ?? 0,
+    // `null` — a card created by an XML import has no design engineer until one is chosen (the backend refuses to
+    // remove a set one).
+    designEngineerId: toNumberOrNull(values.design_engineer_id),
     productionStatusId: toNumberOrNull(values.production_status_id),
     operatorId: toNumberOrNull(values.operator_id),
     issueDate: values.issue_date || null,

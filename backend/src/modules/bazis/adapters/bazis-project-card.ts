@@ -34,6 +34,9 @@ export interface LockedCard {
   deleted: boolean;
   version: number;
   name: string;
+  /** `null` — a card created by an XML import without a design engineer (migration 326). */
+  designEngineerId: number | null;
+  operatorId: number | null;
 }
 
 export type CardResolution =
@@ -55,6 +58,8 @@ interface CardRow extends QueryResultRow {
   delete_flag: boolean;
   version: number;
   doweling_order_name: string;
+  design_engineer_id: string | number | null;
+  operator_id: string | number | null;
 }
 
 const CANDIDATES_SQL = `
@@ -90,7 +95,8 @@ async function readCandidates(tx: DatabaseClient, bazisProjectId: number): Promi
 export async function lockCard(tx: TransactionClient, cardId: number): Promise<LockedCard | null> {
   const result = await tx.query<CardRow>(
     `
-    SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name
+    SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name,
+           design_engineer_id, operator_id
     FROM doweling_orders
     WHERE doweling_order_id = $1
     FOR UPDATE
@@ -109,6 +115,8 @@ function toCard(row: CardRow): LockedCard {
     deleted: row.delete_flag === true,
     version: Number(row.version),
     name: row.doweling_order_name,
+    designEngineerId: row.design_engineer_id === null ? null : Number(row.design_engineer_id),
+    operatorId: row.operator_id === null ? null : Number(row.operator_id),
   };
 }
 
@@ -130,7 +138,8 @@ export async function lockXmlProjectWithCard(
   if (cardIds.length > 0) {
     const locked = await tx.query<CardRow>(
       `
-      SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name
+      SELECT doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name,
+             design_engineer_id, operator_id
       FROM doweling_orders
       WHERE doweling_order_id = ANY($1::bigint[])
       ORDER BY doweling_order_id
@@ -339,9 +348,90 @@ export async function detachXmlFromCard(
 }
 
 /**
+ * The first design engineer of a card that has none (migration 326): the engineer, and the operator when the card has
+ * none either (as a card created with an engineer gets both). Only an active card without an engineer is written;
+ * `doweling.updated` with what really changed, version +1, `doweling_order.updated` keyed by the new version — one
+ * event per transition. The caller holds the lock of the card and has checked the right to write it.
+ */
+export async function fillCardDesignEngineer(
+  context: CardWriteContext,
+  input: {
+    card: LockedCard;
+    designEngineerId: number;
+    origin: 'bazis_design_engineer' | 'bazis_import' | 'bazis_create_order';
+    bazisProjectId: number;
+  },
+): Promise<boolean> {
+  if (input.card.deleted || input.card.designEngineerId !== null) return false;
+  const updated = await context.tx.query<{ version: number; operator_id: string | number | null }>(
+    `
+    UPDATE doweling_orders
+    SET design_engineer_id = $2, operator_id = COALESCE(operator_id, $2), version = version + 1
+    WHERE doweling_order_id = $1 AND design_engineer_id IS NULL
+    RETURNING version, operator_id
+    `,
+    [input.card.cardId, input.designEngineerId],
+  );
+  const row = updated.rows[0];
+  if (!row) throw new BazisProjectCardChangedError(input.bazisProjectId);
+  const version = Number(row.version);
+  const operatorId = row.operator_id === null ? null : Number(row.operator_id);
+  const operatorChanged = operatorId !== input.card.operatorId;
+  const before = { designEngineerId: null, ...(operatorChanged ? { operatorId: input.card.operatorId } : {}) };
+  const after = { designEngineerId: input.designEngineerId, ...(operatorChanged ? { operatorId } : {}) };
+  const auditId = await auditService.record(context.tx, {
+    event: 'doweling.updated',
+    entityType: 'doweling_order',
+    entityId: String(input.card.cardId),
+    actorUserId: context.currentUser.id,
+    actorUsername: context.currentUser.username,
+    actorRole: context.currentUser.role,
+    requestId: context.requestId,
+    source: context.source,
+    relatedClientId: input.card.clientId,
+    before,
+    after,
+    diff: {
+      designEngineerId: { from: null, to: input.designEngineerId },
+      ...(operatorChanged ? { operatorId: { from: input.card.operatorId, to: operatorId } } : {}),
+    },
+    metadata: {
+      action: 'design_engineer_set',
+      origin: input.origin,
+      dowelingOrderId: input.card.cardId,
+      bazisProjectId: input.bazisProjectId,
+      clientId: input.card.clientId,
+      version,
+      requestId: context.requestId,
+    },
+    relatedEntities: [
+      { entityType: 'doweling_order', entityId: input.card.cardId },
+      { entityType: 'bazis_project', entityId: input.bazisProjectId },
+      { entityType: 'employee', entityId: input.designEngineerId },
+    ],
+  });
+  await enqueue(context.tx, 'doweling_order.updated', input.card.cardId, {
+    dowelingOrderId: input.card.cardId,
+    action: 'design_engineer_set',
+    origin: input.origin,
+    bazisProjectId: input.bazisProjectId,
+    designEngineerId: input.designEngineerId,
+    operatorId,
+    version,
+    auditId,
+    actorUserId: context.currentUser.id,
+    requestId: context.requestId,
+  }, `card-engineer-set-${input.card.cardId}-${version}`);
+  input.card.designEngineerId = input.designEngineerId;
+  input.card.operatorId = operatorId;
+  input.card.version = version;
+  return true;
+}
+
+/**
  * Creates the card of an XML project (no card, no candidates): client = the XML group's client, «Не оплачен», the
- * design engineer of the XML project. `doweling.created` + `doweling_order.created` with the caller's key, then the
- * attach events.
+ * design engineer of the XML project — or none, when the XML carries none (an import; migration 326).
+ * `doweling.created` + `doweling_order.created` with the caller's key, then the attach events.
  */
 export async function createCardForXml(
   context: CardWriteContext,
@@ -350,7 +440,7 @@ export async function createCardForXml(
     projectId: number;
     groupClientId: number;
     name: string;
-    designEngineerId: number;
+    designEngineerId: number | null;
     productionStatusId: number | null;
     partsCount: number;
     origin: 'bazis_import' | 'bazis_design_engineer' | 'bazis_create_order';
@@ -366,7 +456,8 @@ export async function createCardForXml(
     VALUES ($1, CURRENT_DATE,
             (SELECT payment_status_id FROM payment_statuses WHERE payment_status_code = 'unpaid'),
             $2, $3, $3, $4, $5, $6)
-    RETURNING doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name
+    RETURNING doweling_order_id, client_id, client_source, delete_flag, version, doweling_order_name,
+              design_engineer_id, operator_id
     `,
     [input.name.trim().slice(0, 200), input.productionStatusId, input.designEngineerId, input.partsCount,
       input.groupClientId, input.clientSource],
@@ -388,6 +479,7 @@ export async function createCardForXml(
       dowelingOrderName: card.name,
       clientId: card.clientId,
       designEngineerId: input.designEngineerId,
+      operatorId: input.designEngineerId,
       productionStatusId: input.productionStatusId,
     },
     diff: { created: { from: false, to: true } },
@@ -395,7 +487,7 @@ export async function createCardForXml(
     relatedEntities: [
       { entityType: 'doweling_order', entityId: card.cardId },
       { entityType: 'bazis_project', entityId: input.bazisProjectId },
-      { entityType: 'employee', entityId: input.designEngineerId },
+      ...(input.designEngineerId == null ? [] : [{ entityType: 'employee', entityId: input.designEngineerId }]),
     ],
   });
   await enqueue(context.tx, 'doweling_order.created', card.cardId, {
@@ -436,11 +528,22 @@ export async function linkOrderToCard(
   const before = (await context.tx.query<{ order_id: string | number }>(
     'SELECT order_id FROM order_doweling_links WHERE doweling_order_id = $1 AND delete_flag = false ORDER BY order_id',
     [input.card.cardId],
-  )).rows.map((row) => Number(row.order_id));
-  await context.tx.query('INSERT INTO order_doweling_links (order_id, doweling_order_id) VALUES ($1, $2)', [
-    input.orderId,
-    input.card.cardId,
-  ]);
+    // The order is new: its own link, when the order form of a draft has already written it, is not a «before».
+  )).rows.map((row) => Number(row.order_id)).filter((orderId) => orderId !== input.orderId);
+  // The order form of a draft may already have linked this very card to the new order (the order is saved before this
+  // hook): the link is written once; a removed link of the pair comes back instead of a second row.
+  await context.tx.query(
+    'UPDATE order_doweling_links SET delete_flag = false WHERE order_id = $1 AND doweling_order_id = $2 AND delete_flag = true',
+    [input.orderId, input.card.cardId],
+  );
+  await context.tx.query(
+    `
+    INSERT INTO order_doweling_links (order_id, doweling_order_id)
+    SELECT $1, $2
+    WHERE NOT EXISTS (SELECT 1 FROM order_doweling_links WHERE order_id = $1 AND doweling_order_id = $2)
+    `,
+    [input.orderId, input.card.cardId],
+  );
   // A card of an unknown client (written by the previous backend) takes the client of the new order.
   await refineDefaultCardClients(context.tx, [input.card.cardId], context);
   const after = [...new Set([...before, input.orderId])].sort((a, b) => a - b);

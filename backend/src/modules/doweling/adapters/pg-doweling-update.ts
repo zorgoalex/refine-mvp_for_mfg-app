@@ -1,5 +1,6 @@
 import type { QueryResultRow } from 'pg';
 import { auditService } from '../../../common/audit/audit.service';
+import { ApiError } from '../../../common/errors/api-error';
 import type { DatabaseClient, TransactionClient } from '../../../database/database.types';
 import type { UpdateDowelingOrderCommand } from '../application/doweling.types';
 import type { DowelingOrderLinkDto, UpdateDowelingOrderRequestDto, UpdateDowelingOrderResponseDto } from '../dto/doweling.dto';
@@ -30,7 +31,8 @@ export interface DowelingState {
   dowelingOrderDate: string;
   paymentStatusId: number;
   productionStatusId: number | null;
-  designEngineerId: number;
+  /** `null` — a card created by an XML import without a design engineer (migration 326). */
+  designEngineerId: number | null;
   operatorId: number | null;
   issueDate: string | null;
   paymentDate: string | null;
@@ -92,7 +94,7 @@ interface DowelingRow extends QueryResultRow {
   legacy_order_id: string | number | null;
   payment_status_id: number;
   production_status_id: number | null;
-  design_engineer_id: string | number;
+  design_engineer_id: string | number | null;
   operator_id: string | number | null;
   issue_date: string | null;
   payment_date: string | null;
@@ -223,6 +225,11 @@ export async function updateDowelingOrder(
 
       // 4. What changes.
       const before = stateFromRow(row);
+      // A card may have no design engineer only until one is set (migration 326); the save cannot remove a set one.
+      // Checked after the access, the version and the links: a stale card answers 409, not this.
+      if (dto.designEngineerId === null && before.designEngineerId !== null) {
+        throw new ApiError(422, 'VALIDATION_ERROR', 'Конструктора Базис-проекта нельзя убрать', { field: 'designEngineerId' });
+      }
       const after = stateFromDto(dto, before);
       // The client (migration 279): a given client is the user's choice; a card of an unknown client (written by the
       // previous backend, 'default') takes the client of its orders; the card's live orders and XML share it.
@@ -473,7 +480,7 @@ export function stateFromRow(row: DowelingRow): DowelingState {
     dowelingOrderDate: row.doweling_order_date,
     paymentStatusId: Number(row.payment_status_id),
     productionStatusId: row.production_status_id === null ? null : Number(row.production_status_id),
-    designEngineerId: Number(row.design_engineer_id),
+    designEngineerId: row.design_engineer_id === null ? null : Number(row.design_engineer_id),
     operatorId: row.operator_id === null ? null : Number(row.operator_id),
     issueDate: row.issue_date,
     paymentDate: row.payment_date,

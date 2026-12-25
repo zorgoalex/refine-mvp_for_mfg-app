@@ -200,6 +200,10 @@ export function mapDowelingWriteError(error: unknown, references: Record<string,
       if (constraint === 'chk_bazis_project_client') {
         return new BazisProjectClientMismatchError(dowelingOrderId, []);
       }
+      // Migration 326: a set design engineer of a card cannot be removed.
+      if (constraint === 'chk_doweling_orders_design_engineer_kept') {
+        return new ApiError(422, 'VALIDATION_ERROR', 'Конструктора Базис-проекта нельзя убрать', { field: 'designEngineerId' });
+      }
       if (constraint === 'chk_order_child_production_only') {
         return new ApiError(422, 'ORDER_NOT_PRODUCTION', 'Базис-проект можно связать только с производственным заказом', {});
       }

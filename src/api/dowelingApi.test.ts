@@ -60,6 +60,13 @@ describe('dowelingApi', () => {
     expect(body).toContain('"paymentStatusId":1');
     expect(body).toContain('doweling-quick-create:uuid-1');
   });
+
+  it('the card of an XML import without a design engineer is saved with null, not with 0', async () => {
+    const { buildUpdateDowelingRequest } = await import('./dowelingApi');
+    const context = { expectedVersion: 3, fallbackDate: '2026-12-25', baseOrderIds: [], sendMoney: false };
+    expect(buildUpdateDowelingRequest({ doweling_order_name: 'Тест', design_engineer_id: null } as never, context).designEngineerId).toBeNull();
+    expect(buildUpdateDowelingRequest({ doweling_order_name: 'Тест', design_engineer_id: '7' } as never, context).designEngineerId).toBe(7);
+  });
 });
 
 function mockFetch(...bodies: unknown[]) {

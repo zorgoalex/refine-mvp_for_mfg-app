@@ -45,7 +45,7 @@ describe.skipIf(!databaseUrl)('Bazis project card (PostgreSQL, isolated schema)'
       CREATE TABLE orders(order_id bigserial PRIMARY KEY, order_name text, client_id bigint NOT NULL REFERENCES clients, delete_flag boolean NOT NULL DEFAULT false);
       CREATE TABLE doweling_orders(doweling_order_id bigserial PRIMARY KEY, doweling_order_name text NOT NULL, order_id bigint,
         client_id bigint NOT NULL REFERENCES clients, client_source text NOT NULL DEFAULT 'manual', delete_flag boolean NOT NULL DEFAULT false,
-        version integer NOT NULL DEFAULT 0);
+        version integer NOT NULL DEFAULT 0, design_engineer_id bigint, operator_id bigint);
       CREATE TABLE order_doweling_links(order_doweling_link_id bigserial PRIMARY KEY, order_id bigint NOT NULL REFERENCES orders,
         doweling_order_id bigint NOT NULL REFERENCES doweling_orders, delete_flag boolean NOT NULL DEFAULT false, version integer NOT NULL DEFAULT 0);
       CREATE TABLE bazis_projects(bazis_project_id bigserial PRIMARY KEY, project_id bigint NOT NULL REFERENCES projects, name text NOT NULL,
