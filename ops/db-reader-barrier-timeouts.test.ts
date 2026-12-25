@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -59,5 +62,34 @@ describe('migration barrier: the operator timeouts', () => {
     // capped below the host timeout of each replica probe
     expect(call('dbr_replica_pgoptions', { LOCK_TIMEOUT: '5s', STATEMENT_TIMEOUT: '60s' })).toBe('-c lock_timeout=5s -c statement_timeout=20s');
     expect(call('dbr_replica_pgoptions', { STATEMENT_TIMEOUT: '15s' })).toBe('-c statement_timeout=15s');
+  });
+});
+
+describe('migration barrier: a replica probe never reads the terminal', () => {
+  // `timeout` puts its child into a background process group: a `docker exec -i` that inherits the operator's
+  // terminal as stdin is stopped by SIGTTIN and the run hangs with the connector paused.
+  it('the probe runs without -i, with stdin from /dev/null and a KILL fallback', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dbr-barrier-'));
+    try {
+      const stub = (name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      stub('timeout', `printf 'TIMEOUT<%s>\\n' "$*" >&2; while [ $# -gt 0 ] && [ "$1" != docker ]; do shift; done; [ $# -gt 0 ] || exit 127; exec "$@"`);
+      stub('docker', `printf 'STDIN<%s> ARGS<%s>\\n' "$(readlink /proc/self/fd/0)" "$*"`);
+      const script = `
+        set -u
+        err() { :; }; die() { echo "DIE $*"; exit 9; }
+        source "${BARRIER}"
+        DBR_SUPERUSER=u DBR_DATABASE=d
+        dbr_replica_psql replica-1 "SELECT 1;"
+      `;
+      // the caller's own stdin is a pipe here; the probe must replace it, not inherit it
+      const r = spawnSync('bash', ['-c', script], { env: { PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8', input: '', timeout: 20000 });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('STDIN</dev/null>');
+      expect(r.stdout).toMatch(/ARGS<exec -e DBR_U=u -e DBR_D=d -e DBR_Q=SELECT 1; -e PGOPTIONS=-c statement_timeout=10s replica-1 sh -c /);
+      expect(r.stdout).not.toMatch(/ARGS<exec .*(?: -i | --interactive ).*\breplica-1 /);
+      expect(r.stderr).toMatch(/TIMEOUT<-k 5 30 docker exec /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
