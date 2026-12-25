@@ -11,6 +11,8 @@ export interface FrontendRuntimeConfigResponse {
     taskBoardUrl: string;
     /** «Доска задач» goes through the passwordless handoff (/auth/erp/start); off — the plain board address. */
     taskBoardHandoff: boolean;
+    /** «Чат»: the menu item and the /messenger screen (RUNTIME_CONFIG_MESSENGER). */
+    messenger: boolean;
   };
   features: {
     backendAuth: boolean;
@@ -104,6 +106,7 @@ export function buildFrontendRuntimeConfig(
       forceLegacy: readBooleanEnv(env.RUNTIME_CONFIG_UI_FORCE_LEGACY, false),
       taskBoardUrl: normalizeTaskBoardUrl(env.RUNTIME_CONFIG_TASK_BOARD_URL),
       taskBoardHandoff: readBooleanEnv(env.RUNTIME_CONFIG_TASK_BOARD_HANDOFF, false),
+      messenger: readBooleanEnv(env.RUNTIME_CONFIG_MESSENGER, false),
     },
     features: {
       backendAuth: readBooleanEnv(env.RUNTIME_CONFIG_BACKEND_AUTH, false),

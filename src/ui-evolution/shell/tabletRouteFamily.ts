@@ -31,6 +31,7 @@ export function resolveModernRouteFamily(pathname: string): string {
   if (pathname.startsWith('/configuration')) return 'configuration';
   if (pathname.startsWith('/profile')) return 'profile';
   if (pathname.startsWith('/scan')) return 'scan';
+  if (pathname.startsWith('/messenger')) return 'messenger';
   return 'crud';
 }
 
@@ -41,7 +42,8 @@ export function resolveOperationalPageKind(pathname: string): OperationalPageKin
     pathname.startsWith('/configuration') ||
     pathname.startsWith('/profile') ||
     pathname.startsWith('/scan') ||
-    pathname.startsWith('/groups')
+    pathname.startsWith('/groups') ||
+    pathname.startsWith('/messenger')
   ) return 'workspace';
   if (/\/(?:show\/|projects\/|bazis-cut\/\d+)/.test(pathname)) return 'show';
   if (/\/(?:create|edit\/)/.test(pathname)) return 'form';

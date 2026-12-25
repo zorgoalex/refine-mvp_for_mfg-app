@@ -46,6 +46,7 @@ export interface SiderMenuData {
   ordersRoute: string;
   calendarRoute: string;
   statusBoardRoute: string | null;
+  messengerRoute: string | null;
   handleNavigate: (route: string) => void;
   handleNewOrder: () => void;
 }
@@ -270,6 +271,7 @@ export function buildTopMenuItems(args: {
   calendarRoute: string;
   calendarLabel: string;
   statusBoard?: { route: string; label: string } | null;
+  messenger?: { route: string; label: string } | null;
   push: (route: string) => void;
   crm?: TopMenuCrmInput | null;
   openExternal?: (url: string) => void;
@@ -302,6 +304,15 @@ export function buildTopMenuItems(args: {
           label: args.statusBoard.label,
           title: args.statusBoard.label,
           onClick: () => args.push(args.statusBoard!.route),
+        }
+      : null,
+    args.messenger && args.canViewNavigation('messenger')
+      ? {
+          key: 'messenger',
+          icon: args.resourceIcons['messenger'],
+          label: args.messenger.label,
+          title: args.messenger.label,
+          onClick: () => args.push(args.messenger!.route),
         }
       : null,
     args.crm && args.canViewNavigation('crm')
@@ -358,7 +369,8 @@ export function buildCategorizedResources(args: {
     if (
       resource.name === 'orders_view' ||
       resource.name === 'calendar' ||
-      resource.name === 'order-status-board'
+      resource.name === 'order-status-board' ||
+      resource.name === 'messenger'
     ) {
       return;
     }
@@ -499,6 +511,11 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
     [resources, resourceLabels],
   );
 
+  const messenger = useMemo(() => {
+    const route = resources.find((resource) => resource.name === 'messenger')?.list;
+    return typeof route === 'string' ? { route, label: resourceLabels['messenger'] || 'Чат' } : null;
+  }, [resources, resourceLabels]);
+
   const handleNavigate = (route: string) => {
     // «Доска задач» is another application: a new tab, the ERP tab stays where it is.
     if (route === TASK_BOARD_ROUTE) {
@@ -523,6 +540,7 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
       calendarRoute,
       calendarLabel,
       statusBoard,
+      messenger,
       push,
       crm,
       openExternal,
@@ -535,6 +553,7 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
       calendarRoute,
       calendarLabel,
       statusBoard,
+      messenger,
       push,
       crm,
       openExternal,
@@ -583,6 +602,7 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
         orders_view: ordersRoute,
         calendar: calendarRoute,
         'order-status-board': statusBoard?.route,
+        messenger: messenger?.route,
       },
       categorizedResources,
       categoryOrder: orderedCategoryOrder,
@@ -595,6 +615,7 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
       orderedCategoryOrder,
       ordersRoute,
       statusBoard,
+      messenger,
     ],
   );
 
@@ -613,6 +634,7 @@ export function useSiderMenuItems(input: UseSiderMenuItemsInput): SiderMenuData 
     ordersRoute,
     calendarRoute,
     statusBoardRoute: statusBoard?.route ?? null,
+    messengerRoute: messenger?.route ?? null,
     handleNavigate,
     handleNewOrder,
   };

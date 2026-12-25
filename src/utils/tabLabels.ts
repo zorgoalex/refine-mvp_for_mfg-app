@@ -12,6 +12,7 @@ export const RESOURCE_LABELS: Record<string, string> = {
   ldsp_board: 'ЛДСП-работы',
   label_print: 'Печать бирок',
   task_board: 'Доска задач',
+  messenger: 'Чат',
   bitrix24_incoming_requests: 'Входящие заявки Bitrix',
   clients_analytics_view: '+Клиенты',
   suppliers: 'Поставщики',

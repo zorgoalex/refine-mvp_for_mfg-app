@@ -40,11 +40,18 @@ export interface FrontendUiRuntimeConfig {
   taskBoardUrl?: string | null;
   /** «Доска задач» through the passwordless handoff (board /auth/erp/start); default off. */
   taskBoardHandoff?: boolean;
+  /** «Чат» (Mattermost in a frame, backend BACKEND_ENABLE_MESSENGER); default off. */
+  messenger?: boolean;
 }
 
 /** The handoff gate of the menu and of /task-board/handoff (off unless the runtime config says true). */
 export function isTaskBoardHandoffEnabled(config: FrontendRuntimeConfig | null = loadedRuntimeConfig): boolean {
   return config?.ui?.taskBoardHandoff === true;
+}
+
+/** «Чат» in the menu and at /messenger (off unless the runtime config says true). */
+export function isMessengerEnabled(config: FrontendRuntimeConfig | null = loadedRuntimeConfig): boolean {
+  return config?.ui?.messenger === true;
 }
 
 export const DEFAULT_TASK_BOARD_URL = 'https://tasks.mebelkz.app';
@@ -221,7 +228,8 @@ function isRuntimeConfig(value: unknown): value is FrontendRuntimeConfig {
       !Array.isArray(config.ui) &&
       (config.ui.evolutionEnabled === undefined || typeof config.ui.evolutionEnabled === 'boolean') &&
       (config.ui.forceLegacy === undefined || typeof config.ui.forceLegacy === 'boolean') &&
-      (config.ui.taskBoardHandoff === undefined || typeof config.ui.taskBoardHandoff === 'boolean'));
+      (config.ui.taskBoardHandoff === undefined || typeof config.ui.taskBoardHandoff === 'boolean') &&
+      (config.ui.messenger === undefined || typeof config.ui.messenger === 'boolean'));
   const observabilityIsValid =
     config.observability === undefined ||
     config.observability === null ||

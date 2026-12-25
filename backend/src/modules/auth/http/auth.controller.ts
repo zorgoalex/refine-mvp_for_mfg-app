@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Optional, Post, Req, Res } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -17,6 +17,7 @@ import { AuthService } from '../auth.service';
 import type { AuthResponse, LoginCommand } from '../auth.types';
 import { createClearRefreshCookie, createRefreshCookie, REFRESH_COOKIE_NAME } from '../refresh-cookie';
 import { AUTH_SESSION_HTTP_PORT, type AuthSessionHttpPort } from './auth-session-http.port';
+import { MessengerService } from '../../messenger/messenger.service';
 import { AuthRuntimeConfigService } from './auth-runtime-config.service';
 /**
  * Builds the hosted provider logout URL. Deliberately its OWN token: it must
@@ -117,6 +118,9 @@ export class AuthController {
     private readonly rateLimits: RateLimitService,
     @Inject(WORKOS_LOGOUT_URL_BUILDER)
     private readonly workosLogoutUrl: WorkosLogoutUrlBuilder,
+    @Optional()
+    @Inject(MessengerService)
+    private readonly messenger?: Pick<MessengerService, 'endSessions'>,
   ) {}
 
   @ApiBody({ schema: swaggerSchema(loginRequestSwaggerSchema) })
@@ -227,6 +231,8 @@ export class AuthController {
       requestId: request.requestId,
     });
     this.clearRefreshCookie(response);
+    // Not awaited: a messenger that does not answer must not hold the sign-out (endSessions never rejects).
+    if (request.user) void this.messenger?.endSessions(request.user.id);
 
     // The persisted auth_source is the source of truth (R8/R10): a stray
     // provider_session_id on a backend-issued session must not bounce the

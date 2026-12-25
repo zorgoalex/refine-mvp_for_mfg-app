@@ -10,6 +10,7 @@ import {
   DownOutlined,
   FileTextOutlined,
   InboxOutlined,
+  MessageOutlined,
   LeftOutlined,
   LineChartOutlined,
   MenuFoldOutlined,
@@ -130,6 +131,13 @@ export const EvolutionSider: React.FC<EvolutionSiderProps> = ({ collapsed, onCol
       icon: <CalendarOutlined />,
       active: (activeCategory === 'Производство' && !isActive(orderDomainKeys))
         || isActive(['calendar', 'order-status-board']),
+    },
+    {
+      key: 'messenger',
+      label: 'Чат',
+      route: sider.messengerRoute ?? '',
+      icon: <MessageOutlined />,
+      active: sider.selectedKey === 'messenger',
     },
     {
       key: 'materials',
