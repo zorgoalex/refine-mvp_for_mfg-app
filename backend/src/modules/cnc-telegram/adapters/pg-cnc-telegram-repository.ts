@@ -8018,7 +8018,9 @@ async function markChangedBathSheets(database: DatabaseClient, baths: CncTelegra
       SELECT count(DISTINCT sheet.cut_result_sheet_map_id)::int AS sheets
       FROM cut_result_sheet_map sheet
       JOIN cut_result_placement placement
-        ON placement.cut_result_sheet_map_id = sheet.cut_result_sheet_map_id
+        -- the result as well: placements have an index by result, none by sheet
+        ON placement.cut_result_id = sheet.cut_result_id
+       AND placement.cut_result_sheet_map_id = sheet.cut_result_sheet_map_id
        AND placement.order_hdf_detail_id IS NULL
       WHERE sheet.cut_result_id = earlier.cut_result_id AND sheet.is_effective = true
     ) counted
