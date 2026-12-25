@@ -5913,7 +5913,7 @@ paths:
         - name: groupIds
           in: query
           required: false
-          description: Comma-separated current group UUID filters.
+          description: Comma-separated current group UUID filters (at most 50).
           schema:
             type: string
         - name: groupMode

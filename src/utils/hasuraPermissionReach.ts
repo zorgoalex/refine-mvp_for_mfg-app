@@ -220,6 +220,15 @@ export function hasuraRoleForErpRole(role: string): string {
   return role === 'admin' ? 'erp_admin' : role;
 }
 
+/**
+ * Whether the Hasura profile of the role has `target` (`table.operation`) of `permission`. An unknown role or target is
+ * not judged here (true): the caller's own permission check decides.
+ */
+export function hasuraRoleReaches(roleCode: string | null | undefined, permission: PermissionName, target: string): boolean {
+  const roles = HASURA_PERMISSION_REACH[permission]?.[target];
+  return !roleCode || !roles || roles.includes(hasuraRoleForErpRole(roleCode));
+}
+
 export interface HasuraReachGap {
   permission: string;
   /** Every `table.operation` the permission opens — the role's Hasura profile has none of them. */
