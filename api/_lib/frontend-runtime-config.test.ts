@@ -12,6 +12,7 @@ describe('frontend runtime config delivery', () => {
         forceLegacy: false,
         taskBoardUrl: 'https://tasks.mebelkz.app',
         taskBoardHandoff: false,
+        messenger: false,
       },
       features: {
         backendAuth: false,
@@ -101,6 +102,7 @@ describe('frontend runtime config delivery', () => {
         forceLegacy: false,
         taskBoardUrl: 'https://tasks.mebelkz.app',
         taskBoardHandoff: false,
+        messenger: false,
       },
       features: {
         backendAuth: true,
@@ -195,6 +197,7 @@ describe('frontend runtime config delivery', () => {
       forceLegacy: false,
       taskBoardUrl: 'https://tasks.mebelkz.app',
       taskBoardHandoff: false,
+      messenger: false,
     });
     expect(buildFrontendRuntimeConfig({
       RUNTIME_CONFIG_UI_EVOLUTION: 'true',
@@ -204,6 +207,7 @@ describe('frontend runtime config delivery', () => {
       forceLegacy: true,
       taskBoardUrl: 'https://tasks.mebelkz.app',
       taskBoardHandoff: false,
+      messenger: false,
     });
   });
 
