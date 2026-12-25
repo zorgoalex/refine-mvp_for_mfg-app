@@ -166,7 +166,7 @@ async function openBoard(page: Page, variant: Variant, options: OpenOptions = {}
   // After the mock's own init script, which clears the storage.
   await page.addInitScript((mode) => {
     const user = JSON.parse(localStorage.getItem('user')!);
-    user.permissions = [...user.permissions, 'cut.view', 'labels.generate'];
+    user.permissions = [...user.permissions, 'cut.view', 'labels.generate', 'production.tasks.update', 'orders.change_production_status'];
     localStorage.setItem('user', JSON.stringify(user));
     localStorage.setItem('erp.status-board.cnc-card-display.1', mode);
   }, cardMode);
@@ -179,6 +179,11 @@ async function openBoard(page: Page, variant: Variant, options: OpenOptions = {}
   await answer(/^\/api\/v1\/orders\/status-board$/, (url) =>
     buildOrderBoardResponse(url.searchParams.get('board') === 'production' ? 'production' : 'order'));
   await answer(/^\/api\/v1\/orders\/status-board\/mdf-manual-moves$/, buildManualMovesResponse);
+  await answer(/^\/api\/v1\/orders\/status-board\/mdf-engine$/, () => ({ mode: 'legacy', publishedReads: false }));
+  // As a server answers that publishes no engine board and has the notification stream off.
+  await page.route(/\/api\/v1\/orders\/status-board\/mdf(?:\?.*)?$/, (request) =>
+    request.fulfill({ status: 503, json: { error: { code: 'MDF_PUBLICATION_DISABLED', message: '' } } }));
+  await page.route(/\/api\/v1\/notifications\/stream$/, (request) => request.fulfill({ status: 204 }));
   await answer(/^\/api\/v1\/cnc-telegram\/today$/, buildTodayResponse);
   await answer(/^\/api\/v1\/orders$/, () => ({ data: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 0 } }));
   await answer(/^\/api\/v1\/cut-config$/, () => ({ settings: [], paramProfiles: [], renderPresets: [], pdfTemplates: [] }));

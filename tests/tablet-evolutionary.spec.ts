@@ -815,7 +815,7 @@ test.describe('MDF background refresh', () => {
 async function setupMdfOverflowPreviewMocks(page: Page, slowInitialLoad = false) {
     await page.addInitScript(() => {
         const user = JSON.parse(localStorage.getItem('user')!);
-        user.permissions = [...user.permissions, 'cut.view', 'labels.generate'];
+        user.permissions = [...user.permissions, 'cut.view', 'labels.generate', 'production.tasks.update', 'orders.change_production_status'];
         localStorage.setItem('user', JSON.stringify(user));
     });
     // §5.6: the board asks the MDF engine mode first; these fixtures run the legacy board.
@@ -1041,6 +1041,9 @@ async function setupBoardTabletMocks(page: Page, db: WorkflowMockDb) {
 }
 
 async function setupSharedReadMocks(page: Page) {
+    // Asked beside the engine mode and thrown away in legacy; empty, so that it is not counted as a server error.
+    await page.route(/\/api\/v1\/orders\/status-board\/mdf(?:\?.*)?$/, (route) => route.fulfill({ status: 204 }));
+    await page.route(/\/api\/v1\/notifications\/stream$/, (route) => route.fulfill({ status: 204 }));
     await page.route(/\/api\/v1\/orders\/status-board\/mdf-manual-moves$/, async (route) => {
         await route.fulfill({
             status: 200,
