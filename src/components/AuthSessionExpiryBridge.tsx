@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { authSession } from '../api/authSession';
+import { preserveCorelLogin } from '../pages/corel/launch';
 
 interface ExpiryLocation {
   pathname: string;
@@ -25,6 +26,7 @@ const SELF_HANDLED_EXPIRY_PATHS = new Set(['/task-board/handoff']);
 export function redirectExpiredAuthSession(location: ExpiryLocation): void {
   const path = location.pathname.replace(/\/+$/, '') || '/';
   if (path !== '/login' && !SELF_HANDLED_EXPIRY_PATHS.has(path)) {
+    preserveCorelLogin(location.pathname);
     location.replace('/login');
   }
 }

@@ -6,6 +6,7 @@ import { DatabaseModule } from '../../database/database.module';
 import { DatabaseService } from '../../database/database.service';
 import { PermissionsService } from '../../permissions/permissions.service';
 import { AuthService } from './auth.service';
+import { BrowserLogins } from './browser-logins';
 import { PgAuthAuditRepository } from './adapters/pg-auth-audit-repository';
 import { BcryptPasswordVerifier } from './adapters/bcrypt-password-verifier';
 import { JwtAccessTokenIssuer } from './adapters/jwt-access-token-issuer';
@@ -38,7 +39,9 @@ export const AUTH_SCHEMA_CAPABILITIES = Symbol('AUTH_SCHEMA_CAPABILITIES');
 @Module({
   imports: [DatabaseModule, PermissionsModule],
   controllers: [AuthController, WorkosAuthController, TaskBoardHandoffController],
+  exports: [BrowserLogins],
   providers: [
+    BrowserLogins,
     AuthRuntimeConfigService,
     {
       provide: TaskBoardHandoffService,

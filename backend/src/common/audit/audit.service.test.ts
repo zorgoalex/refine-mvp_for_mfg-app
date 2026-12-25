@@ -27,6 +27,19 @@ function fakeClient(captured: Captured[], auditId = 'aud-1'): DatabaseClient {
 }
 
 describe('AuditService.record', () => {
+  it('fails closed if a conflicting primary key does not identify this event', async () => {
+    const queries: Captured[] = [];
+    const client = { query: async (text: string, params: unknown[]) => {
+      queries.push({ text, params });
+      return { rows: [] };
+    } };
+    const id = '0b024224-be99-4725-b209-64341200b371';
+    await expect(new AuditService().record(client as never, {
+      event: 'corel.session.revoked', entityType: 'corel_connection', entityId: 'trace',
+      actorUserId: '7', source: 'corel', requestId: 'retry',
+    }, id)).rejects.toThrow('Audit event mismatch');
+    expect(queries[1].params).toEqual([id, 'corel.session.revoked', 'corel_connection', 'trace', '7', 'corel']);
+  });
   it('inserts a fully-dimensioned audit row and returns the audit id', async () => {
     const captured: Captured[] = [];
     const service = new AuditService();
@@ -50,6 +63,8 @@ describe('AuditService.record', () => {
     expect(captured).toHaveLength(1);
     const { text, params } = captured[0];
     expect(text).toMatch(/INSERT INTO audit_log/i);
+    expect(text).not.toContain('ON CONFLICT');
+    expect(params).toHaveLength(23);
     expect(text).toMatch(/related_payment_id/i);
     expect(text).toMatch(/related_deadline_id/i);
     expect(text).not.toMatch(/\baction\b/);

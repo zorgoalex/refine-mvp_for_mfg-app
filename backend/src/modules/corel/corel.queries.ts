@@ -48,8 +48,10 @@ export const operations = {
   'corel.orders.search': `SELECT ${header}, totals.positions, totals.quantity, totals.area
     ${source}
     CROSS JOIN LATERAL (
-      SELECT count(*)::int AS positions, sum(d.quantity)::float8 AS quantity,
-        round(sum(d.height::numeric * d.width * d.quantity) / 1000000, 2)::float8 AS area
+      SELECT count(*)::int AS positions,
+        CASE WHEN count(d.quantity) = count(*) THEN sum(d.quantity)::float8 END AS quantity,
+        CASE WHEN bool_and(d.height IS NOT NULL AND d.width IS NOT NULL AND d.quantity IS NOT NULL)
+          THEN round(sum(d.height::numeric * d.width * d.quantity) / 1000000, 2)::float8 END AS area
       FROM order_details d WHERE d.order_id = o.order_id AND NOT d.delete_flag
     ) totals
     WHERE ${eligible} AND ($8::bigint IS NULL OR o.order_id < $8)

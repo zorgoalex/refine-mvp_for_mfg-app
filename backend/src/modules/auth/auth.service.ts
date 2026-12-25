@@ -43,7 +43,7 @@ export interface AuthServicePorts {
 export class AuthService {
   constructor(private readonly ports: AuthServicePorts) {}
 
-  async login(command: LoginCommand): Promise<LoginResult> {
+  async login(command: LoginCommand, previousRefreshToken?: string): Promise<LoginResult> {
     const username = command.username.trim();
     const user = await this.ports.users.findByUsername(username);
 
@@ -86,6 +86,7 @@ export class AuthService {
 
     try {
       session = await this.ports.sessions.createLoginSession(user, {
+        previousRefreshToken,
         userAgent: command.userAgent,
         ipAddress: command.ipAddress,
         requestId: command.requestId,
@@ -113,6 +114,8 @@ export class AuthService {
         fullName: user.fullName ?? null,
       }),
       refreshToken: session.refreshToken,
+      sessionId: session.sessionId,
+      previousSessionId: session.previousSessionId,
       refreshTokenExpiresAt: session.refreshTokenExpiresAt,
     };
   }

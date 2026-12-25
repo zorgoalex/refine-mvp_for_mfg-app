@@ -1,4 +1,5 @@
 import React from "react";
+import { beforeCorelSso } from "../corel/launch";
 
 /** Переход на hosted SSO (WorkOS AuthKit); общий для обоих видов страницы входа. */
 export function useWorkosSso() {
@@ -11,6 +12,7 @@ export function useWorkosSso() {
     try {
       const { authApi } = await import("../../api/authApi");
       const url = await authApi.workosAuthorizeUrl();
+      beforeCorelSso(url);
       window.location.assign(url);
     } catch {
       setError("SSO недоступен, войдите по паролю");

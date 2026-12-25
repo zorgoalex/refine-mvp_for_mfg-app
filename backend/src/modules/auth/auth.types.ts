@@ -37,6 +37,7 @@ export interface AuthUserIdentity {
 }
 
 export interface AuthSessionRecord {
+  previousSessionId?: string;
   sessionId: string;
   userId: string;
   refreshToken: string;
@@ -52,6 +53,8 @@ export interface PasswordVerifierPort {
 }
 
 export interface LoginSessionContext extends Pick<LoginCommand, 'userAgent' | 'ipAddress' | 'requestId'> {
+  /** From the incoming auth cookie only. Never copy into audit metadata. */
+  previousRefreshToken?: string;
   /** Written to the first-class audit_log.source column ('backend' when absent). */
   authSource?: AuthSource;
   /** External provider session id, persisted for provider-side logout. */
@@ -130,6 +133,10 @@ export interface AuthResponse {
 }
 
 export interface LoginResult {
+  /** Issued session, internal to login (not refresh). */
+  sessionId?: string;
+  /** Internal only. HTTP responses serialize response, never this field. */
+  previousSessionId?: string;
   response: AuthResponse;
   refreshToken: string;
   refreshTokenExpiresAt: Date;

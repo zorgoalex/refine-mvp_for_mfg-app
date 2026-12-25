@@ -205,6 +205,7 @@ export const envSchema = z
       .default('https://api.workos.com'),
     BACKEND_ENABLE_ORDERS: booleanFromEnv.default(false),
     BACKEND_ENABLE_COREL: booleanFromEnv.default(false),
+    COREL_PILOT_USER_IDS: z.string().optional(),
     BACKEND_ENABLE_ORDER_LIVE_SNAPSHOT: booleanFromEnv.default(false),
     BACKEND_ENABLE_ORDER_REALTIME_WRITES: booleanFromEnv.default(false),
     BACKEND_ENABLE_ORDER_REALTIME_STREAM: booleanFromEnv.default(false),

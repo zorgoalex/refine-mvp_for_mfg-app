@@ -211,6 +211,19 @@ function createHarness(overrides: Partial<Harness['ports']> = {}): Harness {
 }
 
 describe('WorkosAuthService.loginWithCode', () => {
+  it('forwards only the session cookie to the login manager and keeps the previous id internal', async () => {
+    const harness = createHarness();
+    harness.ports.sessions.mockResolvedValueOnce({
+      sessionId: 'new-id', previousSessionId: 'old-parent', userId: '42',
+      refreshToken: 'new-cookie', refreshTokenExpiresAt: new Date('2026-08-01T00:00:00Z'),
+    });
+    const result = await harness.service.loginWithCode({ code: 'code-1' }, 'previous-cookie');
+    expect(harness.ports.sessions).toHaveBeenCalledWith(expect.anything(),
+      expect.objectContaining({ previousRefreshToken: 'previous-cookie' }));
+    expect(result.previousSessionId).toBe('old-parent');
+    expect(JSON.stringify(result.response)).not.toMatch(/previous-cookie|old-parent|new-cookie/);
+  });
+
   it('logs in a linked active user with workos auth source and provider session id', async () => {
     const harness = createHarness();
     const result = await harness.service.loginWithCode({ code: 'code-1', requestId: 'req-1' });

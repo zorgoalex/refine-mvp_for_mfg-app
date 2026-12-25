@@ -81,8 +81,13 @@ describe('VPS compose backend runtime flags', () => {
     ['true', 'true'],
   ])('passes BACKEND_ENABLE_COREL=%s to the backend with a safe default', (value, expected) => {
     const env: NodeJS.ProcessEnv = { ...process.env, CNC_TELEGRAM_WORKER_IMAGE_REVISION: 'd0e683b40744' };
-    if (value === undefined) delete env.BACKEND_ENABLE_COREL;
-    else env.BACKEND_ENABLE_COREL = value;
+    if (value === undefined) {
+      delete env.BACKEND_ENABLE_COREL;
+      delete env.COREL_PILOT_USER_IDS;
+    } else {
+      env.BACKEND_ENABLE_COREL = value;
+      env.COREL_PILOT_USER_IDS = value ? '12,34' : '';
+    }
     const rendered = JSON.parse(
       execFileSync(
         'docker',
@@ -95,10 +100,13 @@ describe('VPS compose backend runtime flags', () => {
       ),
     );
     expect(rendered.services.backend.environment.BACKEND_ENABLE_COREL).toBe(expected);
-    const recipients = Object.keys(rendered.services).filter(
-      (service) => Object.hasOwn(rendered.services[service].environment ?? {}, 'BACKEND_ENABLE_COREL'),
-    );
-    expect(recipients).toEqual(['backend']);
+    expect(rendered.services.backend.environment.COREL_PILOT_USER_IDS).toBe(value ? '12,34' : '');
+    for (const key of ['BACKEND_ENABLE_COREL', 'COREL_PILOT_USER_IDS']) {
+      const recipients = Object.keys(rendered.services).filter(
+        (service) => Object.hasOwn(rendered.services[service].environment ?? {}, key),
+      );
+      expect(recipients).toEqual(['backend']);
+    }
   }, 60_000);
 
   it('keeps browser auth sessions active for 48 hours by default', () => {

@@ -12,7 +12,8 @@ import { RateLimitService } from '../../../rate-limit/rate-limit.service';
 import type { AuthResponse } from '../auth.types';
 import { createRefreshCookie } from '../refresh-cookie';
 import { AuthRuntimeConfigService } from '../http/auth-runtime-config.service';
-import { readCookie } from '../http/auth.controller';
+import { previousLoginCookie, readCookie } from '../http/auth.controller';
+import { BrowserLogins } from '../browser-logins';
 import { PgUserIdentityRepository } from './pg-user-identity-repository';
 import { WorkosAuthService, WORKOS_PROVIDER } from './workos-auth.service';
 import {
@@ -70,6 +71,7 @@ export class WorkosAuthController {
     private readonly rateLimits: RateLimitService,
     @Inject(ConfigService)
     private readonly config: ConfigService<BackendEnv, true>,
+    @Inject(BrowserLogins) private readonly browserLogins?: BrowserLogins,
   ) {}
 
   @ApiResponse({ status: 200, description: 'AuthKit authorize URL', schema: swaggerSchema(authorizeResponseSwaggerSchema) })
@@ -193,7 +195,8 @@ export class WorkosAuthController {
       userAgent: request.get('user-agent') ?? undefined,
       ipAddress: request.ip,
       requestId: request.requestId,
-    });
+    }, previousLoginCookie(this.browserLogins, request.headers.cookie));
+    this.browserLogins?.replaced(result.previousSessionId, result.sessionId, request.requestId);
     this.setRefreshCookie(response, result.refreshToken, result.refreshTokenExpiresAt);
 
     return result.response;

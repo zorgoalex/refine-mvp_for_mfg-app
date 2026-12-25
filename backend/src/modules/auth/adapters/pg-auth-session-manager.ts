@@ -177,7 +177,10 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
           );
       const sessionRow = session.rows[0];
 
-      await tx.query(
+      // Same statement and transaction as issuance. Include rotated tokens: a
+      // concurrent refresh still belongs to the same previous browser session.
+      const previousHash = context.previousRefreshToken ? this.hashRefreshToken(context.previousRefreshToken) : null;
+      const inserted = await tx.query<{ previous_id: string | null }>(
         `
         INSERT INTO refresh_tokens (
           user_id,
@@ -189,6 +192,7 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
           ip_address
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ${previousHash ? 'RETURNING (SELECT rt.session_id::text FROM refresh_tokens rt WHERE rt.token_hash = $8 LIMIT 1) AS previous_id' : ''}
         `,
         [
           user.id,
@@ -198,6 +202,7 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
           refreshTokenExpiresAt,
           context.userAgent ?? null,
           context.ipAddress ?? null,
+          ...(previousHash ? [previousHash] : []),
         ],
       );
 
@@ -220,6 +225,7 @@ export class PgAuthSessionManager implements SessionManagerPort, AuthSessionHttp
       });
 
       return {
+        previousSessionId: inserted.rows[0]?.previous_id ?? undefined,
         sessionId: sessionRow.session_id,
         userId: user.id,
         refreshToken,

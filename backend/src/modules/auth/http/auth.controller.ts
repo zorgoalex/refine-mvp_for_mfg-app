@@ -14,8 +14,9 @@ import type { RequestWithCurrentUser } from '../../../permissions/current-user';
 import { policyScopeSetsForUser, rolePolicyForUser } from '../../../permissions/policies/scope';
 import { RateLimitService } from '../../../rate-limit/rate-limit.service';
 import { AuthService } from '../auth.service';
+import { BrowserLogins } from '../browser-logins';
 import type { AuthResponse, LoginCommand } from '../auth.types';
-import { createClearRefreshCookie, createRefreshCookie, REFRESH_COOKIE_NAME } from '../refresh-cookie';
+import { createClearRefreshCookie, createRefreshCookie, readCookie, REFRESH_COOKIE_NAME } from '../refresh-cookie';
 import { AUTH_SESSION_HTTP_PORT, type AuthSessionHttpPort } from './auth-session-http.port';
 import { AuthRuntimeConfigService } from './auth-runtime-config.service';
 /**
@@ -117,6 +118,7 @@ export class AuthController {
     private readonly rateLimits: RateLimitService,
     @Inject(WORKOS_LOGOUT_URL_BUILDER)
     private readonly workosLogoutUrl: WorkosLogoutUrlBuilder,
+    @Inject(BrowserLogins) private readonly browserLogins?: BrowserLogins,
   ) {}
 
   @ApiBody({ schema: swaggerSchema(loginRequestSwaggerSchema) })
@@ -158,7 +160,8 @@ export class AuthController {
       userAgent: request.get('user-agent') ?? undefined,
       ipAddress: request.ip,
       requestId: request.requestId,
-    });
+    }, previousLoginCookie(this.browserLogins, request.headers.cookie));
+    this.browserLogins?.replaced(result.previousSessionId, result.sessionId, request.requestId);
     this.setRefreshCookie(response, result.refreshToken, result.refreshTokenExpiresAt);
 
     return result.response;
@@ -339,18 +342,11 @@ export function validateLoginBody(body: LoginCommand): void {
   }
 }
 
-export function readCookie(cookieHeader: string | undefined, name: string): string | null {
-  if (!cookieHeader) {
-    return null;
-  }
-
-  const cookies = cookieHeader.split(';').map((cookie) => cookie.trim());
-  const prefix = `${name}=`;
-  const rawCookie = cookies.find((cookie) => cookie.startsWith(prefix));
-
-  if (!rawCookie) {
-    return null;
-  }
-
-  return decodeURIComponent(rawCookie.slice(prefix.length));
+export function previousLoginCookie(logins: Pick<BrowserLogins, 'onReplacement'> | undefined, header?: string) {
+  if (!logins?.onReplacement) return;
+  // Invalid percent escapes cannot be a server-issued base64url cookie.
+  try { return readCookie(header, REFRESH_COOKIE_NAME) ?? undefined; }
+  catch { return undefined; }
 }
+
+export { readCookie };

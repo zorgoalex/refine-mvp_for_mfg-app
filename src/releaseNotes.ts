@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-25", title: "Вход в CorelDRAW через ERP на смену",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "В макросе r8 достаточно сверить имя и код на странице ERP и нажать «Подключить». Перепечатывать код не нужно.",
+      "Между заказами можно сворачивать форму. Доступ сохраняется до 24 часов, пока действует вход в ERP. Перед передачей компьютера выйдите из макроса и ERP.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-24", title: "Клиенты ERP из контрагентов 1С",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [
