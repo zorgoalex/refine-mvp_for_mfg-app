@@ -93,7 +93,8 @@ describe.skipIf(!databaseUrl)('automatic client ↔ 1C counterparty links (Postg
       CREATE TABLE onec_document_lines(onec_document_line_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, onec_document_id bigint NOT NULL,
         line_no integer NOT NULL, line_section text NOT NULL, unit_code text, unit_name text, quantity numeric, removed_in_onec_at timestamptz);
       CREATE TABLE order_onec_order_links(link_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, source_id bigint NOT NULL, onec_order_ref_key uuid NOT NULL,
-        order_id bigint, removed_at timestamptz);`);
+        order_id bigint, removed_at timestamptz);
+      CREATE OR REPLACE FUNCTION normalize_order_name(value text) RETURNS text LANGUAGE sql IMMUTABLE AS $f$ SELECT lower(btrim(value)) $f$;`);
     const database = {
       isConfigured: true,
       query: <T extends QueryResultRow = QueryResultRow>(text: string, params: readonly unknown[] = []) => pool.query<T>(text, [...params]),

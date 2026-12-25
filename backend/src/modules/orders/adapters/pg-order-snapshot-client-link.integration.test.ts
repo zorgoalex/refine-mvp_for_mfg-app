@@ -31,6 +31,8 @@ describe('clients.ref_key_1c has one writer', () => {
     // client.counterparty_linked; it only fills an empty key and never overrules a person's decision).
     expect(writers.sort()).toEqual([
       'modules/party-contacts/client-counterparty-autolink.repository.ts',
+      // «Контрагенты 1С без клиента» and the automatic creation: a new client with its key, or a link of a client without one.
+      'modules/party-contacts/client-counterparty-creation.repository.ts',
       'modules/party-contacts/client-counterparty.repository.ts',
     ]);
   });

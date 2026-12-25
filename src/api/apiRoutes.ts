@@ -543,6 +543,8 @@ export const apiRoutes = {
     clientOnecDocuments: (clientId: number) => backendApiPath(`/clients/${clientId}/onec-documents`),
     clientCounterpartyMatches: backendApiPath('/client-counterparty-matches'),
     clientCounterpartyMatchesConfirm: backendApiPath('/client-counterparty-matches/confirm'),
+    clientCounterpartyCreation: backendApiPath('/client-counterparty-creation'),
+    clientCounterpartyCreationLink: backendApiPath('/client-counterparty-creation/link'),
   },
   whatsapp: {
     preview: backendApiPath('/whatsapp/rules/preview'),

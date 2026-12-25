@@ -2938,6 +2938,85 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '422': {description: 'VALIDATION_ERROR'}
+  /api/v1/client-counterparty-creation:
+    get:
+      tags: [Party contacts]
+      operationId: listCounterpartiesWithoutClient
+      summary: '1C counterparties of the saw orders that no ERP client is linked to, by group'
+      description: 'match — an exact sign with a client (name, phone, BIN/IIN, a common order, the ERP key); similar — only a close name; new — nothing alike. complete = false: the 1C data are incomplete or old, a match may be missing. A client found only by an order the reader may not see is not named (hiddenMatch).'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.create, clients.update, clients.onec_data.view, bazis_saw_orders.view]
+      responses:
+        '200': {description: Counterparties, content: {application/json: {schema: {$ref: '#/components/schemas/CounterpartiesWithoutClient'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+    post:
+      tags: [Party contacts]
+      operationId: createClientsFromCounterparties
+      summary: 'Create clients from counterparties of the list'
+      description: 'Each item is its own transaction and is created only while the decision the person saw (decisionVersion) still holds; the others are not affected. A repeat never makes a second client: the counterparty then answers already.'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.create, clients.update, clients.onec_data.view, bazis_saw_orders.view]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  description: 'A counterparty may appear once'
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [refKey1c, decisionVersion]
+                    properties:
+                      refKey1c: {type: string, format: uuid}
+                      decisionVersion: {type: string, pattern: '^[0-9a-f]{64}$'}
+                      clientName: {type: string, nullable: true, minLength: 2, maxLength: 250, description: 'null — the name of 1C'}
+      responses:
+        '200':
+          description: Results in the order of the request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results: {type: array, items: {$ref: '#/components/schemas/ClientFromCounterpartyResult'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'VALIDATION_ERROR'}
+  /api/v1/client-counterparty-creation/link:
+    post:
+      tags: [Party contacts]
+      operationId: linkCounterpartyToShownClient
+      summary: 'Link a counterparty of the list to one of the clients shown for it'
+      description: 'Never replaces a link of the client; works only while the decision the person saw still holds.'
+      security: [{bearerAuth: []}]
+      x-permissions: [clients.view, clients.create, clients.update, clients.onec_data.view, bazis_saw_orders.view]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [refKey1c, clientId, decisionVersion]
+              properties:
+                refKey1c: {type: string, format: uuid}
+                clientId: {type: integer, minimum: 1}
+                decisionVersion: {type: string, pattern: '^[0-9a-f]{64}$'}
+      responses:
+        '200': {description: Result, content: {application/json: {schema: {$ref: '#/components/schemas/CounterpartyLinkResult'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'VALIDATION_ERROR'}
   /api/v1/employees/{employeeId}/contacts:
     get:
       tags: [Employees]
@@ -36487,6 +36566,79 @@ components:
         status: {type: string, enum: [linked, conflict, taken, unknown, not_found, uncertain], description: 'conflict — the client already has another link; taken — the counterparty belongs to another client; unknown — not in the loaded 1C data; uncertain — an unexpected error: the pair is usually not written, but may be (read the link of the client to know)'}
         holderClientId: {type: integer, nullable: true}
         holderClientName: {type: string, nullable: true}
+    CounterpartiesWithoutClient:
+      type: object
+      required: [available, complete, candidates, autocreate]
+      properties:
+        available: {type: boolean, description: 'false — the counterparties of 1C are not loaded'}
+        complete: {type: boolean}
+        candidates:
+          type: array
+          items:
+            type: object
+            required: [refKey1c, name, code, bin, phones, personType, sawOrders, lastOrderDate, group, twinInOnec, keyInTwoBases, ordersLoading, madeByErp, sentByErp, numberInName, heldByOnecWrite, autoEligible, clients, hiddenMatch, decisionVersion]
+            properties:
+              refKey1c: {type: string, format: uuid}
+              name: {type: string, nullable: true}
+              code: {type: string, nullable: true}
+              bin: {type: string, nullable: true}
+              phones: {type: array, items: {type: string}}
+              personType: {type: string, enum: [individual, legal]}
+              sawOrders: {type: integer}
+              lastOrderDate: {type: string, format: date, nullable: true}
+              group: {type: string, enum: [match, similar, new]}
+              twinInOnec: {type: boolean, description: 'Another counterparty of 1C has the same name, BIN/IIN or phone'}
+              keyInTwoBases: {type: boolean, description: 'Another 1C base has the same key: nothing is created or linked'}
+              ordersLoading: {type: boolean, description: 'An order of it is exported from 1C but not loaded yet: a match by an order may be missing; neither automatic nor bulk'}
+              madeByErp: {type: boolean, description: 'A write of ERP into 1C ended with this counterparty'}
+              sentByErp: {type: boolean, description: 'A write of ERP into 1C had the same name or phone, or a person chose this counterparty for it; it is not known to have created it'}
+              numberInName: {type: boolean, description: 'A phone or another long number is typed into the 1C name: neither automatic nor bulk, a person gives the name'}
+              heldByOnecWrite: {type: boolean, description: 'An unfinished write of ERP into 1C: nothing is created or linked before its end'}
+              autoEligible: {type: boolean, description: 'The background may create the client by itself; false while complete is false'}
+              clients:
+                type: array
+                items:
+                  type: object
+                  required: [clientId, clientName, isActive, linked, reasons, exact]
+                  properties:
+                    clientId: {type: integer}
+                    clientName: {type: string}
+                    isActive: {type: boolean}
+                    linked: {type: boolean, description: 'Already linked to another counterparty'}
+                    reasons: {type: array, items: {type: string, enum: [name, phone, bin, order, erp_key, erp_sent, similar]}}
+                    exact: {type: boolean}
+              hiddenMatch: {type: boolean}
+              decisionVersion: {type: string}
+        autocreate:
+          type: object
+          description: 'The last automatic pass of this process'
+          required: [mode, startedAt, finishedAt, skipped, eligible, created, postponed, failed, maxTotal]
+          properties:
+            mode: {type: string, enum: ['off', dry_run, 'on']}
+            startedAt: {type: string, format: date-time, nullable: true}
+            finishedAt: {type: string, format: date-time, nullable: true}
+            skipped: {type: string, nullable: true, enum: [actor_without_rights, onec_not_loaded, onec_incomplete, another_runner, limit, null]}
+            eligible: {type: integer}
+            created: {type: integer}
+            postponed: {type: integer}
+            failed: {type: integer}
+            maxTotal: {type: integer}
+    ClientFromCounterpartyResult:
+      type: object
+      required: [refKey1c, status, clientId, clientName]
+      properties:
+        refKey1c: {type: string, format: uuid}
+        status: {type: string, enum: [created, already, changed, name_taken, name_required, hidden_match, key_in_two_bases, bulk_refused, busy, unknown, forbidden, uncertain], description: 'already — a client has this counterparty (named in clientId, clientName); name_required — the name is not of 2 to 250 characters or has a tab or a line break (it is never corrected), or the 1C name holds a phone or another long number and no clientName was given; bulk_refused — several items at once are created only without matches, from complete 1C data and under the 1C name (no clientName, no long number in it); changed — the data differ from what the person saw; hidden_match — a client matches by an order the reader may not see; key_in_two_bases — another 1C base has the same key; busy — the data are being changed, nothing is written; unknown — not in the list any more; uncertain — an unexpected error: usually nothing is written, but it may be (read the list again later)'}
+        clientId: {type: integer, nullable: true}
+        clientName: {type: string, nullable: true}
+    CounterpartyLinkResult:
+      type: object
+      required: [refKey1c, status, clientId, clientName]
+      properties:
+        refKey1c: {type: string, format: uuid}
+        status: {type: string, enum: [linked, already, changed, client_linked, hidden_match, key_in_two_bases, busy, unknown, forbidden, uncertain], description: 'client_linked — the client has another counterparty; changed — the data differ from what the person saw; hidden_match — a client matches by an order the reader may not see; key_in_two_bases — another 1C base has the same key; busy — the data are being changed, nothing is written; unknown — not in the list any more; uncertain — an unexpected error: usually nothing is written, but it may be (read the list again later)'}
+        clientId: {type: integer, nullable: true}
+        clientName: {type: string, nullable: true}
     ClientCounterpartyLink:
       type: object
       required: [clientId, clientName, refKey1c, available, counterparty, dataHidden]

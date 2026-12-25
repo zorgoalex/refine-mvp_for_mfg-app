@@ -201,6 +201,14 @@ describe.skipIf(!databaseUrl)('the client ↔ 1C counterparty link (PostgreSQL, 
       .toEqual({ name: 'Тест Айдын Адилов', notes: 'заметка', edited_by: '11', ref_key_1c: null });
   });
 
+  it('a phone typed into the 1C name stays out of the audit of the link and of its removal', async () => {
+    await mirror(REF(1), 'Иван 8 (701) 555-01-02');
+    await links.setLink(1, REF(1), null, admin, 'req-n1');
+    await links.setLink(1, null, REF(1), admin, 'req-n2');
+    const names = (await q(`SELECT before_json->>'counterpartyName' AS b, after_json->>'counterpartyName' AS a FROM audit_log ORDER BY created_at`)).rows;
+    expect(names).toEqual([{ b: null, a: 'Иван …' }, { b: 'Иван …', a: null }]);
+  });
+
   it('two clients taking one counterparty at once: exactly one gets it, the other is told who holds it', async () => {
     await mirror(REF(1), 'Тест Спорный');
     const results = await Promise.all([

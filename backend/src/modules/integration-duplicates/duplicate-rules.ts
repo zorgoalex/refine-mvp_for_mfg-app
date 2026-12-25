@@ -37,7 +37,8 @@ export interface RuleEnv {
 
 /** Lowercase, everything but letters and digits to single spaces (names of materials, films, vendors). */
 const plainName = (expr: string) => `btrim(regexp_replace(lower(coalesce(${expr}, '')), '[^0-9a-zа-яёәғқңөұүһі]+', ' ', 'g'))`;
-const digits = (expr: string) => `regexp_replace(coalesce(${expr}, ''), '\\D', '', 'g')`;
+/** Digits only (BIN/IIN). */
+export const digits = (expr: string) => `regexp_replace(coalesce(${expr}, ''), '\\D', '', 'g')`;
 const NO_DEP = 'NULL::bigint AS dep_source, NULL::text AS dep_entity, NULL::timestamptz AS dep_snapshot';
 
 /** Counterparties of the 1C copy by source: not a folder, not marked for deletion, still in the source. */
@@ -52,7 +53,7 @@ export const onecCounterpartiesBySource = `
  * phone lines of `counterparty_contacts` (the number, else the presentation: the rule K4a copies by) — with the set and
  * the snapshot each was read from.
  */
-const onecPhones = `
+export const onecPhones = `
   SELECT m.source_id, lower(m.data->>'Ref_Key') AS ref, ${normalizedPhone("m.data->>'Представление'")} AS p, m.entity_code, st.snapshot_version
     FROM onec_etl_mirror_rows m
     ${livePersonalSnapshotJoin('m')}

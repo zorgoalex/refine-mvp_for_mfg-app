@@ -10,6 +10,7 @@ import {
   clientOnecDocumentAmount, clientOnecDocumentKind, clientOnecDocumentsProblem, clientOnecDocumentStateNote, clientOnecGroupOptions,
   clientOnecScopeNote, clientOnecTotals, clientOnecTotalsTitle,
 } from './clientOnecDocumentsModel';
+import { counterpartyName } from '../../components/onecWrite/onecWriteModel';
 
 const PAGE_SIZE = 20;
 
@@ -83,7 +84,7 @@ export function ClientOnecDocumentsTab({ clientId }: { clientId: number | null }
   return (
     <>
       <Typography.Title level={5}>
-        Документы 1С{response?.counterparty?.name ? ` — ${response.counterparty.name}` : ''}
+        Документы 1С{response?.counterparty ? ` — ${counterpartyName(response.counterparty.name, response.counterparty.refKey1c)}` : ''}
       </Typography.Title>
       {scopeNote && <Alert type="info" showIcon style={{ marginBottom: 12 }} message={scopeNote} />}
       {response?.summary?.map((summary) => (

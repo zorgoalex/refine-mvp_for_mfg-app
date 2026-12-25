@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-24", title: "Клиенты ERP из контрагентов 1С",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "«Клиенты» → «Контрагенты 1С без клиента»: контрагенты из заказов Базис-распила, для которых в ERP ещё нет клиента. Окно показывает, есть ли в ERP совпадающий или похожий клиент и по какому признаку.",
+      "Контрагента можно привязать к найденному клиенту или создать для него нового. Контрагентов без совпадений можно отметить и создать сразу несколько. Новые клиенты появятся и в Bitrix24.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-24", title: "МДФ-доска: поиск по номеру раскроя и точные перемещения",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [
