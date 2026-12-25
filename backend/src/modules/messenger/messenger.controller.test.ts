@@ -1,0 +1,43 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MessengerController } from './messenger.controller';
+
+function response() {
+  const sent = { status: 200, headers: {} as Record<string, unknown>, body: '', redirect: '' };
+  const api = {
+    setHeader: (name: string, value: unknown) => { sent.headers[name] = value; return api; },
+    status: (code: number) => { sent.status = code; return api; },
+    type: () => api,
+    send: (body: string) => { sent.body = body; return api; },
+    redirect: (code: number, to: string) => { sent.status = code; sent.redirect = to; },
+  };
+  return { sent, api: api as never };
+}
+
+const session = { userId: 'u', token: 't', csrf: 'c', maxAgeSeconds: 60 };
+
+describe('MessengerController', () => {
+  it('sets the cookies and goes on to the chat', () => {
+    const { sent, api } = response();
+    new MessengerController({ enter: () => session, isSecure: () => true } as never).enter('chat', 'iframe', 'code', api);
+    expect(sent).toMatchObject({ status: 303, redirect: '/' });
+    expect(sent.headers['Set-Cookie']).toHaveLength(3);
+    expect(sent.headers['Cache-Control']).toBe('no-store');
+  });
+
+  it('does not spend the code outside a frame', () => {
+    const { sent, api } = response();
+    const enter = vi.fn(() => session);
+    new MessengerController({ enter, isSecure: () => true } as never).enter('chat', 'document', 'code', api);
+    expect(sent.status).toBe(400);
+    expect(sent.headers['Set-Cookie']).toBeUndefined();
+    expect(enter).not.toHaveBeenCalled();
+  });
+
+  it('asks the ERP page to sign in again, on the messenger host only', () => {
+    const { sent, api } = response();
+    const assertMessengerHost = vi.fn();
+    new MessengerController({ assertMessengerHost } as never).signedOut('chat', api);
+    expect(assertMessengerHost).toHaveBeenCalledWith('chat');
+    expect(sent.body).toContain("type: 'signed-out'");
+  });
+});

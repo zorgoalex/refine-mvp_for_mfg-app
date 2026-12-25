@@ -46,7 +46,7 @@ import { MDF_BOARD_PREFETCH_EVENT } from "./utils/siderMenuItems";
 import { markMdfBoardSnapshotReady, mdfBoardOpenedRecently } from "./utils/mdfBoardPrewarm";
 import { prefetchMdfBoardOpen } from "./api/mdfBoardOpenPrefetch";
 // eager like the login page (public auth routes live in pages/login): outside the workspace Suspense boundary
-import { isMessengerActive } from "./pages/messenger/messengerAccess";
+import { isMessengerActive } from "./config/messengerAccess";
 import { TaskBoardHandoffPage } from "./pages/login/TaskBoardHandoff";
 
 const OrderShow = lazy(async () => ({ default: (await import("./pages/orders/show")).OrderShow }));

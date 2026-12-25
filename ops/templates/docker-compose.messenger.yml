@@ -119,6 +119,14 @@ services:
       - traefik.http.routers.messenger-enter.service=backend
       - traefik.http.routers.messenger-enter.middlewares=messenger-enter-path
       - traefik.http.middlewares.messenger-enter-path.replacepath.path=/api/v1/messenger/enter
+      # Instead of the messenger's sign-in form: a page that asks the ERP page around the chat to sign in again. A chat
+      # whose session has ended reloads itself as /?redirect_to=<where it was>.
+      - traefik.http.routers.messenger-login.rule=Host(`${MESSENGER_FQDN}`) && (Path(`/login`) || (Path(`/`) && QueryRegexp(`redirect_to`, `.+`)))
+      - traefik.http.routers.messenger-login.entrypoints=websecure
+      - traefik.http.routers.messenger-login.tls.certresolver=letsencrypt
+      - traefik.http.routers.messenger-login.service=backend
+      - traefik.http.routers.messenger-login.middlewares=messenger-login-path
+      - traefik.http.middlewares.messenger-login-path.replacepath.path=/api/v1/messenger/signed-out
     networks:
       - back
       - edge

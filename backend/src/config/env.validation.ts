@@ -590,7 +590,8 @@ export const envSchema = z
     BACKEND_ENABLE_MESSENGER: booleanFromEnv.default(false),
     /** The messenger origin the browser opens; its path /erp-enter must lead to this backend. */
     BACKEND_MESSENGER_PUBLIC_URL: z.union([
-      z.string().trim().url().refine((value) => {
+      z.string().trim().refine((value) => {
+        if (!URL.canParse(value)) return false;
         const url = new URL(value);
         return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value.replace(/\/$/, '');
       }, 'BACKEND_MESSENGER_PUBLIC_URL must be an origin: scheme and host only'),

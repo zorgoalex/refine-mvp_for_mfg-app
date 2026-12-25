@@ -48,6 +48,7 @@ export class MessengerController {
   @ApiResponse({ status: 401, description: 'Authentication required' })
   @ApiResponse({ status: 404, description: 'The chat is disabled' })
   @ApiResponse({ status: 422, description: 'Invalid colours' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
   @ApiResponse({ status: 503, description: 'The messenger does not answer (MESSENGER_UNAVAILABLE)' })
   @ApiOperation({ operationId: 'messengerUpdateLook', summary: 'Repaint the chat after the ERP theme was switched' })
   @Post('look')
@@ -82,7 +83,29 @@ export class MessengerController {
     response.setHeader('Set-Cookie', messengerCookies(session, this.messenger.isSecure()));
     response.redirect(303, '/');
   }
+
+  /**
+   * The proxy hands `/login` of the messenger host here instead of the messenger's own sign-in form, useless to people
+   * without a messenger password: the chat goes there when its session has ended, and the ERP page signs in again.
+   */
+  @ApiResponse({ status: 200, description: 'A page that tells the ERP page around it to sign in again' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled, or another host' })
+  @ApiOperation({ operationId: 'messengerSignedOut', summary: 'Replace the sign-in form of the chat' })
+  @Get('signed-out')
+  signedOut(@Headers('host') host: string | undefined, @Res() response: Response): void {
+    this.messenger.assertMessengerHost(host);
+    response.setHeader('Cache-Control', 'no-store');
+    response.status(200).type('text/html; charset=utf-8').send(SIGNED_OUT_PAGE);
+  }
 }
+
+/** Nothing confidential in the message; the ERP page checks where it comes from (src/pages/messenger). */
+const SIGNED_OUT_PAGE = `<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Чат</title>
+<p style="font:16px sans-serif;text-align:center;margin-top:20vh">Сеанс чата завершён. Откройте чат из ERP.</p>
+<script>if (window.parent !== window) window.parent.postMessage({source: 'erp-look', type: 'signed-out'}, '*');</script>
+</html>
+`;
 
 /**
  * The cookies of the messenger's own sign-in. Partitioned: they work in a frame of the ERP also when the two hosts

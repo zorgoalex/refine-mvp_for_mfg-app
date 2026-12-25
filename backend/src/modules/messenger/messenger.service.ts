@@ -105,12 +105,16 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
 
   /** The one-time code → the messenger session, only on the messenger host. */
   enter(host: string | undefined, code: unknown): MattermostSession | null {
-    this.assertEnabled();
-    if (host !== this.publicUrl().host) throw notFound();
+    this.assertMessengerHost(host);
     if (typeof code !== 'string') return null;
     const entry = this.entries.get(code);
     this.entries.delete(code);
     return entry && entry.expiresAt > this.now() ? entry.session : null;
+  }
+
+  assertMessengerHost(host: string | undefined): void {
+    this.assertEnabled();
+    if (host !== this.publicUrl().host) throw notFound();
   }
 
   isSecure(): boolean {

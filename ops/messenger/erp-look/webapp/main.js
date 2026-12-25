@@ -52,13 +52,9 @@
     return fonts() + RULES.join('');
   }
 
-  function tellErp(type) {
-    // nothing confidential in these messages; the ERP page checks where they come from
-    if (inErp) window.parent.postMessage({source: PLUGIN_ID, type: type}, '*');
-  }
-
   function ready() {
-    tellErp('ready');
+    // nothing confidential in the message; the ERP page checks where it comes from
+    if (inErp) window.parent.postMessage({source: PLUGIN_ID, type: 'ready'}, '*');
   }
 
   function Plugin() {}
@@ -70,14 +66,6 @@
     document.head.appendChild(element);
     // the ERP shows the frame when the fonts are there, so nothing jumps before the eyes
     document.fonts.load('14px "Open Sans"', 'Чат').then(ready, ready);
-
-    // An ended session leaves the chat on its own sign-in form, useless here: the ERP signs in again. The chat removes
-    // its plugins on the way there, so the page itself is watched, not the state of the application.
-    var timer = window.setInterval(function () {
-      if (window.location.pathname !== (window.basename || '') + '/login') return;
-      window.clearInterval(timer);
-      tellErp('signed-out');
-    }, 1000);
   };
 
   Plugin.prototype.uninitialize = function () {

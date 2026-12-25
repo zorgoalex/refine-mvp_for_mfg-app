@@ -880,6 +880,32 @@ describe('backend env validation', () => {
     expect(() => validateEnv({ BACKEND_TASK_BOARD_HANDOFF_TTL_SECONDS: '121' })).toThrow();
   });
 
+  it('keeps the messenger off by default and requires its settings when it is on', () => {
+    expect(validateEnv({ BACKEND_MESSENGER_PUBLIC_URL: '', BACKEND_MESSENGER_USER_SECRET: '', BACKEND_MESSENGER_TEAM: '' })).toMatchObject({
+      BACKEND_ENABLE_MESSENGER: false,
+      BACKEND_MESSENGER_INTERNAL_URL: 'http://messenger:8065',
+      BACKEND_MESSENGER_TEAM: 'erp',
+    });
+    const on = {
+      BACKEND_ENABLE_AUTH: 'true',
+      DATABASE_URL: 'postgres://erp_user:erp_password@localhost:5432/erp',
+      JWT_ACCESS_SECRET: 'x'.repeat(32),
+      REFRESH_TOKEN_PEPPER: 'y'.repeat(32),
+      BACKEND_ENABLE_MESSENGER: 'true',
+      BACKEND_MESSENGER_PUBLIC_URL: 'https://chat.example.test',
+      BACKEND_MESSENGER_ADMIN_TOKEN: 'token',
+      BACKEND_MESSENGER_USER_SECRET: 'z'.repeat(40),
+    };
+    expect(validateEnv(on)).toMatchObject({ BACKEND_ENABLE_MESSENGER: true });
+    for (const name of ['BACKEND_MESSENGER_PUBLIC_URL', 'BACKEND_MESSENGER_ADMIN_TOKEN', 'BACKEND_MESSENGER_USER_SECRET']) {
+      expect(() => validateEnv({ ...on, [name]: '' })).toThrow(new RegExp(`${name} is required`));
+    }
+    expect(() => validateEnv({ ...on, BACKEND_ENABLE_AUTH: 'false' })).toThrow(/BACKEND_ENABLE_AUTH is required/);
+    expect(() => validateEnv({ ...on, BACKEND_MESSENGER_USER_SECRET: 'x'.repeat(32) })).toThrow(/must differ/);
+    expect(() => validateEnv({ ...on, BACKEND_MESSENGER_PUBLIC_URL: 'https://chat.example.test/path' })).toThrow(/must be an origin/);
+    expect(() => validateEnv({ ...on, NODE_ENV: 'production', BACKEND_MESSENGER_PUBLIC_URL: 'http://chat.example.test' })).toThrow(/must be https/);
+  });
+
   it('keeps Telegram notifications fail-closed and requires complete bot configuration', () => {
     expect(validateEnv({})).toMatchObject({
       BACKEND_ENABLE_TELEGRAM_NOTIFICATIONS: false,

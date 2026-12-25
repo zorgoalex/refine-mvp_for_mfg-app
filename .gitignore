@@ -74,6 +74,7 @@ ai_docs/
 !/docs/archive/ops-readme.before-backend-release-2026-09-18.md
 !/docs/whatsapp-production-runbook.md
 !/docs/feature-guides.md
+!/docs/messenger.md
 !/docs/development-and-testing.md
 !/docs/ui-redesign/
 !/docs/ui-redesign/**
