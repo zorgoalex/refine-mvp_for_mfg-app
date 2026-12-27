@@ -1,5 +1,5 @@
 import { Tooltip } from '../../../../ui/tooltipDelay';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Modal, Space, message } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, HolderOutlined, SettingOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -15,7 +15,7 @@ export interface OrderDetailColumnDefinition {
 }
 
 export interface OrderDetailColumnSettingsButtonProps {
-  tableKey: string;
+  loadSettings: () => Promise<OrderDetailColumnPreference>;
   definitions: OrderDetailColumnDefinition[];
   defaultOrder: string[];
   settings: OrderDetailColumnPreference;
@@ -122,24 +122,26 @@ export function useOrderDetailColumnPreferences(
   options: { cacheKey?: string } = {},
 ) {
   const { cacheKey } = options;
-  const [allPreferences, setAllPreferences] = useState<Record<string, OrderDetailColumnPreference>>({});
+  const saveRevision = useRef(0);
   const [settings, setSettings] = useState(() => (
     normalizeOrderDetailColumnSettings(defaultOrder, definitions, readCachedColumnSettings(cacheKey))
   ));
+  const confirmed = useRef(settings);
 
   useEffect(() => {
     let alive = true;
-    profileApi.getPreferences()
-      .then((response) => {
-        if (!alive) return;
-        const nextAll = response.preferences.orderDetailColumns ?? {};
-        setAllPreferences(nextAll);
-        setSettings(normalizeOrderDetailColumnSettings(defaultOrder, definitions, nextAll[tableKey]));
+    const initialRevision = saveRevision.current;
+    profileApi.getTableColumns({ force: false })
+      .then((nextAll) => {
+        if (!alive || initialRevision !== saveRevision.current) return;
+        confirmed.current = normalizeOrderDetailColumnSettings(defaultOrder, definitions, nextAll[tableKey]);
+        setSettings(confirmed.current);
         writeCachedColumnSettings(cacheKey, nextAll[tableKey]);
       })
-      .catch(() => {
-        if (alive) {
-          setSettings(normalizeOrderDetailColumnSettings(defaultOrder, definitions, readCachedColumnSettings(cacheKey)));
+      .catch((error) => {
+        if (alive && initialRevision === saveRevision.current && error?.name !== 'AbortError') {
+          confirmed.current = normalizeOrderDetailColumnSettings(defaultOrder, definitions, readCachedColumnSettings(cacheKey));
+          setSettings(confirmed.current);
         }
       });
     return () => {
@@ -147,29 +149,53 @@ export function useOrderDetailColumnPreferences(
     };
   }, [cacheKey, defaultOrder, definitions, tableKey]);
 
+  // Opening the dialog can discover a newer layout saved in another tab. It is
+  // the rollback point even if the very first change in this dialog fails.
+  const loadSettings = useCallback(async () => {
+    const revision = saveRevision.current;
+    const columns = await profileApi.getTableColumns();
+    if (revision !== saveRevision.current) throw new DOMException('Layout changed', 'AbortError');
+    saveRevision.current += 1;
+    const latest = normalizeOrderDetailColumnSettings(defaultOrder, definitions, columns[tableKey]);
+    confirmed.current = latest;
+    setSettings(latest);
+    writeCachedColumnSettings(cacheKey, columns[tableKey]);
+    return latest;
+  }, [cacheKey, defaultOrder, definitions, tableKey]);
+
   const saveSettings = useCallback(async (next: OrderDetailColumnPreference) => {
+    const revision = ++saveRevision.current;
     const normalized = normalizeOrderDetailColumnSettings(defaultOrder, definitions, next);
-    const nextAll = { ...allPreferences, [tableKey]: normalized };
     setSettings(normalized);
-    setAllPreferences(nextAll);
 
-    const response = await profileApi.updatePreferences({ orderDetailColumns: nextAll });
-    const savedAll = response.preferences.orderDetailColumns ?? nextAll;
-    setAllPreferences(savedAll);
-    setSettings(normalizeOrderDetailColumnSettings(defaultOrder, definitions, savedAll[tableKey]));
-    writeCachedColumnSettings(cacheKey, savedAll[tableKey]);
-  }, [allPreferences, cacheKey, defaultOrder, definitions, tableKey]);
+    try {
+      const response = await profileApi.updateTableColumns(tableKey, normalized);
+      // Saves run in order. Even an intermediate success is the rollback point if the next one fails.
+      const saved = response.preferences.orderDetailColumns?.[tableKey] ?? normalized;
+      confirmed.current = normalizeOrderDetailColumnSettings(defaultOrder, definitions, saved);
+      writeCachedColumnSettings(cacheKey, saved);
+    } finally {
+      if (revision === saveRevision.current) setSettings(confirmed.current);
+    }
+  }, [cacheKey, defaultOrder, definitions, tableKey]);
 
-  return { settings, saveSettings };
+  return { settings, loadSettings, saveSettings };
+}
+
+function isAbortError(error: unknown): boolean {
+  return error != null && typeof error === 'object' && 'name' in error && error.name === 'AbortError';
 }
 
 export const OrderDetailColumnSettingsButton: React.FC<OrderDetailColumnSettingsButtonProps> = ({
+  loadSettings,
   defaultOrder,
   definitions,
   settings,
   onChange,
 }) => {
   const [open, setOpen] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const latestDraft = useRef(0);
   const [draft, setDraft] = useState(settings);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
@@ -182,11 +208,21 @@ export const OrderDetailColumnSettingsButton: React.FC<OrderDetailColumnSettings
     [definitions],
   );
 
-  useEffect(() => {
-    if (!open) {
-      setDraft(settings);
+  // The dialog edits the full layout of this table. Defaults must never replace
+  // a custom order/hidden set while the initial profile read is still pending.
+  const openSettings = async () => {
+    setOpening(true);
+    try {
+      setDraft(await loadSettings());
+      setSaveError(false);
+      setOpen(true);
+    } catch (error) {
+      if (isAbortError(error)) return;
+      message.error('Не удалось загрузить настройки колонок. Попробуйте ещё раз.');
+    } finally {
+      setOpening(false);
     }
-  }, [open, settings]);
+  };
 
   const rows = useMemo(
     () => draft.order.map((key) => definitionByKey.get(key)).filter(Boolean) as OrderDetailColumnDefinition[],
@@ -196,17 +232,23 @@ export const OrderDetailColumnSettingsButton: React.FC<OrderDetailColumnSettings
   const hidden = useMemo(() => new Set(draft.hidden), [draft.hidden]);
 
   const saveDraft = useCallback(async (next: OrderDetailColumnPreference) => {
+    const revision = ++latestDraft.current;
     setSaving(true);
     setSaveError(false);
     try {
       await onChange(next);
-    } catch {
+    } catch (error) {
+      if (revision !== latestDraft.current || isAbortError(error)) return;
       setSaveError(true);
       message.error('Не удалось сохранить настройки колонок');
     } finally {
-      setSaving(false);
+      if (revision === latestDraft.current) setSaving(false);
     }
   }, [onChange]);
+
+  useEffect(() => {
+    if (saveError && !saving) setDraft(settings);
+  }, [saveError, saving, settings]);
 
   const updateDraft = useCallback((next: OrderDetailColumnPreference) => {
     const normalized = normalizeOrderDetailColumnSettings(defaultOrder, definitions, next);
@@ -264,7 +306,8 @@ export const OrderDetailColumnSettingsButton: React.FC<OrderDetailColumnSettings
           aria-label="Настроить колонки деталей"
           size="small"
           icon={<SettingOutlined style={{ color: hasHiddenColumns ? '#ff4d4f' : undefined }} />}
-          onClick={() => setOpen(true)}
+          loading={opening}
+          onClick={openSettings}
         />
       </Tooltip>
       <Modal

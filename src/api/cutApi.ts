@@ -6,6 +6,7 @@ import type {
   CutFilmOption,
   CutDetailLastReadyResponse,
   CutDetailPlacements,
+  CutOrderDistributionResponse,
   CutOrderIssuesResponse,
   CutJobDeleteImpact,
   CutJobDto,
@@ -151,6 +152,13 @@ export const cutApi = {
     if (params.orderIds && params.orderIds.length > 0) query.append('orderIds', params.orderIds.join(','));
     const qs = query.toString();
     return httpClient.get<CutDetailPlacements>(qs ? `${apiRoutes.cutJobs.placements}?${qs}` : apiRoutes.cutJobs.placements);
+  },
+
+  async listOrderDistribution(orderId: number, options: { signal?: AbortSignal } = {}): Promise<CutOrderDistributionResponse> {
+    return httpClient.get<CutOrderDistributionResponse>(
+      `${apiRoutes.cutJobs.orderDistribution}?orderId=${encodeURIComponent(String(orderId))}`,
+      { signal: options.signal },
+    );
   },
 
   /** Ready cut jobs of the order calculated from details that were deleted or changed since (order card warning). */

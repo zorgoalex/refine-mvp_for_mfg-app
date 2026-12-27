@@ -10,11 +10,14 @@ export interface CutJobReadyEventPayload {
   name: string;
   detailIds: number[];
   orderIds: number[];
+  /** Making a historical result current can restore placements outside the active basket. */
+  currentResultChanged?: true;
 }
 
 export interface CutJobReadyPayloadOptions {
   detailIds?: readonly unknown[];
   orderIds?: readonly unknown[];
+  currentResultChanged?: true;
 }
 
 interface CutJobReadyMessage {
@@ -32,6 +35,7 @@ export function buildCutJobReadyPayload(
   return {
     cutJobId: job.cutJobId,
     name: job.name,
+    ...(options.currentResultChanged ? { currentResultChanged: true as const } : {}),
     detailIds: uniquePositiveIntegers([
       ...job.items.map((item) => item.orderDetailId),
       ...(options.detailIds ?? []),

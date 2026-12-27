@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-26", title: "Распределение деталей по раскроям в заказе",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp"],
+    added: [
+      "Нажмите «+» в заголовке «Раскрой», чтобы увидеть количество деталей на каждой карте и остаток без раскроя. Кнопка «−» возвращает последнюю карту. Выбранный вид сохраняется в вашем профиле.",
+      "Если на картах деталей больше, чем в заказе, названия более поздних карт с превышением выделены красным. В развёрнутом виде видно, сколько штук сверх заказа на каждой из них.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-25", title: "Вход в CorelDRAW через ERP на смену",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

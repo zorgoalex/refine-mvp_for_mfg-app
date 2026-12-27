@@ -35,12 +35,29 @@ function repo(overrides: Partial<CutRepositoryPort> = {}): CutRepositoryPort {
     listFilmOptionsForCut: reject,
     renderSheetPng: reject,
     listDetailLastReady: () => Promise.resolve({ details: [] }),
+    listOrderCutDistribution: () => Promise.resolve({ placements: [] }),
     listOrderCutIssues: () => Promise.resolve({ jobs: [] }),
     ...overrides,
   } as CutRepositoryPort;
 }
 
 describe('CutService RBAC (§8 principle 8)', () => {
+  it('only reads the distribution with cut.view and records a denied request', async () => {
+    const listOrderCutDistribution = vi.fn(async () => ({ placements: [] }));
+    const recordPermissionDenied = vi.fn(async () => undefined);
+    const service = new CutService({ cut: repo({ listOrderCutDistribution, recordPermissionDenied }) });
+    const query = { orderId: 7, requestId: 'test-cut' };
+    await expect(service.listOrderCutDistribution({ ...query, currentUser: user(['cut.manage']) }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(listOrderCutDistribution).not.toHaveBeenCalled();
+    expect(recordPermissionDenied).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: 'test-cut', requiredPermissions: ['cut.view'] }),
+    );
+    const allowed = { ...query, currentUser: user(['cut.view']) };
+    await expect(service.listOrderCutDistribution(allowed)).resolves.toEqual({ placements: [] });
+    expect(listOrderCutDistribution).toHaveBeenCalledWith(allowed);
+  });
+
   it('denies create without cut.manage', async () => {
     const service = new CutService({ cut: repo() });
     await expect(

@@ -56,6 +56,7 @@ export interface UserPreferencesDto {
   uiVariant: UiVariant;
   tabletMode: boolean;
   sidebarCollapsed: boolean | null;
+  orderCutExpanded?: boolean;
   orderDetailColumns: OrderDetailColumnPreferencesDto;
   recentReferences: RecentReferenceEntitiesDto;
   pageSizePreferences: PageSizePreferencesDto;

@@ -29,7 +29,7 @@ import type {
   OrderNameSuggestionRepositoryPort,
 } from '../application/order-query.types';
 import type { OrderHistoryVisibility } from '../application/order-history-events';
-import { formatCutJobNumber } from '../../cut/application/cut-numbering';
+import { formatCutJobNumber, orderCutJobNumber } from '../../cut/application/cut-numbering';
 import { sanitizeBitrixAudit } from '../../audit/application/bitrix-audit-sanitization';
 
 const SORT_COLUMNS: Record<OrderListSortBy, string> = {
@@ -2067,8 +2067,8 @@ function mapDetailCutJob(row: OrderDetailRow, kind: 'cut' | 'bath') {
   return {
     cutJobId,
     resultNo,
-    cutNumber: formatCutJobNumber(cutJobId, kind === 'bath', sourceDisplayNumber),
-    name: name ?? `Раскрой ${cutJobId}`,
+    cutNumber: orderCutJobNumber(kind === 'bath', sourceDisplayNumber),
+    name: name ?? '—',
     paramProfileId: toNullableNumber(kind === 'cut' ? row.cut_job_param_profile_id : row.bath_cut_job_param_profile_id),
     profileName: kind === 'cut' ? row.cut_job_profile_name : row.bath_cut_job_profile_name,
     profileIsActive: kind === 'cut' ? row.cut_job_profile_is_active : row.bath_cut_job_profile_is_active,

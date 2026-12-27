@@ -260,6 +260,41 @@ describe('useCutDetailLastReady polling', () => {
     expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(1);
   });
 
+  it('lets the distribution start after a failed first lookup without treating empty links as authoritative', async () => {
+    cutApiMock.listDetailLastReady.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(response(2));
+    renderHook();
+    await flushPromises();
+    expect(renderHook()).toMatchObject({ loaded: false, initialReadFailed: true });
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledOnce();
+    intervalHandler?.();
+    await flushPromises();
+    const recovered = renderHook();
+    expect(recovered.loaded).toBe(true);
+    expect(recovered.initialReadFailed).toBeFalsy();
+  });
+
+  it('uses the embedded job to recover an editor after a failed first read, only until a successful lookup', async () => {
+    cutApiMock.listDetailLastReady.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ details: [] });
+    const embedded = {
+      cutJobByDetailId: new Map([[1, response(2).details[0].cutJob!]]),
+      bathCutJobByDetailId: new Map(),
+    };
+    const edit = () => renderHook([1], true, null, embedded);
+    const dropped = { cutJobId: 9, detailIds: [2], orderIds: [8] };
+    edit();
+    await flushPromises();
+    expect(edit().initialReadFailed).toBe(true);
+    expect(intervalHandler).toBeUndefined();
+    readyListener?.(dropped);
+    await flushPromises();
+    expect(edit().loaded).toBe(true);
+    expect(edit().cutJobByDetailId.has(1)).toBe(false);
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(2);
+    readyListener?.(dropped);
+    await flushPromises();
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the last ready versions after a transient poll failure', async () => {
     cutApiMock.listDetailLastReady
       .mockResolvedValueOnce(response(2))
@@ -343,7 +378,7 @@ describe('useCutDetailLastReady polling', () => {
     expect(failedNextScope.cutJobByDetailId.has(1)).toBe(false);
   });
 
-  it('deduplicates concurrent interval, activation, and ready-event refreshes', async () => {
+  it('deduplicates concurrent reads and follows a pending old result with one fresh read on ready', async () => {
     cutApiMock.listDetailLastReady.mockResolvedValueOnce(response(2));
     renderHook([2, 1]);
     await flushPromises();
@@ -365,8 +400,17 @@ describe('useCutDetailLastReady polling', () => {
       { signal: expect.any(AbortSignal) },
     );
 
-    pending.resolve(response(4));
+    readyListener?.({ cutJobId: 9, name: 'Раскрой', detailIds: [1], orderIds: [7] });
+    const fresh = deferred<CutDetailLastReadyResponse>();
+    cutApiMock.listDetailLastReady.mockReturnValueOnce(fresh.promise);
+    pending.resolve(response(3));
     await flushPromises();
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(3);
+    expect(renderHook([1, 2]).cutJobByDetailId.get(1)?.resultNo).toBe(2);
+    fresh.resolve(response(4));
+    await flushPromises();
+    expect(renderHook([1, 2]).cutJobByDetailId.get(1)?.resultNo).toBe(4);
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(3);
   });
 
   it('preserves last-good maps without reads while lifecycle is inactive', async () => {
@@ -465,6 +509,43 @@ describe('useCutDetailLastReady polling', () => {
     expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(1);
   });
 
+  it('reconciles an unpolled editor on return even if the previous result is under 15 seconds old', async () => {
+    cutApiMock.listDetailLastReady.mockResolvedValueOnce(response(2)).mockResolvedValueOnce(response(3));
+    const edit = () => renderHook([1], true, null);
+    edit();
+    await flushPromises();
+    expect(edit().cutJobByDetailId.get(1)?.resultNo).toBe(2);
+    activityMock.documentVisible = false;
+    edit();
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledOnce();
+    activityMock.documentVisible = true;
+    activityMock.activationRevision += 1;
+    edit();
+    await flushPromises();
+    expect(edit().cutJobByDetailId.get(1)?.resultNo).toBe(3);
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('clears a shared compact job even if the event names only another order (pending %s)', async (pending) => {
+    const first = deferred<CutDetailLastReadyResponse>();
+    cutApiMock.listDetailLastReady.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ details: [] });
+    renderHook();
+    await flushPromises(); // The first GET is scheduled after the first frame.
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledOnce();
+    if (!pending) {
+      first.resolve(response(2));
+      await flushPromises();
+      expect(renderHook().cutJobByDetailId.get(1)?.resultNo).toBe(2);
+    }
+    readyListener?.({ cutJobId: 9, name: 'Тест повтор', detailIds: [2], orderIds: [8] });
+    if (pending) first.resolve(response(2));
+    await flushPromises();
+    const current = renderHook();
+    expect(current.loaded).toBe(true);
+    expect(current.cutJobByDetailId.has(1)).toBe(false);
+    expect(cutApiMock.listDetailLastReady).toHaveBeenCalledTimes(2);
+  });
+
   it('does not refresh a fresh snapshot on activation', async () => {
     cutApiMock.listDetailLastReady.mockResolvedValue(response(2));
     renderHook();
@@ -495,14 +576,20 @@ describe('useCutDetailLastReady polling', () => {
   });
 });
 
-function renderHook(detailIds: number[] = [1], active: boolean | undefined = true) {
+function renderHook(
+  detailIds: number[] = [1],
+  active: boolean | undefined = true,
+  poll: number | null = 15_000,
+  embedded?: Parameters<typeof useCutDetailLastReady>[0]['embedded'],
+) {
   reactHarness.beginRender();
   const state = useCutDetailLastReady({
     enabled: true,
     ...(active === undefined ? {} : { active }),
     detailIds,
+    embedded,
     orderId: 7,
-    pollIntervalMs: 15_000,
+    ...(poll === null ? {} : { pollIntervalMs: poll }),
   });
   reactHarness.flushEffects();
   return state;

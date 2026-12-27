@@ -84,6 +84,10 @@ export class UnavailableCutRepository implements CutRepositoryPort {
     return Promise.reject(unavailable());
   }
 
+  listOrderCutDistribution() {
+    return Promise.reject(unavailable());
+  }
+
   listOrderCutIssues() {
     return Promise.reject(unavailable());
   }

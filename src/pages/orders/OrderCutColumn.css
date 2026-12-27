@@ -1,0 +1,90 @@
+.order-cut-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.order-cut-heading button {
+  display: inline-grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  background: var(--app-surface);
+  color: var(--evo-primary, #1677ff);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.order-cut-heading button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  border-color: currentColor;
+  background: var(--app-selection-bg);
+}
+
+.order-cut-breakdown {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-cut-entry + .order-cut-entry {
+  border-top: 1px solid var(--app-border-soft);
+  padding-top: 4px;
+}
+
+.order-cut-note,
+.order-cut-entry > .order-cut-excess {
+  display: block;
+}
+
+.order-cut-pair {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.order-cut-pair > :last-child {
+  white-space: nowrap;
+}
+
+.order-cut-total,
+.order-cut-pair > :last-child {
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.order-cut-name,
+.order-cut-missing {
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
+.order-cut-name,
+.order-cut-pair .order-cut-excess {
+  margin-inline-start: 2px;
+}
+
+.order-cut-note {
+  color: var(--app-text-muted);
+  font-size: 11px;
+}
+
+.order-cut-excess {
+  color: #bc242b;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .order-cut-excess {
+  color: #ff9096;
+}

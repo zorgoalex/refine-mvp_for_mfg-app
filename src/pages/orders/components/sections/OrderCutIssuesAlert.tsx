@@ -35,7 +35,7 @@ export function orderCutIssuesDetailsKey(details: readonly OrderCutIssuesDetail[
 }
 
 function detailLabel(issue: CutOrderIssue): string {
-  const number = issue.detailNumber === null ? `id ${issue.orderDetailId}` : `№${issue.detailNumber}`;
+  const number = issue.detailNumber === null ? '—' : `№${issue.detailNumber}`;
   if (issue.kind === "moved") return issue.current ? `${number} → заказ ${issue.current}` : number;
   if (issue.calculated !== null && issue.current !== null) {
     return `${number} (было ${issue.calculated}, стало ${issue.current})`;
@@ -53,10 +53,12 @@ type ColumnCutRef = { cutJobId: number; resultNo?: number | null };
 export function orderCutColumnRefsKey(
   cutByDetailId: ReadonlyMap<number, ColumnCutRef>,
   bathByDetailId: ReadonlyMap<number, ColumnCutRef>,
+  placements?: readonly (ColumnCutRef & { orderDetailId: number })[],
 ): string {
   const part = (prefix: string, refs: ReadonlyMap<number, ColumnCutRef>) =>
     [...refs.entries()].map(([detailId, ref]) => `${prefix}${detailId}:${ref.cutJobId}:${ref.resultNo ?? ""}`);
-  return [...part("c", cutByDetailId), ...part("b", bathByDetailId)].sort().join("|");
+  const cuts = placements?.map((p) => `c${p.orderDetailId}:${p.cutJobId}:${p.resultNo ?? ""}`) ?? part("c", cutByDetailId);
+  return [...cuts, ...part("b", bathByDetailId)].sort().join("|");
 }
 
 /**
@@ -119,13 +121,13 @@ export function columnCutIssuesTitle(jobs: readonly CutOrderJobIssues[]): string
   const hasCut = jobs.some((job) => !job.isVacuum);
   const hasBath = jobs.some((job) => job.isVacuum);
   const subject = hasCut && hasBath
-    ? "Раскрои и ванны из колонок «Раскрой» / «Ванна»"
+    ? "Раскрои и ванны"
     : hasBath
-      ? `${jobs.length === 1 ? "Ванна" : "Ванны"} из колонки «Ванна»`
-      : `${jobs.length === 1 ? "Раскрой" : "Раскрои"} из колонки «Раскрой»`;
+      ? jobs.length === 1 ? "Ванна" : "Ванны"
+      : jobs.length === 1 ? "Раскрой" : "Раскрои";
   const verb = jobs.length === 1 ? "не актуален" : "не актуальны";
   const fixedVerb = jobs.length === 1 && hasBath && !hasCut ? "не актуальна" : verb;
-  return `${subject} ${fixedVerb}: после расчёта детали заказа удалили или изменили`;
+  return `${subject} в таблице деталей ${fixedVerb}: после расчёта детали заказа удалили или изменили`;
 }
 
 function JobLines({ job, status }: { job: CutOrderJobIssues; status: string }) {

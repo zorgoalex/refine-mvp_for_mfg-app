@@ -76,6 +76,8 @@ import type { CncTelegramOrderCuttingSequence } from "../../api/types/cncTelegra
 import { projectsApi } from "../../api/projectsApi";
 import type { ProjectDto } from "../../api/projectsApi";
 import { CutJobVersionLines } from "./CutJobVersionLines";
+import { OrderCutCell, OrderCutColumn, OrderCutColumnHeader } from "./OrderCutColumn";
+import { useOrderCutColumn } from "./useOrderCutColumn";
 import {
   buildCutJobLinkMapsFromDetails,
   cutJobDeepLink,
@@ -92,6 +94,7 @@ import { OrderLatestLabelsPreview } from "./components/labels/OrderLatestLabelsP
 import { CutPage } from "../cut/CutPage";
 import {
   buildGroupedRows,
+  cutJobGroupRef,
   extractCutJobGroupValue,
   formatBasisProjectGroupLabel,
   formatBazisCutSetsGroupLabel,
@@ -1953,6 +1956,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     enabled: cutColumnEnabled && !orderRealtimeEnabled,
     active: ordinaryReadActive,
     detailIds: cutDetailIds,
+    embedded: embeddedCutJobMaps,
     orderId: record?.order_id,
     pollIntervalMs: ORDER_DETAIL_STATUS_REFRESH_MS,
   });
@@ -1967,6 +1971,20 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     [embeddedCutJobMaps, fetchedCutJobMaps, orderDetailLiveState, orderRealtimeEnabled],
   );
   const { cutJobByDetailId, bathCutJobByDetailId } = cutJobMaps;
+  const { settings: showColumnSettings, loadSettings: loadShowColumnSettings, saveSettings: saveShowColumnSettings } = useOrderDetailColumnPreferences(
+    'orderShow',
+    orderDetailShowDefaultOrder,
+    orderDetailShowColumnDefinitions,
+  );
+  const cutColumn = useOrderCutColumn({
+    enabled: cutColumnEnabled && !isMobile && !showColumnSettings.hidden.includes('cut_job'),
+    active: !(isWorkbench && activeInfoPanel)
+      && (orderRealtimeEnabled || fetchedCutJobMaps.loaded || !!fetchedCutJobMaps.initialReadFailed),
+    orderId: record?.order_id,
+    details,
+    latest: cutJobByDetailId,
+  });
+  const { visiblePlacements } = cutColumn;
   const latestReadyCutRefByJobId = useMemo(() => {
     const map = new Map<number, CutDetailLastReadyJobRef>();
     for (const ref of [...cutJobByDetailId.values(), ...bathCutJobByDetailId.values()]) {
@@ -1975,10 +1993,10 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     return map;
   }, [bathCutJobByDetailId, cutJobByDetailId]);
   // Jobs a detail's «Раскрой»/«Ванна» column points at right now (the «раскрой не актуален» alert above the list).
-  const columnCutJobIds = useMemo(
-    () => new Set([...cutJobByDetailId.values(), ...bathCutJobByDetailId.values()].map((ref) => ref.cutJobId)),
-    [bathCutJobByDetailId, cutJobByDetailId],
-  );
+  const columnCutJobIds = useMemo(() => {
+    const jobs = visiblePlacements ?? [...cutJobByDetailId.values()];
+    return new Set([...jobs, ...bathCutJobByDetailId.values()].map((ref) => ref.cutJobId));
+  }, [bathCutJobByDetailId, cutJobByDetailId, visiblePlacements]);
   const latestReadyCutJobIds = useMemo(
     () => [...new Set([...bathCutJobByDetailId.values()].map((ref) => ref.cutJobId))].sort((a, b) => a - b),
     [bathCutJobByDetailId],
@@ -2159,8 +2177,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   ]);
   const cutOrderIssuesDetailsKey = useMemo(() => orderCutIssuesDetailsKey(details), [details]);
   const cutOrderColumnRefsKey = useMemo(
-    () => orderCutColumnRefsKey(cutJobByDetailId, bathCutJobByDetailId),
-    [bathCutJobByDetailId, cutJobByDetailId],
+    () => orderCutColumnRefsKey(cutJobByDetailId, bathCutJobByDetailId, visiblePlacements),
+    [bathCutJobByDetailId, cutJobByDetailId, visiblePlacements],
   );
   useEffect(() => {
     void refreshCutOrderIssues(record?.order_id);
@@ -2263,16 +2281,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     switch (field) {
       case 'production_status':
         return productionStatusGroupKey(resolveGroupProductionStatusId(sample), sample?.production_round);
-      case 'cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? cutJobByDetailId.get(detailId) : undefined;
-        return extractCutJobGroupValue(ref ?? sample?.cut_job);
-      }
-      case 'bath_cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? bathCutJobByDetailId.get(detailId) : undefined;
-        return extractCutJobGroupValue(ref ?? sample?.bath_cut_job);
-      }
+      case 'cut_job': return extractCutJobGroupValue(cutJobGroupRef(sample, field, cutJobByDetailId));
+      case 'bath_cut_job': return extractCutJobGroupValue(cutJobGroupRef(sample, field, bathCutJobByDetailId));
       default:
         return undefined;
     }
@@ -2303,16 +2313,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
         );
       }
       case 'doweling': return sample.doweling === true ? 'Присадка' : '—';
-      case 'cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? cutJobByDetailId.get(detailId) : undefined;
-        return formatCutJobGroupLabel(ref ?? sample?.cut_job);
-      }
-      case 'bath_cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? bathCutJobByDetailId.get(detailId) : undefined;
-        return formatCutJobGroupLabel(ref ?? sample?.bath_cut_job);
-      }
+      case 'cut_job': return formatCutJobGroupLabel(cutJobGroupRef(sample, field, cutJobByDetailId));
+      case 'bath_cut_job': return formatCutJobGroupLabel(cutJobGroupRef(sample, field, bathCutJobByDetailId));
       case 'basis_project': return formatBasisProjectGroupLabel(sample);
       case 'bazis_cut_sets': return formatBazisCutSetsGroupLabel(sample.bazis_cut_sets);
       default: return '—';
@@ -2874,12 +2876,6 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     tabKey,
   ]);
 
-  const { settings: showColumnSettings, saveSettings: saveShowColumnSettings } = useOrderDetailColumnPreferences(
-    'orderShow',
-    orderDetailShowDefaultOrder,
-    orderDetailShowColumnDefinitions,
-  );
-
   const detailColumns: ColumnsType<any> = [
     {
       title: '№',
@@ -3053,15 +3049,11 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     ...(cutColumnEnabled
       ? [
           {
-            title: 'Раскрой',
+            title: <OrderCutColumnHeader />,
             key: 'cut_job',
             width: 150,
             sorter: true,
-            render: (_: unknown, detail: any) => {
-              const ref = cutJobByDetailId.get(detail.detail_id);
-              if (!ref) return '—';
-              return <Link to={cutJobDeepLink(ref)} title={ref.name} style={{ display: 'inline-block', maxWidth: '100%' }}><CutJobVersionLines job={ref} /></Link>;
-            },
+            render: (_: unknown, detail: any) => <OrderCutCell detailId={detail.detail_id} />,
           },
           {
             title: 'Расчет ванны',
@@ -3318,7 +3310,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
           )}
           {activeInfoPanel !== 'cut' && cadActions}
           <OrderDetailColumnSettingsButton
-            tableKey="orderShow"
+            loadSettings={loadShowColumnSettings}
             definitions={orderDetailShowColumnDefinitions}
             defaultOrder={orderDetailShowDefaultOrder}
             settings={showColumnSettings}
@@ -4809,6 +4801,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                 bazisProjectLinkEnabled={bazisProjectLinkEnabled} />
             ) : (
             <TableTopScroll className="order-show-details-table-wrap" horizontalEdgeScrollButton horizontalBackScrollButton={isWorkbench}>
+            <OrderCutColumn.Provider value={cutColumn}>
             <CadFocus.Provider value={cadPlanning ? focusCad : null}>
             <MemoizedOrderShowTable
               renderVersion={orderShowDetailTableRenderVersion}
@@ -4937,6 +4930,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               }}
             />
             </CadFocus.Provider>
+            </OrderCutColumn.Provider>
             </TableTopScroll>
             )}
           </div>

@@ -4,13 +4,18 @@ import { describe, it, expect } from 'vitest';
 describe('cut detail column', () => {
   it('order show page exposes the cut.view-gated Раскрой deep-link column', () => {
     const show = readFileSync('src/pages/orders/show.tsx', 'utf8');
-    expect(show).toContain("title: 'Раскрой'");
+    const column = readFileSync('src/pages/orders/OrderCutColumn.tsx', 'utf8');
+    expect(show).toContain('title: <OrderCutColumnHeader />');
+    expect(column).toContain('Раскрой');
+    expect(column).toContain('to={cutJobDeepLink(ref)}');
+    expect(column).toContain('to={cutJobDeepLink(job)}');
     expect(show).toContain('cutJobDeepLink');
     expect(show).toContain("can('cut.view')");
     expect(show).toContain('useCutDetailLastReady');
     expect(show).toContain("title: 'Расчет ванны'");
     expect(show).toContain('bathCutJobByDetailId');
-    expect(show).toContain('<CutJobVersionLines job={ref} />');
+    expect(show).toContain('<OrderCutCell detailId={detail.detail_id} />');
+    expect(column).toContain('<CutJobVersionLines job={ref}');
     expect(show).toContain('pollIntervalMs: ORDER_DETAIL_STATUS_REFRESH_MS');
     expect(show).toContain("column.key === 'cut_job'");
     expect(show).toContain("column.key === 'bath_cut_job'");

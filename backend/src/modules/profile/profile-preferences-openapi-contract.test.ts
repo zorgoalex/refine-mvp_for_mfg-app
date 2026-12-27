@@ -32,6 +32,8 @@ describe('profile preferences OpenAPI contract', () => {
     expect(updateRequest).toMatch(/tabletMode:\s*\n\s*type: boolean/);
     expect(userPreferences).toMatch(/sidebarCollapsed:\s*\n\s*type: boolean\s*\n\s*nullable: true/);
     expect(updateRequest).toMatch(/sidebarCollapsed:\s*\n\s*type: boolean/);
+    expect(userPreferences).toMatch(/orderCutExpanded:\s*\n\s*type: boolean/);
+    expect(updateRequest).toMatch(/orderCutExpanded:\s*\n\s*type: boolean/);
   });
 });
 

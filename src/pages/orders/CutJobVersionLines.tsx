@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import React, { type CSSProperties, type ReactNode } from 'react';
 import type { CutDetailLastReadyJobRef } from '../../api/types/cutApi.types';
 import { cutJobVersionLabel } from './cutColumnHelpers';
 
@@ -41,24 +41,27 @@ export function CutJobVersionLines({
   nameSuffix = null,
   nameFontSize,
   nameEllipsis = false,
+  excess,
 }: {
   job: CutJobVersionLinesJob;
   nameSuffix?: ReactNode;
   nameFontSize?: CSSProperties['fontSize'];
   nameEllipsis?: boolean;
+  excess?: number;
 }) {
-  const name = job.name.trim();
+  const name = job.name.trim() || (excess ? '—' : '');
   const resolvedContainerStyle = nameEllipsis ? { ...containerStyle, width: '100%', minWidth: 0 } : containerStyle;
   const resolvedNameStyle: CSSProperties = nameEllipsis
     ? { ...nameStyle, ...nameEllipsisStyle }
     : { ...nameStyle };
   if (nameFontSize != null) resolvedNameStyle.fontSize = nameFontSize;
+  if (excess) delete resolvedNameStyle.color;
 
   return (
     <span style={resolvedContainerStyle}>
       <span style={versionStyle}>{cutJobVersionLabel(job)}</span>
       {name ? (
-        <span style={resolvedNameStyle} title={nameEllipsis ? name : undefined}>
+        <span className={excess ? 'order-cut-excess' : undefined} style={resolvedNameStyle} title={nameEllipsis ? name : undefined}>
           {name}
           {nameSuffix}
         </span>

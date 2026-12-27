@@ -34,8 +34,9 @@ const updatePreferencesSchema = z.object({
   uiVariant: z.enum(UI_VARIANTS).optional(),
   tabletMode: z.boolean().optional(),
   sidebarCollapsed: z.boolean().optional(),
+  orderCutExpanded: z.boolean().optional(),
   orderDetailColumns: z.record(
-    z.string().min(1).max(80),
+    z.string().min(1).max(80).refine((key) => key !== '$cutExpanded'),
     z.object({
       order: z.array(z.string().min(1).max(80)).max(80),
       hidden: z.array(z.string().min(1).max(80)).max(80),

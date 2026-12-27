@@ -562,6 +562,22 @@ describe('CutController', () => {
     expect(renderJobPdf).toHaveBeenCalledTimes(2);
   });
 
+  it('only reads a single positive order id with the cut feature enabled and an authenticated user', async () => {
+    const listOrderCutDistribution = vi.fn(async () => ({ placements: [] }));
+    const ctrl = createController({ service: { listOrderCutDistribution }, flags: { cutReadOnly: true } });
+    const user = currentUser();
+    const request = { user, requestId: 'test-cut' } as never;
+    await expect(ctrl.orderDistribution({} as never, { orderId: '7' })).rejects.toMatchObject({ statusCode: 401 });
+    await expect(createController({ flags: { cutEnabled: false } }).orderDistribution(request, { orderId: '7' }))
+      .rejects.toMatchObject({ statusCode: 503 });
+    for (const orderId of ['', '0', '-1', '1.5', '7,9', '9007199254740992', '1e2', ['7']]) {
+      await expect(ctrl.orderDistribution(request, { orderId } as never)).rejects.toMatchObject({ statusCode: 422 });
+    }
+    expect(listOrderCutDistribution).not.toHaveBeenCalled();
+    await expect(ctrl.orderDistribution(request, { orderId: '7' })).resolves.toEqual({ placements: [] });
+    expect(listOrderCutDistribution).toHaveBeenCalledWith({ currentUser: user, orderId: 7, requestId: 'test-cut' });
+  });
+
   // Variant B Task 11: GET /cut-jobs/sheet-types — cut.view-gated sheet lookup.
   it('listSheetTypes: worker (cut.view only, no sheet_materials.view) gets sheet type options', async () => {
     const sheetTypes = [

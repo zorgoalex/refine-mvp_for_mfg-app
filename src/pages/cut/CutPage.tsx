@@ -2087,8 +2087,10 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId, onDirtyChange
     (
       updated: Pick<CutJobDto, 'cutJobId' | 'name' | 'items'>,
       previous?: Pick<CutJobDto, 'items'> | null,
+      change?: { currentResultChanged: true },
     ) => {
       emitCutJobReady(updated, {
+        ...change,
         detailIds: previous?.items.map((item) => item.orderDetailId),
         orderIds: previous?.items.map((item) => item.orderId),
       });
@@ -2112,7 +2114,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId, onDirtyChange
         const updated = await cutApi.setCurrentResult(job.cutJobId, result.resultNo, job.version, commandId);
         if (!canPublishCutWrite(writeToken, targetJobId)) return;
         makeCurrentCommandRef.current = null;
-        emitCutJobUpdate(updated, job);
+        emitCutJobUpdate(updated, job, { currentResultChanged: true });
         message.success(`Раскрой ${result.cutNumber} назначен действующим`);
         await refreshAfterResultStateChange();
         if (!canPublishCutWrite(writeToken, targetJobId)) return;

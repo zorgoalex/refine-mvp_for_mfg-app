@@ -13,7 +13,7 @@ import type {
   CutResultStateCommand,
   CutSheetTypeOption,
   DetailLastReadyQuery,
-  OrderCutIssuesQuery,
+  OrderCutQuery,
   DetailPlacementsQuery,
   EligibleDetailsQuery,
   GetCutJobQuery,
@@ -165,7 +165,12 @@ export class CutService implements OnModuleInit, OnModuleDestroy {
     return this.ports.cut.listDetailLastReady(query);
   }
 
-  async listOrderCutIssues(query: OrderCutIssuesQuery) {
+  async listOrderCutDistribution(query: OrderCutQuery) {
+    this.require(query.currentUser, 'cut.view', { requestId: query.requestId });
+    return this.ports.cut.listOrderCutDistribution(query);
+  }
+
+  async listOrderCutIssues(query: OrderCutQuery) {
     this.require(query.currentUser, 'cut.view', { requestId: query.requestId });
     return this.ports.cut.listOrderCutIssues(query);
   }

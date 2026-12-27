@@ -43,6 +43,8 @@ import {
   cutJobSnapshotUsesVacuumTable,
   formatCutJobNumber,
   formatCutNumber,
+  normalizeCutJobDisplayNumber,
+  orderCutJobNumber,
 } from '../application/cut-numbering';
 import {
   allocateCutJobSourceDisplayNumber,
@@ -93,7 +95,7 @@ import type {
   CutRepositoryPort,
   CutResultStateCommand,
   DetailLastReadyQuery,
-  OrderCutIssuesQuery,
+  OrderCutQuery,
   DetailPlacementsQuery,
   EligibleDetailsQuery,
   ListFilmOptionsForCutQuery,
@@ -125,6 +127,7 @@ import type {
   CutDetailLastReadyResponseDto,
   CutDetailPlacementsResponseDto,
   CutOrderIssueDto,
+  CutOrderDistributionResponseDto,
   CutOrderIssuesResponseDto,
   CutFilmOptionDto,
   CutFilmUsageDto,
@@ -283,6 +286,16 @@ interface CalcRelatedDimensions {
   sheetMaterialTypeIds: number[];
 }
 const EMPTY_RELATED: CalcRelatedDimensions = { orderIds: [], sheetMaterialTypeIds: [] };
+
+// A profile can change in place and the selected result can predate the latest calculation.
+// Match cutJobSnapshotUsesVacuumTable on the selected result. Only old snapshots without
+// engine/layout metadata need the flag derived from the display number.
+const ORDER_RESULT_IS_VACUUM_SQL = `COALESCE((
+  SELECT bool_or(COALESCE(g #>> '{summary,engine_used}', '') = 'vacuum_table'
+              OR COALESCE(g #>> '{summary,layout_mode}', '') = 'vacuum_table')
+  FROM jsonb_array_elements(cr.snapshot_job->'groups') g
+  WHERE COALESCE(NULLIF(g #>> '{summary,engine_used}', ''), NULLIF(g #>> '{summary,layout_mode}', '')) IS NOT NULL
+), cr.snapshot_job->>'isVacuum' = 'true', false)`;
 
 interface FreecutClientLike {
   optimize: (
@@ -3519,12 +3532,65 @@ export class PgCutRepository implements CutRepositoryPort {
     return { jobs, hasArchived };
   }
 
+  async listOrderCutDistribution(query: OrderCutQuery): Promise<CutOrderDistributionResponseDto> {
+    const { rows } = await this.database.query<{
+      order_detail_id: string | number;
+      cut_job_id: string | number;
+      result_no: string | number;
+      source_display_number: string | number | null;
+      name: string;
+      quantity: string | number;
+      in_basket: boolean;
+    }>(
+      `
+      WITH counts AS MATERIALIZED (
+        SELECT p.order_detail_id, p.cut_job_id, p.cut_result_id, count(*) AS quantity
+        FROM cut_result_placement p
+        JOIN cut_result_sheet_map s ON s.cut_result_sheet_map_id = p.cut_result_sheet_map_id AND s.is_effective
+        JOIN order_details od ON od.detail_id = p.order_detail_id AND od.order_id = p.order_id AND NOT od.delete_flag
+        JOIN cut_job cj ON cj.cut_job_id = p.cut_job_id AND cj.current_cut_result_id = p.cut_result_id
+        WHERE p.order_id = $1 AND cj.status = 'ready' AND cj.last_calc_basis IS NOT NULL
+        GROUP BY p.order_detail_id, p.cut_job_id, p.cut_result_id
+      ), jobs AS MATERIALIZED (
+        -- Inspect the frozen group summaries once per selected result, never per placed piece.
+        SELECT cr.cut_result_id, cr.result_no, ${ORDER_RESULT_IS_VACUUM_SQL} AS is_vacuum
+        FROM (SELECT DISTINCT cut_result_id, cut_job_id FROM counts) selected
+        JOIN cut_result cr USING (cut_result_id, cut_job_id)
+        WHERE NOT EXISTS (
+          SELECT 1 FROM cut_result_archive_state a WHERE a.cut_job_id = cr.cut_job_id AND a.result_no = cr.result_no
+        )
+      )
+      SELECT c.order_detail_id, c.cut_job_id, j.result_no, cj.source_display_number, cj.name, c.quantity,
+             EXISTS (
+               SELECT 1 FROM cut_job_item i
+               WHERE i.cut_job_id = c.cut_job_id AND i.order_id = $1 AND i.order_detail_id = c.order_detail_id AND i.is_active
+             ) AS in_basket
+      FROM counts c
+      JOIN jobs j ON j.cut_result_id = c.cut_result_id AND NOT j.is_vacuum
+      JOIN cut_job cj ON cj.cut_job_id = c.cut_job_id
+      ORDER BY c.order_detail_id, cj.created_at, cj.cut_job_id
+      `,
+      [query.orderId],
+    );
+    return {
+      placements: rows.map((row) => ({
+        orderDetailId: toNum(row.order_detail_id),
+        cutJobId: toNum(row.cut_job_id),
+        resultNo: toNum(row.result_no),
+        cutNumber: normalizeCutJobDisplayNumber(row.source_display_number),
+        name: row.name,
+        quantity: toNum(row.quantity),
+        inBasket: row.in_basket,
+      })),
+    };
+  }
+
   /**
    * Ready, non-archived cut jobs holding details of this order whose current result was calculated from a state
    * of those details that is no longer current: the detail was deleted (or moved to another order), or its size,
    * quantity or sheet material changed. Read-only; feeds the order card warning «раскрой не актуален».
    */
-  async listOrderCutIssues(query: OrderCutIssuesQuery): Promise<CutOrderIssuesResponseDto> {
+  async listOrderCutIssues(query: OrderCutQuery): Promise<CutOrderIssuesResponseDto> {
     const rows = await this.database.query<{
       cut_job_id: string | number;
       name: string;
@@ -3547,14 +3613,10 @@ export class PgCutRepository implements CutRepositoryPort {
       sheet_material_type_id: string | number | null;
     }>(
       `
-      WITH jobs AS (
+      WITH jobs AS MATERIALIZED (
         SELECT cj.cut_job_id, cj.name, cj.source_display_number, cr.snapshot_job,
                cj.last_calc_basis IS NULL AS requires_recalc,
-               COALESCE(
-                 cj.last_calc_params->>'layout_mode',
-                 cpp.params->>'layout_mode',
-                 cj.params->>'layout_mode'
-               ) = 'vacuum_table' AS is_vacuum
+               ${ORDER_RESULT_IS_VACUUM_SQL} AS is_vacuum
         FROM cut_job cj
         JOIN cut_result cr
           ON cr.cut_result_id = cj.current_cut_result_id
@@ -3562,7 +3624,6 @@ export class PgCutRepository implements CutRepositoryPort {
         LEFT JOIN cut_result_archive_state archived
           ON archived.cut_job_id = cr.cut_job_id
          AND archived.result_no = cr.result_no
-        LEFT JOIN cut_param_profiles cpp ON cpp.cut_param_profile_id = cj.param_profile_id
         WHERE cj.status = 'ready'
           AND archived.cut_job_id IS NULL
           -- Membership by the order recorded on the job items / result placements, not by the details' current
@@ -3641,7 +3702,7 @@ export class PgCutRepository implements CutRepositoryPort {
       if (issues.length === 0 && row.requires_recalc !== true) continue;
       const job = byJob.get(cutJobId) ?? {
         cutJobId,
-        cutNumber: formatCutJobNumber(cutJobId, row.is_vacuum === true, row.source_display_number),
+        cutNumber: orderCutJobNumber(row.is_vacuum === true, row.source_display_number),
         name: row.name,
         isVacuum: row.is_vacuum === true,
         requiresRecalc: row.requires_recalc === true,
@@ -3726,7 +3787,7 @@ export class PgCutRepository implements CutRepositoryPort {
       const ref = {
         cutJobId,
         resultNo,
-        cutNumber: formatCutJobNumber(cutJobId, row.is_vacuum === true, row.source_display_number),
+        cutNumber: orderCutJobNumber(row.is_vacuum === true, row.source_display_number),
         name: row.name,
         paramProfileId: row.param_profile_id === null ? null : toNum(row.param_profile_id),
         profileName: row.profile_name,

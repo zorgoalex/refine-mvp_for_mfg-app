@@ -52,7 +52,7 @@ function App() {
       defaults={sidebarDefaults} settings={sidebar}
       onChange={next => deferSave(next, setSidebar)}
     /> : <OrderDetailColumnSettingsButton
-      tableKey="footer-test" definitions={definitions} defaultOrder={defaultOrder}
+      loadSettings={async () => columns} definitions={definitions} defaultOrder={defaultOrder}
       settings={columns} onChange={next => deferSave(next, setColumns)}
     />}
     <output data-testid="persisted">{JSON.stringify(window.footerCase === 'sidebar' ? sidebar : columns)}</output>

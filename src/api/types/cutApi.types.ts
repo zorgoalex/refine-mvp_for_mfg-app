@@ -458,6 +458,21 @@ export interface CutOrderIssuesResponse {
   jobs: CutOrderJobIssues[];
 }
 
+export interface CutOrderPlacement {
+  orderDetailId: number;
+  cutJobId: number;
+  resultNo: number;
+  cutNumber: string | null;
+  name: string;
+  quantity: number;
+  inBasket: boolean;
+}
+
+export interface CutOrderDistributionResponse {
+  /** One entry per detail and current regular result, oldest job first for each detail. */
+  placements: CutOrderPlacement[];
+}
+
 export interface CutDetailLastReadyJobRef {
   cutJobId: number;
   resultNo: number;

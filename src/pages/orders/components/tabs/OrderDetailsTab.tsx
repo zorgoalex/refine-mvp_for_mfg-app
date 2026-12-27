@@ -47,6 +47,7 @@ import { AddToCutModal } from '../AddToCutModal';
 import { AddToBazisCutModal } from '../../../bazis-cut/AddToBazisCutModal';
 import { selectedDetailIds } from '../../groupSelection';
 import {
+  cutJobGroupRef,
   extractCutJobGroupValue,
   formatBasisProjectGroupLabel,
   formatBazisCutSetsGroupLabel,
@@ -344,6 +345,7 @@ export const OrderDetailsTab = forwardRef<
   const fetchedCutJobMaps = useCutDetailLastReady({
     enabled: cutColumnEnabled,
     detailIds: persistedDetailIds,
+    embedded: embeddedCutJobMaps,
     orderId: header?.order_id,
   });
   const cutJobMaps = useMemo(
@@ -366,16 +368,8 @@ export const OrderDetailsTab = forwardRef<
       switch (field) {
         case 'production_status':
           return productionStatusGroupKey(sample.production_status_id, sample.production_round);
-        case 'cut_job': {
-          const detailId = Number(sample.detail_id);
-          const ref = Number.isInteger(detailId) ? cutJobMaps.cutJobByDetailId.get(detailId) : undefined;
-          return extractCutJobGroupValue(ref ?? sample.cut_job);
-        }
-        case 'bath_cut_job': {
-          const detailId = Number(sample.detail_id);
-          const ref = Number.isInteger(detailId) ? cutJobMaps.bathCutJobByDetailId.get(detailId) : undefined;
-          return extractCutJobGroupValue(ref ?? sample.bath_cut_job);
-        }
+        case 'cut_job': return extractCutJobGroupValue(cutJobGroupRef(sample, field, cutJobMaps.cutJobByDetailId));
+        case 'bath_cut_job': return extractCutJobGroupValue(cutJobGroupRef(sample, field, cutJobMaps.bathCutJobByDetailId));
         default:
           return undefined;
       }
@@ -417,16 +411,8 @@ export const OrderDetailsTab = forwardRef<
             : '—';
         case 'doweling':
           return sample.doweling === true ? 'Присадка' : '—';
-        case 'cut_job': {
-          const detailId = Number(sample.detail_id);
-          const ref = Number.isInteger(detailId) ? cutJobMaps.cutJobByDetailId.get(detailId) : undefined;
-          return formatCutJobGroupLabel(ref ?? sample.cut_job);
-        }
-        case 'bath_cut_job': {
-          const detailId = Number(sample.detail_id);
-          const ref = Number.isInteger(detailId) ? cutJobMaps.bathCutJobByDetailId.get(detailId) : undefined;
-          return formatCutJobGroupLabel(ref ?? sample.bath_cut_job);
-        }
+        case 'cut_job': return formatCutJobGroupLabel(cutJobGroupRef(sample, field, cutJobMaps.cutJobByDetailId));
+        case 'bath_cut_job': return formatCutJobGroupLabel(cutJobGroupRef(sample, field, cutJobMaps.bathCutJobByDetailId));
         case 'basis_project':
           return formatBasisProjectGroupLabel(sample);
         case 'bazis_cut_sets':
@@ -988,6 +974,7 @@ export const OrderDetailsTab = forwardRef<
           showSeparation={grouping.state.showSeparation}
           cutSelectable={cutEnabled}
           cutJobByDetailId={cutColumnEnabled ? cutJobMaps.cutJobByDetailId : undefined}
+          cutRefsPending={!fetchedCutJobMaps.loaded && !fetchedCutJobMaps.initialReadFailed}
           bathCutJobByDetailId={cutColumnEnabled ? cutJobMaps.bathCutJobByDetailId : undefined}
           toolbarActions={
             <>

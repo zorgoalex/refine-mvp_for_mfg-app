@@ -32,7 +32,8 @@ describe('OrderShow cut detail-picker guards', () => {
     expect(source).toContain("key: 'bath_cut_job'");
     expect(source).toContain('<CutJobVersionLines job={ref} nameFontSize="0.86em" nameEllipsis />');
     expect(source).toContain('versionRef ? cutJobDeepLink(versionRef) : cutJobDeepLink(j.cutJobId)');
-    expect(source).toContain('<CutJobVersionLines job={ref} />');
+    expect(source).toContain('<OrderCutCell detailId={detail.detail_id} />');
+    expect(source).toContain('<OrderCutColumn.Provider value={cutColumn}>');
     expect(source).toContain('<CutJobVersionLines job={versionRef}');
     expect(source).toContain('Профиль: {cutJobProfileLabel(j)}');
     expect(source).toContain('Файлы станка');

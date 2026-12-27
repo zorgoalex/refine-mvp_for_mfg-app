@@ -6,6 +6,7 @@ import type {
   CreateCutJobRequestDto,
   CutDetailLastReadyResponseDto,
   CutDetailPlacementsResponseDto,
+  CutOrderDistributionResponseDto,
   CutOrderIssuesResponseDto,
   CutFilmOptionDto,
   CutJobDeleteImpactDto,
@@ -268,7 +269,7 @@ export interface DetailPlacementsQuery {
   requestId?: string;
 }
 
-export interface OrderCutIssuesQuery {
+export interface OrderCutQuery {
   currentUser: CurrentUser;
   orderId: number;
   requestId?: string;
@@ -428,7 +429,8 @@ export interface CutRepositoryPort {
   listFilmOptionsForCut(query: ListFilmOptionsForCutQuery): Promise<CutFilmOptionDto[]>;
   listDetailPlacements(query: DetailPlacementsQuery): Promise<CutDetailPlacementsResponseDto>;
   listDetailLastReady(query: DetailLastReadyQuery): Promise<CutDetailLastReadyResponseDto>;
-  listOrderCutIssues(query: OrderCutIssuesQuery): Promise<CutOrderIssuesResponseDto>;
+  listOrderCutDistribution(query: OrderCutQuery): Promise<CutOrderDistributionResponseDto>;
+  listOrderCutIssues(query: OrderCutQuery): Promise<CutOrderIssuesResponseDto>;
   renderSheetPng(query: RenderSheetPngQuery): Promise<Buffer>;
   renderSheetSvg(query: RenderSheetSvgQuery): Promise<string>;
   renderGroupPdf(query: RenderGroupPdfQuery): Promise<Buffer>;

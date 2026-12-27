@@ -10,6 +10,14 @@ import {
 import type { ProfilePreferencesService } from './profile-preferences.service';
 
 describe('ProfilePreferencesController', () => {
+  it('accepts a boolean cut mode and reserves its storage key outside the public layouts', () => {
+    expect(parseUpdateUserPreferencesRequest({ orderCutExpanded: false })).toEqual({ orderCutExpanded: false });
+    expect(() => parseUpdateUserPreferencesRequest({ orderCutExpanded: 'true' })).toThrow(ApiError);
+    expect(() => parseUpdateUserPreferencesRequest({
+      orderDetailColumns: { $cutExpanded: { order: [], hidden: [] } },
+    })).toThrow(ApiError);
+  });
+
   it('requires authenticated current user', async () => {
     const controller = createController();
 

@@ -20567,6 +20567,60 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/v1/cut-jobs/order-distribution:
+    get:
+      tags:
+        - CutJobs
+      operationId: listOrderCutDistribution
+      summary: Placed quantities per order detail and current regular cut result
+      security:
+        - bearerAuth: []
+      x-permission: cut.view
+      parameters:
+        - name: orderId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: Effective sheets only, sorted by detail and then by job creation time and job id.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [placements]
+                properties:
+                  placements:
+                    type: array
+                    items:
+                      type: object
+                      required: [orderDetailId, cutJobId, resultNo, cutNumber, name, quantity, inBasket]
+                      properties:
+                        orderDetailId: { type: integer, minimum: 1 }
+                        cutJobId: { type: integer, minimum: 1 }
+                        resultNo: { type: integer, minimum: 1 }
+                        cutNumber: { type: string, nullable: true }
+                        name: { type: string }
+                        quantity: { type: integer, minimum: 1 }
+                        inBasket:
+                          type: boolean
+                          description: Whether the placed detail still belongs to the job's active basket.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/FeatureDisabled'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/cut-jobs/order-issues:
     get:
       tags:
@@ -28269,6 +28323,10 @@ components:
           type: boolean
           nullable: true
           description: Current user's left sidebar collapsed state; null means no explicit choice yet.
+        orderCutExpanded:
+          type: boolean
+          default: false
+          description: Show placement quantities per cut in both order detail tables.
         orderDetailColumns:
           type: object
           additionalProperties:
@@ -28307,6 +28365,8 @@ components:
         tabletMode:
           type: boolean
         sidebarCollapsed:
+          type: boolean
+        orderCutExpanded:
           type: boolean
         orderDetailColumns:
           type: object

@@ -85,6 +85,15 @@ const textValue = (raw: unknown): string => {
   return trimmed === '' ? EMPTY_GROUP_KEY : trimmed;
 };
 
+/** Once a table supplies its resolved links, a missing entry means the detail left that job. */
+export function cutJobGroupRef(
+  detail: OrderDetail,
+  field: 'cut_job' | 'bath_cut_job',
+  refs?: ReadonlyMap<number, NonNullable<OrderDetail['cut_job']>>,
+) {
+  return refs ? refs.get(Number(detail.detail_id)) : detail[field];
+}
+
 export function extractCutJobGroupValue(ref: OrderDetail['cut_job'] | undefined): string {
   if (!ref) return EMPTY_GROUP_KEY;
   const cutJobId = Number(ref.cutJobId);
@@ -98,7 +107,7 @@ export function formatCutJobGroupLabel(ref: OrderDetail['cut_job'] | undefined):
   const name = String(ref.name || '').trim();
   const cutNumber = String(ref.cutNumber || '').trim();
   if (cutNumber && name) return `${cutNumber}: ${name}`;
-  return name || cutNumber || `Раскрой ${ref.cutJobId}`;
+  return name || cutNumber || '—';
 }
 
 export function extractBazisCutSetsGroupValue(cutSets: OrderDetail['bazis_cut_sets'] | undefined): string {

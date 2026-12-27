@@ -119,6 +119,16 @@ describe('cutApi', () => {
     );
   });
 
+  it('reads one order distribution with cancellation', async () => {
+    const fetchMock = mockFetch({ placements: [] });
+    const { signal } = new AbortController();
+    await expect(cutApi.listOrderDistribution(17, { signal })).resolves.toEqual({ placements: [] });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/cut-jobs/order-distribution?orderId=17',
+      expect.objectContaining({ method: 'GET', signal }),
+    );
+  });
+
   it('passes AbortSignal to the detail-last-ready read', async () => {
     const fetchMock = mockFetch({ details: [] });
     const controller = new AbortController();

@@ -73,8 +73,8 @@ function normalizeCutJobRef(value: unknown): CutDetailLastReadyJobRef | null {
   return {
     cutJobId,
     resultNo,
-    cutNumber: stripCutResultNoSuffix(rawCutNumber, resultNo) || String(cutJobId),
-    name: typeof ref.name === 'string' && ref.name.trim() ? ref.name : `Раскрой ${cutJobId}`,
+    cutNumber: stripCutResultNoSuffix(rawCutNumber, resultNo) || '—',
+    name: typeof ref.name === 'string' && ref.name.trim() ? ref.name : '—',
     paramProfileId: normalizeNullableInteger(ref.paramProfileId),
     profileName: typeof ref.profileName === 'string' ? ref.profileName : null,
     profileIsActive: typeof ref.profileIsActive === 'boolean' ? ref.profileIsActive : null,
@@ -171,8 +171,7 @@ export function cutJobDeepLink(
 export function cutJobVersionLabel(
   ref: Pick<CutDetailLastReadyJobRef, 'cutJobId' | 'resultNo' | 'cutNumber'>,
 ): string {
-  const cutNumber = stripCutResultNoSuffix(ref.cutNumber.trim(), ref.resultNo);
-  return cutNumber || String(ref.cutJobId);
+  return stripCutResultNoSuffix(ref.cutNumber?.trim() ?? '', ref.resultNo) || '—';
 }
 
 /** Human-readable cut profile label for order-facing cut job refs. */

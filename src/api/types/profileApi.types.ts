@@ -45,6 +45,7 @@ export interface UserPreferencesDto {
   tabletMode?: boolean;
   /** Optional during mixed frontend/backend rollout. Null means no user choice yet. */
   sidebarCollapsed?: boolean | null;
+  orderCutExpanded?: boolean;
   orderDetailColumns: Record<string, OrderDetailColumnPreference>;
   /** Optional during mixed frontend/backend rollout. */
   recentReferences?: RecentReferences;
@@ -74,6 +75,7 @@ export interface UpdateUserPreferencesRequest {
   uiVariant?: UiVariant;
   tabletMode?: boolean;
   sidebarCollapsed?: boolean;
+  orderCutExpanded?: boolean;
   orderDetailColumns?: Record<string, OrderDetailColumnPreference>;
   pageSizePreferences?: PageSizePreferences;
   sidebarMenuOrder?: SidebarMenuOrderPreference;

@@ -19,6 +19,12 @@ export function formatCutNumber(
   return prefixVacuumCutNumber(base, isVacuum);
 }
 
+/** Order cards have no business number to show for a job that has not been numbered yet. */
+export function orderCutJobNumber(isVacuum: boolean, sourceDisplayNumber: string | number | null | undefined): string {
+  const number = normalizeCutJobDisplayNumber(sourceDisplayNumber);
+  return number ? prefixVacuumCutNumber(number, isVacuum) : '—';
+}
+
 export function formatCutJobNumber(
   cutJobId: number,
   isVacuum = false,

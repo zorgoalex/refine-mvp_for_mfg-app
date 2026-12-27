@@ -435,6 +435,19 @@ export interface CutOrderIssuesResponseDto {
   jobs: CutOrderJobIssuesDto[];
 }
 
+export interface CutOrderDistributionResponseDto {
+  /** One entry per detail and current regular result, oldest job first for each detail. */
+  placements: Array<{
+    orderDetailId: number;
+    cutJobId: number;
+    resultNo: number;
+    cutNumber: string | null;
+    name: string;
+    quantity: number;
+    inBasket: boolean;
+  }>;
+}
+
 /** One detail's latest-created ready (calculated) cut job. */
 export interface CutDetailLastReadyJobRefDto {
   cutJobId: number;

@@ -9,6 +9,7 @@ import type { RequestWithCurrentUser } from '../../../permissions/current-user';
 import { CutService } from '../application/cut.service';
 import type {
   CutDetailLastReadyResponseDto,
+  CutOrderDistributionResponseDto,
   CutOrderIssuesResponseDto,
   CutDetailPlacementsResponseDto,
   CutFilmOptionDto,
@@ -237,6 +238,18 @@ export class CutController {
   }
 
   @ApiOperation({
+    operationId: 'listOrderCutDistribution',
+    summary: 'Quantities of order details placed on current regular cut sheets, oldest jobs first',
+  })
+  @Get('order-distribution')
+  async orderDistribution(
+    @Req() request: RequestWithCurrentUser,
+    @Query() query: Record<string, string>,
+  ): Promise<CutOrderDistributionResponseDto> {
+    return this.cut.listOrderCutDistribution(this.orderCutQuery(request, query.orderId));
+  }
+
+  @ApiOperation({
     operationId: 'cutOrderIssues',
     summary: 'Ready cut jobs of an order calculated from details that were deleted or changed since',
   })
@@ -246,12 +259,7 @@ export class CutController {
     @Query() query: Record<string, string>,
   ): Promise<CutOrderIssuesResponseDto> {
     // Registered BEFORE ':cutJobId' so the literal path is not captured as an id.
-    const currentUser = this.requireRead(request);
-    const orderId = Number(query.orderId);
-    if (!Number.isSafeInteger(orderId) || orderId <= 0) {
-      throw new ApiError(422, 'CUT_ORDER_ID_INVALID', 'orderId must be a positive integer');
-    }
-    return this.cut.listOrderCutIssues({ currentUser, orderId, requestId: request.requestId });
+    return this.cut.listOrderCutIssues(this.orderCutQuery(request, query.orderId));
   }
 
   @ApiOperation({
@@ -1009,6 +1017,15 @@ export class CutController {
     response.setHeader('Content-Type', 'application/pdf');
     response.setHeader('Content-Disposition', `inline; filename="${filename}"`);
     response.send(buffer);
+  }
+
+  private orderCutQuery(request: RequestWithCurrentUser, value: string) {
+    const currentUser = this.requireRead(request);
+    const orderId = Number(value);
+    if (typeof value !== 'string' || !/^\d+$/.test(value) || !Number.isSafeInteger(orderId) || orderId <= 0) {
+      throw new ApiError(422, 'CUT_ORDER_ID_INVALID', 'orderId must be a positive integer');
+    }
+    return { currentUser, orderId, requestId: request.requestId };
   }
 
   private requireRead(request: RequestWithCurrentUser) {

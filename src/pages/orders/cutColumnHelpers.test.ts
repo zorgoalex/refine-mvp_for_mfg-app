@@ -170,7 +170,7 @@ describe('cutColumnHelpers', () => {
     expect(cutJobVersionLabel({ cutJobId: 45, resultNo: 3, cutNumber: '45' })).toBe('45');
     expect(cutJobVersionLabel({ cutJobId: 45, resultNo: 3, cutNumber: '45-3' })).toBe('45');
     expect(cutJobVersionLabel({ cutJobId: 45, resultNo: 3, cutNumber: 'В-45-3' })).toBe('В-45');
-    expect(cutJobVersionLabel({ cutJobId: 45, resultNo: 3, cutNumber: '   ' })).toBe('45');
+    expect(cutJobVersionLabel({ cutJobId: 45, resultNo: 3, cutNumber: '   ' })).toBe('—');
   });
 
   it('cutJobProfileLabel resolves profile display names', () => {

@@ -169,13 +169,22 @@ async function download(
   };
 }
 
+function assertNotAborted(signal: AbortSignal | null | undefined) {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
 async function rawRequest(
   path: string,
   options: RequestOptions = {},
   retryOnUnauthorized = true,
 ): Promise<Response> {
+  assertNotAborted(options.signal);
   const requestAccessToken = await getRequestAccessToken(options);
+  // A shared refresh can switch accounts. A session-bound caller may have
+  // cancelled this request while awaiting that refresh, including on a retry.
+  assertNotAborted(options.signal);
   const response = await fetch(buildApiUrl(path), buildRequestInit(options, requestAccessToken));
+  assertNotAborted(options.signal);
 
   if (response.status !== 401 || !retryOnUnauthorized || options.skipAuthRefresh) {
     return response;
@@ -187,6 +196,7 @@ async function rawRequest(
   }
 
   const newAccessToken = await refreshAccessToken();
+  assertNotAborted(options.signal);
   if (newAccessToken) {
     return rawRequest(path, options, false);
   }

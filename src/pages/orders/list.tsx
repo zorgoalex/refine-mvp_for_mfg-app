@@ -986,7 +986,7 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
   const orderListColumnsCacheKey = isWorkbench
     ? `${orderListColumnsKey}:${String((currentUser as { user_id?: unknown; id?: unknown } | null)?.user_id ?? (currentUser as { id?: unknown } | null)?.id ?? 'anonymous')}`
     : undefined;
-  const { settings: orderListColumnSettings, saveSettings: saveOrderListColumnSettings } =
+  const { settings: orderListColumnSettings, loadSettings: loadOrderListColumnSettings, saveSettings: saveOrderListColumnSettings } =
     useOrderDetailColumnPreferences(orderListColumnsKey, orderListDefaultOrder, orderListColumnDefinitions, {
       cacheKey: orderListColumnsCacheKey,
     });
@@ -1018,7 +1018,7 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
           </Button>
         )}
         <OrderDetailColumnSettingsButton
-          tableKey={orderListColumnsKey}
+          loadSettings={loadOrderListColumnSettings}
           definitions={orderListColumnDefinitions}
           defaultOrder={orderListDefaultOrder}
           settings={orderListColumnSettings}
@@ -1026,7 +1026,7 @@ export const OrderList: React.FC<IResourceComponentsProps> = () => {
         />
       </Space>
     ),
-  }), [isTablet, orderListColumnDefinitions, orderListColumnSettings, orderListColumnsKey, orderListDefaultOrder, saveOrderListColumnSettings, shortTabletLandscape, tableProps?.pagination, useBackendCut, selectedCutOrderIds]);
+  }), [isTablet, loadOrderListColumnSettings, orderListColumnDefinitions, orderListColumnSettings, orderListDefaultOrder, saveOrderListColumnSettings, shortTabletLandscape, tableProps?.pagination, useBackendCut, selectedCutOrderIds]);
 
   const formatDate = (date: string | null) => {
     if (!date) return "—";

@@ -56,6 +56,7 @@ export class PgProfilePreferencesRepository implements UserPreferencesRepository
       preferences.uiVariant === undefined &&
       preferences.tabletMode === undefined &&
       preferences.sidebarCollapsed === undefined &&
+      preferences.orderCutExpanded === undefined &&
       preferences.orderDetailColumns === undefined &&
       preferences.pageSizePreferences === undefined &&
       preferences.sidebarMenuOrder === undefined
@@ -71,7 +72,8 @@ export class PgProfilePreferencesRepository implements UserPreferencesRepository
         COALESCE($2, 'light'),
         $3,
         COALESCE($4, 'evolution'),
-        COALESCE($5::jsonb, '{}'::jsonb),
+        (COALESCE($5::jsonb, '{}'::jsonb) - '$cutExpanded')
+          || CASE WHEN $10::boolean THEN '{"$cutExpanded":true}'::jsonb ELSE '{}'::jsonb END,
         COALESCE($6::jsonb, '{}'::jsonb),
         COALESCE($7::jsonb, '{}'::jsonb),
         COALESCE($8, FALSE),
@@ -84,7 +86,15 @@ export class PgProfilePreferencesRepository implements UserPreferencesRepository
         ui_variant = COALESCE($4, user_preferences.ui_variant),
         tablet_mode = COALESCE($8, user_preferences.tablet_mode),
         sidebar_collapsed = COALESCE($9::boolean, user_preferences.sidebar_collapsed),
-        order_detail_columns = COALESCE($5::jsonb, user_preferences.order_detail_columns),
+        -- Layouts and the shared expansion flag are saved independently, including from older clients.
+        -- Merge under the per-user row lock. Only true needs a key in the stored object.
+        order_detail_columns = CASE
+          WHEN $5::jsonb IS NULL AND $10::boolean IS NULL THEN user_preferences.order_detail_columns
+          ELSE (COALESCE($5::jsonb, CASE WHEN jsonb_typeof(user_preferences.order_detail_columns) = 'object'
+                  THEN user_preferences.order_detail_columns ELSE '{}'::jsonb END) - '$cutExpanded')
+            || CASE WHEN COALESCE($10::boolean, user_preferences.order_detail_columns->'$cutExpanded' = 'true'::jsonb)
+                    THEN '{"$cutExpanded":true}'::jsonb ELSE '{}'::jsonb END
+        END,
         sidebar_menu_order = COALESCE($7::jsonb, user_preferences.sidebar_menu_order),
         page_size_preferences = CASE
           WHEN $6::jsonb IS NULL THEN user_preferences.page_size_preferences
@@ -105,6 +115,7 @@ export class PgProfilePreferencesRepository implements UserPreferencesRepository
         preferences.sidebarMenuOrder === undefined ? null : JSON.stringify(preferences.sidebarMenuOrder),
         preferences.tabletMode ?? null,
         preferences.sidebarCollapsed ?? null,
+        preferences.orderCutExpanded ?? null,
       ],
     );
 
@@ -188,6 +199,7 @@ function mapPreferenceRow(row: PreferenceRow | undefined): UserPreferencesDto {
     uiVariant: normalizeUiVariant(row?.ui_variant),
     tabletMode: row?.tablet_mode === true,
     sidebarCollapsed: typeof row?.sidebar_collapsed === 'boolean' ? row.sidebar_collapsed : null,
+    orderCutExpanded: (row?.order_detail_columns as Record<string, unknown> | null)?.$cutExpanded === true,
     orderDetailColumns: normalizeOrderDetailColumns(row?.order_detail_columns),
     recentReferences: normalizeRecentReferences(row?.recent_reference_entities),
     pageSizePreferences: normalizePageSizePreferences(row?.page_size_preferences),
@@ -249,7 +261,7 @@ function normalizeOrderDetailColumns(value: unknown): OrderDetailColumnPreferenc
 
   const result: OrderDetailColumnPreferencesDto = {};
   for (const [viewKey, rawSettings] of Object.entries(value as Record<string, unknown>)) {
-    if (!viewKey || !rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) {
+    if (!viewKey || viewKey === '$cutExpanded' || !rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) {
       continue;
     }
 

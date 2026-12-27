@@ -45,6 +45,7 @@ function repo(overrides: Partial<CutRepositoryPort> = {}): CutRepositoryPort {
     listFilmOptionsForCut: reject,
     renderSheetPng: reject,
     listDetailLastReady: () => Promise.resolve({ details: [] }),
+    listOrderCutDistribution: () => Promise.resolve({ placements: [] }),
     listOrderCutIssues: () => Promise.resolve({ jobs: [] }),
     saveManualLayout: reject,
     ...overrides,

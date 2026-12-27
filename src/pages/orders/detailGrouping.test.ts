@@ -1,6 +1,9 @@
 // src/pages/orders/detailGrouping.test.ts
 import { describe, it, expect } from 'vitest';
-import { GROUP_FIELDS, extractGroupValue, buildGroupedRows, selectedGroupLabelForCut, formatBasisProjectGroupLabel, productionStatusGroupKey } from './detailGrouping';
+import {
+  GROUP_FIELDS, extractGroupValue, buildGroupedRows, selectedGroupLabelForCut, formatBasisProjectGroupLabel,
+  productionStatusGroupKey, cutJobGroupRef, extractCutJobGroupValue, formatCutJobGroupLabel,
+} from './detailGrouping';
 import type { OrderDetail } from '../../types/orders';
 
 const d = (over: Partial<OrderDetail>): OrderDetail =>
@@ -9,6 +12,27 @@ const d = (over: Partial<OrderDetail>): OrderDetail =>
     material_id: null, milling_type_id: 0, edge_type_id: 0, priority: 0,
     ...over,
   } as OrderDetail);
+
+describe('cut grouping and selection', () => {
+  it.each(['cut_job', 'bath_cut_job'] as const)('drops the embedded %s label when the last live ref disappears', (field) => {
+    const ref = {
+      cutJobId: 81, resultNo: 1, cutNumber: '17', name: 'Тест фасады',
+      paramProfileId: null, profileName: null, profileIsActive: null,
+    };
+    const detail = d({ detail_id: 7, [field]: ref });
+    const refs = new Map([[7, ref]]);
+    const groupValueOf = (item: OrderDetail) => extractCutJobGroupValue(cutJobGroupRef(item, field, refs));
+    const groupLabelOf = (item: OrderDetail) => formatCutJobGroupLabel(cutJobGroupRef(item, field, refs));
+    expect(groupLabelOf(detail)).toBe('17: Тест фасады');
+    refs.clear();
+    expect(cutJobGroupRef(detail, field)).toBe(ref);
+    const rows = buildGroupedRows([detail, d({ detail_id: 8 })], field, {
+      includeLeadingSeparator: true, groupValueOf, groupLabelOf,
+    });
+    expect(rows.filter((row) => row.kind === 'separator')).toMatchObject([{ label: '—', selectionKeys: [7, 8] }]);
+    expect(selectedGroupLabelForCut([detail], [7], field, groupLabelOf, groupValueOf)).toBeNull();
+  });
+});
 
 describe('GROUP_FIELDS', () => {
   it('has the order-show detail fields except dimensions and quantity with RU labels', () => {

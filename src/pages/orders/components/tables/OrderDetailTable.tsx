@@ -43,6 +43,7 @@ import {
 import { buildNameByIdMap, resolveReferenceLabel } from './referenceNameMaps';
 import {
   buildGroupedRows,
+  cutJobGroupRef,
   extractCutJobGroupValue,
   formatBazisCutSetsGroupLabel,
   formatCutJobGroupLabel,
@@ -83,6 +84,8 @@ import {
 import { OrderDetailsToolbar } from '../OrderDetailsToolbar';
 import type { CutDetailLastReadyJobRef } from '../../../../api/types/cutApi.types';
 import { CutJobVersionLines } from '../../CutJobVersionLines';
+import { OrderCutCell, OrderCutColumn, OrderCutColumnHeader } from '../../OrderCutColumn';
+import { useOrderCutColumn } from '../../useOrderCutColumn';
 import { cutJobDeepLink } from '../../cutColumnHelpers';
 import { featureFlags } from '../../../../config/featureFlags';
 import { can } from '../../../../utils/permissions';
@@ -142,6 +145,7 @@ interface OrderDetailTableProps {
   showSeparation?: boolean;
   cutSelectable?: boolean;
   cutJobByDetailId?: ReadonlyMap<number, CutDetailLastReadyJobRef>;
+  cutRefsPending?: boolean;
   bathCutJobByDetailId?: ReadonlyMap<number, CutDetailLastReadyJobRef>;
   /** Grouping controls rendered inline on the same right-aligned row as the column-settings gear. */
   groupingControls?: React.ReactNode;
@@ -842,6 +846,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   showSeparation = true,
   cutSelectable = false,
   cutJobByDetailId,
+  cutRefsPending = false,
   bathCutJobByDetailId,
   groupingControls,
   toolbarActions,
@@ -1123,6 +1128,8 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       if (editingKey !== previousEditingKey) {
         cellRuntime.notifyCell(previousEditingKey, 'actions');
         cellRuntime.notifyCell(editingKey, 'actions');
+        cellRuntime.notifyCell(previousEditingKey, 'cut_job');
+        cellRuntime.notifyCell(editingKey, 'cut_job');
         cellRuntime.notifyRowState(editingKey);
         // an empty grid row shows its values only while open: every cell of the opened/closed placeholder redraws
         const isPlaceholderKey = (key: React.Key | null) => key !== null
@@ -1962,11 +1969,18 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     });
   }, [form, recalcSum]);
 
-  const { settings: columnSettings, saveSettings: saveColumnSettings } = useOrderDetailColumnPreferences(
+  const { settings: columnSettings, loadSettings: loadColumnSettings, saveSettings: saveColumnSettings } = useOrderDetailColumnPreferences(
     'orderEdit',
     ORDER_DETAIL_EDIT_DEFAULT_ORDER,
     ORDER_DETAIL_EDIT_COLUMN_DEFINITIONS,
   );
+  const cutColumn = useOrderCutColumn({
+    enabled: !!cutJobByDetailId && !columnSettings.hidden.includes('cut_job'),
+    active: !cutRefsPending,
+    orderId: header?.order_id,
+    details,
+    latest: cutJobByDetailId,
+  });
 
   const columns: ColumnsType<any> = [
     {
@@ -2510,16 +2524,22 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     ...(cutJobByDetailId
       ? [
           {
-            title: <div style={{ textAlign: 'center', fontSize: '75%' }}>Раскрой</div>,
+            title: <div style={{ textAlign: 'center', fontSize: '75%' }}><OrderCutColumnHeader /></div>,
             key: 'cut_job',
             width: ORDER_DETAIL_TABLE_CUT_JOB_COLUMN_WIDTH,
             onCell: (row: any) => row?.kind === 'separator' ? { colSpan: 0 } : {},
             render: (_: any, row: any) => {
               const d = asDetail(row);
               if (!d?.detail_id) return null;
-              const ref = cutJobByDetailId.get(d.detail_id);
-              if (!ref) return '—';
-              return <Link to={cutJobDeepLink(ref)} title={ref.name} style={{ display: 'inline-block', maxWidth: '100%' }}><CutJobVersionLines job={ref} nameFontSize={ORDER_DETAIL_TABLE_CUT_JOB_NAME_FONT_SIZE} /></Link>;
+              const cell = (draftQuantity?: number) => (
+                <OrderCutCell detailId={d.detail_id} nameFontSize={ORDER_DETAIL_TABLE_CUT_JOB_NAME_FONT_SIZE} draftQuantity={draftQuantity} />
+              );
+              if (!isEditing(d)) return cell();
+              return (
+                <Form.Item noStyle shouldUpdate={(previous, current) => previous.quantity !== current.quantity}>
+                  {() => cell(form.getFieldValue('quantity'))}
+                </Form.Item>
+              );
             },
           },
         ]
@@ -3495,16 +3515,8 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     switch (field) {
       case 'production_status':
         return productionStatusGroupKey(getDisplayedField(sample, 'production_status_id'), sample.production_round);
-      case 'cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? cutJobByDetailId?.get(detailId) : undefined;
-        return extractCutJobGroupValue(ref ?? sample?.cut_job);
-      }
-      case 'bath_cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? bathCutJobByDetailId?.get(detailId) : undefined;
-        return extractCutJobGroupValue(ref ?? sample?.bath_cut_job);
-      }
+      case 'cut_job': return extractCutJobGroupValue(cutJobGroupRef(sample, field, cutJobByDetailId));
+      case 'bath_cut_job': return extractCutJobGroupValue(cutJobGroupRef(sample, field, bathCutJobByDetailId));
       default:
         return undefined;
     }
@@ -3532,16 +3544,8 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
           : '—';
       }
       case 'doweling': return getDisplayedField(sample, 'doweling') === true ? 'Присадка' : '—';
-      case 'cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? cutJobByDetailId?.get(detailId) : undefined;
-        return formatCutJobGroupLabel(ref ?? sample?.cut_job);
-      }
-      case 'bath_cut_job': {
-        const detailId = Number(sample?.detail_id);
-        const ref = Number.isInteger(detailId) ? bathCutJobByDetailId?.get(detailId) : undefined;
-        return formatCutJobGroupLabel(ref ?? sample?.bath_cut_job);
-      }
+      case 'cut_job': return formatCutJobGroupLabel(cutJobGroupRef(sample, field, cutJobByDetailId));
+      case 'bath_cut_job': return formatCutJobGroupLabel(cutJobGroupRef(sample, field, bathCutJobByDetailId));
       case 'basis_project': {
         return resolveOrderBasisProject({ ...sample, basis_project: getDisplayedField(sample, 'basis_project') }).name || '—';
       }
@@ -4071,8 +4075,10 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   }, []);
   const mountedTableRows = tableRowsReady ? tableRows : EMPTY_ORDER_DETAIL_TABLE_ROWS;
   const tableBodyScrollY = useMemo(() => {
-    return calculateOrderDetailTableBodyScrollY(filledDetailRowsCount, details.length);
-  }, [details.length, filledDetailRowsCount]);
+    const height = calculateOrderDetailTableBodyScrollY(filledDetailRowsCount, details.length);
+    // Ant uses a max-height. Let short orders grow with multiline cut rows before scrolling.
+    return cutColumn.expanded ? Math.max(height, ORDER_DETAIL_TABLE_MAX_SCROLL_Y) : height;
+  }, [cutColumn.expanded, details.length, filledDetailRowsCount]);
 
   return (
     <>
@@ -4090,7 +4096,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         {toolbarActions}
         {groupingControls}
         <OrderDetailColumnSettingsButton
-          tableKey="orderEdit"
+          loadSettings={loadColumnSettings}
           definitions={ORDER_DETAIL_EDIT_COLUMN_DEFINITIONS}
           defaultOrder={ORDER_DETAIL_EDIT_DEFAULT_ORDER}
           settings={columnSettings}
@@ -4102,6 +4108,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         horizontalEdgeScrollButton
         className={tableRowsReady ? undefined : 'order-details-table-scroll-shell--initializing'}
       >
+      <OrderCutColumn.Provider value={cutColumn}>
       <OrderDetailCellRuntimeContext.Provider value={cellRuntime}>
       <MemoizedOrderDetailTable
         renderVersion={tableRenderVersion}
@@ -4260,6 +4267,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
           }}
         />
       </OrderDetailCellRuntimeContext.Provider>
+      </OrderCutColumn.Provider>
       </TableTopScroll>
 
         <Dropdown

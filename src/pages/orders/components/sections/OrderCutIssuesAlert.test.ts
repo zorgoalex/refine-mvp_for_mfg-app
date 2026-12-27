@@ -27,7 +27,7 @@ describe('order cut issue lines', () => {
         { kind: 'material_changed', orderDetailId: 6, detailNumber: 6, calculated: null, current: null },
       ],
     }))).toEqual([
-      'удалены из заказа: №3, id 68667',
+      'удалены из заказа: №3, —',
       'перенесены в другой заказ: №32 → заказ 3065',
       'изменён размер: №5 (было 700×596, стало 700×600)',
       'изменён материал листа: №6',
@@ -48,9 +48,9 @@ describe('column cuts', () => {
   });
 
   it('names cuts and baths in the title', () => {
-    expect(columnCutIssuesTitle([job()])).toBe('Раскрой из колонки «Раскрой» не актуален: после расчёта детали заказа удалили или изменили');
-    expect(columnCutIssuesTitle([job({ isVacuum: true, cutNumber: 'В-679' })])).toBe('Ванна из колонки «Ванна» не актуальна: после расчёта детали заказа удалили или изменили');
-    expect(columnCutIssuesTitle([job(), job({ cutJobId: 2000, isVacuum: true })])).toBe('Раскрои и ванны из колонок «Раскрой» / «Ванна» не актуальны: после расчёта детали заказа удалили или изменили');
+    expect(columnCutIssuesTitle([job()])).toBe('Раскрой в таблице деталей не актуален: после расчёта детали заказа удалили или изменили');
+    expect(columnCutIssuesTitle([job({ isVacuum: true, cutNumber: 'В-679' })])).toBe('Ванна в таблице деталей не актуальна: после расчёта детали заказа удалили или изменили');
+    expect(columnCutIssuesTitle([job(), job({ cutJobId: 2000, isVacuum: true })])).toBe('Раскрои и ванны в таблице деталей не актуальны: после расчёта детали заказа удалили или изменили');
   });
 
   it('explains why a listed job is not in the details columns', () => {
@@ -86,6 +86,16 @@ describe('order cut column refs key', () => {
   const cut = new Map([[1, { cutJobId: 1028, resultNo: 2 }], [2, { cutJobId: 1028, resultNo: 2 }]]);
   const bath = new Map([[1, { cutJobId: 2000, resultNo: 1 }]]);
   const key = orderCutColumnRefsKey(cut, bath);
+
+  it('follows older visible results only when the distribution is shown', () => {
+    const expanded = [...cut].map(([orderDetailId, ref]) => ({ orderDetailId, ...ref }));
+    expect(orderCutColumnRefsKey(cut, bath, expanded)).toBe(key);
+    const earlier = { orderDetailId: 1, cutJobId: 90, resultNo: 1 };
+    const withEarlier = orderCutColumnRefsKey(cut, bath, [...expanded, earlier]);
+    expect(withEarlier).not.toBe(key);
+    expect(orderCutColumnRefsKey(cut, bath, [...expanded, { ...earlier, resultNo: 2 }])).not.toBe(withEarlier);
+    expect(orderCutColumnRefsKey(cut, bath, [])).toBe(orderCutColumnRefsKey(new Map(), bath));
+  });
 
   it('changes when a column cut is recalculated or disappears (e.g. a transfer in another order)', () => {
     expect(orderCutColumnRefsKey(new Map([[1, { cutJobId: 1028, resultNo: 3 }], [2, { cutJobId: 1028, resultNo: 2 }]]), bath)).not.toBe(key);
