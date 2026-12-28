@@ -38,6 +38,7 @@ describe('messenger compose overlay', () => {
 
   it('asks the backend before an upload and gives it the storage to measure', () => {
     const { messenger, backend } = render({ MESSENGER_S3_ENDPOINT: 's3.example.test', MESSENGER_S3_BUCKET: 'chat', BACKEND_MESSENGER_STORAGE_LIMIT_GB: '3' });
+    expect(messenger.labels['traefik.http.routers.messenger.middlewares']).toBe('messenger-compress');
     expect(messenger.labels['traefik.http.routers.messenger-upload.rule'])
       .toBe('Host(`chat.example.test`) && Method(`POST`) && (Path(`/api/v4/files`) || Path(`/api/v4/files/`) || PathPrefix(`/api/v4/uploads`))');
     expect(messenger.labels['traefik.http.routers.messenger-upload.middlewares']).toBe('messenger-upload-limit');

@@ -5001,9 +5001,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [url]
+                required: [url, sidebar]
                 properties:
                   url: {type: string, format: uri}
+                  sidebar:
+                    type: boolean
+                    description: Открывать ли чат со списком чатов слева
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -5035,6 +5038,110 @@ paths:
           description: Цвета приняты
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Чат выключен
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
+  /api/v1/messenger/panel:
+    post:
+      tags: [Messenger]
+      operationId: messengerUpdatePanel
+      summary: Запомнить, открывать ли чат со списком чатов слева
+      x-rate-limit: messenger_panel
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sidebar]
+              properties:
+                sidebar: {type: boolean}
+      responses:
+        '204':
+          description: Выбор сохранён
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Чат выключен
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
+  /api/v1/messenger/recipients:
+    get:
+      tags: [Messenger]
+      operationId: messengerRecipients
+      summary: Кому сотрудник может написать в чат
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Каналы, недавние собеседники и остальные сотрудники
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [channels, recent, people]
+                properties:
+                  channels: {type: array, items: {$ref: '#/components/schemas/MessengerRecipient'}}
+                  recent: {type: array, items: {$ref: '#/components/schemas/MessengerRecipient'}}
+                  people: {type: array, items: {$ref: '#/components/schemas/MessengerRecipient'}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Чат выключен
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
+  /api/v1/messenger/share:
+    post:
+      tags: [Messenger]
+      operationId: messengerShare
+      summary: Написать в чат с экрана ERP
+      description: Сообщение пишется от имени сотрудника, его права проверяет чат.
+      x-rate-limit: messenger_share
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [to, message]
+              properties:
+                to:
+                  type: object
+                  additionalProperties: false
+                  required: [kind, id]
+                  properties:
+                    kind: {type: string, enum: [channel, person]}
+                    id: {type: string}
+                message: {type: string, minLength: 1, maxLength: 4000}
+      responses:
+        '201':
+          description: Сообщение отправлено
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [postId]
+                properties:
+                  postId: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Сессия ERP или пользователь больше не активны (MESSENGER_ACCESS_DENIED)
         '404':
           description: Чат выключен
         '422':
@@ -5082,6 +5189,28 @@ paths:
           description: Чат выключен
         '503':
           description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
+  /api/v1/messenger/files:
+    get:
+      tags: [Messenger]
+      operationId: messengerFiles
+      summary: Файлы чата, которые страница ERP загружает заранее
+      responses:
+        '200':
+          description: Адреса файлов
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [urls]
+                properties:
+                  urls:
+                    type: array
+                    items: {type: string}
+        '401':
+          description: Требуется вход
+        '404':
+          description: Чат выключен
 
   /api/v1/messenger/enter:
     get:
@@ -25920,6 +26049,14 @@ components:
                   requestId: req_01HZX8K5T3M2F5F7K9A2S1QW3E
 
   schemas:
+    MessengerRecipient:
+      type: object
+      required: [kind, id, name]
+      properties:
+        kind: {type: string, enum: [channel, person]}
+        id: {type: string}
+        name: {type: string}
+
     MessengerPalette:
       type: object
       additionalProperties: false

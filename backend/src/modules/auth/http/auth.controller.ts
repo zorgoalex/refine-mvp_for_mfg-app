@@ -122,7 +122,7 @@ export class AuthController {
     @Inject(BrowserLogins) private readonly browserLogins?: BrowserLogins,
     @Optional()
     @Inject(MessengerService)
-    private readonly messenger?: Pick<MessengerService, 'endSessions'>,
+    private readonly messenger?: Pick<MessengerService, 'endSession'>,
   ) {}
 
   @ApiBody({ schema: swaggerSchema(loginRequestSwaggerSchema) })
@@ -234,8 +234,8 @@ export class AuthController {
       requestId: request.requestId,
     });
     this.clearRefreshCookie(response);
-    // Not awaited: a messenger that does not answer must not hold the sign-out (endSessions never rejects).
-    if (request.user) void this.messenger?.endSessions(request.user.id);
+    // Not awaited: a messenger that does not answer must not hold the sign-out (endSession never rejects).
+    if (request.user) void this.messenger?.endSession(request.user);
 
     // The persisted auth_source is the source of truth (R8/R10): a stray
     // provider_session_id on a backend-issued session must not bounce the

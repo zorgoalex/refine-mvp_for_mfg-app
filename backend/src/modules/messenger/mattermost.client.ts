@@ -24,9 +24,13 @@ export interface MattermostChannel {
   id: string;
   /** O and P — channels, D and G — direct messages. */
   type: string;
+  /** Of a direct message: the ids of the two people, `a__b`. */
+  name: string;
   display_name: string;
   total_msg_count_root: number;
   last_root_post_at: number;
+  last_post_at: number;
+  delete_at: number;
 }
 
 export interface MattermostChannelMember {
@@ -129,6 +133,18 @@ export class MattermostClient {
     await this.send('PUT', `/users/${userId}/preferences`, preferences);
   }
 
+  /** null — never saved. */
+  async preference(userId: string, category: string, name: string): Promise<string | null> {
+    try {
+      // the whole category: asked by name, a missing one answers 400 like any other failure
+      const saved = await this.json<MattermostPreference[]>('GET', `/users/${userId}/preferences/${category}`);
+      return saved.find((preference) => preference.name === name)?.value ?? null;
+    } catch (error) {
+      if (error instanceof MattermostApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   channels(userId: string, teamId: string): Promise<MattermostChannel[]> {
     return this.json('GET', `/users/${userId}/teams/${teamId}/channels`);
   }
@@ -155,6 +171,18 @@ export class MattermostClient {
     return user.first_name || user.username;
   }
 
+  /** The talk of two people; made when they have none yet. */
+  async directChannel(sessionToken: string, userIds: [string, string]): Promise<string> {
+    const response = await this.send('POST', '/channels/direct', userIds, { Authorization: `Bearer ${sessionToken}` });
+    return (await response.json() as { id: string }).id;
+  }
+
+  /** Written by the owner of the session, within their rights. */
+  async post(sessionToken: string, channelId: string, message: string): Promise<{ id: string }> {
+    const response = await this.send('POST', '/posts', { channel_id: channelId, message }, { Authorization: `Bearer ${sessionToken}` });
+    return await response.json() as { id: string };
+  }
+
   /** Whether the token belongs to a living session of the messenger. */
   async isSignedIn(sessionToken: string): Promise<boolean> {
     try {
@@ -166,8 +194,17 @@ export class MattermostClient {
     }
   }
 
-  async revokeSessions(userId: string): Promise<void> {
-    await this.send('POST', `/users/${userId}/sessions/revoke/all`);
+  /** Ends the session of this token alone. */
+  async logout(sessionToken: string): Promise<void> {
+    await this.send('POST', '/users/logout', undefined, { Authorization: `Bearer ${sessionToken}` });
+  }
+
+  sessions(userId: string): Promise<{ id: string; create_at: number }[]> {
+    return this.json('GET', `/users/${userId}/sessions`);
+  }
+
+  async revokeSession(userId: string, sessionId: string): Promise<void> {
+    await this.send('POST', `/users/${userId}/sessions/revoke`, { session_id: sessionId });
   }
 
   /** An ordinary web session: the same three values the messenger gives a browser after its own sign-in form. */

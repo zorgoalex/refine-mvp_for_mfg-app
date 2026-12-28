@@ -4,7 +4,7 @@ import { useDataProvider, useParsed, IResourceComponentsProps } from "@refinedev
 import type { BaseRecord } from "@refinedev/core";
 import { Show, BreadcrumbProps, EditButton } from "@refinedev/antd";
 import { Alert, Button, Card, Checkbox, Breadcrumb, message, Dropdown, Space, Modal, Select } from "antd";
-import { LeftOutlined, WalletOutlined, FolderOutlined, ApartmentOutlined, ScissorOutlined, BlockOutlined, AimOutlined, RightOutlined, PrinterOutlined, HomeOutlined, FileExcelOutlined, ReloadOutlined, DownloadOutlined, DownOutlined, UpOutlined, FilePdfOutlined, FileTextOutlined, EllipsisOutlined, WhatsAppOutlined, SendOutlined, DeleteOutlined, PlusOutlined, EyeOutlined, EditOutlined, CheckOutlined, SwapOutlined, RollbackOutlined } from "@ant-design/icons";
+import { LeftOutlined, WalletOutlined, FolderOutlined, ApartmentOutlined, ScissorOutlined, BlockOutlined, AimOutlined, RightOutlined, PrinterOutlined, HomeOutlined, FileExcelOutlined, ReloadOutlined, DownloadOutlined, DownOutlined, UpOutlined, FilePdfOutlined, FileTextOutlined, EllipsisOutlined, WhatsAppOutlined, MessageOutlined, SendOutlined, DeleteOutlined, PlusOutlined, EyeOutlined, EditOutlined, CheckOutlined, SwapOutlined, RollbackOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { getTableColumnDataIndex, getTableStickyOffsetHeader } from './utils/tableCompatibility';
 import { resolveStickySummaryStuck } from './utils/stickySummaryStuck';
@@ -111,6 +111,8 @@ import { groupCheckboxState, toggleGroupSelection, filterNumericKeys } from './g
 import { authSession } from '../../api/authSession';
 import { orderSendApi } from '../../api/orderSendApi';
 import { ORDER_SEND_NOT_CONFIGURED_TITLE, buildOrderWhatsAppMenuItems, describeOrderWhatsAppSend, isOrderWhatsAppKey, parseOrderWhatsAppKey, withPhoneToken } from './whatsappOrderSendMenu';
+import { isMessengerActive } from '../../config/messengerAccess';
+import { sendToChat } from '../../stores/sendToChatStore';
 import { runOrderSend } from './whatsappOrderSendModel';
 import { announceWhatsAppSendQueued, currentOwner } from '../../components/whatsapp/myWhatsAppSendsModel';
 import { invalidateOrderSendMenu, useOrderClientContacts, useOrderSendMenu } from './whatsappOrderSendSupport';
@@ -3352,12 +3354,22 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       sending: orderSendBusy, icon: <WhatsAppOutlined />,
     })
     : [];
+  const orderChatItems = isMessengerActive() && !deletedOrder
+    ? [{ key: 'erp-chat', label: 'В чат ERP', icon: <MessageOutlined /> }]
+    : [];
+  const orderSendItems = [...orderChatItems, ...orderWhatsAppItems];
   // «Отправить заказ»: its own icon to the left of «⋯» (client, chats, employees — the «⋯» menu stays short).
   // Always there for a user who may send: with nothing to offer it is grey with a hint instead of vanishing.
-  const orderSendAction = !canExportOrders || deletedOrder ? null : orderWhatsAppItems.length > 0 ? (
+  const orderSendAction = deletedOrder || (!canExportOrders && orderChatItems.length === 0) ? null : orderSendItems.length > 0 ? (
     <Dropdown
       trigger={['click']}
-      menu={{ items: orderWhatsAppItems, onClick: ({ key }) => { if (isOrderWhatsAppKey(key)) handleOrderWhatsAppSend(key); } }}
+      menu={{
+        items: orderSendItems,
+        onClick: ({ key }) => {
+          if (isOrderWhatsAppKey(key)) handleOrderWhatsAppSend(key);
+          else sendToChat({ path: `/orders/show/${record?.order_id}`, label: `Заказ ${record?.order_name}` });
+        },
+      }}
     >
       <Tooltip title="Отправить заказ">
         <Button aria-label="Отправить заказ" icon={<SendOutlined />} loading={orderSendBusy.size > 0} disabled={!record} />

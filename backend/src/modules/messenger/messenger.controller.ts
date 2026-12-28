@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { ApiError } from '../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import type { MattermostSession } from './mattermost.client';
+import type { MessengerRecipients } from './messenger-share';
 import type { MessengerStatus } from './messenger-status';
 import { MessengerService } from './messenger.service';
 
@@ -18,6 +19,13 @@ const paletteSchema: SchemaObject = {
   properties: { dark: { type: 'boolean' }, ...Object.fromEntries(COLORS.map((name) => [name, colorSchema])) },
 };
 
+const recipientSchema: SchemaObject = {
+  type: 'object',
+  required: ['kind', 'id', 'name'],
+  properties: { kind: { type: 'string', enum: ['channel', 'person'] }, id: { type: 'string' }, name: { type: 'string' } },
+};
+const recipientsSchema: SchemaObject = { type: 'array', items: recipientSchema };
+
 /** «Чат» (feature flag BACKEND_ENABLE_MESSENGER; off → 404). */
 @ApiTags('Messenger')
 @Controller('messenger')
@@ -29,7 +37,14 @@ export class MessengerController {
   @ApiResponse({
     status: 201,
     description: 'One-time address for the chat frame',
-    schema: { type: 'object', required: ['url'], properties: { url: { type: 'string' } } },
+    schema: {
+      type: 'object',
+      required: ['url', 'sidebar'],
+      properties: {
+        url: { type: 'string' },
+        sidebar: { type: 'boolean', description: 'Whether the person keeps the list of talks open' },
+      },
+    },
   })
   @ApiResponse({ status: 401, description: 'Authentication required' })
   @ApiResponse({ status: 403, description: 'The ERP session or the user is no longer active (MESSENGER_ACCESS_DENIED)' })
@@ -40,7 +55,7 @@ export class MessengerController {
   @ApiOperation({ operationId: 'messengerOpenSession', summary: 'Sign the ERP user in to the chat' })
   @Post('session')
   @HttpCode(201)
-  open(@Req() request: MessengerRequest, @Body() body: unknown): Promise<{ url: string }> {
+  open(@Req() request: MessengerRequest, @Body() body: unknown): Promise<{ url: string; sidebar: boolean }> {
     return this.messenger.openSession(request.user, body);
   }
 
@@ -57,6 +72,35 @@ export class MessengerController {
   @HttpCode(204)
   look(@Req() request: MessengerRequest, @Body() body: unknown): Promise<void> {
     return this.messenger.updateLook(request.user, body);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiBody({ schema: { type: 'object', required: ['sidebar'], properties: { sidebar: { type: 'boolean' } } } })
+  @ApiResponse({ status: 204, description: 'The choice is saved' })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiResponse({ status: 422, description: 'Invalid settings' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  @ApiResponse({ status: 503, description: 'The messenger does not answer (MESSENGER_UNAVAILABLE)' })
+  @ApiOperation({ operationId: 'messengerUpdatePanel', summary: 'Remember whether the chat opens with the list of talks' })
+  @Post('panel')
+  @HttpCode(204)
+  panel(@Req() request: MessengerRequest, @Body() body: unknown): Promise<void> {
+    return this.messenger.updatePanel(request.user, body);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiResponse({
+    status: 200,
+    description: 'Addresses of the files',
+    schema: { type: 'object', required: ['urls'], properties: { urls: { type: 'array', items: { type: 'string' } } } },
+  })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiOperation({ operationId: 'messengerFiles', summary: 'Files of the chat to fetch before it is opened' })
+  @Get('files')
+  files(@Req() request: MessengerRequest): { urls: string[] } {
+    return this.messenger.files(request.user);
   }
 
   @ApiBearerAuth('bearerAuth')
@@ -90,6 +134,58 @@ export class MessengerController {
   @Get('status')
   status(@Req() request: MessengerRequest): Promise<MessengerStatus> {
     return this.messenger.status(request.user);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiResponse({
+    status: 200,
+    description: 'Channels, recent talks and everybody else',
+    schema: {
+      type: 'object',
+      required: ['channels', 'recent', 'people'],
+      properties: { channels: recipientsSchema, recent: recipientsSchema, people: recipientsSchema },
+    },
+  })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiResponse({ status: 503, description: 'The messenger does not answer (MESSENGER_UNAVAILABLE)' })
+  @ApiOperation({ operationId: 'messengerRecipients', summary: 'Whom the user can write to' })
+  @Get('recipients')
+  recipients(@Req() request: MessengerRequest): Promise<MessengerRecipients> {
+    return this.messenger.recipients(request.user);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['to', 'message'],
+      properties: {
+        to: {
+          type: 'object',
+          required: ['kind', 'id'],
+          properties: { kind: { type: 'string', enum: ['channel', 'person'] }, id: { type: 'string' } },
+        },
+        message: { type: 'string', maxLength: 4000 },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'The message is written',
+    schema: { type: 'object', required: ['postId'], properties: { postId: { type: 'string' } } },
+  })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 403, description: 'The ERP session or the user is no longer active (MESSENGER_ACCESS_DENIED)' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiResponse({ status: 422, description: 'Invalid message, or the recipient cannot be written to (MESSENGER_RECIPIENT_REFUSED)' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  @ApiResponse({ status: 503, description: 'The messenger does not answer (MESSENGER_UNAVAILABLE)' })
+  @ApiOperation({ operationId: 'messengerShare', summary: 'Write to the chat from an ERP screen' })
+  @Post('share')
+  @HttpCode(201)
+  share(@Req() request: MessengerRequest, @Body() body: unknown): Promise<{ postId: string }> {
+    return this.messenger.share(request.user, body);
   }
 
   /**

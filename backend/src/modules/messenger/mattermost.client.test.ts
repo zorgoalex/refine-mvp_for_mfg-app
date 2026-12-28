@@ -34,6 +34,20 @@ describe('MattermostClient', () => {
     expect(sent['X-Requested-With']).toBe('XMLHttpRequest');
   });
 
+  it('answers null for a preference never saved', async () => {
+    expect(await client(() => json([{ name: 'other', value: '1' }, { name: 'sidebar', value: 'false' }])).client.preference('u', 'c', 'sidebar')).toBe('false');
+    expect(await client(() => json([])).client.preference('u', 'c', 'sidebar')).toBeNull();
+    expect(await client(() => json({ id: 'x' }, { status: 404 })).client.preference('u', 'c', 'sidebar')).toBeNull();
+  });
+
+  it('writes to a direct talk under the session of the sender', async () => {
+    const { client: api, fetchImpl } = client((url) => json({ id: url.endsWith('/posts') ? 'post' : 'talk' }));
+    const channel = await api.directChannel('tok', ['a', 'b']);
+    expect(await api.post('tok', channel, 'Заказ')).toEqual({ id: 'post' });
+    for (const [, init] of fetchImpl.mock.calls) expect((init!.headers as Record<string, string>).Authorization).toBe('Bearer tok');
+    expect(fetchImpl.mock.calls[1]![1]!.body).toBe(JSON.stringify({ channel_id: 'talk', message: 'Заказ' }));
+  });
+
   it('checks a session with its own token', async () => {
     const { client: api, fetchImpl } = client(() => json({ id: 'u1' }));
     expect(await api.isSignedIn('tok')).toBe(true);

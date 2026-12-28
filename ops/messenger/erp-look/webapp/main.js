@@ -96,6 +96,19 @@
     if (/^[a-z0-9]{26}$/.test(postId)) window.WebappUtils.browserHistory.push('/' + team + '/pl/' + postId);
   }
 
+  /**
+   * The session has ended: the chat walks to its own sign-in form inside the page, past the proxy that would replace it
+   * (backend, /messenger/signed-out). The ERP page signs in again.
+   */
+  var signedOut = false;
+  function onRoute(location) {
+    if (signedOut || location.pathname !== '/login') return;
+    signedOut = true;
+    document.documentElement.style.visibility = 'hidden';
+    // nothing confidential in the message either
+    window.parent.postMessage({source: PLUGIN_ID, type: 'signed-out'}, '*');
+  }
+
   /** Something was written or read: the ERP page asks for its counters anew. One message for a burst of events. */
   var activityTimer = null;
   function activity() {
@@ -132,6 +145,8 @@
     document.head.appendChild(element);
     if (inErp) {
       listen('addEventListener');
+      // for the whole life of the page: the plugins may be gone by the time of the sign-in form
+      window.WebappUtils.browserHistory.listen(onRoute);
       ['posted', 'post_deleted', 'multiple_channels_viewed', 'post_unread', 'thread_read_changed'].forEach(function (name) {
         registry.registerWebSocketEventHandler(name, activity);
       });
