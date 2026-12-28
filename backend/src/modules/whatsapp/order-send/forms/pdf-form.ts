@@ -87,7 +87,7 @@ function draw(doc: PDFKit.PDFDocument, data: OrderFormData, financial: boolean) 
   drawHead();
   for (const row of rows(data, financial)) {
     const values = row.kind === 'blank' ? HEADERS.map(() => '') : [
-      String(row.ordinal),
+      String(row.number),
       row.detail.height === null ? '' : String(row.detail.height),
       row.detail.width === null ? '' : String(row.detail.width),
       String(row.detail.quantity),

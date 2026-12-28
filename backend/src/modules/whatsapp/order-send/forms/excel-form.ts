@@ -27,6 +27,7 @@ export function loadOrderTemplate(): Promise<Buffer> {
 export async function renderOrderExcel(data: OrderFormData, pricingMode: 'full' | 'omit'): Promise<Buffer> {
   const details: OrderExcelDetailRow[] = data.details.map((detail) => ({
     detail_id: detail.detailId,
+    detail_number: detail.detailNumber,
     length: detail.height,
     width: detail.width,
     quantity: detail.quantity,
