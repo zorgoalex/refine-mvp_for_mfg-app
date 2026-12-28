@@ -37,6 +37,7 @@
 3. Запустить контейнеры с тем же проектом Compose, что и у ERP. Для stage из корня проекта:
 
    ```bash
+   CNC_TELEGRAM_WORKER_IMAGE_REVISION="$(git -C repo_erp rev-parse HEAD)" \
    docker compose --project-directory . -p erp_test --env-file .env \
      -f repo_erp/ops/templates/docker-compose.vps.yml -f repo_erp/ops/templates/docker-compose.test.yml \
      -f repo_erp/ops/templates/docker-compose.messenger.yml up -d --no-deps messenger_db messenger
@@ -53,8 +54,17 @@
 ## Вложения
 
 `MESSENGER_FILE_DRIVER=amazons3` хранит файлы в S3-совместимом облаке. `MESSENGER_S3_ENDPOINT` указывается без
-`https://`, для OVHcloud это `s3.<регион>.io.cloud.ovh.net`, а `MESSENGER_S3_REGION` — регион строчными буквами. Bucket
-должен быть закрытым, а ключ — иметь права только на него. Уже загруженные файлы при смене хранилища сами не переносятся.
+`https://`. Bucket должен быть закрытым, а ключ — иметь права только на него. Уже загруженные файлы при смене хранилища
+сами не переносятся.
+
+| Хранилище | `MESSENGER_S3_ENDPOINT` | `MESSENGER_S3_REGION` |
+| --- | --- | --- |
+| Cloudflare R2 | `<account id>.r2.cloudflarestorage.com`, для bucket с юрисдикцией EU `<account id>.eu.r2.cloudflarestorage.com` | `auto` |
+| OVHcloud | `s3.<регион>.io.cloud.ovh.net` | регион строчными буквами |
+
+Проверка соединения в Mattermost не доказывает, что загрузка работает: старые версии не могли загружать файлы в R2 из-за
+заголовка `x-amz-checksum-algorithm`. Mattermost 12.2.1 его не отправляет. После подключения хранилища и после каждого
+обновления Mattermost загрузите и скачайте маленький файл, фото и файл больше 16 МБ.
 
 Если хранилище недоступно, переписка работает, а вложения не открываются.
 
