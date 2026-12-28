@@ -615,6 +615,47 @@ describe('useBackendNotifications hook', () => {
     expect(state.notifications).toEqual([]);
     expect(state.unreadCount).toBe(0);
   });
+
+  it.each(['read', 'delete'] as const)('a list answer dropped by a %s is asked for again: the new notification in it is not lost', async (action) => {
+    const known = createBackendNotification();
+    const arrived = createBackendNotification({ notificationId: '22222222-2222-4222-8222-222222222222' });
+    const mutation = createDeferred<unknown>();
+    const dropped = createDeferred<NotificationListResponse>();
+    notificationsApiMock.list
+      .mockResolvedValueOnce(createListResponse([known], 1))
+      .mockReturnValueOnce(dropped.promise)
+      .mockResolvedValueOnce(createListResponse([arrived], 1));
+    if (action === 'read') notificationsApiMock.markRead.mockReturnValueOnce(mutation.promise);
+    else notificationsApiMock.delete.mockReturnValueOnce(mutation.promise);
+
+    renderHook(true);
+    await flushPromises();
+    const loaded = renderHook(true);
+    const callsBefore = notificationsApiMock.list.mock.calls.length;
+    const mutated = action === 'read' ? loaded.markAsRead(known.notificationId) : loaded.deleteNotification(known.notificationId);
+    const refreshed = loaded.refresh(); // the stream signal of the new notification
+    mutation.resolve(action === 'read'
+      ? { notification: { ...known, readAt: '2026-05-23T10:01:00.000Z' } } : { notificationId: known.notificationId, deleted: true });
+    await mutated;
+    dropped.resolve(createListResponse([arrived, known], 2));
+    await refreshed;
+    await flushPromises();
+
+    expect(notificationsApiMock.list.mock.calls.length).toBe(callsBefore + 2);
+    expect(renderHook(true).notifications.map((item) => item.id)).toContain(arrived.notificationId);
+  });
+
+  it('a read with no list request in flight asks for nothing extra', async () => {
+    const known = createBackendNotification();
+    notificationsApiMock.list.mockResolvedValueOnce(createListResponse([known], 1));
+    notificationsApiMock.markRead.mockResolvedValueOnce({ notification: { ...known, readAt: '2026-05-23T10:01:00.000Z' } });
+    renderHook(true);
+    await flushPromises();
+    const callsBefore = notificationsApiMock.list.mock.calls.length;
+    await renderHook(true).markAsRead(known.notificationId);
+    await flushPromises();
+    expect(notificationsApiMock.list.mock.calls.length).toBe(callsBefore);
+  });
 });
 
 function createBackendNotification(

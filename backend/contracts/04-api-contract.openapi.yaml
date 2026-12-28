@@ -12716,9 +12716,11 @@ paths:
       operationId: streamNotificationSignals
       summary: SSE — the current user's notifications changed
       description: >-
-        Поток text/event-stream текущего пользователя: `hello` при каждом подключении, `changed` при появлении,
-        удалении, отметке «прочитано» или показе балуна его уведомления (миграция 294, pg_notify, пауза 300 мс),
-        комментарий `: ping` раз в 25 с. Содержимого в событиях нет — вкладка перечитывает список и балуны обычными
+        Поток text/event-stream текущего пользователя: `hello` `{schemaVersion, listening}` при каждом подключении,
+        `changed` `{schemaVersion, reason}` при появлении, удалении, отметке «прочитано» или показе балуна его
+        уведомления (миграция 294, pg_notify, пауза 300 мс), `listener` `{schemaVersion, listening}` — сервер потерял
+        или вернул подписку на сигналы (`listening: false` в `hello` или `listener` → клиент опрашивает раз в минуту
+        до `listening: true`), комментарий `: ping` раз в 25 с. Содержимого в событиях нет — вкладка перечитывает список и балуны обычными
         запросами. Закрывается по истечении access-токена. Флаг BACKEND_NOTIFICATION_STREAM_ENABLED.
       security:
         - bearerAuth: []
@@ -12734,7 +12736,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
-          description: Notification stream connection limit reached
+          description: Notification stream connection limit reached (Retry-After 30)
   /api/v1/notifications/{notificationId}:
     parameters:
       - $ref: '#/components/parameters/NotificationId'

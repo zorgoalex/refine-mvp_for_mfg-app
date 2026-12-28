@@ -155,6 +155,62 @@ describe('NotificationStreamService', () => {
     expect(String(service.healthCheck().message)).toContain('not enough free PostgreSQL connections');
   });
 
+  it('a second error of the same LISTEN connection does not crash the process', async () => {
+    const { service, listeners } = setup();
+    service.onModuleInit();
+    await vi.advanceTimersByTimeAsync(0);
+    listeners[0].emit('error', new Error('terminating connection'));
+    expect(() => listeners[0].emit('error', new Error('read ECONNRESET'))).not.toThrow();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(listeners).toHaveLength(2);
+    expect(service.healthCheck().status).toBe('ok');
+  });
+
+  it('shutdown while LISTEN is in flight closes that connection', async () => {
+    const { service, listeners } = setup();
+    let listening!: () => void;
+    const original = FakeListener.prototype.query;
+    FakeListener.prototype.query = async function (text: string) {
+      this.queries.push(text);
+      await new Promise<void>((resolve) => { listening = resolve; });
+      return { rows: [] };
+    };
+    try {
+      service.onModuleInit();
+      await vi.advanceTimersByTimeAsync(0);
+      await service.onModuleDestroy();
+      listening();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners[0].ended).toBe(true);
+    } finally {
+      FakeListener.prototype.query = original;
+    }
+  });
+
+  it('public readiness never carries the driver text', async () => {
+    const { service, database } = setup();
+    database.connectUnpooled.mockRejectedValue(new Error('password authentication failed for user "secret_user" at 192.0.2.10'));
+    service.onModuleInit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.healthCheck()).toEqual({ status: 'degraded', message: 'notification stream listener is down (cannot connect); tabs poll instead' });
+  });
+
+  it('one subscriber whose write throws does not stop the others', async () => {
+    const { service, listeners } = setup();
+    service.onModuleInit();
+    await vi.advanceTimersByTimeAsync(0);
+    const broken = new FakeResponse();
+    const fine = new FakeResponse();
+    for (const response of [broken, fine]) {
+      service.open({ tokenUser: user('7'), accessTokenExpiresAt: inAnHour(), response: response as unknown as Response });
+    }
+    broken.write = () => { throw new Error('socket gone'); };
+    listeners[0].notify('7');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fine.events('changed')).toHaveLength(1);
+    expect(service.connectionCount).toBe(1);
+  });
+
   it('heartbeats keep streams alive; a stream whose write fails is closed', async () => {
     const { service } = setup();
     service.onModuleInit();

@@ -5,7 +5,7 @@ import { ApiError } from '../../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../../permissions/current-user';
 import { NotificationStreamService } from '../application/notification-stream.service';
 
-@ApiTags('notifications')
+@ApiTags('Notifications')
 @ApiBearerAuth()
 @Controller('notifications')
 export class NotificationStreamController {

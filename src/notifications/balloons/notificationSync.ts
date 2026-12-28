@@ -8,6 +8,8 @@ const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const DISABLED_RECHECK_MS = 10 * 60_000;
 const MAX_SSE_BUFFER_CHARS = 64 * 1024;
+/** No byte for this long (the server pings every 25 s, 60 s at most) → the connection is dead without an EOF. */
+export const STALLED_STREAM_MS = 150_000;
 
 export interface NotificationSyncDeps {
   /** GET /notifications/stream with the current token (httpClient.raw refreshes on 401). */
@@ -29,7 +31,8 @@ export interface NotificationSync {
  * Keeps one server stream per tab (plan part B): `hello` (every connect/reconnect), `changed` and a return to the tab
  * all run one «sync» — the bell list and the balloons. While not connected the same sync runs every minute, while
  * connected every 5 minutes as a safety net. Reconnects with a 1–30 s backoff; 204 (stream disabled on the server) →
- * polling only, re-checked every 10 minutes.
+ * polling only, re-checked every 10 minutes. A hidden tab keeps the stream but syncs only when it becomes visible: it
+ * must not take balloons nobody sees, nor query the server together with the visible tab.
  */
 export function startNotificationSync(deps: NotificationSyncDeps): NotificationSync {
   const isVisible = deps.isVisible ?? (() => typeof document === 'undefined' || document.visibilityState === 'visible');
@@ -46,10 +49,16 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
   let abort: AbortController | null = null;
   let reconnectTimer: unknown = null;
   let syncTimer: unknown = null;
+  let stallTimer: unknown = null;
   let backoffMs = RECONNECT_MIN_MS;
 
   const sync = () => {
-    if (!stopped) deps.onSync();
+    if (!stopped && isVisible()) deps.onSync();
+  };
+
+  const clearStall = () => {
+    if (stallTimer !== null) clearTimer(stallTimer);
+    stallTimer = null;
   };
 
   const scheduleSync = () => {
@@ -58,7 +67,7 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
     if (stopped) return;
     syncTimer = setTimer(() => {
       syncTimer = null;
-      if (isVisible()) sync();
+      sync();
       scheduleSync();
     }, connected ? CONNECTED_SYNC_MS : DISCONNECTED_SYNC_MS);
   };
@@ -103,25 +112,36 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
     if (stopped || abort) return;
     const controller = new AbortController();
     abort = controller;
-    let nextDelay = backoffMs;
+    let overrideDelay: number | null = null;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    const armStall = () => {
+      clearStall();
+      stallTimer = setTimer(() => {
+        stallTimer = null;
+        controller.abort();
+        void reader?.cancel().catch(() => undefined);
+      }, STALLED_STREAM_MS);
+    };
     try {
+      armStall();
       const response = await deps.openStream(controller.signal);
       if (response.status === 204) {
-        nextDelay = DISABLED_RECHECK_MS;
+        overrideDelay = DISABLED_RECHECK_MS;
         return;
       }
       const contentType = response.headers.get('Content-Type')?.toLowerCase() ?? '';
       if (!response.ok || !response.body || !contentType.startsWith('text/event-stream')) {
-        if (response.status === 429) nextDelay = Math.max(backoffMs, 30_000);
+        if (response.status === 429) overrideDelay = RECONNECT_MAX_MS;
         return;
       }
       const decoder = new TextDecoder();
       const parser = createParser({ maxBufferSize: MAX_SSE_BUFFER_CHARS, onEvent: handleEvent });
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       try {
         while (!stopped && !controller.signal.aborted) {
           const { done, value } = await reader.read();
           if (done) break;
+          armStall();
           parser.feed(decoder.decode(value, { stream: true }));
         }
       } finally {
@@ -130,14 +150,16 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
     } catch {
       // Network error or abort: reconnect below (unless stopped).
     } finally {
+      clearStall();
       if (abort === controller) abort = null;
       const wasConnected = connected;
       setConnected(false);
       if (!stopped) {
         // Whatever happened while the stream was down shows up now (and again on the next `hello`).
         if (wasConnected) sync();
+        const delay = overrideDelay ?? backoffMs; // `hello` of this connection may have reset the backoff
         backoffMs = Math.min(RECONNECT_MAX_MS, backoffMs * 2);
-        scheduleReconnect(nextDelay);
+        scheduleReconnect(delay);
       }
     }
   };
@@ -167,6 +189,7 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
       if (reconnectTimer !== null) clearTimer(reconnectTimer);
       syncTimer = null;
       reconnectTimer = null;
+      clearStall();
       abort?.abort();
       abort = null;
     },
