@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { Menu, Modal, DatePicker, message } from 'antd';
-import { CheckOutlined, CalendarOutlined } from '@ant-design/icons';
+import { CheckOutlined, CalendarOutlined, MessageOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
+import { isMessengerActive } from '../../../config/messengerAccess';
+import { sendToChat } from '../../../stores/sendToChatStore';
 import { CalendarOrder } from '../types/calendar';
 import { formatDateKey, parseDateFromKey } from '../utils/dateUtils';
 
@@ -255,6 +257,20 @@ export const OrderContextMenu: React.FC<OrderContextMenuProps> = ({
             label: 'Перенести на дату',
             icon: <CalendarOutlined />,
             onClick: openMoveModal,
+          },
+        ]
+      : []),
+    ...(isMessengerActive()
+      ? [
+          { type: 'divider' as const },
+          {
+            key: 'send_to_chat',
+            label: 'Отправить в чат ERP',
+            icon: <MessageOutlined />,
+            onClick: () => {
+              sendToChat({ path: `/orders/show/${order.order_id}`, label: `Заказ ${order.order_name}` });
+              onClose();
+            },
           },
         ]
       : []),

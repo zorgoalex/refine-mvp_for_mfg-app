@@ -26,13 +26,15 @@ interface MessengerFrameProps {
   /** A link to an ERP screen was clicked in the chat. */
   onOpenPath: (path: string) => void;
   onReadyChange?: (ready: boolean) => void;
+  /** The choice kept with the account. */
+  onSidebar?: (sidebar: boolean) => void;
   /** Something was written or read. */
   onActivity?: () => void;
   handle?: React.Ref<MessengerFrameHandle>;
 }
 
 /** «Чат»: Mattermost in a frame of the ERP page, signed in with the ERP account. Fills the element around it. */
-export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onReadyChange, onActivity, handle }) => {
+export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onReadyChange, onSidebar, onActivity, handle }) => {
   const { token } = antdTheme.useToken();
   const { mode } = useAppTheme();
   const palette = useMemo(() => messengerPalette(token, mode), [token, mode]);
@@ -43,9 +45,9 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
   const entriesRef = useRef<number[]>([]);
   const [url, setUrl] = useState<string | null>(null);
   const [state, setState] = useState<FrameState>({ kind: 'loading' });
-  const callbacksRef = useRef({ onOpenPath, onReadyChange, onActivity });
+  const callbacksRef = useRef({ onOpenPath, onReadyChange, onSidebar, onActivity });
   paletteRef.current = palette;
-  callbacksRef.current = { onOpenPath, onReadyChange, onActivity };
+  callbacksRef.current = { onOpenPath, onReadyChange, onSidebar, onActivity };
 
   const enter = useCallback(async () => {
     const request = ++requestRef.current;
@@ -57,6 +59,7 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
       const session = await messengerApi.openSession(colors);
       if (request !== requestRef.current) return;
       appliedPaletteRef.current = JSON.stringify(colors);
+      callbacksRef.current.onSidebar?.(session.sidebar);
       setUrl(session.url);
     } catch (error) {
       if (request !== requestRef.current) return;

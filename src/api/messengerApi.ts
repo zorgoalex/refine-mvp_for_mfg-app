@@ -23,6 +23,27 @@ export interface MessengerStatus {
   last: { postId: string; author: string; channel: string | null; text: string } | null;
 }
 
+export interface MessengerRecipient {
+  kind: 'channel' | 'person';
+  id: string;
+  name: string;
+}
+
+export interface MessengerRecipients {
+  channels: MessengerRecipient[];
+  /** People the user wrote with lately. */
+  recent: MessengerRecipient[];
+  /** Everybody else. */
+  people: MessengerRecipient[];
+}
+
+export interface MessengerSession {
+  /** A one-time address for the frame. */
+  url: string;
+  /** Whether the user keeps the list of talks open. */
+  sidebar: boolean;
+}
+
 export const messengerApi = {
   /** What is new in the chat for the current user. */
   status(): Promise<MessengerStatus> {
@@ -34,9 +55,24 @@ export const messengerApi = {
     return httpClient.get<{ urls: string[] }>(apiRoutes.messenger.files);
   },
 
-  /** Signs the current user in to the chat: a one-time address for the frame. */
-  openSession(palette: MessengerPalette): Promise<{ url: string }> {
-    return httpClient.post<{ url: string }>(apiRoutes.messenger.session, palette);
+  /** Whom the user can write to. */
+  recipients(): Promise<MessengerRecipients> {
+    return httpClient.get<MessengerRecipients>(apiRoutes.messenger.recipients);
+  },
+
+  /** Writes to the chat under the name of the user. */
+  share({ kind, id }: MessengerRecipient, message: string): Promise<{ postId: string }> {
+    return httpClient.post<{ postId: string }>(apiRoutes.messenger.share, { to: { kind, id }, message });
+  },
+
+  /** Remembers whether the chat opens with the list of talks, for every computer of the user. */
+  async updatePanel(panel: { sidebar: boolean }): Promise<void> {
+    await httpClient.post<void>(apiRoutes.messenger.panel, panel);
+  },
+
+  /** Signs the current user in to the chat. */
+  openSession(palette: MessengerPalette): Promise<MessengerSession> {
+    return httpClient.post<MessengerSession>(apiRoutes.messenger.session, palette);
   },
 
   /** Repaints the open chat after the ERP theme was switched. */

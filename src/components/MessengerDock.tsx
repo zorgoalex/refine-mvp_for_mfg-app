@@ -6,10 +6,12 @@ import { useLocation } from 'react-router-dom';
 import { messengerApi } from '../api/messengerApi';
 import { isMessengerActive } from '../config/messengerAccess';
 import { isTabletTier, useDeviceTier } from '../hooks/useDeviceTier';
+import { useSendToChat } from '../stores/sendToChatStore';
 import { useMessengerPanel } from '../stores/messengerPanelStore';
 import './messengerDock.css';
 
 const MessengerPanel = lazy(() => import('../pages/messenger/MessengerPanel'));
+const SendToChatDialog = lazy(() => import('./SendToChatDialog'));
 
 /** An open chat reports news by itself, at once (MessengerFrame onActivity). */
 const STATUS_INTERVAL_MS = 15_000;
@@ -37,6 +39,7 @@ function prefetchChat(): void {
  */
 export const MessengerDock: React.FC = () => {
   const { open, status, toggle, close, refreshStatus, reset } = useMessengerPanel();
+  const { link: linkToSend, close: closeSending } = useSendToChat();
   const { pathname } = useLocation();
   const tier = useDeviceTier();
   const [loaded, setLoaded] = useState(false);
@@ -46,7 +49,7 @@ export const MessengerDock: React.FC = () => {
   useEffect(() => { if (open) setLoaded(true); }, [open]);
   // the page shows the same chat
   useEffect(() => { if (onChatPage) close(); }, [close, onChatPage]);
-  useEffect(() => reset, [reset]);
+  useEffect(() => () => { reset(); closeSending(); }, [closeSending, reset]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -83,6 +86,11 @@ export const MessengerDock: React.FC = () => {
         </Badge>
       )}
       {loaded ? <Suspense fallback={null}><MessengerPanel /></Suspense> : null}
+      {linkToSend ? (
+        <Suspense fallback={null}>
+          <SendToChatDialog key={linkToSend.path} link={linkToSend} onClose={closeSending} />
+        </Suspense>
+      ) : null}
     </>,
     document.body,
   );

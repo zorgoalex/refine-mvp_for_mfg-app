@@ -36,6 +36,10 @@ function setup(options: { rows?: unknown[]; settings?: Partial<MessengerSettings
     logout: vi.fn(async () => undefined),
     sessions: vi.fn(async () => [{ id: 'older', create_at: 999_999 }, { id: 'newer', create_at: 1_000_001 }]),
     revokeSession: vi.fn(async () => undefined),
+    preference: vi.fn(async (): Promise<string | null> => null),
+    channels: vi.fn(async (): Promise<unknown[]> => []),
+    directChannel: vi.fn(async () => 'direct'),
+    post: vi.fn(async () => ({ id: 'post' })),
     login: vi.fn(async () => session),
     isSignedIn: vi.fn(async () => true),
   };
@@ -159,6 +163,63 @@ describe('MessengerService — entry', () => {
     const { service, client } = setup();
     client.findUserByEmail.mockRejectedValue(new Error('away'));
     await expect(service.endSession(currentUser)).resolves.toBeUndefined();
+  });
+});
+
+describe('MessengerService — writing from ERP screens', () => {
+  const id = (letter: string) => letter.repeat(26);
+
+  it('writes under the account of the user, to a channel or to a person', async () => {
+    const { service, client } = setup();
+    expect(await service.share(currentUser, { to: { kind: 'channel', id: id('c') }, message: ' Заказ 5 ' })).toEqual({ postId: 'post' });
+    expect(client.directChannel).not.toHaveBeenCalled();
+    await service.share(currentUser, { to: { kind: 'person', id: id('p') }, message: 'Заказ 6' });
+    expect(client.directChannel).toHaveBeenCalledWith('tok', ['mm42', id('p')]);
+    expect(client.post.mock.calls).toEqual([['tok', id('c'), 'Заказ 5'], ['tok', 'direct', 'Заказ 6']]);
+    expect(client.login).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a wrong request, a refused recipient and an ended ERP session', async () => {
+    const { service, client, database } = setup();
+    const to = { kind: 'channel', id: id('c') };
+    await expect(service.share(undefined, { to, message: 'x' })).rejects.toMatchObject({ statusCode: 401 });
+    for (const body of [{ to, message: ' ' }, { to: { kind: 'channel', id: '../x' }, message: 'x' }, { to, message: 'x'.repeat(4001) }]) {
+      await expect(service.share(currentUser, body)).rejects.toMatchObject({ statusCode: 422 });
+    }
+    client.post.mockRejectedValueOnce(new MattermostApiError(403, 'x', 'post'));
+    await expect(service.share(currentUser, { to, message: 'x' })).rejects.toMatchObject({ code: 'MESSENGER_RECIPIENT_REFUSED' });
+    database.query.mockResolvedValue({ rows: [], rowCount: 0 });
+    await expect(service.share(currentUser, { to, message: 'x' })).rejects.toMatchObject({ statusCode: 403 });
+    expect(client.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers the living channels, the recent talks and the other active users', async () => {
+    const { service, client } = setup({ rows: [row(42), row(1, 'bob', 'Борис'), row(2, 'vera', 'Вера')] });
+    client.listUsers.mockResolvedValue([
+      account(42), account(1, { first_name: 'Борис' }), account(2, { first_name: 'Вера' }), account(3, { first_name: 'Уволен' }),
+    ]);
+    const channel = (type: string, name: string, last_post_at: number, delete_at = 0) => (
+      { id: name, type, name, display_name: name, last_post_at, delete_at });
+    client.channels.mockResolvedValue([
+      channel('O', 'old', 1), channel('P', 'new', 2), channel('O', 'archived', 3, 1),
+      channel('D', 'mm1__mm42', 5), channel('D', 'mm42__mm2', 0), channel('D', 'mm3__mm42', 9),
+    ]);
+    const answer = await service.recipients(currentUser);
+    expect(answer.channels.map(({ name }) => name)).toEqual(['new', 'old']);
+    expect(answer.recent).toEqual([{ kind: 'person', id: 'mm1', name: 'Борис' }]);
+    expect(answer.people).toEqual([{ kind: 'person', id: 'mm2', name: 'Вера' }]);
+  });
+
+  it('remembers whether the chat opens with the list of talks', async () => {
+    const { service, client } = setup();
+    expect((await service.openSession(currentUser, palette)).sidebar).toBe(true);
+    await service.updatePanel(currentUser, { sidebar: false });
+    expect(client.savePreferences).toHaveBeenLastCalledWith('mm42', [
+      { user_id: 'mm42', category: 'erp_panel', name: 'sidebar', value: 'false' },
+    ]);
+    client.preference.mockResolvedValueOnce('false');
+    expect((await service.openSession(currentUser, palette)).sidebar).toBe(false);
+    await expect(service.updatePanel(currentUser, {})).rejects.toMatchObject({ statusCode: 422 });
   });
 });
 

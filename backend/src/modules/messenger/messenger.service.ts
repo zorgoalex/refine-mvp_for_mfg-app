@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import type { QueryResultRow } from 'pg';
+import { z } from 'zod';
 import { ApiError } from '../../common/errors/api-error';
 import type { DatabaseService } from '../../database/database.service';
 import type { CurrentUser } from '../../permissions/current-user';
@@ -17,6 +18,7 @@ import {
   messengerPassword,
   messengerUsername,
 } from './messenger-identity';
+import { type MessengerRecipients, messengerRecipients, messengerShareSchema } from './messenger-share';
 import { type MessengerStatus, MessengerStatusReader, NOTHING_NEW } from './messenger-status';
 import type { MessengerStorageLimit } from './messenger-storage-limit';
 import { mattermostTheme, type MessengerPalette, messengerPaletteSchema } from './messenger-theme';
@@ -36,6 +38,9 @@ type UserRow = { user_id: string | number; username: string; full_name: string |
 const ENTRY_CODE_TTL_MS = 30_000;
 /** A chat session with less than this left is not handed out again. */
 const SESSION_RESERVE_MS = 60 * 60_000;
+/** Kept with the account in the messenger, so the choice follows the person to another computer. */
+const SIDEBAR_PREFERENCE = { category: 'erp_panel', name: 'sidebar' };
+const panelSchema = z.object({ sidebar: z.boolean() }).strict();
 const SYNC_INTERVAL_MS = 5 * 60_000;
 export const MESSENGER_ENTRY_PATH = '/erp-enter';
 
@@ -60,6 +65,8 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
   private readonly sessions = new Map<string, { session: MattermostSession; expiresAt: number }>();
   private readonly startedAt: number;
   private readonly accountIds = new Map<number, string>();
+  /** The accounts of the active ERP users and their names. */
+  private people: ReadonlyMap<string, string> = new Map();
   private readonly statusReader: MessengerStatusReader;
   private teamId: Promise<string> | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -88,16 +95,19 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async openSession(currentUser: CurrentUser | undefined, body: unknown): Promise<{ url: string }> {
+  async openSession(currentUser: CurrentUser | undefined, body: unknown): Promise<{ url: string; sidebar: boolean }> {
     const user = this.requireUser(currentUser);
     const palette = this.palette(body);
     await this.limit('messenger_session', user.id, 20);
     const erpUser = await this.loadSignedInUser(user);
 
-    const session = await this.available(async () => {
+    const { session, sidebar } = await this.available(async () => {
       const account = await this.ensureAccount(erpUser);
-      await this.saveLook(account.id, palette, true);
-      return this.sessionOf(user.sessionId!, erpUser.id, account.id);
+      const [choice] = await Promise.all([
+        this.client.preference(account.id, SIDEBAR_PREFERENCE.category, SIDEBAR_PREFERENCE.name),
+        this.saveLook(account.id, palette, true),
+      ]);
+      return { session: await this.sessionOf(user.sessionId!, erpUser.id, account.id), sidebar: choice !== 'false' };
     });
 
     this.dropExpiredEntries();
@@ -105,7 +115,7 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     this.entries.set(code, { session, expiresAt: this.now() + ENTRY_CODE_TTL_MS });
     const url = new URL(MESSENGER_ENTRY_PATH, this.publicUrl());
     url.searchParams.set('code', code);
-    return { url: url.toString() };
+    return { url: url.toString(), sidebar };
   }
 
   /** The ERP theme was switched while the chat is open: the messenger repaints its open pages by itself. */
@@ -119,6 +129,21 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** Whether the chat over a screen opens with the list of talks. */
+  async updatePanel(currentUser: CurrentUser | undefined, body: unknown): Promise<void> {
+    const user = this.requireUser(currentUser);
+    const parsed = panelSchema.safeParse(body);
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Неверные настройки чата');
+    await this.limit('messenger_panel', user.id, 30);
+    await this.available(async () => {
+      const accountId = await this.accountIdOf(user);
+      if (!accountId) return;
+      await this.client.savePreferences(accountId, [
+        { user_id: accountId, ...SIDEBAR_PREFERENCE, value: String(parsed.data.sidebar) },
+      ]);
+    });
+  }
+
   /** What an ERP page may fetch ahead, before the chat is opened there for the first time. */
   files(currentUser: CurrentUser | undefined): { urls: string[] } {
     this.requireUser(currentUser);
@@ -129,11 +154,40 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
   async status(currentUser: CurrentUser | undefined): Promise<MessengerStatus> {
     const user = this.requireUser(currentUser);
     return this.available(async () => {
-      const accountId = this.accountIds.get(Number(user.id))
-        ?? (await this.client.findUserByEmail(messengerEmail(this.secret(), Number(user.id))))?.id;
+      const accountId = await this.accountIdOf(user);
       if (!accountId) return NOTHING_NEW;
-      this.accountIds.set(Number(user.id), accountId);
       return this.statusReader.read(accountId, await this.resolveTeamId());
+    });
+  }
+
+  async recipients(currentUser: CurrentUser | undefined): Promise<MessengerRecipients> {
+    const user = this.requireUser(currentUser);
+    return this.available(async () => {
+      if (this.people.size === 0) await this.sync();
+      const accountId = await this.accountIdOf(user);
+      if (!accountId) return { channels: [], recent: [], people: [] };
+      return messengerRecipients(accountId, await this.client.channels(accountId, await this.resolveTeamId()), this.people);
+    });
+  }
+
+  /** A message from an ERP screen, written by the user themself: the messenger checks their rights. */
+  async share(currentUser: CurrentUser | undefined, body: unknown): Promise<{ postId: string }> {
+    const user = this.requireUser(currentUser);
+    const parsed = messengerShareSchema.safeParse(body);
+    if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Выберите получателя и проверьте текст сообщения');
+    const { to, message } = parsed.data;
+    await this.limit('messenger_share', user.id, 20);
+    const erpUser = await this.loadSignedInUser(user);
+    return this.available(async () => {
+      const account = await this.ensureAccount(erpUser);
+      const { token } = await this.sessionOf(user.sessionId!, erpUser.id, account.id);
+      try {
+        const channelId = to.kind === 'channel' ? to.id : await this.client.directChannel(token, [account.id, to.id]);
+        return { postId: (await this.client.post(token, channelId, message)).id };
+      } catch (error) {
+        if (!(error instanceof MattermostApiError) || ![400, 403, 404].includes(error.status)) throw error;
+        throw new ApiError(422, 'MESSENGER_RECIPIENT_REFUSED', 'Этому получателю написать нельзя. Выберите другого.');
+      }
     });
   }
 
@@ -210,6 +264,10 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     const active = new Map((await this.database.query<UserRow>(ACTIVE_USERS_SQL)).rows
       .map((row) => [Number(row.user_id), erpUserFromRow(row)] as const));
 
+    this.people = new Map([...accounts]
+      .filter(([erpId, account]) => active.has(erpId) && account.delete_at === 0)
+      .map(([erpId, account]) => [account.id, messengerDisplayName(active.get(erpId)!)]));
+
     for (const [erpId, account] of accounts) {
       if (!active.has(erpId) && account.delete_at === 0) await this.client.setUserActive(account.id, false);
     }
@@ -222,6 +280,13 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(`Chat account of ERP user ${erpId} was not prepared: ${describe(error)}`);
       }
     }
+  }
+
+  private async accountIdOf(user: CurrentUser): Promise<string | undefined> {
+    const accountId = this.accountIds.get(Number(user.id))
+      ?? (await this.client.findUserByEmail(messengerEmail(this.secret(), Number(user.id))))?.id;
+    if (accountId) this.accountIds.set(Number(user.id), accountId);
+    return accountId;
   }
 
   private async syncQuietly(): Promise<void> {
