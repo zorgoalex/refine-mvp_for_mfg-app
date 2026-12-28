@@ -33,16 +33,23 @@ export function buildApiUrl(path: string): string {
  * access token, while backend requests refresh after a 401. Both paths must
  * share this promise: refresh-token rotation is single-use, so parallel POSTs
  * with the same cookie make the losing request look like token reuse.
+ *
+ * The promise covers one tab; `withRefreshLock` covers all tabs of the browser: they share the cookie, and the server
+ * revokes the whole session when a rotated cookie comes back (both tabs would land on /login).
  */
 export async function refreshAuthSession(): Promise<RefreshResponse> {
   if (!refreshPromise) {
     const sessionVersionAtStart = authSession.getAccessTokenVersion();
-    refreshPromise = fetch(buildApiUrl(apiRoutes.auth.refresh), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+    refreshPromise = withRefreshLock(async () => {
+      // A login or logout may have happened while another tab held the lock: do not rotate its cookie.
+      if (authSession.getAccessTokenVersion() !== sessionVersionAtStart) throw refreshSupersededError();
+      return fetch(buildApiUrl(apiRoutes.auth.refresh), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
     })
       .then(async (response) => {
         if (!response.ok) {
@@ -97,6 +104,32 @@ export async function refreshAuthSession(): Promise<RefreshResponse> {
   }
 
   return refreshPromise;
+}
+
+const REFRESH_LOCK_NAME = 'erp.auth.refresh';
+/** Another tab stuck with the lock (hung request): stop waiting and refresh as before the lock existed. */
+const REFRESH_LOCK_WAIT_MS = 15_000;
+
+/** The next tab starts its request only after this tab's response, i.e. already with the rotated cookie. */
+async function withRefreshLock(run: () => Promise<Response>): Promise<Response> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks?.request) return run();
+
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(), REFRESH_LOCK_WAIT_MS);
+  let started = false;
+  try {
+    return await locks.request(REFRESH_LOCK_NAME, { signal: waiting.signal }, () => {
+      started = true;
+      clearTimeout(timer);
+      return run();
+    });
+  } catch (error) {
+    if (started) throw error;
+    return run();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function getSupersedingSession(sessionVersionAtStart: number): RefreshResponse | null {

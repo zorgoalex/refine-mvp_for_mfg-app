@@ -280,7 +280,12 @@ export class DatabaseService implements OnModuleDestroy, DatabaseClient {
       connectionString: this.config.get('DATABASE_URL', { infer: true }),
       ssl: this.config.get('DATABASE_SSL', { infer: true }) ? { rejectUnauthorized: false } : undefined,
       connectionTimeoutMillis: this.queryTimeoutMs,
+      query_timeout: this.queryTimeoutMs,
+      keepAlive: true,
     });
+    // pg may emit 'error' more than once (server message, then the socket); without a listener that ends the process.
+    // The caller adds its own handler to react.
+    client.on('error', () => undefined);
     try {
       await withTimeout(client.connect(), this.queryTimeoutMs, label);
       return client;

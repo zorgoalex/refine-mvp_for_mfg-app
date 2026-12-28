@@ -53,7 +53,7 @@ export class NotificationStreamService implements OnModuleInit, OnModuleDestroy 
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private debounceTimer: NodeJS.Timeout | null = null;
   private destroyed = false;
-  private lastListenerError: string | null = null;
+  private listenerDownReason = 'not connected yet';
   readonly settings: NotificationStreamSettings;
 
   constructor(
@@ -91,7 +91,8 @@ export class NotificationStreamService implements OnModuleInit, OnModuleDestroy 
     if (this.listener) return { status: 'ok' };
     return {
       status: 'degraded',
-      message: `notification stream listener is down${this.lastListenerError ? `: ${this.lastListenerError}` : ''}; tabs poll instead`,
+      // Public endpoint: a fixed reason only, the driver's text goes to the log.
+      message: `notification stream listener is down (${this.listenerDownReason}); tabs poll instead`,
     };
   }
 
@@ -174,7 +175,7 @@ export class NotificationStreamService implements OnModuleInit, OnModuleDestroy 
         this.closeSubscriber(subscriber);
         continue;
       }
-      if (!subscriber.response.write(': ping\n\n')) this.closeSubscriber(subscriber);
+      if (!safeWrite(subscriber.response, ': ping\n\n')) this.closeSubscriber(subscriber);
     }
   }
 
@@ -196,17 +197,21 @@ export class NotificationStreamService implements OnModuleInit, OnModuleDestroy 
         if (userId) this.signalUser(userId);
       });
       const lost = () => this.handleListenerLost(connected);
-      connected.once('error', lost);
+      connected.on('error', lost);
       connected.once('end', lost);
       await connected.query(`LISTEN ${NOTIFICATION_SIGNAL_CHANNEL}`);
+      if (this.destroyed) {
+        await connected.end().catch(() => undefined);
+        return;
+      }
       this.listener = connected;
-      this.lastListenerError = null;
+      this.listenerDownReason = 'connection lost';
       // Every LISTEN establishment (the first one too): signals sent before it may be lost → everyone re-syncs.
       this.broadcastListener(true);
       this.signalAll('listener_reconnected');
     } catch (error) {
-      this.lastListenerError = error instanceof Error ? error.message : 'unknown error';
-      this.logger.warn(`Notification stream LISTEN unavailable: ${this.lastListenerError}`);
+      this.listenerDownReason = error instanceof ConnectionBudgetError ? 'not enough free PostgreSQL connections' : 'cannot connect';
+      this.logger.warn(`Notification stream LISTEN unavailable: ${error instanceof Error ? error.message : 'unknown error'}`);
       if (client) await client.end().catch(() => undefined);
       this.scheduleReconnect();
     } finally {
@@ -224,7 +229,7 @@ export class NotificationStreamService implements OnModuleInit, OnModuleDestroy 
     const row = result.rows[0];
     const free = Number(row.max_connections) - Number(row.reserved) - Number(row.used);
     if (free - 1 < this.settings.reservedDbConnections) {
-      throw new Error(`not enough free PostgreSQL connections (${free} free, ${this.settings.reservedDbConnections} must stay free)`);
+      throw new ConnectionBudgetError(`not enough free PostgreSQL connections (${free} free, ${this.settings.reservedDbConnections} must stay free)`);
     }
   }
 
@@ -281,8 +286,20 @@ export class NotificationStreamService implements OnModuleInit, OnModuleDestroy 
 }
 
 function writeEvent(response: Response, event: string, data: Record<string, unknown>): boolean {
-  return response.write(`event: ${event}\nretry: 3000\ndata: ${JSON.stringify(data)}\n\n`);
+  return safeWrite(response, `event: ${event}\nretry: 3000\ndata: ${JSON.stringify(data)}\n\n`);
 }
+
+/** One broken subscriber must not stop the delivery to the others. */
+function safeWrite(response: Response, text: string): boolean {
+  if (response.writableEnded || response.destroyed) return false;
+  try {
+    return response.write(text);
+  } catch {
+    return false;
+  }
+}
+
+class ConnectionBudgetError extends Error {}
 
 function parseUserId(payload: string | undefined): string | null {
   return payload && /^\d+$/.test(payload) ? payload : null;

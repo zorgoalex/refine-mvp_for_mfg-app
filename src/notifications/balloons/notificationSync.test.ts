@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CONNECTED_SYNC_MS, DISCONNECTED_SYNC_MS, startNotificationSync } from './notificationSync';
+import { CONNECTED_SYNC_MS, DISCONNECTED_SYNC_MS, STALLED_STREAM_MS, startNotificationSync } from './notificationSync';
 
 /** A controllable SSE response: push events, then end or fail. */
 function sseResponse() {
@@ -8,6 +8,7 @@ function sseResponse() {
   const encoder = new TextEncoder();
   return {
     response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
+    ping() { controller.enqueue(encoder.encode(': ping\n\n')); },
     send(event: string, data = '{}') { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`)); },
     fail() { controller.error(new DOMException('aborted', 'AbortError')); },
     end() { controller.close(); },
@@ -45,7 +46,11 @@ describe('startNotificationSync (plan part B)', () => {
     expect(onSync).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(DISCONNECTED_SYNC_MS);
     expect(onSync).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(CONNECTED_SYNC_MS - DISCONNECTED_SYNC_MS);
+    for (let passed = DISCONNECTED_SYNC_MS; passed < CONNECTED_SYNC_MS; passed += 60_000) {
+      stream.ping(); // the server pings; a silent stream would be reopened
+      await flush();
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
     expect(onSync).toHaveBeenCalledTimes(4);
     sync.stop();
   });
@@ -136,6 +141,71 @@ describe('startNotificationSync (plan part B)', () => {
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(CONNECTED_SYNC_MS * 2);
     expect(onSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('a silent connection (no bytes, no EOF) is dropped and reopened; pings keep a quiet one alive', async () => {
+    const stalled = sseResponse();
+    const next = sseResponse();
+    const openStream = vi.fn().mockResolvedValueOnce(stalled.response).mockResolvedValueOnce(next.response);
+    const { sync } = start(openStream);
+    await flush();
+    stalled.send('hello');
+    await flush();
+    for (let i = 0; i < 4; i += 1) {
+      await vi.advanceTimersByTimeAsync(STALLED_STREAM_MS - 1_000);
+      stalled.ping();
+      await flush();
+    }
+    expect(sync.connected).toBe(true);
+    expect(openStream).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(STALLED_STREAM_MS);
+    await flush();
+    expect(sync.connected).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(openStream).toHaveBeenCalledTimes(2);
+    next.send('hello');
+    await flush();
+    expect(sync.connected).toBe(true);
+    sync.stop();
+    next.fail();
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a hidden tab does not sync on signals; it syncs once when it becomes visible', async () => {
+    const stream = sseResponse();
+    const { sync, onSync } = start(async () => stream.response);
+    visible = false;
+    await flush();
+    stream.send('hello');
+    stream.send('changed');
+    await flush();
+    expect(sync.connected).toBe(true);
+    expect(onSync).not.toHaveBeenCalled();
+    visible = true;
+    visibility();
+    expect(onSync).toHaveBeenCalledTimes(1);
+    sync.stop();
+  });
+
+  it('after a long outage and a recovery the next drop reconnects in a second, not in thirty', async () => {
+    const recovered = sseResponse();
+    let down = true;
+    const openStream = vi.fn(async () => { if (down) throw new TypeError('network'); return recovered.response; });
+    const { sync } = start(openStream);
+    await vi.advanceTimersByTimeAsync(120_000);
+    down = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    recovered.send('hello');
+    await flush();
+    expect(sync.connected).toBe(true);
+    down = true;
+    const calls = openStream.mock.calls.length;
+    recovered.end();
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(openStream.mock.calls.length).toBe(calls + 1);
+    sync.stop();
   });
 
   it('stop() aborts the stream and timers: nothing syncs afterwards', async () => {

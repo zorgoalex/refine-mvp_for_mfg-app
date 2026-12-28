@@ -22,7 +22,8 @@ vi.mock('../../api/authSession', () => ({
   },
 }));
 vi.mock('../../api/notificationsApi', () => ({
-  notificationsApi: { claimBalloons: mocks.claim, ackBalloons: mocks.ack, markRead: mocks.markRead },
+  notificationsApi: { claimBalloons: mocks.claim, ackBalloons: mocks.ack, markRead: mocks.markRead,
+    openStream: async () => new Response(null, { status: 204 }) },
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('antd', () => {
