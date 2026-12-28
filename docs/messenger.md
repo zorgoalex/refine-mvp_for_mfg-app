@@ -25,6 +25,7 @@
 | backend | `BACKEND_MESSENGER_PUBLIC_URL` | адрес чата для браузера, например `https://chat.example.com` |
 | backend | `BACKEND_MESSENGER_ADMIN_TOKEN` | токен служебного администратора, его выдаёт `bootstrap.sh` |
 | backend | `BACKEND_MESSENGER_USER_SECRET` | 32–512 символов, не равен `JWT_ACCESS_SECRET` и `REFRESH_TOKEN_PEPPER`. Не менять: сотрудники получат новые учётные записи |
+| backend | `BACKEND_MESSENGER_STORAGE_LIMIT_GB` | общий предел вложений в S3, см. «Вложения». Хранилище backend берёт из `MESSENGER_S3_*` |
 | Vercel | `RUNTIME_CONFIG_MESSENGER` | `true` показывает пункт меню и экран |
 | контейнеры | `MESSENGER_*` | см. `ops/templates/env.vps.example` |
 
@@ -37,6 +38,7 @@
 3. Запустить контейнеры с тем же проектом Compose, что и у ERP. Для stage из корня проекта:
 
    ```bash
+   CNC_TELEGRAM_WORKER_IMAGE_REVISION="$(git -C repo_erp rev-parse HEAD)" \
    docker compose --project-directory . -p erp_test --env-file .env \
      -f repo_erp/ops/templates/docker-compose.vps.yml -f repo_erp/ops/templates/docker-compose.test.yml \
      -f repo_erp/ops/templates/docker-compose.messenger.yml up -d --no-deps messenger_db messenger
@@ -53,8 +55,30 @@
 ## Вложения
 
 `MESSENGER_FILE_DRIVER=amazons3` хранит файлы в S3-совместимом облаке. `MESSENGER_S3_ENDPOINT` указывается без
-`https://`, для OVHcloud это `s3.<регион>.io.cloud.ovh.net`, а `MESSENGER_S3_REGION` — регион строчными буквами. Bucket
-должен быть закрытым, а ключ — иметь права только на него. Уже загруженные файлы при смене хранилища сами не переносятся.
+`https://`. Bucket должен быть закрытым, а ключ — иметь права только на него. Уже загруженные файлы при смене хранилища
+сами не переносятся.
+
+| Хранилище | `MESSENGER_S3_ENDPOINT` | `MESSENGER_S3_REGION` |
+| --- | --- | --- |
+| Cloudflare R2 | `<account id>.r2.cloudflarestorage.com`, для bucket с юрисдикцией EU `<account id>.eu.r2.cloudflarestorage.com` | `auto` |
+| OVHcloud | `s3.<регион>.io.cloud.ovh.net` | регион строчными буквами |
+
+Проверка соединения в Mattermost не доказывает, что загрузка работает: старые версии не могли загружать файлы в R2 из-за
+заголовка `x-amz-checksum-algorithm`. Mattermost 12.2.1 его не отправляет. После подключения хранилища и после каждого
+обновления Mattermost загрузите и скачайте маленький файл, фото и файл больше 16 МБ.
+
+### Общий предел
+
+`BACKEND_MESSENGER_STORAGE_LIMIT_GB` ограничивает суммарный объём вложений (1 ГБ = 10⁹ байт), пусто — без предела.
+Перед каждой загрузкой Traefik спрашивает backend, а тот считает, сколько байт на самом деле лежит в bucket, вместе с
+миниатюрами и файлами удалённых сообщений. При заполнении чат не принимает новые файлы и показывает, сколько занято;
+переписка и старые файлы не затрагиваются. С 80% backend пишет предупреждение в журнал.
+
+- Файлы, которые загружаются в момент заполнения, ещё проходят, поэтому предел может быть превышен на их размер.
+- Удаление сообщения в чате файл из bucket не убирает. Чтобы снова принимать файлы, увеличьте предел.
+- Ключ хранилища должен уметь читать список файлов bucket. Для R2 это право `Object Read & Write`.
+- Если backend или хранилище не отвечают, файлы не принимаются.
+- Включать после обновления backend: старый backend не знает этой проверки, и загрузка файлов остановится.
 
 Если хранилище недоступно, переписка работает, а вложения не открываются.
 

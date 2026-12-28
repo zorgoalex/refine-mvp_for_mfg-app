@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../common/errors/api-error';
 import type { CurrentUser } from '../../permissions/current-user';
 import { MattermostApiError, type MattermostClient } from './mattermost.client';
 import { messengerEmail } from './messenger-identity';
@@ -21,7 +22,7 @@ const account = (erpId: number, overrides = {}) => ({
   id: `mm${erpId}`, username: 'alice', email: messengerEmail(SECRET, erpId), first_name: 'Алиса', delete_at: 0, ...overrides,
 });
 
-function setup(options: { rows?: unknown[]; settings?: Partial<MessengerSettings> } = {}) {
+function setup(options: { rows?: unknown[]; settings?: Partial<MessengerSettings>; unlimited?: boolean } = {}) {
   const client = {
     findUserByEmail: vi.fn(async (): Promise<unknown> => account(42)),
     listUsers: vi.fn(async (): Promise<unknown[]> => []),
@@ -34,14 +35,16 @@ function setup(options: { rows?: unknown[]; settings?: Partial<MessengerSettings
     savePreferences: vi.fn(async () => undefined),
     revokeSessions: vi.fn(async () => undefined),
     login: vi.fn(async () => session),
+    isSignedIn: vi.fn(async () => true),
   };
   const database = { query: vi.fn(async () => ({ rows: options.rows ?? [row(42)], rowCount: 1 })) };
   const rateLimits = { assertAllowed: vi.fn(async () => undefined) };
+  const storageLimit = { assertRoom: vi.fn(async () => undefined) };
   const clock = { now: 1_000_000 };
   const service = new MessengerService(database as never, rateLimits as never, client as unknown as MattermostClient, {
     enabled: true, publicUrl: `https://${HOST}`, team: 'erp', userSecret: SECRET, sessionTtlSeconds: 172800, ...options.settings,
-  }, () => clock.now);
-  return { service, client, database, rateLimits, clock };
+  }, options.unlimited ? null : storageLimit, () => clock.now);
+  return { service, client, database, rateLimits, storageLimit, clock };
 }
 
 const codeOf = (url: string) => new URL(url).searchParams.get('code');
@@ -119,6 +122,32 @@ describe('MessengerService — entry', () => {
     expect(client.revokeSessions).toHaveBeenCalledWith('mm42');
     client.findUserByEmail.mockRejectedValue(new Error('away'));
     await expect(service.endSessions('42')).resolves.toBeUndefined();
+  });
+});
+
+describe('MessengerService — uploads', () => {
+  it('checks the common limit for a signed-in person', async () => {
+    const { service, client, storageLimit } = setup();
+    await service.admitUpload('tok');
+    expect(client.isSignedIn).toHaveBeenCalledWith('tok');
+    expect(storageLimit.assertRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses strangers and a full storage; a storage that is away is 503', async () => {
+    const { service, client, storageLimit } = setup();
+    await expect(service.admitUpload(undefined)).rejects.toMatchObject({ statusCode: 401 });
+    client.isSignedIn.mockResolvedValueOnce(false);
+    await expect(service.admitUpload('old')).rejects.toMatchObject({ statusCode: 401 });
+    expect(storageLimit.assertRoom).not.toHaveBeenCalled();
+    storageLimit.assertRoom.mockRejectedValueOnce(new ApiError(413, 'MESSENGER_STORAGE_FULL', 'full'));
+    await expect(service.admitUpload('tok')).rejects.toMatchObject({ statusCode: 413 });
+    storageLimit.assertRoom.mockRejectedValueOnce(new Error('Storage listing: 500'));
+    await expect(service.admitUpload('tok')).rejects.toMatchObject({ statusCode: 503 });
+  });
+
+  it('lets everything through without a limit, and nothing while the chat is off', async () => {
+    await expect(setup({ unlimited: true }).service.admitUpload(undefined)).resolves.toBeUndefined();
+    await expect(setup({ settings: { enabled: false } }).service.admitUpload('tok')).rejects.toMatchObject({ statusCode: 404 });
   });
 });
 

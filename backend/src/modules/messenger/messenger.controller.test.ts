@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../common/errors/api-error';
 import { MessengerController } from './messenger.controller';
 
 function response() {
@@ -7,6 +8,8 @@ function response() {
     setHeader: (name: string, value: unknown) => { sent.headers[name] = value; return api; },
     status: (code: number) => { sent.status = code; return api; },
     type: () => api,
+    json: (body: unknown) => { sent.body = JSON.stringify(body); return api; },
+    end: () => api,
     send: (body: string) => { sent.body = body; return api; },
     redirect: (code: number, to: string) => { sent.status = code; sent.redirect = to; },
   };
@@ -39,5 +42,19 @@ describe('MessengerController', () => {
     new MessengerController({ assertMessengerHost } as never).signedOut('chat', api);
     expect(assertMessengerHost).toHaveBeenCalledWith('chat');
     expect(sent.body).toContain("type: 'signed-out'");
+  });
+
+  it('answers the proxy about an upload, a refusal in the form the chat shows', async () => {
+    const admitUpload = vi.fn(async () => undefined);
+    const controller = new MessengerController({ admitUpload } as never);
+    const allowed = response();
+    await controller.admitUpload('MMUSERID=u; MMAUTHTOKEN=tok; MMCSRF=c', allowed.api);
+    expect(admitUpload).toHaveBeenCalledWith('tok');
+    expect(allowed.sent.status).toBe(204);
+    admitUpload.mockRejectedValue(new ApiError(413, 'MESSENGER_STORAGE_FULL', 'Места нет'));
+    const refused = response();
+    await controller.admitUpload(undefined, refused.api);
+    expect(refused.sent.status).toBe(413);
+    expect(JSON.parse(refused.sent.body)).toEqual({ id: 'MESSENGER_STORAGE_FULL', message: 'Места нет', status_code: 413 });
   });
 });

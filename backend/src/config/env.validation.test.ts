@@ -904,6 +904,12 @@ describe('backend env validation', () => {
     expect(() => validateEnv({ ...on, BACKEND_MESSENGER_USER_SECRET: 'x'.repeat(32) })).toThrow(/must differ/);
     expect(() => validateEnv({ ...on, BACKEND_MESSENGER_PUBLIC_URL: 'https://chat.example.test/path' })).toThrow(/must be an origin/);
     expect(() => validateEnv({ ...on, NODE_ENV: 'production', BACKEND_MESSENGER_PUBLIC_URL: 'http://chat.example.test' })).toThrow(/must be https/);
+    expect(validateEnv({ ...on, BACKEND_MESSENGER_STORAGE_LIMIT_GB: '' }).BACKEND_MESSENGER_STORAGE_LIMIT_GB).toBeUndefined();
+    expect(() => validateEnv({ ...on, BACKEND_MESSENGER_STORAGE_LIMIT_GB: '3' })).toThrow(/BACKEND_MESSENGER_S3_BUCKET is required/);
+    expect(validateEnv({
+      ...on, BACKEND_MESSENGER_STORAGE_LIMIT_GB: '3', BACKEND_MESSENGER_S3_URL: 'https://s3.example.test', BACKEND_MESSENGER_S3_REGION: 'auto',
+      BACKEND_MESSENGER_S3_BUCKET: 'chat', BACKEND_MESSENGER_S3_ACCESS_KEY: 'a', BACKEND_MESSENGER_S3_SECRET_KEY: 's',
+    })).toMatchObject({ BACKEND_MESSENGER_STORAGE_LIMIT_GB: 3 });
   });
 
   it('keeps Telegram notifications fail-closed and requires complete bot configuration', () => {

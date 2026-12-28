@@ -2,6 +2,7 @@ import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Query, Req, Res
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { SchemaObject } from '@nestjs/swagger/dist/interfaces/open-api-spec.interface';
 import type { Request, Response } from 'express';
+import { ApiError } from '../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import type { MattermostSession } from './mattermost.client';
 import { MessengerService } from './messenger.service';
@@ -96,6 +97,28 @@ export class MessengerController {
     this.messenger.assertMessengerHost(host);
     response.setHeader('Cache-Control', 'no-store');
     response.status(200).type('text/html; charset=utf-8').send(SIGNED_OUT_PAGE);
+  }
+
+  /**
+   * Asked by the proxy (Traefik ForwardAuth) with the cookies of an upload before the upload reaches the messenger.
+   * A refusal goes to the chat as it is, so it has the form of the messenger's own errors: the chat shows `message`.
+   */
+  @ApiResponse({ status: 204, description: 'The upload may go on' })
+  @ApiResponse({ status: 401, description: 'Not signed in to the chat' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiResponse({ status: 413, description: 'The attachments have reached the common limit (MESSENGER_STORAGE_FULL)' })
+  @ApiResponse({ status: 503, description: 'The messenger or the storage does not answer (MESSENGER_UNAVAILABLE)' })
+  @ApiOperation({ operationId: 'messengerAdmitUpload', summary: 'Hold the attachments of the chat within their limit' })
+  @Get('upload-allowed')
+  async admitUpload(@Headers('cookie') cookies: string | undefined, @Res() response: Response): Promise<void> {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      await this.messenger.admitUpload(/(?:^|;\s*)MMAUTHTOKEN=([^;\s]+)/.exec(cookies ?? '')?.[1]);
+      response.status(204).end();
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      response.status(error.statusCode).json({ id: error.code, message: error.message, status_code: error.statusCode });
+    }
   }
 }
 

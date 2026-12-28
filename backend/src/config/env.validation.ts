@@ -612,6 +612,16 @@ export const envSchema = z
       .optional()
       .transform((value) => value ?? 'erp'),
     /**
+     * The common limit of the chat attachments, in gigabytes (10^9 bytes); empty — no limit. The size is read from the
+     * S3 storage of the messenger, so the BACKEND_MESSENGER_S3_* below are then required.
+     */
+    BACKEND_MESSENGER_STORAGE_LIMIT_GB: z.union([emptyTrimmedStringFromEnv, z.coerce.number().positive().max(100_000)]).optional(),
+    BACKEND_MESSENGER_S3_URL: z.union([z.string().trim().url(), emptyTrimmedStringFromEnv]).optional(),
+    BACKEND_MESSENGER_S3_REGION: optionalTrimmedStringFromEnv,
+    BACKEND_MESSENGER_S3_BUCKET: optionalTrimmedStringFromEnv,
+    BACKEND_MESSENGER_S3_ACCESS_KEY: optionalTrimmedStringFromEnv,
+    BACKEND_MESSENGER_S3_SECRET_KEY: optionalTrimmedStringFromEnv,
+    /**
      * «ЛДСП-работы»: the board of saw orders by production stage. It shows the orders of «Заказы Базис-распила»,
      * so it works only together with BACKEND_ENABLE_BAZIS_SAW_ORDERS. Off — its API answers 503.
      */
@@ -1154,6 +1164,14 @@ export const envSchema = z
           message: 'BACKEND_MESSENGER_PUBLIC_URL must be https in staging/production',
           path: ['BACKEND_MESSENGER_PUBLIC_URL'],
         });
+      }
+      if (env.BACKEND_MESSENGER_STORAGE_LIMIT_GB) {
+        for (const name of ['URL', 'REGION', 'BUCKET', 'ACCESS_KEY', 'SECRET_KEY'] as const) {
+          const key = `BACKEND_MESSENGER_S3_${name}` as const;
+          if (!env[key]) {
+            ctx.addIssue({ code: 'custom', message: `${key} is required when BACKEND_MESSENGER_STORAGE_LIMIT_GB is set`, path: [key] });
+          }
+        }
       }
     }
 

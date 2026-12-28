@@ -16,6 +16,7 @@ import {
   messengerPassword,
   messengerUsername,
 } from './messenger-identity';
+import type { MessengerStorageLimit } from './messenger-storage-limit';
 import { mattermostTheme, type MessengerPalette, messengerPaletteSchema } from './messenger-theme';
 
 export interface MessengerSettings {
@@ -58,6 +59,7 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     private readonly rateLimits: Pick<RateLimitService, 'assertAllowed'>,
     private readonly client: MattermostClient,
     private readonly settings: MessengerSettings,
+    private readonly storageLimit: Pick<MessengerStorageLimit, 'assertRoom'> | null = null,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -115,6 +117,18 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
   assertMessengerHost(host: string | undefined): void {
     this.assertEnabled();
     if (host !== this.publicUrl().host) throw notFound();
+  }
+
+  /** The proxy asks before it lets an upload through to the messenger. Answers only people signed in to the chat. */
+  async admitUpload(sessionToken: string | undefined): Promise<void> {
+    this.assertEnabled();
+    if (!this.storageLimit) return;
+    await this.available(async () => {
+      if (!sessionToken || !await this.client.isSignedIn(sessionToken)) {
+        throw new ApiError(401, 'AUTH_REQUIRED', 'Сеанс чата завершён. Откройте чат из ERP ещё раз.');
+      }
+      await this.storageLimit!.assertRoom();
+    });
   }
 
   isSecure(): boolean {
