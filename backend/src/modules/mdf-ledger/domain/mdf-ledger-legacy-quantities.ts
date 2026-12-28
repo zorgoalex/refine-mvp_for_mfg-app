@@ -20,12 +20,12 @@ const sourceKey = (s: { kind: string; id: string }) => `${s.kind}:${s.id}`;
 
 /** Independent legacy arithmetic, matching the board's exact-ID position path.
  * Visual columns count as production here. */
-export function legacyShadowQuantities(demand: readonly MdfPositionQuantity[], cards: readonly ShadowLegacyCard[], excluded: ReadonlySet<string>) {
+export function legacyShadowQuantities(demand: readonly MdfPositionQuantity[], cards: readonly ShadowLegacyCard[]) {
   const quantities = new Map<string, { cut: number; rolled: number }>();
   const seen = new Set<string>();
   for (const card of cards) {
     const key = sourceKey(card);
-    if (seen.has(key) || excluded.has(key)) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
     for (const member of card.members) {
       if (!member.orderId || !member.detailId) continue;

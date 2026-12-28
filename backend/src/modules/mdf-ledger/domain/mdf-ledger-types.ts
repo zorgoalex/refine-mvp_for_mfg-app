@@ -1,66 +1,58 @@
-// Snapshot types of the MDF ledger core. Adapters (stages 3–4) load them under
-// the command's locks; the core never reads the database. Quantities are pieces.
+// Types of the MDF ledger core: the rows of `mdf_card_progress`, `mdf_bath_reservations` and `mdf_card_states`.
+// The core never reads the database. Quantities are pieces; no row means nothing.
+import type { MdfLedgerCardColumn } from './mdf-ledger-columns';
 
 export type MdfLedgerMode = 'legacy' | 'shadow' | 'active' | 'read_only';
-export type MdfCardKind = 'packet' | 'bazisCutSet' | 'bath' | 'order';
-export type MdfLedgerStage = 'cut' | 'laminated' | 'whole_order';
-export type MdfAllocationState = 'reserved' | 'consumed' | 'released';
+export type MdfCardKind = 'packet' | 'bazisCutSet' | 'bath';
+export type MdfProgressKind = 'cut' | 'cut_whole_order' | 'cut_rework' | 'laminated';
 
-/** One `mdf_card_progress` row with the state of its membership generation. */
-export interface MdfLedgerBalance {
-  progressId: number;
+/** What one card did for one detail. The row belongs to the detail, whatever order the detail is in. */
+export interface MdfProgressRow {
   cardKind: MdfCardKind;
   cardId: string;
   detailId: number;
-  /** Current owner; a transfer changes it, the identity is the detail. */
-  orderId: number;
-  scope: 'position' | 'whole_order';
-  membershipGeneration: number;
-  membershipOpen: boolean;
-  stage: MdfLedgerStage;
+  kind: MdfProgressKind;
+  /** Rework round of the work; null = ordinary work. */
   roundId: number | null;
-  isRework: boolean;
-  doneQty: number;
-}
-
-export interface MdfLedgerAllocation {
-  allocationId: number;
-  progressId: number;
-  detailId: number;
-  orderId: number;
-  bathId: string;
   qty: number;
-  state: MdfAllocationState;
-  /** Row version, bound into the preview digest. */
-  version?: number;
 }
 
-export interface MdfBathItem {
-  orderId: number;
-  detailId: number;
-  quantity: number;
-  /** Owner order is open (not issued/finished/deleted). Closed items carry no demand (R4.5). */
-  orderOpen: boolean;
+export interface MdfReservation { bathId: number; detailId: number; qty: number }
+
+export interface MdfCardState {
+  cardKind: MdfCardKind;
+  cardId: string;
+  /** Column and open rounds of a card held by a rework round; both empty when it is not held. */
+  heldColumn: MdfLedgerCardColumn | null;
+  heldRoundIds: number[];
+  /** A bath returned to `baths`: takes no pieces until it is moved again. */
+  noRefill: boolean;
 }
 
-/** The selected vacuum cut result of a bath card (R3.4). */
-export interface MdfBathSnapshot {
-  bathId: string;
-  createdAt: string;
-  /** Composition fully loaded (every placement resolved to a live detail). */
-  complete: boolean;
-  items: readonly MdfBathItem[];
-  /** Open hold episode with `cardHeld`: obligations are untouchable. */
-  frozen: boolean;
-  /** Returned from `baths_ready` to `baths`: no automatic reservation until a forward action. */
-  autoReserveBlocked: boolean;
-  /** Open hold episode of the bath card, bound into the preview digest. */
-  episodeId?: number | null;
+export interface MdfDetailTotals { cut: number; laminated: number }
+
+/** Ordinary work per detail. Files add up; «весь заказ» marks of several files describe the same pieces, so only the
+ * largest counts, and only above the files. Round and rework work is never supply. */
+export function detailTotals(rows: Iterable<MdfProgressRow>): Map<number, MdfDetailTotals> {
+  const totals = new Map<number, MdfDetailTotals>();
+  const declared = new Map<number, number>();
+  for (const row of rows) {
+    if (row.roundId !== null || row.kind === 'cut_rework') continue;
+    const qty = assertPieces(row.qty);
+    const total = totals.get(row.detailId) ?? { cut: 0, laminated: 0 };
+    totals.set(row.detailId, total);
+    if (row.kind === 'cut') total.cut += qty;
+    else if (row.kind === 'laminated') total.laminated += qty;
+    else declared.set(row.detailId, Math.max(declared.get(row.detailId) ?? 0, qty));
+  }
+  for (const [detailId, qty] of declared) {
+    const total = totals.get(detailId)!;
+    total.cut = Math.max(total.cut, qty);
+  }
+  return totals;
 }
 
 export function assertPieces(value: number, code = 'INVALID_MDF_QUANTITY'): number {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error(code);
   return value;
 }
-
-export const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

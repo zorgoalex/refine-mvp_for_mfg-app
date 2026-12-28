@@ -114,7 +114,7 @@ describe('MDF order quantity accounting regressions', () => {
           ({ orderId: i.matchOrderId!, detailId: i.matchDetailId!, quantity: i.quantity })) })),
         ...baths.map(v => ({ kind: 'bath' as const, id: v.bathCardId, column: 'baths_laminated', members: v.items.map(i =>
           ({ orderId: i.orderId!, detailId: i.detailId!, quantity: i.quantity })) })),
-      ], new Set());
+      ]);
       const sum = (key: 'cut' | 'rolled' | 'remaining' | 'creditedCut' | 'creditedRolled') => actual.reduce((n,p) => n+p[key], 0);
       expect({ cut: sum('cut'), rolled: sum('rolled'), remaining: sum('remaining'), creditedCut: sum('creditedCut'), creditedRolled: sum('creditedRolled') })
         .toEqual({ cut: expected.cutDetails, rolled: expected.rolledDetails, remaining: expected.remainingDetails,

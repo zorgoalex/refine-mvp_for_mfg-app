@@ -2,8 +2,8 @@
 
 The MDF board is calculated by the existing synchronous code. This document
 covers the engine storage, the mode fence of MDF commands, the pinned rule
-dispatch and the published-board route. The current accounting reconstructor is
-described in `mdf-ledger-shadow.md`.
+dispatch and the published-board route. The accounting tables and their shadow
+reconstructor are described in `mdf-ledger-shadow.md`.
 
 ## Mode fence
 

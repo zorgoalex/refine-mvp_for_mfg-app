@@ -11,7 +11,7 @@ describe('legacy board quantities', () => {
       { kind: 'bazisCutSet' as const, id: 'b', column: 'completed', members: [member(3)] },
       { kind: 'bath' as const, id: 'v', column: 'baths_laminated', members: [member(3, 12)] },
     ];
-    expect(legacyShadowQuantities(demand, [...cards, cards[0]], new Set())).toMatchObject([
+    expect(legacyShadowQuantities(demand, [...cards, cards[0]])).toMatchObject([
       { cut: 5, rolled: 0, remaining: 0 }, { cut: 0, rolled: 3, remaining: 0 },
     ]);
   });

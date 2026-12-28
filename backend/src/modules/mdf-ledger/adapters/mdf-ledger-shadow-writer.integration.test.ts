@@ -3,245 +3,143 @@ import { readFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { TransactionClient } from '../../../database/database.types';
-import { shadowComponents } from '../domain/mdf-ledger-shadow-components';
-import type { ShadowProofs } from '../domain/mdf-ledger-shadow-facts';
-import type { ShadowDetail, ShadowSnapshot } from '../domain/mdf-ledger-shadow-types';
-import { enterShadowWrite, ShadowWriteForbidden, writeShadowBatch, type ShadowComponentOutcome } from './mdf-ledger-shadow-writer';
+import type { MdfCardState, MdfProgressRow } from '../domain/mdf-ledger-types';
+import { loadShadowLedger } from './mdf-ledger-shadow-ledger';
+import { enterShadowWrite, ShadowWriteForbidden, writeShadowState, type ShadowTarget } from './mdf-ledger-shadow-writer';
 
 /**
- * The write phase on real PostgreSQL (migrations 315 + 316 in a disposable schema): seeding, idempotency, lamination
- * attribution and quarantine, a detail transfer with a live reservation (reset), a revocation under lamination (reset),
- * a rework change and the mode guard. Snapshots are synthetic: the live read phase is covered by the service test.
+ * The write phase and the ledger reader on real PostgreSQL (migrations 315, 316, 324 in a disposable schema): what is
+ * written is read back, only the difference is written, and a refused or failed write leaves everything as it was. How
+ * the target is computed is covered by the domain tests.
  */
 const enabled = process.env.MDF_ENGINE_INTEGRATION === '1';
-const migrations = ['315_mdf_ledger_foundation.sql', '316_mdf_ledger_shadow.sql']
+const migrations = ['315_mdf_ledger_foundation.sql', '316_mdf_ledger_shadow.sql', '324_mdf_ledger_detail_totals.sql']
   .map((file) => readFileSync(new URL(`../../../../db/migrations/${file}`, import.meta.url), 'utf8'));
 
-const detail = (detailId: number, fields: Partial<ShadowDetail> = {}): ShadowDetail => ({
-  detailId, orderId: 1, orderOpen: true, quantity: 2, stageRank: 10, laminatedBy: null, fingerprint: 'f', mdf: true, rounds: [], ...fields,
-});
-const snapshot = (fields: Partial<ShadowSnapshot> = {}): ShadowSnapshot => ({
-  snapshotAt: '2026-12-16T00:00:00Z', details: new Map([[1, detail(1)]]),
-  packets: [{ packetId: '100', sourceVersion: 1, createdAt: '2026-12-01T00:00:00Z', rework: false, items: [{ detailId: 1, quantity: 2 }],
-    unresolvedCount: 0, wholeOrderIds: [], completed: true, returned: false, versions: [] }],
-  bazisSets: [], baths: [{ bathId: '7', createdAt: '2026-12-02T00:00:00Z', complete: true, items: [{ detailId: 1, orderId: 1, quantity: 2 }] }],
-  manualMoves: [], facts: [], thresholds: { packed: 50, laminated: 30, issued: 90 }, ...fields,
-});
-const proofs = (cut: Record<string, Record<number, number>>, baths: Record<string, boolean> = {}, revoked: Record<string, number[]> = {}): ShadowProofs => ({
-  cards: new Map(Object.entries(cut).map(([key, qty]) => [key as `packet:${string}`, {
-    confirmed: new Map(Object.entries(qty).map(([d, q]) => [Number(d), { qty: q, factId: `f-${key}-${q}`, at: '2026-12-03T00:00:00Z',
-      steps: [{ qty: q, factId: `f-${key}-${q}`, at: '2026-12-03T00:00:00Z', source: 'auto' as const }] }])),
-    revoked: new Map((revoked[key] ?? []).map((d) => [d, `r-${key}`])), unprovable: false, completed: true,
-  }])),
-  baths: new Map(Object.entries(baths).map(([id, laminated]) => [id, { laminated, unprovable: false, withdrawn: !laminated, autoReserveBlocked: false }])),
+const row = (fields: Partial<MdfProgressRow> = {}): MdfProgressRow =>
+  ({ cardKind: 'packet', cardId: '100', detailId: 1, kind: 'cut', roundId: null, qty: 2, ...fields });
+const state = (fields: Partial<MdfCardState> = {}): MdfCardState =>
+  ({ cardKind: 'packet', cardId: '100', heldColumn: null, heldRoundIds: [], noRefill: false, ...fields });
+const target = (fields: Partial<ShadowTarget> = {}): ShadowTarget => ({
+  rows: [row(), row({ kind: 'cut_rework', roundId: 5, qty: 1 }), row({ cardKind: 'bath', cardId: '7', kind: 'laminated', qty: 1 })],
+  reservations: [{ bathId: 7, detailId: 1, qty: 1 }, { bathId: 8, detailId: 1, qty: 1 }],
+  cardStates: [state({ heldColumn: 'completed', heldRoundIds: [5, 6] }), state({ cardKind: 'bath', cardId: '7', noRefill: true })],
+  sourceStates: [{ kind: 'packet', id: '100', state: { confirmed: {}, completed: true } }],
+  snapshotAt: '2026-12-16T00:00:00.000Z', ...fields,
 });
 
 describe.skipIf(!enabled)('MDF ledger shadow write phase on real PostgreSQL', { timeout: 120_000 }, () => {
   const schema = `e2e_mdf_ledger_writer_${randomUUID().replaceAll('-', '')}`;
+  // Without public: DROP … IF EXISTS of 324 would otherwise find the ledger of the shared test database there.
   const connection = {
     host: process.env.PG_TAILSCALE_BIND_IP || process.env.PG_BIND_IP || '127.0.0.1',
     database: process.env.PG_DB, user: process.env.PG_USER, password: process.env.PG_PASSWORD, connectionTimeoutMillis: 5000,
-    options: `-c search_path=${schema},public -c statement_timeout=20000 -c jit=off`,
+    options: `-c search_path=${schema} -c statement_timeout=20000 -c jit=off`,
   };
-  const admin = new Client({ ...connection, options: '-c statement_timeout=20000 -c jit=off' });
+  const admin = new Client(connection);
   const client = new Client(connection);
-  const tx = { query: (text: string, params?: readonly unknown[]) => client.query(text, params as unknown[]), raw: client } as unknown as TransactionClient;
-  let run = 0;
+  const tx = { query: (text: string, params?: readonly unknown[]) => client.query(text, params as unknown[]) } as unknown as TransactionClient;
 
-  const modeVersion = async () => Number((await admin.query(`SELECT version FROM ${schema}.mdf_ledger_mode`)).rows[0].version);
-  async function write(s: ShadowSnapshot, p: ShadowProofs, version?: number): Promise<ShadowComponentOutcome[]> {
-    run = Number((await admin.query(`INSERT INTO ${schema}.mdf_ledger_shadow_runs DEFAULT VALUES RETURNING run_id`)).rows[0].run_id);
-    const v = version ?? await modeVersion();
+  const modeVersion = async () => Number((await admin.query('SELECT version FROM mdf_ledger_mode')).rows[0].version);
+  const startRun = async () => Number((await admin.query('INSERT INTO mdf_ledger_shadow_runs DEFAULT VALUES RETURNING run_id')).rows[0].run_id);
+  async function write(t: ShadowTarget, options: { version?: number; runId?: number } = {}) {
+    const version = options.version ?? await modeVersion();
+    const runId = options.runId ?? await startRun();
     await client.query('BEGIN');
     try {
-      await enterShadowWrite(tx, run, 0, v);
-      const outcomes = await writeShadowBatch(tx, { runId: run, snapshot: s, proofs: p, facts: [], keepFactsSince: '2026-12-01T00:00:00Z',
-        actorUserId: 1, held: new Set(), modeVersion: v }, shadowComponents(s, (await ledgerEdges())));
+      await enterShadowWrite(tx, runId, version);
+      await writeShadowState(tx, version, t);
       await client.query('COMMIT');
-      return outcomes;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    }
+    } catch (error) { await client.query('ROLLBACK'); throw error; }
   }
-  const ledgerEdges = async () => (await admin.query(`SELECT card_kind, card_id, detail_id::int FROM ${schema}.mdf_card_membership
-    WHERE closed_at IS NULL AND card_kind <> 'order'`)).rows.map((r) => ({ card: `${r.card_kind}:${r.card_id}` as `packet:${string}`, detailId: r.detail_id }));
-  const rows = async (sql: string) => (await admin.query(sql.replaceAll('$S', schema))).rows;
-  const allocations = () => rows(`SELECT order_id::int, bath_cut_result_id::text AS bath, qty, state FROM $S.mdf_supply_allocations
-    WHERE state <> 'released' ORDER BY allocation_id`);
+  /** Every ledger row with its version, times and physical place: a rewritten row is seen even when it looks the same. */
+  const stored = async () => (await admin.query(`SELECT
+    (SELECT jsonb_agg(to_jsonb(t) || jsonb_build_object('at', t.ctid::text) ORDER BY t.ctid) FROM mdf_card_progress t) AS progress,
+    (SELECT jsonb_agg(to_jsonb(t) || jsonb_build_object('at', t.ctid::text) ORDER BY t.ctid) FROM mdf_bath_reservations t) AS reservations,
+    (SELECT jsonb_agg(to_jsonb(t) || jsonb_build_object('at', t.ctid::text) ORDER BY t.ctid) FROM mdf_card_states t) AS states,
+    (SELECT jsonb_agg(to_jsonb(t) || jsonb_build_object('at', t.ctid::text) ORDER BY t.ctid) FROM mdf_ledger_shadow_source_state t) AS sources`)).rows[0];
+  /** A row that was only locked keeps its place and version; its `xmax` shows the lock. */
+  const locks = async () => (await admin.query(`SELECT 'progress' AS t, ctid::text, xmax::text FROM mdf_card_progress
+    UNION ALL SELECT 'reservations', ctid::text, xmax::text FROM mdf_bath_reservations UNION ALL SELECT 'states', ctid::text, xmax::text FROM mdf_card_states
+    UNION ALL SELECT 'sources', ctid::text, xmax::text FROM mdf_ledger_shadow_source_state ORDER BY 1, 2`)).rows;
 
   beforeAll(async () => {
     await admin.connect(); await client.connect();
     await admin.query(`CREATE SCHEMA ${schema}`);
-    await admin.query(`SET search_path=${schema},public`);
     for (const sql of migrations) await admin.query(sql);
   }, 120_000);
   beforeEach(async () => {
-    await admin.query(`UPDATE ${schema}.mdf_ledger_mode SET mode = 'shadow' WHERE mode <> 'shadow'`);
-    await admin.query('BEGIN');
-    await admin.query("SELECT set_config('mdf_ledger.writer', 'seed', true)");
-    await admin.query(`TRUNCATE ${schema}.mdf_ledger_detail_owners, ${schema}.mdf_card_membership, ${schema}.mdf_card_progress,
-      ${schema}.mdf_card_evidence, ${schema}.mdf_supply_allocations, ${schema}.mdf_reattribution_ops, ${schema}.mdf_card_states,
-      ${schema}.mdf_card_hold_episodes, ${schema}.mdf_card_hold_reasons, ${schema}.mdf_quarantine, ${schema}.mdf_ledger_shadow_source_state CASCADE`);
-    await admin.query('COMMIT');
+    await admin.query("UPDATE mdf_ledger_mode SET mode = 'shadow' WHERE mode <> 'shadow'");
+    await write(target({ rows: [], reservations: [], cardStates: [], sourceStates: [] }));
   });
   afterAll(async () => {
     await client.end();
     try {
-      await admin.query(`SET search_path=public; DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       expect((await admin.query('SELECT 1 FROM pg_namespace WHERE nspname=$1', [schema])).rows).toHaveLength(0);
     } finally { await admin.end(); }
   }, 120_000);
 
-  it('seeds a confirmed packet and reserves its supply for the bath; a second run with the same proofs writes nothing', async () => {
-    const outcomes = await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }));
-    expect(outcomes.map((o) => o.status)).toEqual(['ok']);
-    expect(outcomes[0]!.status === 'ok' && outcomes[0]!.view.cards.map((c) => [c.card, c.column])).toEqual([
-      ['bath:7', 'baths_ready'], ['packet:100', 'completed']]);
-    expect(await allocations()).toEqual([{ order_id: 1, bath: '7', qty: 2, state: 'reserved' }]);
-    const evidence = await rows('SELECT origin_key, kind, system_reason FROM $S.mdf_card_evidence');
-    expect(evidence).toEqual([{ origin_key: 'shadow:packet:100:1:1:seed:f-packet:100-2', kind: 'seed', system_reason: 'shadow_reconstructor' }]);
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }));
-    expect(await rows('SELECT count(*)::int AS n FROM $S.mdf_card_evidence')).toEqual([{ n: 1 }]);
-    expect(await allocations()).toEqual([{ order_id: 1, bath: '7', qty: 2, state: 'reserved' }]);
+  it('the reader returns what was written; the same target again touches no row', async () => {
+    await write(target());
+    const ledger = await loadShadowLedger(tx, await modeVersion());
+    expect(ledger.rows).toHaveLength(3);
+    expect(ledger.rows).toEqual(expect.arrayContaining([...target().rows]));
+    expect(ledger.reservations).toEqual(expect.arrayContaining([...target().reservations]));
+    expect([...ledger.cardStates.values()]).toEqual(expect.arrayContaining([...target().cardStates]));
+    expect([...ledger.sourceStates.entries()]).toEqual([['packet:100', { confirmed: {}, completed: true }]]);
+    expect(ledger.cursor).toBe('2026-12-16T00:00:00.000Z');
+
+    const before = [await stored(), await locks()];
+    await write(target());
+    expect([await stored(), await locks()]).toEqual(before);
   });
 
-  it('R2.3: lamination consumes the proven supply; lamination without cut is quarantined and resolved by a later cut', async () => {
-    const s = snapshot({ details: new Map([[1, detail(1)], [2, detail(2)]]),
-      baths: [snapshot().baths[0]!, { bathId: '8', createdAt: '2026-12-02T00:00:00Z', complete: true, items: [{ detailId: 2, orderId: 1, quantity: 2 }] }] });
-    await write(s, proofs({ 'packet:100': { 1: 2 } }, { 7: true, 8: true }));
-    expect(await allocations()).toEqual([{ order_id: 1, bath: '7', qty: 2, state: 'consumed' }]);
-    expect(await rows("SELECT detail_id::int, reason, card_id FROM $S.mdf_quarantine WHERE resolved_at IS NULL"))
-      .toEqual([{ detail_id: 2, reason: 'unattributed_lamination', card_id: '8' }]);
-    const withCut = { ...s, packets: [...s.packets, { ...s.packets[0]!, packetId: '101', items: [{ detailId: 2, quantity: 2 }] }] };
-    await write(withCut, proofs({ 'packet:100': { 1: 2 }, 'packet:101': { 2: 2 } }, { 7: true, 8: true }));
-    expect(await rows('SELECT count(*)::int AS n FROM $S.mdf_quarantine WHERE resolved_at IS NULL')).toEqual([{ n: 0 }]);
-    expect((await allocations()).map((a) => [a.bath, a.state])).toEqual([['7', 'consumed'], ['8', 'consumed']]);
+  it('writes the difference: changed rows change, absent rows go, the rest and the source states stay', async () => {
+    await write(target());
+    const before = await stored();
+    await write(target({ rows: [row({ qty: 1 }), row({ cardKind: 'bath', cardId: '7', kind: 'laminated', qty: 1 })],
+      reservations: [{ bathId: 7, detailId: 1, qty: 2 }], cardStates: [state({ heldColumn: 'completed', heldRoundIds: [5] })],
+      sourceStates: [] }));
+    const ledger = await loadShadowLedger(tx, await modeVersion());
+    expect(ledger.rows).toHaveLength(2);
+    expect(ledger.rows).toEqual(expect.arrayContaining([row({ qty: 1 }), row({ cardKind: 'bath', cardId: '7', kind: 'laminated', qty: 1 })]));
+    expect(ledger.reservations).toEqual([{ bathId: 7, detailId: 1, qty: 2 }]);
+    expect([...ledger.cardStates.values()]).toEqual([state({ heldColumn: 'completed', heldRoundIds: [5] })]);
+    expect([...ledger.sourceStates.keys()]).toEqual(['packet:100']);
+
+    const after = await stored();
+    const lamination = (s: typeof before) => s.progress.find((p: { kind: string }) => p.kind === 'laminated');
+    expect(lamination(after)).toEqual(lamination(before));
+    // The version of a card state counts its changes.
+    expect(after.states.map((s: { card_id: string; version: number }) => [s.card_id, s.version])).toEqual([['100', 2]]);
   });
 
-  it('R3.6: a detail moved to another order with a live reservation is reset, transferred and seeded again', async () => {
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }));
-    const moved = snapshot({ details: new Map([[1, detail(1, { orderId: 2 })]]),
-      baths: [{ ...snapshot().baths[0]!, items: [{ detailId: 1, orderId: 2, quantity: 2 }] }] });
-    const outcomes = await write(moved, proofs({ 'packet:100': { 1: 2 } }));
-    // codex r1-12: the reset on the normal path is reported.
-    expect(outcomes.map((o) => [o.status, 'resetReason' in o ? o.resetReason : null])).toEqual([['reset', 'MDF_SHADOW_OWNER_CHANGED']]);
-    expect(await rows('SELECT order_id::int FROM $S.mdf_ledger_detail_owners')).toEqual([{ order_id: 2 }]);
-    expect(await allocations()).toEqual([{ order_id: 2, bath: '7', qty: 2, state: 'reserved' }]);
-    expect(await rows(`SELECT membership_generation, close_reason FROM $S.mdf_card_membership WHERE card_kind = 'packet' ORDER BY 1`))
-      .toEqual([{ membership_generation: 1, close_reason: 'shadow_reset' }, { membership_generation: 2, close_reason: null }]);
+  it('a write that fails half-way leaves the rows, the source states and the cursor as they were', async () => {
+    await write(target());
+    const before = await stored();
+    // The reservation breaks the check of its table after the progress rows are already written.
+    await expect(write(target({ rows: [row({ qty: 9 })], reservations: [{ bathId: 7, detailId: 1, qty: 0 }],
+      snapshotAt: '2026-12-17T00:00:00.000Z' }))).rejects.toMatchObject({ code: '23514' });
+    expect(await stored()).toEqual(before);
   });
 
-  it('R2.5: a revocation under a laminated bath resets the component; the lamination stays quarantined without cut', async () => {
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }, { 7: true }));
-    const outcomes = await write(snapshot(), proofs({ 'packet:100': {} }, { 7: true }, { 'packet:100': [1] }));
-    expect(outcomes.map((o) => o.status)).toEqual(['reset']);
-    expect(await allocations()).toEqual([]);
-    expect(await rows("SELECT detail_id::int, reason FROM $S.mdf_quarantine WHERE resolved_at IS NULL"))
-      .toEqual([{ detail_id: 1, reason: 'unattributed_lamination' }]);
+  it('a run marked aborted by a newer one and a mode that changed since the read write nothing', async () => {
+    const before = await stored();
+    const fenced = await startRun();
+    await admin.query("UPDATE mdf_ledger_shadow_runs SET status = 'aborted', finished_at = now() WHERE run_id = $1", [fenced]);
+    await expect(write(target(), { runId: fenced })).rejects.toThrow(new ShadowWriteForbidden('MDF_SHADOW_RUN_FENCED'));
+
+    const version = await modeVersion();
+    await admin.query("UPDATE mdf_ledger_mode SET mode = 'legacy'");
+    await expect(write(target())).rejects.toBeInstanceOf(ShadowWriteForbidden);
+    await admin.query("UPDATE mdf_ledger_mode SET mode = 'shadow'");
+    await expect(write(target(), { version })).rejects.toThrow(new ShadowWriteForbidden('MDF_SHADOW_MODE_CHANGED'));
+    expect(await stored()).toEqual(before);
   });
 
-  it('agy r1-1: a laminated bath packed later keeps its lamination and consumed supply (no withdrawal)', async () => {
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }, { 7: true }));
-    const packed = proofs({ 'packet:100': { 1: 2 } });
-    packed.baths.set('7', { laminated: false, unprovable: false, withdrawn: false, autoReserveBlocked: false });
-    expect((await write(snapshot({ details: new Map([[1, detail(1, { stageRank: 50 })]]) }), packed)).map((o) => o.status)).toEqual(['ok']);
-    expect(await allocations()).toEqual([{ order_id: 1, bath: '7', qty: 2, state: 'consumed' }]);
-    expect(await rows(`SELECT done_qty FROM $S.mdf_card_progress WHERE card_kind = 'bath' AND stage = 'laminated'`)).toEqual([{ done_qty: 2 }]);
-  });
-
-  it('codex r2-2: a recorded lamination survives a reset of its component (owner change elsewhere)', async () => {
-    const s0 = snapshot({ details: new Map([[1, detail(1)], [2, detail(2)]]),
-      packets: [{ ...snapshot().packets[0]!, items: [{ detailId: 1, quantity: 2 }, { detailId: 2, quantity: 1 }] }] });
-    await write(s0, proofs({ 'packet:100': { 1: 2, 2: 1 } }, { 7: true }));
-    const packed = proofs({ 'packet:100': { 1: 2, 2: 1 } });
-    packed.baths.set('7', { laminated: false, unprovable: false, withdrawn: false, autoReserveBlocked: false });
-    // Detail 2 (same component through the packet) moves to order 2: reset; detail 1 is packed, its bath stays laminated.
-    const s1 = snapshot({ ...s0, details: new Map([[1, detail(1, { stageRank: 50 })], [2, detail(2, { orderId: 2 })]]) });
-    expect((await write(s1, packed)).map((o) => o.status)).toEqual(['reset']);
-    expect(await allocations()).toEqual([{ order_id: 1, bath: '7', qty: 2, state: 'consumed' }]);
-  });
-
-  it('codex r2-13/14: a fenced run (marked aborted) or a changed mode version writes nothing', async () => {
-    const v = await modeVersion();
-    await admin.query(`UPDATE ${schema}.mdf_ledger_mode SET mode = 'legacy'`);
-    await admin.query(`UPDATE ${schema}.mdf_ledger_mode SET mode = 'shadow'`);
-    await expect(write(snapshot(), proofs({ 'packet:100': { 1: 2 } }), v)).rejects.toBeInstanceOf(ShadowWriteForbidden);
-    run = Number((await admin.query(`INSERT INTO ${schema}.mdf_ledger_shadow_runs DEFAULT VALUES RETURNING run_id`)).rows[0].run_id);
-    await admin.query(`UPDATE ${schema}.mdf_ledger_shadow_runs SET status = 'aborted', finished_at = now() WHERE run_id = $1`, [run]);
-    await client.query('BEGIN');
-    await expect(enterShadowWrite(tx, run, 0, await modeVersion())).rejects.toBeInstanceOf(ShadowWriteForbidden);
-    await client.query('ROLLBACK');
-    expect(await rows('SELECT count(*)::int AS n FROM $S.mdf_card_membership')).toEqual([{ n: 0 }]);
-  });
-
-  it('codex r4-1: a direct move takes the piece from a bath with a recorded stage lamination; no quarantine', async () => {
-    const one = snapshot({ details: new Map([[1, detail(1, { quantity: 1 })]]),
-      packets: [{ ...snapshot().packets[0]!, items: [{ detailId: 1, quantity: 1 }] }],
-      baths: [{ ...snapshot().baths[0]!, items: [{ detailId: 1, orderId: 1, quantity: 1 }] },
-        { bathId: '8', createdAt: '2026-12-03T00:00:00Z', complete: true, items: [{ detailId: 1, orderId: 1, quantity: 1 }] }] });
-    await write(one, proofs({ 'packet:100': { 1: 1 } }, { 7: true }));
-    expect((await allocations()).map((a) => [a.bath, a.state])).toEqual([['7', 'consumed']]);
-    const moved = proofs({ 'packet:100': { 1: 1 } }, { 8: true });
-    moved.baths.set('7', { laminated: false, unprovable: false, withdrawn: true, displaced: true, autoReserveBlocked: false });
-    await write(one, moved);
-    expect((await allocations()).map((a) => [a.bath, a.state])).toEqual([['8', 'consumed']]);
-    expect(await rows('SELECT count(*)::int AS n FROM $S.mdf_quarantine WHERE resolved_at IS NULL')).toEqual([{ n: 0 }]);
-  });
-
-  it('codex/agy r5-1: an older bath that only reserved the piece gives it to a bath laminated later; stable on rerun', async () => {
-    const one = snapshot({ details: new Map([[1, detail(1, { quantity: 2 })]]),
-      packets: [{ ...snapshot().packets[0]!, items: [{ detailId: 1, quantity: 1 }] }],
-      baths: [{ ...snapshot().baths[0]!, items: [{ detailId: 1, orderId: 1, quantity: 1 }] },
-        { bathId: '8', createdAt: '2026-12-03T00:00:00Z', complete: true, items: [{ detailId: 1, orderId: 1, quantity: 1 }] }] });
-    await write(one, proofs({ 'packet:100': { 1: 1 } }));
-    expect((await allocations()).map((a) => [a.bath, a.state])).toEqual([['7', 'reserved']]);
-    for (let i = 0; i < 2; i++) {
-      await write(one, proofs({ 'packet:100': { 1: 1 } }, { 8: true }));
-      expect((await allocations()).map((a) => [a.bath, a.state])).toEqual([['8', 'consumed']]);
-      expect(await rows('SELECT count(*)::int AS n FROM $S.mdf_quarantine WHERE resolved_at IS NULL')).toEqual([{ n: 0 }]);
-    }
-  });
-
-  it('codex r5-3: a lamination return raises the bath balance generation', async () => {
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }, { 7: true }));
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }, { 7: false }));
-    expect(await rows(`SELECT balance_generation FROM $S.mdf_card_membership WHERE card_kind = 'bath' AND closed_at IS NULL`))
-      .toEqual([{ balance_generation: 2 }]);
-    expect(await rows(`SELECT e.kind, e.balance_generation FROM $S.mdf_card_evidence e JOIN $S.mdf_card_progress p USING (progress_id)
-      WHERE p.card_kind = 'bath' ORDER BY e.evidence_id`)).toEqual([{ kind: 'lamination_confirm', balance_generation: 1 },
-      { kind: 'revoke', balance_generation: 2 }]);
-  });
-
-  it('codex r3-9: an incomplete bath held by a round is reported as a conflict, never reset in a loop', async () => {
-    const round = [{ roundId: 5, addedAt: '2026-12-01T00:00:00Z', closedAt: null, closeReason: null }];
-    const held = snapshot({ details: new Map([[1, detail(1, { rounds: round })]]),
-      baths: [{ ...snapshot().baths[0]!, complete: false }] });
-    const outcomes: string[] = [];
-    const episodes = () => rows(`SELECT count(*)::int AS n FROM $S.mdf_card_hold_episodes`);
-    outcomes.push(...(await write(held, proofs({ 'packet:100': { 1: 2 } }))).map((o) => o.status));
-    const afterFirst = await episodes(); // the packet and the bath, both held by the detail in the round
-    for (let i = 0; i < 2; i++) outcomes.push(...(await write(held, proofs({ 'packet:100': { 1: 2 } }))).map((o) => o.status));
-    expect(outcomes[0]).toBe('ok');
-    expect(outcomes.slice(1)).not.toContain('reset');
-    expect(await rows(`SELECT max(membership_generation)::int AS g FROM $S.mdf_card_membership`)).toEqual([{ g: 1 }]);
-    expect(await episodes()).toEqual(afterFirst);
-  });
-
-  it('R2.2: a rework designation change closes the membership generation and opens the next one', async () => {
-    await write(snapshot(), proofs({ 'packet:100': { 1: 2 } }));
-    const rework = snapshot({ packets: [{ ...snapshot().packets[0]!, rework: true }] });
-    expect((await write(rework, proofs({ 'packet:100': { 1: 2 } }))).map((o) => o.status)).toEqual(['ok']);
-    expect(await rows(`SELECT membership_generation, is_rework, close_reason FROM $S.mdf_card_membership WHERE card_kind = 'packet' ORDER BY 1`))
-      .toEqual([{ membership_generation: 1, is_rework: false, close_reason: 'rework_changed' },
-        { membership_generation: 2, is_rework: true, close_reason: null }]);
-    // Rework work is not supply: the bath lost its reservation.
-    expect(await allocations()).toEqual([]);
-  });
-
-  it('the mode guard: after `legacy` the batch stops with ShadowWriteForbidden and writes nothing', async () => {
-    await admin.query(`UPDATE ${schema}.mdf_ledger_mode SET mode = 'legacy'`);
-    await expect(write(snapshot(), proofs({ 'packet:100': { 1: 2 } }))).rejects.toBeInstanceOf(ShadowWriteForbidden);
-    expect(await rows('SELECT count(*)::int AS n FROM $S.mdf_card_membership')).toEqual([{ n: 0 }]);
+  it('a cursor of another mode version is void: the history is read again', async () => {
+    await write(target());
+    expect((await loadShadowLedger(tx, await modeVersion() + 1)).cursor).toBeNull();
   });
 });
