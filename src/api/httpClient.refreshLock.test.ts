@@ -141,9 +141,26 @@ describe('refresh cookie rotation across tabs', () => {
     }));
     const tab = await openTab();
     tab.authSession.setAccessToken(jwt);
-    await expect(tab.httpClient.post('/api/v1/payments', { amount: 1 })).rejects.toMatchObject({ status: 401 });
+    await expect(tab.httpClient.post('/api/v1/payments', { amount: 1 })).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CHANGED', status: 409 });
     expect(payments).toEqual(moment === 'before the request' ? [] : [`Bearer ${jwt}`]);
-    expect(tab.expired).toHaveBeenCalledTimes(1);
-    expect(tab.authSession.getAccessToken()).toBeNull();
+    // The tab openly becomes the user whose session the browser holds; it is not thrown out.
+    expect(tab.authSession.getUser()?.id).toBe('2');
+    expect(tab.expired).not.toHaveBeenCalled();
+  });
+
+  it('a request of a tab without a known user yet (cookie-only start) goes on after the refresh', async () => {
+    const server = refreshServer(() => '2');
+    const sent: Array<string | null> = [];
+    vi.stubGlobal('navigator', { locks: sharedLocks() });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/auth/refresh')) { const answer = server.fetchMock(); await Promise.resolve(); server.respond(); return answer; }
+      const token = new Headers(init?.headers).get('Authorization');
+      sent.push(token);
+      return new Response('{}', { status: token === 'Bearer token-2' ? 200 : 401, headers: { 'Content-Type': 'application/json' } });
+    }));
+    const tab = await openTab();
+    tab.authSession.clear();
+    await expect(tab.httpClient.get('/api/v1/auth/me')).resolves.toEqual({});
+    expect(sent.at(-1)).toBe('Bearer token-2');
   });
 });

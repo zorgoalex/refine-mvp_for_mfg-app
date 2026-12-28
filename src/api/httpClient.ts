@@ -40,7 +40,6 @@ export function buildApiUrl(path: string): string {
 export async function refreshAuthSession(): Promise<RefreshResponse> {
   if (!refreshPromise) {
     const sessionVersionAtStart = authSession.getAccessTokenVersion();
-    const userAtStart = authSession.getUser();
     refreshPromise = withRefreshLock(async () => {
       // A login or logout may have happened while another tab held the lock: do not rotate its cookie.
       if (authSession.getAccessTokenVersion() !== sessionVersionAtStart) throw refreshSupersededError();
@@ -76,16 +75,6 @@ export async function refreshAuthSession(): Promise<RefreshResponse> {
         }
         if (authSession.getAccessTokenVersion() !== sessionVersionAtStart) {
           throw refreshSupersededError();
-        }
-
-        // Another tab signed in as someone else: the shared cookie is theirs now. The request that waits for this
-        // refresh was made by the previous user and must not leave under the new name — this tab signs in anew.
-        if (userAtStart && String(userAtStart.id) !== String(data.user.id)) {
-          throw new ApiError({
-            code: 'AUTH_IDENTITY_CHANGED',
-            message: 'В другой вкладке выполнен вход под другим пользователем. Войдите снова.',
-            status: 401,
-          });
         }
 
         authSession.setAccessToken(data.accessToken);
@@ -214,16 +203,40 @@ function assertNotAborted(signal: AbortSignal | null | undefined) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
 }
 
+function currentActorId(): string | null {
+  const id = authSession.getUser()?.id;
+  return id == null ? null : String(id);
+}
+
+/**
+ * Another tab may have signed in as someone else: a refresh then answers with THEIR session (one cookie per browser) and
+ * this tab becomes that user. A command given by the previous user must not leave under the new name; a read may, it
+ * returns what the new user is allowed to see.
+ */
+function assertSameActor(actor: string | null, options: RequestOptions): void {
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return;
+  const current = currentActorId();
+  if (actor === null || current === null || current === actor) return;
+  throw new ApiError({
+    code: 'AUTH_IDENTITY_CHANGED',
+    message: 'В браузере вошёл другой пользователь. Действие не выполнено.',
+    status: 409,
+  });
+}
+
 async function rawRequest(
   path: string,
   options: RequestOptions = {},
   retryOnUnauthorized = true,
+  actor = currentActorId(),
 ): Promise<Response> {
   assertNotAborted(options.signal);
   const requestAccessToken = await getRequestAccessToken(options);
   // A shared refresh can switch accounts. A session-bound caller may have
   // cancelled this request while awaiting that refresh, including on a retry.
   assertNotAborted(options.signal);
+  assertSameActor(actor, options);
   const response = await fetch(buildApiUrl(path), buildRequestInit(options, requestAccessToken));
   assertNotAborted(options.signal);
 
@@ -233,13 +246,15 @@ async function rawRequest(
 
   const currentAccessToken = authSession.getAccessToken();
   if (currentAccessToken && currentAccessToken !== requestAccessToken) {
-    return rawRequest(path, options, false);
+    assertSameActor(actor, options);
+    return rawRequest(path, options, false, actor);
   }
 
   const newAccessToken = await refreshAccessToken();
   assertNotAborted(options.signal);
   if (newAccessToken) {
-    return rawRequest(path, options, false);
+    assertSameActor(actor, options);
+    return rawRequest(path, options, false, actor);
   }
 
   authSession.expire();
