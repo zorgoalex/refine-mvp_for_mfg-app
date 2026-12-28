@@ -40,6 +40,7 @@ export function buildApiUrl(path: string): string {
 export async function refreshAuthSession(): Promise<RefreshResponse> {
   if (!refreshPromise) {
     const sessionVersionAtStart = authSession.getAccessTokenVersion();
+    const userAtStart = authSession.getUser();
     refreshPromise = withRefreshLock(async () => {
       // A login or logout may have happened while another tab held the lock: do not rotate its cookie.
       if (authSession.getAccessTokenVersion() !== sessionVersionAtStart) throw refreshSupersededError();
@@ -77,6 +78,16 @@ export async function refreshAuthSession(): Promise<RefreshResponse> {
           throw refreshSupersededError();
         }
 
+        // Another tab signed in as someone else: the shared cookie is theirs now. The request that waits for this
+        // refresh was made by the previous user and must not leave under the new name — this tab signs in anew.
+        if (userAtStart && String(userAtStart.id) !== String(data.user.id)) {
+          throw new ApiError({
+            code: 'AUTH_IDENTITY_CHANGED',
+            message: 'В другой вкладке выполнен вход под другим пользователем. Войдите снова.',
+            status: 401,
+          });
+        }
+
         authSession.setAccessToken(data.accessToken);
         authSession.setUser(data.user);
 
@@ -107,28 +118,25 @@ export async function refreshAuthSession(): Promise<RefreshResponse> {
 }
 
 const REFRESH_LOCK_NAME = 'erp.auth.refresh';
-/** Another tab stuck with the lock (hung request): stop waiting and refresh as before the lock existed. */
-const REFRESH_LOCK_WAIT_MS = 15_000;
 
-/** The next tab starts its request only after this tab's response, i.e. already with the rotated cookie. */
+/**
+ * The next tab starts its request only after this tab's response, i.e. already with the rotated cookie. There is no
+ * waiting limit on purpose: refreshing beside a slow holder is the very race. A closed or crashed tab frees the lock.
+ */
 async function withRefreshLock(run: () => Promise<Response>): Promise<Response> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   if (!locks?.request) return run();
 
-  const waiting = new AbortController();
-  const timer = setTimeout(() => waiting.abort(), REFRESH_LOCK_WAIT_MS);
   let started = false;
   try {
-    return await locks.request(REFRESH_LOCK_NAME, { signal: waiting.signal }, () => {
+    return await locks.request(REFRESH_LOCK_NAME, () => {
       started = true;
-      clearTimeout(timer);
       return run();
     });
   } catch (error) {
+    // Locks may be unavailable to the document (SecurityError): refresh without them, as before.
     if (started) throw error;
     return run();
-  } finally {
-    clearTimeout(timer);
   }
 }
 

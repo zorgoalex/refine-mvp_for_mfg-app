@@ -1,16 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-/** Web Locks as the tabs of one browser see them: one holder at a time, FIFO, a waiter may give up by signal. */
+/** Web Locks as the tabs of one browser see them: one holder at a time, FIFO. */
 function sharedLocks() {
   let tail: Promise<unknown> = Promise.resolve();
   return {
-    request: vi.fn((_name: string, options: { signal?: AbortSignal }, run: () => Promise<unknown>) => {
-      const previous = tail;
-      const mine = new Promise((resolve, reject) => {
-        let gone = false;
-        options.signal?.addEventListener('abort', () => { gone = true; reject(new DOMException('aborted', 'AbortError')); });
-        void previous.catch(() => undefined).then(() => (gone ? undefined : Promise.resolve(run()).then(resolve, reject)));
-      });
+    request: vi.fn((_name: string, run: () => Promise<unknown>) => {
+      const mine = tail.catch(() => undefined).then(run);
       tail = mine;
       return mine;
     }),
@@ -18,7 +13,7 @@ function sharedLocks() {
 }
 
 /** The server side of the refresh cookie: single use, a used one revokes the session. */
-function refreshServer() {
+function refreshServer(userOf: () => string = () => '1') {
   const state = { cookie: 1, revoked: false, calls: 0, reuse: 0 };
   const pending: Array<() => void> = [];
   const fetchMock = vi.fn(async () => {
@@ -32,7 +27,7 @@ function refreshServer() {
         { status: 401, headers: { 'Content-Type': 'application/json' } });
     }
     state.cookie += 1;
-    return new Response(JSON.stringify({ accessToken: `token-${state.cookie}`, user: { id: '1', username: 'u', role: 'admin', permissions: [] } }),
+    return new Response(JSON.stringify({ accessToken: `token-${state.cookie}`, user: { id: userOf(), username: 'u', role: 'admin', permissions: [] } }),
       { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
   return { state, fetchMock, respond: () => pending.shift()?.() };
@@ -40,13 +35,13 @@ function refreshServer() {
 
 async function openTab() {
   vi.resetModules();
-  const { refreshAuthSession } = await import('./httpClient');
+  const { refreshAuthSession, httpClient } = await import('./httpClient');
   const { authSession } = await import('./authSession');
   authSession.setAccessToken('expiring');
   authSession.setUser({ id: '1', username: 'u', role: 'admin' });
   const expired = vi.fn();
   authSession.subscribeExpired(expired);
-  return { refresh: refreshAuthSession, authSession, expired };
+  return { refresh: refreshAuthSession, httpClient, authSession, expired };
 }
 
 const settle = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
@@ -103,20 +98,52 @@ describe('refresh cookie rotation across tabs', () => {
     expect(server.state.calls).toBe(1);
   });
 
-  it('a tab hung with the lock does not block the others for longer than 15 seconds', async () => {
+  it('a holder answered after a minute: the waiter keeps waiting, nothing is rotated beside it', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('navigator', { locks: { request: (_n: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
-      options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
-    }) } });
     const server = refreshServer();
+    vi.stubGlobal('navigator', { locks: sharedLocks() });
+    vi.stubGlobal('fetch', server.fetchMock);
+    const a = await openTab();
+    const b = await openTab();
+    const both = Promise.all([a.refresh(), b.refresh()]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(server.state.calls).toBe(1);
+    server.respond();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.state.calls).toBe(2);
+    server.respond();
+    await both;
+    expect(server.state.reuse).toBe(0);
+    expect(b.expired).not.toHaveBeenCalled();
+  });
+
+  it('locks refused by the browser: the refresh still works', async () => {
+    const server = refreshServer();
+    vi.stubGlobal('navigator', { locks: { request: () => Promise.reject(new DOMException('denied', 'SecurityError')) } });
     vi.stubGlobal('fetch', server.fetchMock);
     const tab = await openTab();
     const refreshed = tab.refresh();
-    await vi.advanceTimersByTimeAsync(14_000);
-    expect(server.state.calls).toBe(0);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(server.state.calls).toBe(1);
+    await vi.waitFor(() => expect(server.state.calls).toBe(1));
     server.respond();
     await expect(refreshed).resolves.toMatchObject({ accessToken: 'token-2' });
+  });
+
+  it.each(['before the request', 'after its 401'])('another user signed in in the other tab: a payment (%s) never leaves under their name', async (moment) => {
+    const server = refreshServer(() => '2');
+    const payments: Array<string | null> = [];
+    const expiresIn = moment === 'before the request' ? 30 : 600;
+    const jwt = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + expiresIn })).toString('base64url')}.s`;
+    vi.stubGlobal('navigator', { locks: sharedLocks() });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/auth/refresh')) { const answer = server.fetchMock(); await Promise.resolve(); server.respond(); return answer; }
+      payments.push(new Headers(init?.headers).get('Authorization'));
+      return new Response(JSON.stringify({ error: { code: 'AUTH_REQUIRED', message: 'expired' } }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+    }));
+    const tab = await openTab();
+    tab.authSession.setAccessToken(jwt);
+    await expect(tab.httpClient.post('/api/v1/payments', { amount: 1 })).rejects.toMatchObject({ status: 401 });
+    expect(payments).toEqual(moment === 'before the request' ? [] : [`Bearer ${jwt}`]);
+    expect(tab.expired).toHaveBeenCalledTimes(1);
+    expect(tab.authSession.getAccessToken()).toBeNull();
   });
 });

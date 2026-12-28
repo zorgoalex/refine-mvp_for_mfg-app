@@ -645,6 +645,30 @@ describe('useBackendNotifications hook', () => {
     expect(renderHook(true).notifications.map((item) => item.id)).toContain(arrived.notificationId);
   });
 
+  it('a failed «Все прочитаны» that dropped a list answer asks for the list again', async () => {
+    const known = createBackendNotification();
+    const arrived = createBackendNotification({ notificationId: '22222222-2222-4222-8222-222222222222' });
+    let failBulk!: (error: Error) => void;
+    const bulk = new Promise<never>((_resolve, reject) => { failBulk = reject; });
+    const dropped = createDeferred<NotificationListResponse>();
+    notificationsApiMock.list
+      .mockResolvedValueOnce(createListResponse([known], 1))
+      .mockReturnValueOnce(dropped.promise)
+      .mockResolvedValueOnce(createListResponse([arrived, known], 2));
+    notificationsApiMock.markAllRead.mockReturnValueOnce(bulk);
+    renderHook(true);
+    await flushPromises();
+    const loaded = renderHook(true);
+    const refreshed = loaded.refresh();
+    const marked = loaded.markAllAsRead([known.notificationId]);
+    failBulk(new Error('network'));
+    await expect(marked).rejects.toThrow('network');
+    dropped.resolve(createListResponse([arrived, known], 2));
+    await refreshed;
+    await flushPromises();
+    expect(renderHook(true).notifications.map((item) => item.id)).toContain(arrived.notificationId);
+  });
+
   it('a read with no list request in flight asks for nothing extra', async () => {
     const known = createBackendNotification();
     notificationsApiMock.list.mockResolvedValueOnce(createListResponse([known], 1));
