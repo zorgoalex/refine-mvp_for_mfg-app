@@ -20,6 +20,39 @@ export interface MattermostPreference {
   value: string;
 }
 
+export interface MattermostChannel {
+  id: string;
+  /** O and P — channels, D and G — direct messages. */
+  type: string;
+  display_name: string;
+  total_msg_count_root: number;
+  last_root_post_at: number;
+}
+
+export interface MattermostChannelMember {
+  channel_id: string;
+  msg_count_root: number;
+  mention_count_root: number;
+  notify_props?: { mark_unread?: string };
+}
+
+export interface MattermostThreads {
+  total_unread_threads: number;
+  total_unread_mentions: number;
+  threads: { id: string; last_reply_at: number }[] | null;
+}
+
+export interface MattermostPost {
+  id: string;
+  user_id: string;
+  channel_id: string;
+  create_at: number;
+  message: string;
+  /** Empty for what people write; the messenger's own notes have a type. */
+  type: string;
+  file_ids?: string[];
+}
+
 export interface MattermostClientOptions {
   baseUrl: string;
   adminToken: string;
@@ -96,6 +129,32 @@ export class MattermostClient {
     await this.send('PUT', `/users/${userId}/preferences`, preferences);
   }
 
+  channels(userId: string, teamId: string): Promise<MattermostChannel[]> {
+    return this.json('GET', `/users/${userId}/teams/${teamId}/channels`);
+  }
+
+  channelMembers(userId: string, teamId: string): Promise<MattermostChannelMember[]> {
+    return this.json('GET', `/users/${userId}/teams/${teamId}/channels/members`);
+  }
+
+  /** The totals and the talk with the newest unread reply. */
+  threads(userId: string, teamId: string): Promise<MattermostThreads> {
+    return this.json('GET', `/users/${userId}/teams/${teamId}/threads?unread=true&per_page=1`);
+  }
+
+  async channelPosts(channelId: string): Promise<MattermostPost[]> {
+    return posts(await this.json('GET', `/channels/${channelId}/posts?per_page=10`));
+  }
+
+  async threadPosts(rootId: string): Promise<MattermostPost[]> {
+    return posts(await this.json('GET', `/posts/${rootId}/thread`));
+  }
+
+  async userName(userId: string): Promise<string> {
+    const user = await this.json<MattermostUser>('GET', `/users/${userId}`);
+    return user.first_name || user.username;
+  }
+
   /** Whether the token belongs to a living session of the messenger. */
   async isSignedIn(sessionToken: string): Promise<boolean> {
     try {
@@ -153,4 +212,8 @@ export class MattermostClient {
     }
     return response;
   }
+}
+
+function posts(list: { posts: Record<string, MattermostPost> | null }): MattermostPost[] {
+  return Object.values(list.posts ?? {});
 }

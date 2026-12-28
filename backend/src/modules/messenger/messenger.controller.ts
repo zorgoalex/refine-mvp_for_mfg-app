@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { ApiError } from '../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import type { MattermostSession } from './mattermost.client';
+import type { MessengerStatus } from './messenger-status';
 import { MessengerService } from './messenger.service';
 
 type MessengerRequest = Request & RequestWithCurrentUser;
@@ -56,6 +57,39 @@ export class MessengerController {
   @HttpCode(204)
   look(@Req() request: MessengerRequest, @Body() body: unknown): Promise<void> {
     return this.messenger.updateLook(request.user, body);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiResponse({
+    status: 200,
+    description: 'What is new in the chat',
+    schema: {
+      type: 'object',
+      required: ['unread', 'waiting', 'last'],
+      properties: {
+        unread: { type: 'integer', description: 'New messages and talks with new replies' },
+        waiting: { type: 'integer', description: 'Of them direct messages and mentions' },
+        last: {
+          type: 'object',
+          nullable: true,
+          required: ['postId', 'author', 'channel', 'text'],
+          properties: {
+            postId: { type: 'string' },
+            author: { type: 'string' },
+            channel: { type: 'string', nullable: true, description: 'null — a direct message' },
+            text: { type: 'string' },
+          },
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiResponse({ status: 503, description: 'The messenger does not answer (MESSENGER_UNAVAILABLE)' })
+  @ApiOperation({ operationId: 'messengerStatus', summary: 'New messages for the status bar' })
+  @Get('status')
+  status(@Req() request: MessengerRequest): Promise<MessengerStatus> {
+    return this.messenger.status(request.user);
   }
 
   /**

@@ -125,6 +125,22 @@ describe('MessengerService — entry', () => {
   });
 });
 
+describe('MessengerService — status', () => {
+  it('answers about the own account only, and nothing new without an account', async () => {
+    const { service, client } = setup();
+    Object.assign(client, {
+      channels: vi.fn(async () => []), channelMembers: vi.fn(async () => []),
+      threads: vi.fn(async () => ({ total_unread_threads: 0, total_unread_mentions: 0, threads: null })),
+    });
+    await expect(service.status(undefined)).rejects.toMatchObject({ statusCode: 401 });
+    client.findUserByEmail.mockResolvedValueOnce(null);
+    const nothing = { unread: 0, waiting: 0, last: null };
+    expect(await service.status(currentUser)).toEqual(nothing);
+    expect(await service.status(currentUser)).toEqual(nothing);
+    expect((client as unknown as { channels: unknown }).channels).toHaveBeenCalledWith('mm42', 'team');
+  });
+});
+
 describe('MessengerService — uploads', () => {
   it('checks the common limit for a signed-in person', async () => {
     const { service, client, storageLimit } = setup();

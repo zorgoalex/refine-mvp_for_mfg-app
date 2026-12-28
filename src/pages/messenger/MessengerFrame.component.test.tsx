@@ -11,27 +11,29 @@ vi.mock('antd', () => {
   const React = require('react') as typeof import('react');
   return {
     theme: { useToken: () => ({ token: {} }) },
+    message: { info: vi.fn() },
     Spin: () => React.createElement('span', { id: 'loading' }),
     Button: (props: Record<string, any>) => React.createElement('button', { onClick: props.onClick }, props.children),
     Result: (props: Record<string, any>) => React.createElement('div', { id: 'failed' }, props.subTitle, props.extra),
   };
 });
 
-import { MessengerPage } from './MessengerPage';
+import { MessengerFrame } from './MessengerFrame';
 
 const ORIGIN = 'https://chat.example.test';
-const frame = {};
+const frame = { postMessage: vi.fn() };
+const openPath = vi.fn();
 let events: EventTarget;
 let page: ReactTestRenderer;
 
 async function open() {
   await act(async () => {
-    page = create(<MessengerPage />, { createNodeMock: (element) => (element.type === 'iframe' ? { contentWindow: frame } : null) });
+    page = create(<MessengerFrame onOpenPath={openPath} />, { createNodeMock: (element) => (element.type === 'iframe' ? { contentWindow: frame } : null) });
   });
 }
 
-async function say(type: string, origin = ORIGIN, source: unknown = frame) {
-  const event = Object.assign(new Event('message'), { origin, source, data: { source: 'erp-look', type } });
+async function say(type: string, origin = ORIGIN, source: unknown = frame, more: Record<string, unknown> = {}) {
+  const event = Object.assign(new Event('message'), { origin, source, data: { source: 'erp-look', type, ...more } });
   await act(async () => { events.dispatchEvent(event); });
 }
 
@@ -40,7 +42,7 @@ const ready = () => page.root.findAllByType('iframe').some((node) => node.props[
 beforeEach(() => {
   vi.useFakeTimers();
   events = new EventTarget();
-  vi.stubGlobal('window', Object.assign(events, { setTimeout, clearTimeout }));
+  vi.stubGlobal('window', Object.assign(events, { setTimeout, clearTimeout, location: { origin: 'https://erp.example.test' } }));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let code = 0;
   api.openSession.mockReset().mockImplementation(async () => ({ url: `${ORIGIN}/erp-enter?code=${++code}` }));
@@ -52,7 +54,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('MessengerPage', () => {
+describe('MessengerFrame', () => {
   it('shows the chat when it reports itself, and listens to its frame only', async () => {
     await open();
     await say('ready', 'https://evil.test');
@@ -60,6 +62,18 @@ describe('MessengerPage', () => {
     expect(ready()).toBe(false);
     await say('ready');
     expect(ready()).toBe(true);
+  });
+
+  it('introduces the ERP to the chat and opens its links to ERP screens, no others', async () => {
+    await open();
+    await say('ready');
+    expect(frame.postMessage).toHaveBeenCalledWith({ source: 'erp', type: 'hello' }, ORIGIN);
+    openPath.mockClear();
+    await say('open', 'https://evil.test', frame, { path: '/orders/show/5' });
+    await say('open', ORIGIN, frame, { path: '//evil.test' });
+    expect(openPath).not.toHaveBeenCalled();
+    await say('open', ORIGIN, frame, { path: '/orders/show/5' });
+    expect(openPath).toHaveBeenCalledWith('/orders/show/5');
   });
 
   it('signs in again when the chat session has ended', async () => {

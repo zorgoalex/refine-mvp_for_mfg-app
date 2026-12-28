@@ -3,10 +3,14 @@ import {
   AppstoreOutlined,
   CalendarOutlined,
   FileTextOutlined,
+  MessageOutlined,
   QrcodeOutlined,
   TableOutlined,
 } from '@ant-design/icons';
+import { Badge } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { isMessengerActive } from '../../config/messengerAccess';
+import { useMessengerPanel } from '../../stores/messengerPanelStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useEvolutionNavigation } from './useEvolutionNavigation';
 import { isWorkbenchMobileTabActive, resolveWorkbenchMobileTabs, workbenchMobileTabTarget } from './workbenchMobileTabs';
@@ -28,6 +32,8 @@ export const WorkbenchMobileTabBar: React.FC<WorkbenchMobileTabBarProps> = ({ on
   const { canViewNavigation, resources } = useEvolutionNavigation();
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const unread = useMessengerPanel((state) => state.status?.unread ?? 0);
+  const openChat = useMessengerPanel((state) => state.toggle);
   const tabs = React.useMemo(
     () => resolveWorkbenchMobileTabs(new Set(resources.map((resource) => resource.name)), canViewNavigation),
     [canViewNavigation, resources],
@@ -58,6 +64,14 @@ export const WorkbenchMobileTabBar: React.FC<WorkbenchMobileTabBarProps> = ({ on
           </a>
         );
       })}
+      {isMessengerActive() ? (
+        <button type="button" onClick={pathname === '/messenger' ? undefined : openChat} data-active={(!moreOpen && pathname === '/messenger') || undefined}>
+          <span className="wb-mtabbar__icon" aria-hidden="true">
+            <Badge count={unread} size="small"><MessageOutlined style={{ color: 'inherit', fontSize: 20 }} /></Badge>
+          </span>
+          Чат
+        </button>
+      ) : null}
       <button type="button" aria-expanded={moreOpen} onClick={onOpenMore} data-active={moreOpen || undefined}>
         <span className="wb-mtabbar__icon" aria-hidden="true"><AppstoreOutlined /></span>
         Ещё

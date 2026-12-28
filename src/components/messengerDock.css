@@ -1,0 +1,70 @@
+/* The round button of the chat: only where the status bar with its own button is not in sight. */
+.messenger-fab.ant-badge {
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  z-index: 1890;
+  display: none;
+}
+
+.messenger-fab .ant-btn {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.messenger-fab.ant-badge[data-always='true'] {
+  display: inline-flex;
+}
+
+/* under a dialog, and on a full-screen drawing: on the left, away from the buttons of the dialog */
+body:has(.ant-modal-wrap:not([style*='display: none']), .cad-sheet-expanded:not([hidden])) .messenger-fab.ant-badge[data-always='false'] {
+  right: auto;
+  bottom: 16px;
+  left: 16px;
+  display: inline-flex;
+}
+
+.messenger-bar {
+  display: flex;
+  flex: 1 1 220px;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.messenger-bar__line {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--app-text-muted);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.messenger-bar__line[data-waiting='true'] {
+  color: var(--app-text);
+  font-weight: 600;
+}
+
+.messenger-bar__text {
+  display: inline-block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .messenger-bar__text[data-running='true'] {
+    animation: messenger-bar-run linear infinite alternate;
+  }
+
+  .messenger-bar__line:hover .messenger-bar__text {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes messenger-bar-run {
+  0%, 12% { transform: translateX(0); }
+  88%, 100% { transform: translateX(var(--hidden)); }
+}

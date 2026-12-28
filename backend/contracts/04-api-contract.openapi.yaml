@@ -5044,6 +5044,45 @@ paths:
         '503':
           description: Чат не отвечает (MESSENGER_UNAVAILABLE)
 
+  /api/v1/messenger/status:
+    get:
+      tags: [Messenger]
+      operationId: messengerStatus
+      summary: Новое в чате для нижней строки ERP
+      responses:
+        '200':
+          description: Счётчики и последнее новое сообщение
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unread, waiting, last]
+                properties:
+                  unread:
+                    type: integer
+                    description: Новые сообщения и обсуждения с новыми ответами
+                  waiting:
+                    type: integer
+                    description: Из них личные сообщения и упоминания
+                  last:
+                    type: object
+                    nullable: true
+                    required: [postId, author, channel, text]
+                    properties:
+                      postId: {type: string}
+                      author: {type: string}
+                      channel:
+                        type: string
+                        nullable: true
+                        description: null — личное сообщение
+                      text: {type: string}
+        '401':
+          description: Требуется вход
+        '404':
+          description: Чат выключен
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
   /api/v1/messenger/enter:
     get:
       tags: [Messenger]

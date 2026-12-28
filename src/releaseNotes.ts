@@ -29,6 +29,15 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-28", title: "Чат поверх любого экрана",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "Кнопка «Чат» в нижней строке открывает чат справа, поверх текущего экрана. Ширину чата можно менять перетаскиванием, экран под ним продолжает работать.",
+      "Рядом с кнопкой видно, сколько новых сообщений и кто ждёт ответа. Нажмите на строку, чтобы перейти к сообщению.",
+      "Кнопка «Ссылка» в чате вставляет в сообщение ссылку на открытый заказ, клиента или другой экран ERP. Нажатие на такую ссылку открывает его в этом же окне.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-28", title: "Создание раскроя для нескольких заказов",
     services: ["ERP", "Cutting"], repositories: ["repo_erp"],
     fixed: [

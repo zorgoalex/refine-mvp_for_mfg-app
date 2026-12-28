@@ -4,6 +4,7 @@ import { WhatsAppSendsProvider } from "./components/whatsapp/WhatsAppSendsProvid
 import { BalloonCenterProvider } from "./notifications/balloons/BalloonCenter";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
 import { VariantWorkspaceLayout } from "./ui-variant/shellRegistry";
+import { MessengerDock } from "./components/MessengerDock";
 import routerProvider, { CatchAllNavigate } from "@refinedev/react-router-v6";
 import { BrowserRouter, Navigate, Route, Routes, Outlet } from "react-router-dom";
 import { ConfigProvider, Spin, notification, theme as antdTheme } from "antd";
@@ -917,6 +918,7 @@ const ThemedApp = () => {
                       key="authenticated-routes"
                       fallback={<CatchAllNavigate to="/login" />}
                     >
+                      <MessengerDock />
                       <BalloonCenterProvider>
                         <WhatsAppSendsProvider>
                           <VariantWorkspaceLayout />
