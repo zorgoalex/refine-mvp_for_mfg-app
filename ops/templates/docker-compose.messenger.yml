@@ -127,6 +127,16 @@ services:
       - traefik.http.routers.messenger-login.service=backend
       - traefik.http.routers.messenger-login.middlewares=messenger-login-path
       - traefik.http.middlewares.messenger-login-path.replacepath.path=/api/v1/messenger/signed-out
+      # The backend lets an upload pass while the attachments are within their common limit
+      # (BACKEND_MESSENGER_STORAGE_LIMIT_GB; without it everything passes).
+      - traefik.http.routers.messenger-upload.rule=Host(`${MESSENGER_FQDN}`) && Method(`POST`) && (Path(`/api/v4/files`) || Path(`/api/v4/files/`) || PathPrefix(`/api/v4/uploads`))
+      - traefik.http.routers.messenger-upload.entrypoints=websecure
+      - traefik.http.routers.messenger-upload.tls.certresolver=letsencrypt
+      - traefik.http.routers.messenger-upload.service=messenger
+      - traefik.http.routers.messenger-upload.middlewares=messenger-upload-limit
+      - traefik.http.middlewares.messenger-upload-limit.forwardauth.address=http://backend:3000/api/v1/messenger/upload-allowed
+      # Only the cookies: the ERP backend refuses a request whose Origin is the messenger host.
+      - traefik.http.middlewares.messenger-upload-limit.forwardauth.authrequestheaders=Cookie
     networks:
       - back
       - edge

@@ -35,6 +35,8 @@ export class MattermostApiError extends Error {
 }
 
 const PAGE_SIZE = 200;
+/** The sign-in sets cookies only for a request of a web page. */
+const WEB_PAGE = { 'X-Requested-With': 'XMLHttpRequest' };
 
 /** The few calls of the Mattermost REST API v4 the ERP needs. */
 export class MattermostClient {
@@ -94,13 +96,24 @@ export class MattermostClient {
     await this.send('PUT', `/users/${userId}/preferences`, preferences);
   }
 
+  /** Whether the token belongs to a living session of the messenger. */
+  async isSignedIn(sessionToken: string): Promise<boolean> {
+    try {
+      await this.send('GET', '/users/me', undefined, { Authorization: `Bearer ${sessionToken}` });
+      return true;
+    } catch (error) {
+      if (error instanceof MattermostApiError && error.status === 401) return false;
+      throw error;
+    }
+  }
+
   async revokeSessions(userId: string): Promise<void> {
     await this.send('POST', `/users/${userId}/sessions/revoke/all`);
   }
 
   /** An ordinary web session: the same three values the messenger gives a browser after its own sign-in form. */
   async login(email: string, password: string): Promise<MattermostSession> {
-    const response = await this.send('POST', '/users/login', { login_id: email, password }, false);
+    const response = await this.send('POST', '/users/login', { login_id: email, password }, WEB_PAGE);
     const cookies = new Map(response.headers.getSetCookie().map((line) => {
       const [pair = ''] = line.split(';');
       const separator = pair.indexOf('=');
@@ -120,14 +133,15 @@ export class MattermostClient {
     return await (await this.send(method, path, body)).json() as T;
   }
 
-  private async send(method: string, path: string, body?: unknown, asAdmin = true): Promise<Response> {
+  private async send(
+    method: string,
+    path: string,
+    body?: unknown,
+    identity: Record<string, string> = { Authorization: `Bearer ${this.options.adminToken}` },
+  ): Promise<Response> {
     const response = await this.fetchImpl(`${this.options.baseUrl.replace(/\/+$/, '')}/api/v4${path}`, {
       method,
-      headers: {
-        'Content-Type': 'application/json',
-        // without the administrator only the sign-in is called; it sets cookies only for a request of a web page
-        ...(asAdmin ? { Authorization: `Bearer ${this.options.adminToken}` } : { 'X-Requested-With': 'XMLHttpRequest' }),
-      },
+      headers: { 'Content-Type': 'application/json', ...identity },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(this.timeoutMs),
     });

@@ -6,7 +6,9 @@ import { DatabaseService } from '../../database/database.service';
 import { RateLimitService } from '../../rate-limit/rate-limit.service';
 import { MattermostClient } from './mattermost.client';
 import { MessengerController } from './messenger.controller';
+import { MessengerStorageLimit } from './messenger-storage-limit';
 import { MessengerService } from './messenger.service';
+import { s3BucketSize } from './s3-bucket-size';
 
 @Module({
   imports: [DatabaseModule],
@@ -28,9 +30,24 @@ import { MessengerService } from './messenger.service';
           userSecret: config.get('BACKEND_MESSENGER_USER_SECRET', { infer: true }),
           sessionTtlSeconds: config.get('AUTH_SESSION_TTL_SECONDS', { infer: true }),
         },
+        storageLimit(config),
       ),
     inject: [ConfigService, DatabaseService, RateLimitService],
   }],
   exports: [MessengerService],
 })
 export class MessengerModule {}
+
+function storageLimit(config: ConfigService<BackendEnv, true>): MessengerStorageLimit | null {
+  const gigabytes = config.get('BACKEND_MESSENGER_STORAGE_LIMIT_GB', { infer: true });
+  if (!gigabytes) return null;
+  // the validation of the environment has checked that they are given
+  const bucket = {
+    url: config.get('BACKEND_MESSENGER_S3_URL', { infer: true })!,
+    region: config.get('BACKEND_MESSENGER_S3_REGION', { infer: true })!,
+    bucket: config.get('BACKEND_MESSENGER_S3_BUCKET', { infer: true })!,
+    accessKey: config.get('BACKEND_MESSENGER_S3_ACCESS_KEY', { infer: true })!,
+    secretKey: config.get('BACKEND_MESSENGER_S3_SECRET_KEY', { infer: true })!,
+  };
+  return new MessengerStorageLimit(gigabytes * 1e9, () => s3BucketSize(bucket));
+}

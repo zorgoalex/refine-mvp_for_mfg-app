@@ -34,6 +34,14 @@ describe('MattermostClient', () => {
     expect(sent['X-Requested-With']).toBe('XMLHttpRequest');
   });
 
+  it('checks a session with its own token', async () => {
+    const { client: api, fetchImpl } = client(() => json({ id: 'u1' }));
+    expect(await api.isSignedIn('tok')).toBe(true);
+    expect((fetchImpl.mock.calls[0]![1]!.headers as Record<string, string>).Authorization).toBe('Bearer tok');
+    expect(await client(() => json({ id: 'expired' }, { status: 401 })).client.isSignedIn('tok')).toBe(false);
+    await expect(client(() => json({ id: 'x' }, { status: 500 })).client.isSignedIn('tok')).rejects.toMatchObject({ status: 500 });
+  });
+
   it('refuses a sign-in without the session cookies', async () => {
     await expect(client(() => json({})).client.login('mail', 'pass')).rejects.toMatchObject({ code: 'session_cookies_missing' });
   });

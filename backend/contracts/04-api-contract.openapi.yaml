@@ -5080,6 +5080,35 @@ paths:
         '404':
           description: Чат выключен или другой домен
 
+  /api/v1/messenger/upload-allowed:
+    get:
+      tags: [Messenger]
+      operationId: messengerAdmitUpload
+      summary: Общий предел вложений чата
+      description: >-
+        Traefik (ForwardAuth) спрашивает перед каждой загрузкой файла в чат, передавая cookies чата. Отказ уходит в чат как есть, поэтому имеет вид ошибки Mattermost.
+      security: []
+      responses:
+        '204':
+          description: Файл можно загружать
+        '401':
+          description: Нет сеанса чата
+        '404':
+          description: Чат выключен
+        '413':
+          description: Вложения достигли общего предела (MESSENGER_STORAGE_FULL)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, message, status_code]
+                properties:
+                  id: {type: string}
+                  message: {type: string}
+                  status_code: {type: integer}
+        '503':
+          description: Чат или хранилище не отвечает (MESSENGER_UNAVAILABLE)
+
   /api/v1/auth/handoff-codes:
     post:
       tags:
