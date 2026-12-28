@@ -683,6 +683,7 @@ describe.skipIf(!databaseUrl)('order send from the order card (PostgreSQL, isola
     await q(`INSERT INTO order_doweling_links(order_id, doweling_order_id, delete_flag) VALUES (9002, 100, false), (9002, 200, true)`);
     const read = () => database.transaction((tx) => readOrderFormData(tx as never, 9002));
     expect(await read()).toMatchObject({ prisadkaName: 'Тест-П-100', prisadkaDesignerName: 'Тест Конструктор' });
+    expect((await read())?.details.map((detail) => detail.detailNumber)).toEqual([1]);
     await q(`UPDATE order_doweling_links SET delete_flag = true WHERE order_id = 9002`);
     expect(await read()).toMatchObject({ prisadkaName: null, prisadkaDesignerName: null });
     await q(`DELETE FROM order_doweling_links WHERE order_id = 9002`);

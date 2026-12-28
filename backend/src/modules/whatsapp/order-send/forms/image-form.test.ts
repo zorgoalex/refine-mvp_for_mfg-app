@@ -12,7 +12,7 @@ function order(details: number): OrderFormData {
     totalAmount: 987654, discount: 0, finalAmount: 987654, paidAmount: 111111, prisadkaName: 'П-12', prisadkaDesignerName: 'Тест Конструктор',
     headerMaterial: 'МДФ 16',
     details: Array.from({ length: details }, (_, index) => ({
-      detailId: index + 1, height: 700 + index, width: 396, quantity: 1 + (index % 3), millingType: 'Фасад Модерн', edgeType: 'R3',
+      detailId: index + 1, detailNumber: index + 1, height: 700 + index, width: 396, quantity: 1 + (index % 3), millingType: 'Фасад Модерн', edgeType: 'R3',
       film: index % 4 === 0 ? 'Дуб сонома' : 'Белый матовый', material: 'МДФ 16',
       note: index % 5 === 0 ? 'Длинное примечание к детали, которое не поместится в одну строку таблицы и будет перенесено' : `Деталь-${index + 1}`,
       doweling: index === 0, millingCostPerSqm: 54321, detailCost: null,
@@ -37,6 +37,17 @@ describe('order image form', () => {
     expect(paginate([])).toEqual([[]]);
   });
 
+  it('grouping by film keeps the position numbers of the order', () => {
+    const data = order(6);
+    data.details.forEach((detail, index) => {
+      detail.detailNumber = [1, 2, 4, 5, 7, null][index];
+      detail.film = index % 2 ? 'Белый' : 'Дуб';
+    });
+    const numbers = (financial: boolean) => rows(data, financial).map((row) => (row.kind === 'detail' ? row.number : null));
+    expect(numbers(true)).toEqual([1, 2, 4, 5, 7, 6]);
+    expect(numbers(false)).toEqual([1, 4, 7, null, 2, 5, 6]);
+  });
+
   it('renders full pictures of one height, the last one cut to its content; one picture for a short order', async () => {
     const short = await renderOrderImages(order(3), true);
     expect(short).toHaveLength(1);
@@ -55,7 +66,7 @@ describe('order image form', () => {
         orderName: String(2700 + count), clientName: 'Тест Галым Байтурсунов', clientPhone: '8 701 532 9575', prisadkaName: '1515',
         totalAmount: 274664, finalAmount: 274664, paidAmount: 274664, prisadkaDesignerName: 'Тест Узакбай Жанара',
         details: Array.from({ length: count }, (_, index) => ({
-          detailId: index + 1, height: [905, 95, 1866, 1605, 2440, 140][index % 6], width: [100, 2020, 542, 597, 439, 1420][index % 6],
+          detailId: index + 1, detailNumber: index + 1, height: [905, 95, 1866, 1605, 2440, 140][index % 6], width: [100, 2020, 542, 597, 439, 1420][index % 6],
           quantity: 1 + (index % 4 === 0 ? 1 : 0), millingType: index % 7 === 3 ? 'мелкая лапша' : 'модерн', edgeType: 'р-1',
           film: films[Math.floor(index / Math.max(1, Math.ceil(count / films.length)))] ?? films[0], material: 'МДФ 16мм',
           note: index % 5 === 0 ? 'Присадка' : index === 15 ? 'Присадка вырез под микроволновку' : '', doweling: index % 5 === 0,

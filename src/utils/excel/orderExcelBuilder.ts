@@ -23,8 +23,11 @@ const FOOTER_MERGES = [
 // Типы для заказа, деталей и платежей
 export interface OrderExcelDetail {
   detail_id: number;
-  /** Position number in the order. Shown as is, whatever the row order; without it rows are counted. */
-  detail_number?: number | null;
+  /**
+   * Position number in the order. Shown as is, whatever the row order; without it rows are counted.
+   * The key is required on purpose: a caller that forgets it must not compile.
+   */
+  detail_number: number | null | undefined;
   length: number | null;
   width: number | null;
   quantity: number;
