@@ -9,8 +9,9 @@ import './messenger.css';
 
 /** The chat reports «ready» once its ERP look is applied (ops/messenger/erp-look). */
 const READY_TIMEOUT_MS = 30_000;
-/** A chat that keeps losing its session right after the entry must not sign in forever. */
-const REENTRY_PAUSE_MS = 15_000;
+/** A chat that keeps losing its session right after the entry must not sign in forever: so many entries in a minute. */
+const MAX_ENTRIES = 3;
+const ENTRIES_WINDOW_MS = 60_000;
 
 type FrameState = { kind: 'loading' } | { kind: 'ready' } | { kind: 'failed'; message: string };
 
@@ -39,7 +40,7 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
   const appliedPaletteRef = useRef('');
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const requestRef = useRef(0);
-  const enteredAtRef = useRef(0);
+  const entriesRef = useRef<number[]>([]);
   const [url, setUrl] = useState<string | null>(null);
   const [state, setState] = useState<FrameState>({ kind: 'loading' });
   const callbacksRef = useRef({ onOpenPath, onReadyChange, onActivity });
@@ -48,7 +49,7 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
 
   const enter = useCallback(async () => {
     const request = ++requestRef.current;
-    enteredAtRef.current = Date.now();
+    entriesRef.current = [...entriesRef.current.filter((at) => Date.now() - at < ENTRIES_WINDOW_MS), Date.now()];
     setState({ kind: 'loading' });
     setUrl(null);
     const colors = paletteRef.current;
@@ -87,7 +88,8 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
       if (event.data.type === 'no-editor') message.info('Откройте в чате разговор, в который нужна ссылка');
       // the chat session has ended (its lifetime, or a sign-out on another device): enter again under the ERP session
       if (event.data.type === 'signed-out') {
-        if (Date.now() - enteredAtRef.current > REENTRY_PAUSE_MS) void enter();
+        const recent = entriesRef.current.filter((at) => Date.now() - at < ENTRIES_WINDOW_MS);
+        if (recent.length < MAX_ENTRIES) void enter();
         else setState({ kind: 'failed', message: 'Сеанс чата завершён' });
       }
     };

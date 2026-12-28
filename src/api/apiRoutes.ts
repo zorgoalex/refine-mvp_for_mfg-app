@@ -31,6 +31,7 @@ export const apiRoutes = {
     session: backendApiPath('/messenger/session'),
     look: backendApiPath('/messenger/look'),
     status: backendApiPath('/messenger/status'),
+    files: backendApiPath('/messenger/files'),
   },
   auth: {
     login: backendApiPath('/auth/login'),

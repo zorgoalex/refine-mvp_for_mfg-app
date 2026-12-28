@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-28", title: "Чат не просит вход и быстрее открывается",
+    services: ["ERP"], repositories: ["repo_erp"],
+    fixed: [
+      "Выход из ERP в одном браузере больше не закрывает чат в другом. Если сеанс чата прервался, чат входит снова сам.",
+      "Первое открытие чата стало быстрее: ERP загружает его файлы заранее, в фоне.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-28", title: "Чат поверх любого экрана",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

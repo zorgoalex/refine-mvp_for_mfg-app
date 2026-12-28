@@ -87,10 +87,11 @@ describe('MessengerFrame', () => {
 
   it('does not sign in forever when the session is lost right after the entry', async () => {
     await open();
-    await say('signed-out');
-    expect(api.openSession).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i += 1) await say('signed-out');
+    expect(api.openSession).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(page.toJSON())).toContain('Сеанс чата завершён');
     await act(async () => { page.root.findByType('button').props.onClick(); });
-    expect(api.openSession).toHaveBeenCalledTimes(2);
+    expect(api.openSession).toHaveBeenCalledTimes(4);
   });
 
   it('offers to try again when the chat does not answer', async () => {

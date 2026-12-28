@@ -29,6 +29,11 @@ export const messengerApi = {
     return httpClient.get<MessengerStatus>(apiRoutes.messenger.status);
   },
 
+  /** Files of the chat worth fetching before it is opened. */
+  files(): Promise<{ urls: string[] }> {
+    return httpClient.get<{ urls: string[] }>(apiRoutes.messenger.files);
+  },
+
   /** Signs the current user in to the chat: a one-time address for the frame. */
   openSession(palette: MessengerPalette): Promise<{ url: string }> {
     return httpClient.post<{ url: string }>(apiRoutes.messenger.session, palette);

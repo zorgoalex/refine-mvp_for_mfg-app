@@ -7,6 +7,7 @@ import type { CurrentUser } from '../../permissions/current-user';
 import type { RateLimitService } from '../../rate-limit/rate-limit.service';
 import { AUTH_USER_FULL_NAME_SQL } from '../auth/adapters/pg-auth-user-repository';
 import { MattermostApiError, type MattermostClient, type MattermostSession, type MattermostUser } from './mattermost.client';
+import { MESSENGER_FILES } from './messenger-files';
 import {
   type ErpMessengerUser,
   erpUserIdFromEmail,
@@ -33,6 +34,8 @@ type MessengerDatabase = Pick<DatabaseService, 'query'>;
 type UserRow = { user_id: string | number; username: string; full_name: string | null } & QueryResultRow;
 
 const ENTRY_CODE_TTL_MS = 30_000;
+/** A chat session with less than this left is not handed out again. */
+const SESSION_RESERVE_MS = 60 * 60_000;
 const SYNC_INTERVAL_MS = 5 * 60_000;
 export const MESSENGER_ENTRY_PATH = '/erp-enter';
 
@@ -47,10 +50,15 @@ const ACTIVE_USERS_SQL = `SELECT u.user_id, u.username, ${AUTH_USER_FULL_NAME_SQ
  * Entry: the signed-in user asks for a session → the backend signs in to the messenger for them and answers with a
  * one-time address on the messenger host → the frame opens it, and that same backend sets the messenger's cookies there.
  * The codes live in the memory of the process: one is spent within a second, after a restart the page asks again.
+ *
+ * One ERP session has one chat session, so an ERP sign-out ends the chat in that browser and nowhere else. Which is
+ * whose is also kept in memory only.
  */
 export class MessengerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MessengerService.name);
   private readonly entries = new Map<string, { session: MattermostSession; expiresAt: number }>();
+  private readonly sessions = new Map<string, { session: MattermostSession; expiresAt: number }>();
+  private readonly startedAt: number;
   private readonly accountIds = new Map<number, string>();
   private readonly statusReader: MessengerStatusReader;
   private teamId: Promise<string> | null = null;
@@ -65,6 +73,7 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     private readonly storageLimit: Pick<MessengerStorageLimit, 'assertRoom'> | null = null,
     private readonly now: () => number = Date.now,
   ) {
+    this.startedAt = now();
     this.statusReader = new MessengerStatusReader(client, now);
   }
 
@@ -88,7 +97,7 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     const session = await this.available(async () => {
       const account = await this.ensureAccount(erpUser);
       await this.saveLook(account.id, palette, true);
-      return this.signIn(erpUser.id, account.id);
+      return this.sessionOf(user.sessionId!, erpUser.id, account.id);
     });
 
     this.dropExpiredEntries();
@@ -108,6 +117,12 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
       const account = await this.client.findUserByEmail(messengerEmail(this.secret(), Number(user.id)));
       if (account) await this.saveLook(account.id, palette, false);
     });
+  }
+
+  /** What an ERP page may fetch ahead, before the chat is opened there for the first time. */
+  files(currentUser: CurrentUser | undefined): { urls: string[] } {
+    this.requireUser(currentUser);
+    return { urls: MESSENGER_FILES.map((name) => new URL(`/static/${name}`, this.publicUrl()).toString()) };
   }
 
   /** What is new in the chat for the status bar. Asked every few seconds by every open ERP page, so it stays light. */
@@ -152,14 +167,24 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     return this.publicUrl().protocol === 'https:';
   }
 
-  /** ERP sign-out ends the chat too. Never fails the sign-out; the chat session also ends by its own lifetime. */
-  async endSessions(userId: string | number): Promise<void> {
+  /**
+   * ERP sign-out ends the chat of the same ERP session. Chat sessions older than this process belong to nobody knows
+   * which ERP session: they end too, and where the ERP is still open the chat signs in again by itself.
+   * Never fails the sign-out; the chat session also ends by its own lifetime.
+   */
+  async endSession(user: Pick<CurrentUser, 'id' | 'sessionId'>): Promise<void> {
     if (!this.settings.enabled) return;
+    const own = this.sessions.get(user.sessionId ?? '');
+    this.sessions.delete(user.sessionId ?? '');
     try {
-      const account = await this.client.findUserByEmail(messengerEmail(this.secret(), Number(userId)));
-      if (account) await this.client.revokeSessions(account.id);
+      if (own) await this.client.logout(own.session.token);
+      const account = await this.client.findUserByEmail(messengerEmail(this.secret(), Number(user.id)));
+      if (!account) return;
+      for (const session of await this.client.sessions(account.id)) {
+        if (session.create_at < this.startedAt) await this.client.revokeSession(account.id, session.id);
+      }
     } catch (error) {
-      this.logger.warn(`Chat sessions were not ended on ERP sign-out: ${describe(error)}`);
+      this.logger.warn(`Chat session was not ended on ERP sign-out: ${describe(error)}`);
     }
   }
 
@@ -228,6 +253,18 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
       // created by a parallel request, or the name is taken by an account of another origin
       return await this.client.findUserByEmail(email) ?? await create(fallbackUsername(user.id));
     }
+  }
+
+  /** Two tabs of one browser share the cookies of the chat, hence its session as well. */
+  private async sessionOf(erpSessionId: string, erpUserId: number, accountId: string): Promise<MattermostSession> {
+    const known = this.sessions.get(erpSessionId);
+    if (known && known.expiresAt - this.now() > SESSION_RESERVE_MS && await this.client.isSignedIn(known.session.token)) {
+      return { ...known.session, maxAgeSeconds: Math.floor((known.expiresAt - this.now()) / 1000) };
+    }
+    const session = await this.signIn(erpUserId, accountId);
+    for (const [id, entry] of this.sessions) if (entry.expiresAt <= this.now()) this.sessions.delete(id);
+    this.sessions.set(erpSessionId, { session, expiresAt: this.now() + session.maxAgeSeconds * 1000 });
+    return session;
   }
 
   private async signIn(erpUserId: number, accountId: string): Promise<MattermostSession> {

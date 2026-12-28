@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { MessageOutlined } from '@ant-design/icons';
 import { Badge, Button } from 'antd';
 import { useLocation } from 'react-router-dom';
+import { messengerApi } from '../api/messengerApi';
 import { isMessengerActive } from '../config/messengerAccess';
 import { isTabletTier, useDeviceTier } from '../hooks/useDeviceTier';
 import { useMessengerPanel } from '../stores/messengerPanelStore';
@@ -12,6 +13,23 @@ const MessengerPanel = lazy(() => import('../pages/messenger/MessengerPanel'));
 
 /** An open chat reports news by itself, at once (MessengerFrame onActivity). */
 const STATUS_INTERVAL_MS = 15_000;
+
+/** After the ERP screen has loaded its own data. */
+const PREFETCH_DELAY_MS = 8_000;
+
+/** The first chat takes megabytes: the browser fetches them at its lowest priority and keeps them in its cache. */
+function prefetchChat(): void {
+  const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
+  if (connection?.saveData) return;
+  messengerApi.files().then(({ urls }) => {
+    for (const href of urls) {
+      const link = document.createElement('link');
+      link.rel = 'prefetch';
+      link.href = href;
+      document.head.append(link);
+    }
+  }, () => undefined);
+}
 
 /**
  * The chat over any screen. Its button is in the status bar (MessengerStatusBar) and in the bottom bar of a phone. Where
@@ -41,6 +59,12 @@ export const MessengerDock: React.FC = () => {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [active, refreshStatus]);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = window.setTimeout(prefetchChat, PREFETCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [active]);
 
   if (!active) return null;
   return createPortal(

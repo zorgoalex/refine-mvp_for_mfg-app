@@ -111,6 +111,9 @@ services:
       - traefik.http.routers.messenger.entrypoints=websecure
       - traefik.http.routers.messenger.tls.certresolver=letsencrypt
       - traefik.http.routers.messenger.service=messenger
+      # The page itself is 700 KB, and the messenger compresses everything but it.
+      - traefik.http.routers.messenger.middlewares=messenger-compress
+      - traefik.http.middlewares.messenger-compress.compress.includedcontenttypes=text/html
       - traefik.http.services.messenger.loadbalancer.server.port=8065
       # The entry by the one-time code belongs to the ERP backend, on the messenger host: it sets the cookies there.
       - traefik.http.routers.messenger-enter.rule=Host(`${MESSENGER_FQDN}`) && Path(`/erp-enter`)

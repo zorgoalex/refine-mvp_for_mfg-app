@@ -5083,6 +5083,28 @@ paths:
         '503':
           description: Чат не отвечает (MESSENGER_UNAVAILABLE)
 
+  /api/v1/messenger/files:
+    get:
+      tags: [Messenger]
+      operationId: messengerFiles
+      summary: Файлы чата, которые страница ERP загружает заранее
+      responses:
+        '200':
+          description: Адреса файлов
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [urls]
+                properties:
+                  urls:
+                    type: array
+                    items: {type: string}
+        '401':
+          description: Требуется вход
+        '404':
+          description: Чат выключен
+
   /api/v1/messenger/enter:
     get:
       tags: [Messenger]

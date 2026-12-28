@@ -62,6 +62,20 @@ export class MessengerController {
   @ApiBearerAuth('bearerAuth')
   @ApiResponse({
     status: 200,
+    description: 'Addresses of the files',
+    schema: { type: 'object', required: ['urls'], properties: { urls: { type: 'array', items: { type: 'string' } } } },
+  })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiOperation({ operationId: 'messengerFiles', summary: 'Files of the chat to fetch before it is opened' })
+  @Get('files')
+  files(@Req() request: MessengerRequest): { urls: string[] } {
+    return this.messenger.files(request.user);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiResponse({
+    status: 200,
     description: 'What is new in the chat',
     schema: {
       type: 'object',

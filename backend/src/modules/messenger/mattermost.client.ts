@@ -166,8 +166,17 @@ export class MattermostClient {
     }
   }
 
-  async revokeSessions(userId: string): Promise<void> {
-    await this.send('POST', `/users/${userId}/sessions/revoke/all`);
+  /** Ends the session of this token alone. */
+  async logout(sessionToken: string): Promise<void> {
+    await this.send('POST', '/users/logout', undefined, { Authorization: `Bearer ${sessionToken}` });
+  }
+
+  sessions(userId: string): Promise<{ id: string; create_at: number }[]> {
+    return this.json('GET', `/users/${userId}/sessions`);
+  }
+
+  async revokeSession(userId: string, sessionId: string): Promise<void> {
+    await this.send('POST', `/users/${userId}/sessions/revoke`, { session_id: sessionId });
   }
 
   /** An ordinary web session: the same three values the messenger gives a browser after its own sign-in form. */

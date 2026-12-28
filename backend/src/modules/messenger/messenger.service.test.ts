@@ -33,7 +33,9 @@ function setup(options: { rows?: unknown[]; settings?: Partial<MessengerSettings
     teamIdByName: vi.fn(async () => 'team'),
     addTeamMember: vi.fn(async () => undefined),
     savePreferences: vi.fn(async () => undefined),
-    revokeSessions: vi.fn(async () => undefined),
+    logout: vi.fn(async () => undefined),
+    sessions: vi.fn(async () => [{ id: 'older', create_at: 999_999 }, { id: 'newer', create_at: 1_000_001 }]),
+    revokeSession: vi.fn(async () => undefined),
     login: vi.fn(async () => session),
     isSignedIn: vi.fn(async () => true),
   };
@@ -61,7 +63,7 @@ describe('MessengerService — entry', () => {
     await expect(service.updateLook(currentUser, palette)).rejects.toMatchObject({ statusCode: 404 });
     expect(() => service.enter(HOST, 'x')).toThrow(expect.objectContaining({ statusCode: 404 }));
     expect(() => service.assertMessengerHost(HOST)).toThrow(expect.objectContaining({ statusCode: 404 }));
-    await service.endSessions('42');
+    await service.endSession(currentUser);
     service.onModuleInit();
     for (const call of Object.values(client)) expect(call).not.toHaveBeenCalled();
   });
@@ -116,12 +118,47 @@ describe('MessengerService — entry', () => {
     await expect(service.openSession(currentUser, palette)).rejects.toMatchObject({ statusCode: 503, code: 'MESSENGER_UNAVAILABLE' });
   });
 
-  it('ends the chat sessions on ERP sign-out and never rejects', async () => {
+  it('names the files of the chat to a signed-in user', () => {
+    const { service } = setup();
+    expect(() => service.files(undefined)).toThrow(expect.objectContaining({ statusCode: 401 }));
+    const { urls } = service.files(currentUser);
+    expect(urls.length).toBeGreaterThan(10);
+    for (const url of urls) expect(url).toMatch(/^https:\/\/chat\.example\.test\/static\/[\w./-]+\.(js|css|json)$/);
+  });
+
+  it('gives one chat session to one ERP session while it lives', async () => {
+    const { service, client, clock } = setup();
+    await service.openSession(currentUser, palette);
+    clock.now += 3_600_000;
+    const { url } = await service.openSession(currentUser, palette);
+    expect(client.login).toHaveBeenCalledTimes(1);
+    expect(service.enter(HOST, codeOf(url))).toEqual({ ...session, maxAgeSeconds: 39_600 });
+    await service.openSession({ ...currentUser, sessionId: 'another browser' }, palette);
+    expect(client.login).toHaveBeenCalledTimes(2);
+    client.isSignedIn.mockResolvedValueOnce(false);
+    await service.openSession(currentUser, palette);
+    expect(client.login).toHaveBeenCalledTimes(3);
+    clock.now += 11.5 * 3_600_000;
+    await service.openSession(currentUser, palette);
+    expect(client.login).toHaveBeenCalledTimes(4);
+  });
+
+  it('ends the chat of the signed-out ERP session only, and the sessions from before the restart', async () => {
     const { service, client } = setup();
-    await service.endSessions('42');
-    expect(client.revokeSessions).toHaveBeenCalledWith('mm42');
+    await service.openSession(currentUser, palette);
+    await service.endSession({ ...currentUser, sessionId: 'another browser' });
+    expect(client.logout).not.toHaveBeenCalled();
+    await service.endSession(currentUser);
+    await service.endSession(currentUser);
+    expect(client.logout.mock.calls).toEqual([['tok']]);
+    expect(client.revokeSession).toHaveBeenCalledWith('mm42', 'older');
+    expect(client.revokeSession).not.toHaveBeenCalledWith('mm42', 'newer');
+  });
+
+  it('never fails the ERP sign-out', async () => {
+    const { service, client } = setup();
     client.findUserByEmail.mockRejectedValue(new Error('away'));
-    await expect(service.endSessions('42')).resolves.toBeUndefined();
+    await expect(service.endSession(currentUser)).resolves.toBeUndefined();
   });
 });
 
