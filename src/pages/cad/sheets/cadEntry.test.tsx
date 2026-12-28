@@ -91,7 +91,8 @@ it('opens an order directly, skips plain fronts and preserves the session across
     resolve({});
   });
   const frame = root.root.findByType('iframe');
-  const port = { onmessage: null as null | ((event: object) => void), close: vi.fn(), postMessage: vi.fn() };
+  const port = { onmessage: null as null | ((event: object) => void), close: vi.fn(), postMessage: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn() };
   vi.stubGlobal(
     'MessageChannel',
     class {

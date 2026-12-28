@@ -36,6 +36,8 @@ function useCadHeight(editorRoot:React.RefObject<HTMLDivElement>,active:boolean)
     };
     const observer = new ResizeObserver(fitHeight);
     observer.observe(root.parentElement ?? root); if (footer) observer.observe(footer);
+    const topbar = root.closest('.evolution-shell__main')?.querySelector('.wb-topbar');
+    if (topbar) observer.observe(topbar);
     window.addEventListener('resize', fitHeight); fitHeight();
     return () => { observer.disconnect(); window.removeEventListener('resize', fitHeight); };
   }, [active]);

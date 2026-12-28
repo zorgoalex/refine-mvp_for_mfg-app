@@ -672,6 +672,7 @@ label {
   font-weight: 600;
 }
 .brMark[data-mark='none'],
+.partCallout[data-mark='none'],
 .brMark:not([data-mark='none']) + .brFallback {
   display: none;
 }
@@ -2377,7 +2378,9 @@ body.carrying * {
 }
 
 /* Width here is the editor viewport, after the ERP sidebar and order directory. */
+/* The iframe can be shorter than 440px with the ERP navigation at 125%. */
 .workbench #app {
+  min-height: 0;
   grid-template-rows: minmax(30px, auto) auto minmax(30px, auto) minmax(0, 1fr) 21px;
 }
 .workbench #bar,
@@ -2423,17 +2426,70 @@ body.carrying * {
   display: contents;
 }
 @media (max-width: 1399px) {
-  .workbench #more[hidden] + #tools .sheetOptions:not(:has(#pending:not([hidden]))) {
-    display: none;
-  }
   .workbench #bar { gap: 1px; }
   .workbench #tools #profile { width: 105px; }
 }
-@media (max-width: 1650px) {
-  .workbench #more[hidden] + #tools.sheetActive .sheetOptions:not(:has(#pending:not([hidden]))) {
-    display: none;
-  }
-}
 @media (max-width: 1000px) {
   .workbench.listing #tools .muted { display: none; }
+}
+
+/* Keep the sheet fields visible until the user applies pending changes. */
+.workbench #more[hidden] + #tools .sheetOptions:not(:has(#pending:not([hidden]))) {
+  display: none;
+}
+.workbench.listing #app:has(#jobOptions[aria-expanded="false"]):not(:has(#pending:not([hidden]))) {
+  grid-template-rows: minmax(30px, auto) auto 0 minmax(0, 1fr) 21px;
+}
+.workbench.listing #bar:has(#jobOptions[aria-expanded="false"]) ~ #tools:not(:has(#pending:not([hidden]))) {
+  display: none;
+}
+.workbench #app #more {
+  max-height: 26vh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.workbench #drawing .milling :is(path, rect, line, circle, polyline, ellipse, polygon) {
+  vector-effect: non-scaling-stroke;
+  stroke-width: var(--pen);
+}
+@media (max-width: 860px) {
+  .workbench #bar .variantTitle { max-width: 13vw; }
+  .workbench #bar #order { width: 110px; }
+  .workbench #bar > .sep { display: none; }
+  .workbench #app #bar .pageMode { font-size: 0; gap: 0; }
+}
+@media (max-height: 505px) {
+  .workbench #app #right {
+    grid-template-rows: minmax(103px, 1.3fr) 26px minmax(0, 1fr);
+  }
+  .workbench #rail .sep { display: none; }
+  .workbench #rail { gap: 0; }
+  .workbench #app #rail button { min-height: 21px; height: 21px; }
+}
+
+.panelGrip { display: none; }
+@media (min-width: 721px) {
+  .workbench #app:not(.collapsed) #work,
+  .workbench #app:not(.collapsed) #work:has(#tree.mixed) {
+    grid-template-columns: 29px minmax(0, 1fr) 5px clamp(270px, var(--panel-width, var(--panel-auto)), min(48vw, 560px));
+    --panel-auto: clamp(299px, 20vw, 322px);
+  }
+  .workbench #app:not(.collapsed) #work:has(#tree.mixed) { --panel-auto: 333px; }
+  .workbench #app #right {
+    --split-auto: 56%;
+    grid-template-rows: clamp(min(103px, 50%), var(--panel-split, var(--split-auto)), max(50%, 100% - 122px)) 5px 26px minmax(0, 1fr);
+  }
+  .workbench #app #right:has(#model) { --split-auto: 30%; }
+  .workbench #app:not(.collapsed) .panelGrip {
+    display: block;
+    touch-action: none;
+    user-select: none;
+    background: #d7dce2;
+    cursor: col-resize;
+  }
+  .workbench #app:not(.collapsed) #panelHeight { cursor: row-resize; }
+  .workbench #app:not(.collapsed) .panelGrip:is(:hover, :focus-visible, :active) {
+    background: #3881bd;
+    outline-offset: -1px;
+  }
 }

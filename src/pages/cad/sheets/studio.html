@@ -12,12 +12,14 @@
 <div id="canvas"><svg id="drawing" aria-label="Чертёж в миллиметрах"></svg><svg id="rulers" aria-hidden="true"></svg></div>
 <div id="book"><div id="navpages"></div><div id="pages" role="tablist"></div><div id="actions"></div></div>
 </div>
+<div id="panelWidth" class="panelGrip" role="separator" aria-controls="right" aria-orientation="vertical" aria-label="Ширина панели объектов" title="Ширина панели · двойной щелчок для сброса" tabindex="0"></div>
 <aside id="right">
 <div id="objects">
 <div class="caption"><b>Объекты</b><span id="counter"></span><span class="grow"></span><span id="fold"></span></div>
 <div class="searchrow"><input type="search" id="query" placeholder="Поиск по деталям" aria-label="Поиск по деталям" oninput="tree()"><select id="scope" aria-label="Отбор деталей" onchange="tree()"></select></div>
 <select id="cadMill" class="millFilter" aria-label="Фрезеровка CAD" onchange="millChange('cad',this)"></select>
 <div id="tree"></div></div>
+<div id="panelHeight" class="panelGrip" role="separator" aria-controls="objects" aria-orientation="horizontal" aria-label="Высота списка объектов" title="Высота списка · двойной щелчок для сброса" tabindex="0"></div>
 <div id="tabs"></div><div id="props"></div>
 </aside>
 </div>

@@ -163,7 +163,11 @@ it.each([
 ] as const)('keeps the number clear of both stripes on %s at %i × %i px', (where, u, h) => {
   const marks = studio.slice(studio.indexOf('let bazisMarks ='), studio.indexOf('function bazisTip('));
   const draw = studio.slice(studio.indexOf('let label = labels ? id(p)'), studio.indexOf('if (active || marked.has(i) || invalid)'));
-  const html = runInNewContext(marks + 'bazisMarks[9] = "used"; let html = "";\n' + draw + ';html', {
+  const secondPass = studio.slice(studio.indexOf('function outsideLabels('), studio.indexOf('function sheetViewport('));
+  const overlap = studio.slice(studio.indexOf('function intersects('), studio.indexOf('function sheetCount('));
+  const html = runInNewContext(marks + secondPass + overlap +
+    'bazisMarks[9] = "used"; let html = ""; const outside = [];\n' + draw +
+    ';html + outsideLabels(outside, [partBox], 320, 220)', {
     workbench: true, warning: '', p: { detailId: 9, milling: 'Модерн', w: 233, h: 184 }, x: 0, y: 0, u, h,
     labels: true, dims: true, small: false, used: false, active: false, angle: false, id: () => '4',
     clamp: (x: number, min: number, max: number) => Math.min(max, Math.max(min, x)),
@@ -179,6 +183,30 @@ it.each([
   else expect(html).toMatch(/<svg class="printlabel".*?>[\s\S]*?>4<\/text><\/svg>/);
 });
 
+it('switches the number between an inline label and its leader on a late Bazis response', () => {
+  const marks = studio.slice(studio.indexOf('let bazisMarks ='), studio.indexOf('function tree('));
+  const draw = studio.slice(studio.indexOf('let label = labels ? id(p)'), studio.indexOf('if (active || marked.has(i) || invalid)'));
+  const secondPass = studio.slice(studio.indexOf('function outsideLabels('), studio.indexOf('function sheetViewport('));
+  const overlap = studio.slice(studio.indexOf('function intersects('), studio.indexOf('function sheetCount('));
+  const leader = { dataset: { br: '9', mark: 'pending' }, classList: { contains: (c: string) => c === 'partCallout' } };
+  const { html, updateBazis } = runInNewContext(marks + secondPass + overlap +
+    'bazisMarks[9] = "pending"; let html = ""; const outside = [];\n' + draw +
+    ';({html:html + outsideLabels(outside, [partBox], 320, 220), updateBazis})', {
+    workbench: true, warning: '', p: { detailId: 9, milling: 'Модерн', w: 400, h: 140 }, x: 80, y: 80, u: 40, h: 14,
+    labels: true, dims: true, active: true, angle: false, id: () => '2.3', pick: 0,
+    clamp: (x: number, min: number, max: number) => Math.min(max, Math.max(min, x)),
+    svgTxt: (_x: number, _y: number, text: string) => '<text>' + text + '</text>',
+    placements: new Map(), localKey: (i: number) => i, i: 0, where: 'sheet', pg: null,
+    document: { querySelectorAll: (s: string) => s.includes('.partCallout[data-br]') ? [leader] : [] },
+  });
+  expect(html).toContain('class="brFallback"');
+  expect(html).toContain('class="partCallout" data-br="9" data-mark="pending"');
+  updateBazis({ 9: 'none' });
+  expect(leader.dataset.mark).toBe('none');
+  updateBazis({ 9: 'used' });
+  expect(leader.dataset.mark).toBe('used');
+});
+
 it.each([true, false])('keeps labels inside adjacent rows in either paint order with dimensions %s', dims => {
   const marks = studio.slice(studio.indexOf('let bazisMarks ='), studio.indexOf('function bazisTip('));
   const draw = studio.slice(studio.indexOf('let label = labels ? id(p)'), studio.indexOf('if (active || marked.has(i) || invalid)'));
@@ -191,6 +219,7 @@ it.each([true, false])('keeps labels inside adjacent rows in either paint order 
       return html;
     })`, {
     workbench: true, warning: '', x: 10, u: 18, where: 'sheet', pg: { kind: 'sheet' }, labels: true, dims, angle: false,
+    active: false, outside: [],
     placements: new Map([[4, [{}, {}]], [5, [{}, {}]]]), localKey: (i: number) => i,
     clamp: (x: number, min: number, max: number) => Math.min(max, Math.max(min, x)),
     svgTxt: (_x: number, y: number, text: string) => '<text y="' + y + '">' + text + '</text>',
@@ -334,10 +363,11 @@ it('dismisses the repeat popup without deleting explicit checks or writing a dra
   state.listSelection.add('0:1:1');
   let handler!: (e: object) => void;
   Object.assign(state.document, { addEventListener: (_: string, fn: typeof handler) => { handler = fn; } });
+  Object.assign(state, { sheetExpanded: false, panelDrag: null });
   const start = studio.indexOf("document.addEventListener('keydown', (e) =>");
   runInNewContext(studio.slice(start, studio.indexOf('const compact =', start)), state);
   const preventDefault = vi.fn();
-  handler({ key: 'Escape', code: 'Escape', preventDefault, target: { matches: () => false } });
+  handler({ key: 'Escape', code: 'Escape', preventDefault, target: { matches: () => false, closest: () => null } });
   expect(preventDefault).toHaveBeenCalledOnce();
   expect(state.hideMenu).toHaveBeenCalledOnce();
   expect([...state.listSelection]).toEqual(['0:1:0', '0:1:1']);
@@ -514,4 +544,62 @@ it.each([false, true])('follows the dragged instance onto a new shared sheet aft
   request('cad');
   expect(state.db.o).toBe(2);
   expect(state.go).toHaveBeenLastCalledWith(0, 1);
+});
+
+it.each([false, true])('clears a focused search on the first Esc and exits on the second, jobs %s', listMode => {
+  const { fields, state } = field();
+  const postMessage = vi.fn(), cancelMove = vi.fn();
+  fields.popup = { hidden: true };
+  const search = { type: 'search', value: 'Модерн', dispatchEvent: vi.fn(), matches: () => false };
+  Object.assign(state.document, { hasFocus: () => true, activeElement: search });
+  Object.assign(state, {
+    port: { postMessage }, spin: null, wide: false, panelDrag: null, listMode, jobOptionsOpen: false,
+    sheetExpanded: true, viewportToken: 7, cancelMove, drag: { moved: true }, Event,
+  });
+  const escape = runInNewContext(studio.slice(studio.indexOf('function escapeViewport('),
+    studio.indexOf('if (input.externalOrderList) {', studio.indexOf('function escapeViewport('))) + ';escapeViewport', state);
+  escape();
+  expect(cancelMove).toHaveBeenCalledOnce();
+  expect(search.value).toBe('Модерн');
+  state.drag = null;
+  escape();
+  expect(search.value).toBe('');
+  expect(search.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'input', bubbles: true }));
+  expect(postMessage).not.toHaveBeenCalled();
+  escape();
+  expect(postMessage).toHaveBeenCalledWith({ type: 'exitExpanded', token: 7 });
+});
+
+it('cancels the ongoing gesture before requesting exit and leaves temporary focus and Jobs marks intact', () => {
+  const { fields, state } = field();
+  const postMessage = vi.fn();
+  const cancelMove = vi.fn();
+  fields.popup = { hidden: true };
+  state.explicitMarks = state.marked;
+  Object.assign(state, {
+    port: { postMessage }, spin: null, wide: false, panelDrag: null, orderFocus: 1,
+    sheetExpanded: true, viewportToken: 7, cancelMove, drag: { marquee: true }, viewEnabled: false,
+  });
+  const escape = runInNewContext(studio.slice(studio.indexOf('function escapeViewport('),
+    studio.indexOf('if (input.externalOrderList) {', studio.indexOf('function escapeViewport('))) + ';escapeViewport', state);
+  escape();
+  expect(cancelMove).toHaveBeenCalledOnce();
+  Object.assign(state, { drag: null, dragCard: { rows: true } });
+  escape();
+  expect(state.clearTransfer).toHaveBeenCalledOnce();
+  expect(state.dragCard).toBeNull();
+  escape();
+  expect(postMessage).not.toHaveBeenCalled();
+  Object.assign(state, { pending: { w: 2300 }, viewEnabled: true });
+  escape();
+  expect(state.toast).toHaveBeenCalledOnce();
+  expect(postMessage).not.toHaveBeenCalled();
+  state.pending = null;
+  escape();
+  expect(postMessage).toHaveBeenCalledWith({ type: 'exitExpanded', token: 7 });
+  expect(state).toMatchObject({ orderFocus: 1, pick: 1, activePick: true, view: 2, pan: [21, 14] });
+  expect([...state.listSelection]).toEqual(['0:1:0']);
+  expect(state.explicitMarks).toBe(state.marked);
+  expect([...state.marked]).toEqual([1]);
+  expect(state.persist).not.toHaveBeenCalled();
 });

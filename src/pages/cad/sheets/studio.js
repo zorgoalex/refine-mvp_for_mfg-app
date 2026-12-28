@@ -668,6 +668,7 @@ function modelPanel() {
   c.ondblclick = () => orient(-17, -30, -7);
   c.onkeydown = (e) => {
     if (e.ctrlKey || e.metaKey || (workbench && (e.code === 'F6' || e.key === 'F6'))) return;
+    if (workbench && e.key === 'Escape' && sheetExpanded) return;
     e.stopPropagation();
     if (e.key === 'Escape' && large) enlarge();
     if (e.key === '+' || e.key === '-') modelZoom(e.key === '+' ? 1.2 : 0.83);
@@ -1160,8 +1161,11 @@ function groupFolded(g) {
 function clearOrderFocus() {
   orderFocus = null;
 }
-document.addEventListener('pointerdown', clearOrderFocus, true);
+document.addEventListener('pointerdown', (event) => {
+  if (!event.target.closest('.panelGrip')) clearOrderFocus();
+}, true);
 document.addEventListener('keydown', (event) => {
+  if (workbench && (event.target.closest('.panelGrip') || ((sheetExpanded || event.repeat) && event.key === 'Escape'))) return;
   if (!workbench || (event.code !== 'F6' && event.key !== 'F6')) clearOrderFocus();
 }, true);
 let listMode = false,
@@ -1212,11 +1216,11 @@ function initialConfig(part) {
   return valid(c) ? c : { ...stock, ...profileValues(0, presetSeed) };
 }
 function optionsBar(c) {
-  return `<label title="Профиль для расчёта">Профиль <select id="profile" title="${esc(
+  return `${workbench && !listMode ? '<span class="sheetOptions">' : ''}<label title="Профиль для расчёта">Профиль <select id="profile" title="${esc(
     db.presets[c.profile].name
   )}" onchange="useProfile(+this.value)">${db.presets
     .map((t, i) => opt(i, esc(t.name), i === c.profile))
-    .join('')}</select></label>${btn('gear', 'Параметры профилей', 'editProfile()')}${workbench && !listMode ? '<span class="sheetOptions">' : ''}${sep}
+    .join('')}</select></label>${btn('gear', 'Параметры профилей', 'editProfile()')}${sep}
  <label title="Ориентация листа"><select aria-label="Ориентация" id="orientation" onchange="orientSheet(this.value)">${opt(
    'v',
    'Вертикально',
@@ -2110,21 +2114,35 @@ const sep = '<span class="sep"></span>',
   textBtn = (icon, label, fn, off = false, cls = '') =>
     `<button class="${cls}" onclick="${fn}" ${off ? 'disabled' : ''} title="${label}">${ic(icon)}${label}</button>`;
 const opt = (n, t, flag = false) => `<option value="${n}" ${flag ? 'selected' : ''}>${t}</option>`;
+// Preserve format 1's original pen when NewLine changes the on-screen line width.
+let viewPen;
+function screenPen() {
+  return workbench && viewPen != null ? viewPen : db.pen;
+}
 function penSet(value, refresh = true) {
   let n = Number(String(value).replace(',', '.'));
   if (n >= 0.35 && n <= 4) {
-    db.pen = Math.round(n * 100) / 100;
-    persist();
+    if (workbench) viewPen = Math.round(n * 100) / 100;
+    else {
+      db.pen = Math.round(n * 100) / 100;
+      persist();
+    }
     draw();
   } else if (refresh) toast('Допустимая толщина от 0,35 до 4 пикселей');
-  if (refresh && $('pen')) $('pen').value = db.pen;
-  if (workbench && $('pen') && +$('pen').value === db.pen) $('pen').defaultValue = $('pen').value;
+  if (refresh && $('pen')) $('pen').value = screenPen();
+  if (workbench && $('pen') && +$('pen').value === screenPen()) $('pen').defaultValue = $('pen').value;
 }
 function cfgField(n, label, tip) {
   let value = cfg()[n];
   return `<label title="${tip}">${label}<input type="number" aria-label="${tip}" min="0" name="${n}" value="${
     Number.isFinite(value) ? value : ''
   }" oninput="configure(this)" onkeydown="if(event.key==='Enter')applyCfg()"></label>`;
+}
+let jobOptionsOpen = false;
+function toggleJobOptions() {
+  if (pending) return toast('Примените параметры листа кнопкой ✓ или клавишей Enter.');
+  jobOptionsOpen = !jobOptionsOpen;
+  $('jobOptions').setAttribute('aria-expanded', String(jobOptionsOpen));
 }
 function toggleMore() {
   wide = !wide;
@@ -2141,6 +2159,20 @@ function bars() {
     cut = sheetPage(pg),
     c = cfg();
   const brand = workbench ? '' : `${switcher()}${sep}<b class="brand">${ic('layers')} Zhihaz <em>CAD</em></b>${sep}`;
+  const gridControls = `<button id="gridToggle" title="Показать или скрыть сетку · G" aria-pressed="${gridOn}" class="${
+    gridOn ? 'sel' : ''
+  }" onclick="toggleGrid()">${ic('grid')}Сетка</button>${
+    gridOn
+      ? `<label title="Шаг сетки в миллиметрах"><input id="gridMm" type="number" aria-label="Шаг сетки" min="1" max="10000" value="${gridMm}" onchange="gridSpacing(this)" onkeydown="if(event.key==='Enter')this.blur()">мм <span id="gridStride" title="При отдалении показана каждая N-я линия"></span></label>`
+      : ''
+  }`;
+  const penControls = `<label class="pen">${ic('line')} Контур <input id="pen" type="number" step="0.05" min="0.35" max="4" value="${
+    screenPen()
+  }" aria-label="Толщина линии, пиксели" oninput="penSet(this.value,false)" onchange="penSet(this.value)" onkeydown="if(event.key==='Enter')this.blur()"> px</label>${btn(
+    'down',
+    'Толщина линии',
+    'penMenu(this)'
+  )}${sep}`;
   $('bar').innerHTML = `${brand}${btn(
     'folder',
     'Открыть заказ',
@@ -2161,26 +2193,13 @@ function bars() {
  )}<input id="zoomVal" title="Масштаб относительно вписанного вида" aria-label="Масштаб" onchange="setZoom(this.value)" onkeydown="if(workbench && event.key==='Enter')this.blur()" value="${Math.round(
     view * 100
   )}%">${btn('plus', 'Увеличить', 'zoom(1.25)')}${btn('fit', 'Вписать всё · F', 'fit()')}${sep}
- <button id="gridToggle" title="Показать или скрыть сетку · G" aria-pressed="${gridOn}" class="${
-    gridOn ? 'sel' : ''
-  }" onclick="toggleGrid()">${ic('grid')}Сетка</button>${
-    gridOn
-      ? `<label title="Шаг сетки в миллиметрах"><input id="gridMm" type="number" aria-label="Шаг сетки" min="1" max="10000" value="${gridMm}" onchange="gridSpacing(this)" onkeydown="if(event.key==='Enter')this.blur()">мм <span id="gridStride" title="При отдалении показана каждая N-я линия"></span></label>`
-      : ''
-  }${btn('ruler', 'Размеры · D', 'toggle(0)', dims)}${btn('text', 'Номера деталей', 'toggle(1)', labels)}${btn(
+ ${workbench ? '' : gridControls}${btn('ruler', 'Размеры · D', 'toggle(0)', dims)}${btn('text', 'Номера деталей', 'toggle(1)', labels)}${btn(
     'layers',
     'Фрезеровки',
     'toggle(2)',
     geometry
   )}${btn('wood', 'Показать материал', 'toggle(3)', paint)}${sep}
- <label class="pen">${ic('line')} Контур <input id="pen" type="number" step="0.05" min="0.35" max="4" value="${
-    db.pen
-  }" aria-label="Толщина линии, пиксели" oninput="penSet(this.value,false)" onchange="penSet(this.value)" onkeydown="if(event.key==='Enter')this.blur()"> px</label>${btn(
-    'down',
-    'Толщина линии',
-    'penMenu(this)'
-  )}${sep}
- ${textBtn('dup', ro ? 'Рабочая копия' : 'Фасады', 'work()')}${textBtn(
+ ${workbench ? '' : penControls}${textBtn('dup', ro ? 'Рабочая копия' : 'Фасады', 'work()', false, workbench ? 'pageMode' : '')}${textBtn(
     'nest',
     'Новый раскрой',
     'batch()',
@@ -2201,8 +2220,9 @@ function bars() {
     wide
   )}`;
   $('more').hidden = !wide;
+  const viewControls = workbench ? gridControls + penControls : '';
   $('more').innerHTML = wide
-    ? `<label>Вариант <select onchange="activate(+this.value)">${doc.vs
+    ? `${viewControls}<label>Вариант <select onchange="activate(+this.value)">${doc.vs
         .slice(1)
         .map((x, i) => opt(i + 1, esc(x.title), i + 1 === doc.v))
         .join('')}</select></label>${textBtn('plus', 'Новый вариант', 'cloneDlg()')}${sep}${textBtn(
@@ -2220,7 +2240,7 @@ function bars() {
         'allDlg()',
         ro || p.n === 1 || !!issue(p) || siblings(p).every((x) => same(x, p))
       )}${sep}${textBtn('list', 'Все страницы', 'allPages()')}${btn('gear', 'Справка по управлению', 'help()')}`
-    : '';
+    : viewControls;
   $('tools').classList.toggle('sheetActive', workbench && !!cut);
   $('tools').innerHTML = `${optionsBar(c)}${cut ? allowSwitch() : ''}${sep}${btn(
     'snap',
@@ -2488,7 +2508,7 @@ function sheetPartText(box, label, size, angle, repeatHeight, modern) {
   const numberFont = fitFont(number, font);
   const sizeFont = fitFont(size, font - 1);
   const showNumber = numberFont >= 5;
-  const showSize = sizeFont >= 5 && (!showNumber || room >= (numberFont + sizeFont) * 1.6);
+  const showSize = sizeFont >= 5 && (!label || (showNumber && room >= (numberFont + sizeFont) * 1.6));
   if (!showNumber && !showSize) return '';
   const line = (text, fs, center) => svgTxt(w / 2, center + fs * 0.33, text, '#005b51', fs);
   return `<svg class="printlabel" x="${x}" y="${y + inset}" width="${w}" height="${room}" overflow="hidden" pointer-events="none">${
@@ -2504,14 +2524,15 @@ function updateBazis(marks) {
   bazisMarks = workbench ? marks : {};
   // A reply may arrive while editing zoom, dragging or looking at a different book.
   // Match rendered slots by source detail, never by the active book's local index.
-  for (const badge of document.querySelectorAll('.brMark')) {
+  for (const badge of document.querySelectorAll('.brMark, .partCallout[data-br]')) {
     const state = bazisMarks[badge.dataset.br] || 'none';
     const old = badge.dataset.mark;
     if (state === old) continue;
+    badge.dataset.mark = state;
+    if (badge.classList.contains('partCallout')) continue;
     const [label, tip] = bazisLabels[state] || ['', ''];
     const previous = bazisLabels[old]?.[1] || '';
     const describe = value => (previous && value.endsWith(previous) ? value.slice(0, -previous.length) : value) + tip;
-    badge.dataset.mark = state;
     if (badge.tagName === 'SPAN') {
       badge.textContent = label;
       const row = badge.closest('[data-row],[data-job]');
@@ -2769,9 +2790,16 @@ function scheme(p, w, h, always = false) {
 // Optimise line breaks while preserving the original instance sequence.
 function rows(ids, W, H) {
   if (!ids.length) return { slots: [], f: 1 };
-  const n = ids.length,
-    g = clamp(W / 48, 6, 25),
+  const n = ids.length;
+  let g = clamp(W / 48, 6, 25),
     v = clamp(H / 17, 18, 42);
+  // On a narrow board the gaps alone can fill every row. Reserve at
+  // least half of each cell for the part in that case, even at 1000 copies.
+  if (workbench && Math.floor(W / g) * Math.floor(H / v) < n) {
+    const columns = clamp(Math.ceil(Math.sqrt(n * W / H)), 1, n);
+    g = Math.min(g, W / (2 * columns));
+    v = Math.min(v, H / (2 * Math.ceil(n / columns)));
+  }
   function solve(f) {
     let dp = [0],
       prev = [],
@@ -2867,7 +2895,91 @@ function gridSVG(x0, y0, left, top, right, bottom) {
   }
   return `<g id="guideGrid" pointer-events="none" fill="none" aria-hidden="true" data-pitch="${stepPx}" stroke-width=".55"><path stroke="#d4dfe8" d="${path[0]}"/><path stroke="#a9becf" d="${path[1]}"/></g>`;
 }
+// The labels outside parts share the same screen space as group headings.
+// Place the selected number first, then omit dimensions before hiding a number.
+function outsideLabels(items, obstacles, W, H) {
+  let out = '';
+  for (const { box, label, size, selected, badgeId } of items.sort((a, b) => Number(b.selected) - Number(a.selected))) {
+    const { x, y, w, h } = box;
+    if (x + w < 0 || y + h < 0 || x >= W || y >= H) continue;
+    const cx = x + w / 2, bottom = y + h;
+    const fits = r => r.x >= 1 && r.y >= 1 && r.x + r.w < W - 1 && r.y + r.h < H - 1 &&
+      !obstacles.some(o => intersects(o, r, 1));
+    const ink = selected ? '#004db0' : '#285752';
+    const numberOnly = label || size;
+    const combined = label && size ? label + '   ' + size : '';
+    let placed = false;
+    const leader = box.sheet || (selected && label && Math.min(w, h) < 15);
+    for (const text of leader ? [] : [combined, numberOnly]) {
+      if (!text) continue;
+      const span = text.length * (text.includes(' · ') ? 1.1 : 0.72);
+      const fs = Math.min(10, (w + 3) / span);
+      if (fs < 8) continue;
+      const width = Math.ceil(fs * span) + 2;
+      const r = { x: cx - width / 2, y: bottom + 2, w: width, h: fs + 3 };
+      if (!fits(r)) continue;
+      obstacles.push(r);
+      out += svgTxt(cx, bottom + fs, text, ink, fs);
+      placed = true;
+      break;
+    }
+    if (placed || !selected || !label) continue;
+    // A leader for a narrow part can run into open space between rows or
+    // beside the sheet. Keep it out of the hit targets and stop at the part.
+    const width = (label.includes(' · ') ? 12 : 8) * label.length + 12;
+    const middle = y + h / 2;
+    const candidates = [
+      [cx - width / 2, bottom + 12, cx, bottom],
+      [cx - width / 2, y - 30, cx, y],
+      [x + w + 12, middle - 9, x + w, middle],
+      [x - width - 12, middle - 9, x, middle],
+      [20, middle - 9, x, middle],
+      [W - width - 2, middle - 9, x + w, middle],
+    ];
+    for (const [left, top, ax, ay] of candidates) {
+      const r = { x: clamp(left, 19, W - width - 2), y: top, w: width, h: 18 };
+      if (!fits(r)) continue;
+      const endX = r.x + width / 2, endY = top + 9;
+      const line = { x: Math.min(ax, endX), y: Math.min(ay, endY), w: Math.abs(ax - endX), h: Math.abs(ay - endY) };
+      // Sheet strips up to 16px wide never have embedded text. A horizontal
+      // leader may cross their blank middle, clear of repeat and Bazis marks.
+      if (obstacles.some(o => intersects(o, line) && !(o.where === 'sheet' && o.w <= 16 &&
+          !line.h && ay > o.y + 13 && ay < o.y + o.h - 27))) continue;
+      obstacles.push(line, r);
+      // Only a badge that displaces the inline number needs a conditional leader.
+      const mark = badgeId == null ? '' : ` data-br="${badgeId}" data-mark="${bazisMarks[badgeId] || 'none'}"`;
+      out += `<g class="partCallout"${mark} pointer-events="none"><path d="M${ax} ${ay} L${r.x + width / 2} ${top + 9}" fill="none" stroke="#1468b5"/><rect x="${r.x}" y="${top}" width="${width}" height="18" rx="3" fill="#eaf4ff" stroke="#1468b5"/>${svgTxt(r.x + width / 2, top + 13, label, ink, 11)}</g>`;
+      break;
+    }
+  }
+  return out;
+}
+
+function sheetViewport(W, H, page, showRest) {
+  const restWidth = W * (W > 570 ? 0.42 : 0.35);
+  const gutter = showRest ? restWidth : 0;
+  const f = Math.max(0.0001, Math.min((W - gutter - 54) / page.w, (H - 95) / page.h));
+  return { restWidth, f, center: [W / 2, H / 2], X: gutter + (W - gutter - page.w * f) / 2, Y: (H - page.h * f) / 2 };
+}
+
+// Keep the same point on the sheet or isolated part under the viewport centre.
+function anchorSheet(previous, next, view, pan) {
+  if (view === 1 && !pan[0] && !pan[1]) return pan;
+  return ['X', 'Y'].map((axis, i) => {
+    const mm = (previous.center[i] - previous[axis] - pan[i] / view) / previous.f;
+    return (next.center[i] - next[axis] - mm * next.f) * view;
+  });
+}
+let lastViewport;
+function trackViewport(target, frame, W, H, showRest) {
+  if (workbench && lastViewport && lastViewport.target === target &&
+      (lastViewport.showRest !== showRest || lastViewport.W !== W || lastViewport.H !== H)) {
+    pan = anchorSheet(lastViewport.frame, frame, view, pan);
+  }
+  lastViewport = workbench ? { target, showRest, frame, W, H } : undefined;
+}
 function draw(override) {
+  const outside = [];
   let W = canvas.clientWidth,
     H = canvas.clientHeight;
   if (!W || !H) return;
@@ -2925,6 +3037,10 @@ function draw(override) {
       html += text;
       // When no mark is shown, reclaim its space without repainting a pending edit.
       if (modern && !text) fallback = sheetPartText(partBox, label, sz, angle, repeatHeight, false);
+      if (!text && label && active && i === pick && (!fallback || p.detailId != null))
+        outside.push({ box: partBox, label, size: '', selected: true, badgeId: fallback ? p.detailId : null });
+    } else if (workbench) {
+      if (label || sz) outside.push({ box: partBox, label, size: sz, selected: active && i === pick });
     } else if (where === 'sheet' && u > 16 && h > 10) {
       const font = clamp(Math.min(u / 6, h / 3.6), 6, 11),
         labelFont = workbench && label.includes(' · ') ? Math.min(font, u / ((label.length + 2) * 0.62)) : font,
@@ -2983,6 +3099,10 @@ function draw(override) {
     let bx = Math.max(14, W * 0.034),
       by = Math.max(18, H * 0.045);
     let r = rows(solo ? [pick] : all(), Math.max(1, W - bx * 2), Math.max(1, H - by * 2 - 12));
+    const item = solo && r.slots[0];
+    if (workbench && item) {
+      trackViewport(a[item.i], { center, f: r.f, X: (W - item.w) / 2, Y: by + item.y }, W, H);
+    } else lastViewport = undefined;
     scale = r.f * view;
     originX = tx(bx);
     originY = ty(H - by - 12);
@@ -2990,15 +3110,12 @@ function draw(override) {
     out += gridSVG(originX, originY, 0, 0, W, H);
     for (let b of r.slots) out += boardPart(part, b, solo ? (W - b.w) / 2 : bx + b.x, by + b.y, r.f, 'set', tx, ty);
   } else {
-    let rem = (workbench ? free(placements) : leftAt(tab)).filter((i) => !onPage(i)),
-      showRest = true,
-      split = W > 570 ? 0.42 : 0.35;
-    let gutter = split * W,
-      ww = pg.w,
-      hh = pg.h;
-    let f = Math.max(0.0001, Math.min((W - gutter - 54) / ww, (H - 95) / hh)),
-      X = gutter + (W - gutter - ww * f) / 2,
-      Y = (H - hh * f) / 2;
+    const rem = (workbench ? free(placements) : leftAt(tab)).filter((i) => !onPage(i));
+    const showRest = !workbench || rem.length > 0;
+    const frame = sheetViewport(W, H, pg, showRest);
+    trackViewport(pg, frame, W, H, showRest);
+    const { restWidth: gutter, f, X, Y } = frame;
+    const ww = pg.w, hh = pg.h;
     scale = f * view;
     originX = tx(X);
     originY = ty(Y + hh * f);
@@ -3008,9 +3125,11 @@ function draw(override) {
       h = hh * scale,
       b = pg.b * scale;
     boxPos = { x, y, w: u, h };
-    if (showRest) {
-      let r = rows(all(), Math.max(1, gutter - 30), Math.max(1, H - 99));
-      boardScale = r.f;
+    // A user can still drag the last placed part back to the left of the sheet.
+    // Preserve the staging scale and keep the sheet fixed until pointerup.
+    const r = rows(all(), Math.max(1, gutter - 30), Math.max(1, H - 99));
+    boardScale = r.f;
+    if (showRest || drag?.stage === 'board') {
       const caption = !workbench ? 'Остаток' : real(pg) ? 'Свободно' : 'Свободно вне копии';
       out += svgTxt(tx(16), ty(27), caption + ' · ' + rem.length, '#465667', 11, 'start');
       for (let z of r.slots)
@@ -3045,6 +3164,14 @@ function draw(override) {
     if (drag?.stage === 'sheet')
       for (let o of drag.trial) out += part(o.i, X + f * o.x, Y + f * o.y, f, o.r, 'sheet', drag.invalid);
   }
+  if (outside.length) {
+    const obstacles = cache.concat(groupBoxes().flatMap(g => g.header ? [g.header] : []));
+    if (cut) {
+      obstacles.push({ x: boxPos.x, y: boxPos.y - 27, w: boxPos.w, h: 27 },
+        { x: boxPos.x, y: boxPos.y + boxPos.h, w: boxPos.w, h: 41 });
+    }
+    out += '<g pointer-events="none" class="outsideLabels">' + outsideLabels(outside, obstacles, W, H) + '</g>';
+  }
   out += extras();
   if (cut)
     for (let o of visible)
@@ -3059,12 +3186,13 @@ function draw(override) {
   }
   if (zoomRect)
     out += `<rect x="${zoomRect.x}" y="${zoomRect.y}" width="${zoomRect.w}" height="${zoomRect.h}" stroke="#126abd" stroke-width=".7" stroke-dasharray="3 3" fill="none"/>`;
-  canvas.style.setProperty('--pen', db.pen + 'px');
+  canvas.style.setProperty('--pen', screenPen() + 'px');
   canvas.innerHTML = out;
   canvas.dataset.mode = mode;
   bounds = { originX, originY };
   drawRulers(W, H, originX, originY);
-  if ($('zoomVal')) {
+  if ($('zoomVal') && !(workbench && document.activeElement === $('zoomVal') &&
+      $('zoomVal').value !== $('zoomVal').defaultValue)) {
     $('zoomVal').value = Math.round(view * 100) + '%';
     if (workbench) $('zoomVal').defaultValue = $('zoomVal').value;
   }
@@ -3166,7 +3294,7 @@ function penMenu(el) {
             .toString()
             .replace('.', ',')} px ${n === 0.35 ? '· тончайшая' : ''}</button>`
       )
-      .join('')}<button onclick="$('pen').select()">Своё значение…</button>`
+      .join('')}<button onclick="if(workbench && !wide)toggleMore();$('pen').select()">Своё значение…</button>`
   );
 }
 // Individual drawings use their native orientation. A sheet uses the exact
@@ -3755,6 +3883,12 @@ function moveOnSheet(os, i, check = true) {
 }
 
 function moveFree(os, i, check = true) {
+  // Match format 1 slot limits before touching the page, selection or history.
+  if (workbench && os.some(o => !Number.isFinite(o.x) || !Number.isFinite(o.y) ||
+      Math.abs(o.x) > 10000000 || Math.abs(o.y) > 10000000)) {
+    draw();
+    return toast('Деталь осталась на месте. Впишите чертёж и повторите перенос.');
+  }
   if (!canStartWorking()) return;
   record();
   startWorking();
@@ -4132,6 +4266,10 @@ function previewMove(d, x, y, e) {
     fx = (d.x - d.hit.x) / d.hit.w,
     fy = (d.y - d.hit.y) / d.hit.h;
   if (!over && (!on || x < boxPos.x - 12)) {
+    if (workbench && (!Number.isFinite(boardScale) || boardScale <= 0)) {
+      d.error = 'Увеличьте рабочую область и повторите перенос.';
+      return;
+    }
     let f = boardScale,
       dx = (x - center[0] - pan[0]) / view / f + center[0] / f - ref.x - ref.w * fx,
       dy = (y - center[1] - pan[1]) / view / f + center[1] / f - ref.y - ref.h * fy;
@@ -4303,9 +4441,16 @@ document.addEventListener('keydown', (e) => {
   if (workbench && (e.code === 'F6' || e.key === 'F6')) {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
-    if (!e.repeat) requestView('toggle');
+    if (!e.repeat && !panelDrag) requestView('toggle');
     return;
   }
+  if (workbench && e.key === 'Escape' && (sheetExpanded || panelDrag || e.repeat)) {
+    if (e.defaultPrevented || e.isComposing || $('dlg').open) return;
+    e.preventDefault();
+    if (!e.repeat) escapeViewport();
+    return;
+  }
+  if (workbench && e.target.closest('.panelGrip')) return;
   if (dragCard?.rows) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -6195,7 +6340,9 @@ function listRender() {
     'undo()',
     false,
     !undoStack.length
-  )}${btn('redo', 'Повторить', 'undo(true)', false, !future.length)}${sep}<b>Задания на раскрой</b>${sep}${heading}<span class="grow"></span>${textBtn('cursor', 'Показать в CAD', 'openFocused()')}`;
+  )}${btn('redo', 'Повторить', 'undo(true)', false, !future.length)}${sep}<b>Задания на раскрой</b>${sep}${heading}<span class="grow"></span>${workbench
+    ? `<button id="jobOptions" aria-controls="tools" aria-expanded="${jobOptionsOpen || !!pending}" onclick="toggleJobOptions()">${ic('gear')}Параметры листа</button>`
+    : ''}${textBtn('cursor', 'Показать в CAD', 'openFocused()')}`;
   $('more').hidden = true;
   $('tools').innerHTML = optionsBar(cfg()) + sep + '<span class="muted">Настройки сохраняются в проекте</span>';
   $(
@@ -6555,10 +6702,127 @@ function wood(u, v) {
   );
 }
 
+// Display settings live in the parent. Never serialize them into a project.
+let viewportToken = 0, sheetExpanded = false, panelDrag = null;
+let panelSizes = { width: null, split: null };
+function applyPanels(sizes) {
+  panelSizes = sizes;
+  const style = $('app').style;
+  style.setProperty('--panel-width', sizes.width == null ? '' : sizes.width + 'px');
+  style.setProperty('--panel-split', sizes.split == null ? '' : sizes.split + '%');
+}
+function setViewport({ token, expanded, sizes }) {
+  if (!Number.isSafeInteger(token) || token < 0 || typeof expanded !== 'boolean' || !sizes) return;
+  const { width, split } = sizes;
+  if (width !== null && !(Number.isInteger(width) && width >= 270 && width <= 560)) return;
+  if (split !== null && !(Number.isInteger(split) && split >= 25 && split <= 78)) return;
+  cancelPanel();
+  viewportToken = token;
+  sheetExpanded = expanded && !!token;
+  applyPanels({ width, split });
+}
+function commitPanels() {
+  if (viewportToken && workbench && viewEnabled) {
+    port.postMessage({ type: 'panelSizes', token: viewportToken, sizes: panelSizes });
+  }
+}
+function cancelPanel() {
+  if (!panelDrag) return;
+  applyPanels(panelDrag.before);
+  panelDrag = null;
+}
+function setupPanelGrip(grip, vertical) {
+  const prop = vertical ? 'width' : 'split';
+  const right = $('right');
+  function metrics() {
+    const h = Math.max(1, right.clientHeight);
+    // Match the minimum pane heights in the #right grid, converted to percentages.
+    const min = vertical ? 270 : Math.max(25, Math.ceil(Math.min(50, 103 * 100 / h)));
+    const max = vertical ? Math.min(560, Math.floor(innerWidth * 0.48)) : Math.min(78, Math.floor(Math.max(50, 100 - 122 * 100 / h)));
+    const value = vertical ? right.offsetWidth : Math.round(100 * $('objects').offsetHeight / h);
+    return { min, max, value };
+  }
+  new ResizeObserver(() => {
+    if (!workbench || !grip.offsetWidth) return;
+    const { min, max, value } = metrics();
+    grip.setAttribute('aria-valuemin', min);
+    grip.setAttribute('aria-valuemax', max);
+    grip.setAttribute('aria-valuenow', value);
+    grip.setAttribute('aria-valuetext', value + (vertical ? ' px' : '%'));
+  }).observe($('objects'));
+  const ready = () => workbench && viewEnabled && viewportToken && !listMode && !drag && !dragCard;
+  function adjust(value) {
+    const { min, max } = metrics();
+    applyPanels({ ...panelSizes, [prop]: value == null ? null : clamp(Math.round(value), min, max) });
+  }
+  grip.onpointerdown = (event) => {
+    if (event.button !== 0 || !ready() || panelDrag) return;
+    grip.setPointerCapture(event.pointerId);
+    panelDrag = { ptr: event.pointerId, before: panelSizes, x: event.clientX, y: event.clientY, value: metrics().value };
+  };
+  grip.onpointermove = (event) => {
+    if (!ready() || panelDrag?.ptr !== event.pointerId) return;
+    const delta = vertical ? panelDrag.x - event.clientX : 100 * (event.clientY - panelDrag.y) / right.clientHeight;
+    adjust(panelDrag.value + delta);
+  };
+  grip.onpointerup = (event) => {
+    if (panelDrag?.ptr !== event.pointerId) return;
+    if (panelDrag.before !== panelSizes) commitPanels();
+    panelDrag = null;
+  };
+  grip.onlostpointercapture = grip.onpointercancel = (event) => {
+    if (panelDrag?.ptr === event.pointerId) cancelPanel();
+  };
+  grip.ondblclick = () => {
+    if (!ready()) return;
+    adjust(null);
+    commitPanels();
+  };
+  grip.onkeydown = (event) => {
+    if (!ready() || panelDrag) return;
+    const step = vertical ? 12 : 3;
+    const { value } = metrics();
+    if (event.key === 'Home') adjust(null);
+    else if (event.key === (vertical ? 'ArrowLeft' : 'ArrowDown')) adjust(value + step);
+    else if (event.key === (vertical ? 'ArrowRight' : 'ArrowUp')) adjust(value - step);
+    else return;
+    event.preventDefault();
+    commitPanels();
+  };
+}
+function escapeViewport() {
+  if (!workbench) return;
+  if ($('dlg').open) return closeDlg();
+  if (panelDrag) return cancelPanel();
+  if (!$('popup').hidden) return hideMenu();
+  if (spin) { spin = null; return; }
+  if (large) return enlarge();
+  if (drag) return cancelMove();
+  if (dragCard || document.body.classList.contains('carrying')) {
+    dragCard = null;
+    return clearTransfer();
+  }
+  const field = document.activeElement;
+  if (document.hasFocus() && field?.type === 'search' && field.value) {
+    field.value = '';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
+  if (!viewEnabled || !canLeaveView()) return;
+  if (!listMode && wide) return toggleMore();
+  if (listMode && jobOptionsOpen) return toggleJobOptions();
+  port.postMessage({ type: 'exitExpanded', token: viewportToken });
+}
+
 if (input.externalOrderList) {
+  setupPanelGrip($('panelWidth'), true);
+  setupPanelGrip($('panelHeight'), false);
+  window.addEventListener('blur', cancelPanel);
   document.body.classList.add('externalOrders');
   port.onmessage = ({ data }) => {
     if (data?.type === 'bazisMembership') return updateBazis(data.marks);
+    if (data?.type === 'sheetViewport') return setViewport(data);
+    if (data?.type === 'sheetEscape' && data.token === viewportToken && sheetExpanded) return escapeViewport();
     if (data?.type === 'sheetViewAccess') {
       if (typeof data.workbench !== 'boolean' || typeof data.enabled !== 'boolean') return;
       viewEnabled = data.enabled;
@@ -6579,7 +6843,7 @@ if (input.externalOrderList) {
       }
       return;
     }
-    if (data?.type === 'sheetView') return requestView(data.view);
+    if (data?.type === 'sheetView' && !panelDrag) return requestView(data.view);
     if (data?.type==='motionAccess') {
       if (input.motionAvailable !== data.allowed) {
         input.motionAvailable = data.allowed;

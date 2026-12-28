@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom';
 import { AppFooter } from '../../components/AppFooter';
 import { GlobalTableTopScrollbars } from '../../components/GlobalTableTopScrollbars';
 import { KeepAliveOutlet } from '../../components/workspace/KeepAliveOutlet';
+import { CadViewportContext, useCadSidebar } from './cadViewport';
 import { PersistentMdfBoardHost } from '../../components/workspace/PersistentMdfBoardHost';
 import { FrontendVersionNotice } from '../../components/FrontendVersionNotice';
 import { authSession } from '../../api/authSession';
@@ -103,9 +104,10 @@ export const EvolutionWorkspaceLayout: React.FC = () => {
   const isCadDesktop = !isMobile && !isTablet && (location.pathname === '/cad' || location.pathname.startsWith('/cad/orders/'));
   const isOperational = (variant === 'line' || variant === 'air') && !isCadDesktop;
   const isAirDesktop = variant === 'air' && !isMobile && !isTablet && !isCadDesktop;
-  const effectiveCollapsed = isOperational ? false : collapsed;
   // «NewLine» on desktop: one top bar — workspace tabs on the left, utilities on the right.
   const isWorkbenchDesktop = variant === 'workbench' && !isMobile && !isTablet;
+  const cadSidebar = useCadSidebar(isWorkbenchDesktop && isCadDesktop, collapsed, setCollapsed);
+  const effectiveCollapsed = isOperational ? false : cadSidebar.collapsed;
   // «NewLine» on a phone: sections in a bottom tab bar, the full menu behind «Ещё».
   const isWorkbenchPhone = variant === 'workbench' && isMobile;
 
@@ -187,10 +189,6 @@ export const EvolutionWorkspaceLayout: React.FC = () => {
     });
   };
 
-  const handleCollapse = (next: boolean) => {
-    setCollapsed(next);
-  };
-
   const shellClassName = [
     'evolution-shell',
     `evolution-shell--${variant}`,
@@ -217,7 +215,7 @@ export const EvolutionWorkspaceLayout: React.FC = () => {
         ) : (
           <EvolutionSider
             collapsed={effectiveCollapsed}
-            onCollapse={handleCollapse}
+            onCollapse={cadSidebar.collapse}
             operational={isOperational}
           />
         )
@@ -253,7 +251,9 @@ export const EvolutionWorkspaceLayout: React.FC = () => {
           {isWorkbenchDesktop ? <WorkbenchReferenceRail /> : null}
           <div className="evolution-screen-frame" data-modern-route={routeFamily}>
             <React.Suspense fallback={<EvolutionRouteSkeleton />}>
-              <KeepAliveOutlet />
+              <CadViewportContext.Provider value={cadSidebar.register}>
+                <KeepAliveOutlet />
+              </CadViewportContext.Provider>
               <PersistentMdfBoardHost fallback={<EvolutionRouteSkeleton />} />
             </React.Suspense>
           </div>

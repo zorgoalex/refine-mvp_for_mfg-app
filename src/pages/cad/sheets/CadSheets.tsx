@@ -20,6 +20,8 @@ import { useDrawingDownload } from './useDrawingDownload';
 import { useBazisMembership } from './useBazisMembership';
 import { useOptionalUiVariant } from '../../../ui-variant/UiVariantProvider';
 import { SheetViewSwitch } from './SheetViewSwitch';
+import { useSheetViewport } from './useSheetViewport';
+import { FullscreenOutlined, FullscreenExitOutlined } from '@ant-design/icons';
 import { SheetSession } from './sheetSession';
 import html from './studio.html?raw';
 import css from './studio.css?raw';
@@ -492,6 +494,12 @@ function Planner({
     access.current = { workbench, enabled: viewEnabled };
     if (drawing.ready.current) port.current?.postMessage({ type: 'sheetViewAccess', ...access.current });
   }, [workbench, viewEnabled, drawing.ready]);
+  const viewport = useSheetViewport({
+    frame, port, channel: displayPort, owner, activationRevision,
+    active: active && workbench && !blocked,
+    enabled: viewEnabled,
+  });
+  const screenLabel = viewport.expanded ? 'Выйти из полноэкранного режима' : 'На весь экран';
   const hasBazis = useBazisMembership({
     data, owner, channel: displayPort, activationRevision, openedAt,
     enabled: workbench && active && !blocked && !refreshing && documentVisible !== false,
@@ -666,8 +674,36 @@ function Planner({
   const details = resolveDrawings(data.source).drawings;
   const missing = details.filter(({ row, key }) => sheetDrawing(row).kind !== 'plain' && !geometry[key]).length;
   const examples = details.filter(({ row, key }) => sheetDrawing(row).kind === 'example' && geometry[key]).length;
+  const projectActions = (
+    <>
+      <Button
+        size="small"
+        loading={refreshing}
+        disabled={busy || blocked || !!session.pending || !draft}
+        onClick={() => {
+          if (
+            draft &&
+            window.confirm(
+              'Создать личную копию с актуальными назначениями? Расстановка, выделение и ручные изменения сохранятся. Исходный сохранённый проект останется без изменений.'
+            )
+          )
+            recover({ state: draft, cadSelection: marks.current, data, name: name.slice(0, 90) + ' · копия' });
+        }}
+      >
+        Обновить привязки
+      </Button>
+      <Button size="small" onClick={onProjects ?? (() => back(onBack))} disabled={busy || blocked || refreshing}>
+        К проектам
+      </Button>
+      {onWorkshop && (
+        <Button size="small" disabled={busy || refreshing} onClick={() => back(onWorkshop)}>
+          Редактор фрезеровок
+        </Button>
+      )}
+    </>
+  );
   return (
-    <div className="cad-sheet-host" hidden={!active}>
+    <div className={viewport.expanded ? 'cad-sheet-host cad-sheet-expanded' : 'cad-sheet-host'} hidden={!active}>
       {directEntry && active && (
         <OrderArrival
           wait={!draft || checking || capabilities.isFetching}
@@ -697,30 +733,14 @@ function Planner({
       <header className={workbench ? 'cad-sheet-desktop' : undefined}>
         {workbench && <SheetViewSwitch frame={frame} channel={displayPort} enabled={viewEnabled} jobs={member !== undefined} />}
         {desktop && <ReturnToOrder orders={data.source.orders} />}
-        <Button
-          size="small"
-          loading={refreshing}
-          disabled={busy || blocked || !!session.pending || !draft}
-          onClick={() => {
-            if (
-              draft &&
-              window.confirm(
-                'Создать личную копию с актуальными назначениями? Расстановка, выделение и ручные изменения сохранятся. Исходный сохранённый проект останется без изменений.'
-              )
-            )
-              recover({ state: draft, cadSelection: marks.current, data, name: name.slice(0, 90) + ' · копия' });
-          }}
-        >
-          Обновить привязки
-        </Button>
-        <Button size="small" onClick={onProjects ?? (() => back(onBack))} disabled={busy || blocked || refreshing}>
-          К проектам
-        </Button>
-        {onWorkshop && (
-          <Button size="small" disabled={busy || refreshing} onClick={() => back(onWorkshop)}>
-            Редактор фрезеровок
-          </Button>
-        )}
+        {workbench ? (
+          <details className="cad-project-menu" ref={viewport.menu}>
+            <summary>Проект</summary>
+            <div onClick={() => { if (viewport.menu.current) viewport.menu.current.open = false; }}>
+              {projectActions}
+            </div>
+          </details>
+        ) : projectActions}
         {data.stale && data.state && (
           <select
             aria-label="Страница сохранённого снимка"
@@ -797,6 +817,14 @@ function Planner({
         >
           {session.pending && !busy ? 'Повторить сохранение' : 'Сохранить'}
         </Button>
+        {workbench && (
+          <Button size="small" title={screenLabel} aria-label={screenLabel}
+            icon={viewport.expanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+            disabled={!viewport.expanded && (!displayPort || blocked)}
+            onClick={viewport.toggle}>
+            {viewport.expanded ? 'Выйти' : 'На весь экран'}
+          </Button>
+        )}
       </header>
       <div className="cad-sheet-body">
         {active && member !== undefined && (

@@ -8,10 +8,14 @@ type Props = {
   jobs: boolean;
 };
 
-function available(frame: HTMLIFrameElement | null) {
-  if (!frame?.getClientRects().length || document.hidden || frame.hasAttribute('inert')) return false;
+export function hostAvailable() {
+  if (document.hidden) return false;
   return !Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"], .ant-modal-wrap, .ant-drawer-open'))
     .some((dialog) => dialog.getClientRects().length && getComputedStyle(dialog).visibility !== 'hidden');
+}
+
+export function available(frame: HTMLIFrameElement | null) {
+  return !!frame?.getClientRects().length && !frame.hasAttribute('inert') && hostAvailable();
 }
 
 export function SheetViewSwitch({ frame, channel, enabled, jobs }: Props) {

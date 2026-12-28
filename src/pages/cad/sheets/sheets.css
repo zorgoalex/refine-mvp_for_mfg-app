@@ -337,3 +337,51 @@
 .cad-view-switch button:disabled { opacity: .6; cursor: default; }
 .cad-view-switch button:focus-visible { outline: 2px solid #165989; }
 .cad-view-switch kbd { font: 11px/1.3 monospace; color: #526476; margin: 0 5px; }
+
+/* Match the 8px bottom allowance in useCadHeight, including after switching tabs. */
+:root[data-ui-variant="workbench"] .evolution-shell--topbar .evolution-shell__content.ant-layout-content:has(.cad-sheet-host:not([hidden]) > .cad-sheet-desktop) {
+  padding: 6px 8px 8px;
+}
+.cad-sheet-host.cad-sheet-expanded:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.evolution-shell--workbench:has(.cad-sheet-expanded:not([hidden]))
+  :is(.wb-topbar, .evolution-sider, .ant-layout-footer, .evolution-skip-link) {
+  visibility: hidden;
+}
+.cad-project-menu {
+  position: relative;
+  flex: none;
+}
+.cad-project-menu summary {
+  cursor: pointer;
+  border: 1px solid #c3cad3;
+  border-radius: 4px;
+  padding: 3px 6px;
+  line-height: 18px;
+  background: white;
+}
+.cad-project-menu[open] summary,
+.cad-project-menu summary:hover {
+  border-color: #487eba;
+  color: #155d9d;
+}
+.cad-project-menu > div {
+  display: grid;
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  z-index: 10;
+  min-width: max-content;
+  padding: 5px;
+  gap: 3px;
+  background: white;
+  border: 1px solid #b5bbc2;
+  box-shadow: 0 3px 10px #25324826;
+  border-radius: 4px;
+}
+.cad-project-menu .ant-btn {
+  justify-content: flex-start;
+}
