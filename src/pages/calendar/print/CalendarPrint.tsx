@@ -37,6 +37,8 @@ export interface CalendarPrintButtonProps {
   ordersOf: (day: Date) => CalendarOrder[];
   periodLabel: string;
   filters: CalendarFilters;
+  /** production stage code → name, for the header of the sheet */
+  stageNames?: Record<string, string>;
   productionOnly: boolean;
   showFinancials: boolean;
   /** «Подробно», «Компактно», «Кратко» — the card view on screen, printed as it is */
@@ -47,7 +49,7 @@ export interface CalendarPrintButtonProps {
 }
 
 export const CalendarPrintButton: React.FC<CalendarPrintButtonProps> = ({
-  weeks, ordersOf, periodLabel, filters, productionOnly, showFinancials, viewLabel, getGrid, disabled,
+  weeks, ordersOf, periodLabel, filters, stageNames, productionOnly, showFinancials, viewLabel, getGrid, disabled,
 }) => {
   const [open, setOpen] = useState(false);
   const [paper, setPaper] = useState<CalendarPrintPaper>(readPaper);
@@ -62,7 +64,7 @@ export const CalendarPrintButton: React.FC<CalendarPrintButtonProps> = ({
     [now, open, ordersOf, paper, weeks],
   );
   const stats = useMemo(() => calendarPrintStats(model), [model]);
-  const filterLine = calendarPrintFilterLine(filters, productionOnly, showFinancials);
+  const filterLine = calendarPrintFilterLine(filters, productionOnly, showFinancials, stageNames);
   const stamp = calendarPrintStamp(now);
   const firstDay = weeks[0]?.days[0];
   const lastDay = weeks.at(-1)?.days.at(-1);
