@@ -35,7 +35,7 @@ export function buildApiUrl(path: string): string {
  * with the same cookie make the losing request look like token reuse.
  *
  * The promise covers one tab; `withRefreshLock` covers all tabs of the browser: they share the cookie, and the server
- * revokes the whole session when a rotated cookie comes back (both tabs would land on /login).
+ * answers 401 to a cookie another tab has just rotated — that tab would land on /login (seen on stage, 28.12.2026).
  */
 export async function refreshAuthSession(): Promise<RefreshResponse> {
   if (!refreshPromise) {
