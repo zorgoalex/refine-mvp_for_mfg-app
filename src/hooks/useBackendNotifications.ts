@@ -101,6 +101,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
 
     return () => {
       mountedRef.current = false;
+      refreshInFlightRef.current = false;
       refreshRequestIdRef.current += 1;
     };
   }, []);
@@ -109,6 +110,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
     enabledRef.current = enabled;
 
     if (!enabled) {
+      refreshInFlightRef.current = false;
       refreshRequestIdRef.current += 1;
       setSnapshot(EMPTY_SNAPSHOT);
       setLoading(false);
@@ -149,8 +151,13 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
       .filter((notification) => shown.has(notification.id) && !notification.read)
       .map((notification) => notification.id);
     if (shownUnread.length === 0) return;
-    invalidatePendingRefresh();
-    await notificationsApi.markAllRead(shownUnread);
+    const dropped = invalidatePendingRefresh();
+    try {
+      await notificationsApi.markAllRead(shownUnread);
+    } catch (error) {
+      if (dropped) void refresh();
+      throw error;
+    }
     invalidatePendingRefresh();
     const marked = new Set(shownUnread);
     setSnapshot((current) => {
