@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-28", title: "Создание раскроя для нескольких заказов",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp"],
+    fixed: [
+      "Если названия заказов и плёнок не помещаются в 200 символов, форма сокращает списки в названии раскроя и сохраняет дату. В задание по-прежнему входят все выбранные детали.",
+      "Автоматическое название учитывает только отмеченные детали. Если вы ввели своё название, оно сохранится при изменении выбора. Форма показывает длину названия и подсказывает, что исправить до отправки.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-28", title: "Больше места для чертежа в CAD NewLine",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

@@ -1,5 +1,7 @@
 /** Pure helpers for the /cut page (unit-tested under vitest env=node, no jsdom). */
 
+import { NAME_CONTROL_CHARACTERS } from '@shared/human-name';
+import type { EligibleDetailDto } from '../../api/types/cutApi.types';
 import { parseCutPieceDetailId } from './cutPreviewHelpers';
 
 /**
@@ -157,6 +159,53 @@ export function safeHttpHref(value: string | null | undefined): string | null {
 /** Detail ids that may be added to the basket (eligible only). */
 export function selectableDetailIds(details: ReadonlyArray<{ orderDetailId: number; eligible: boolean }>): number[] {
   return details.filter((d) => d.eligible).map((d) => d.orderDetailId);
+}
+
+// POST /cut-jobs and PATCH /cut-jobs/:id/name both use humanName(200).
+export const CUT_JOB_NAME_MAX = 200;
+const nameControls = new RegExp(NAME_CONTROL_CHARACTERS, 'g');
+
+function compactNames(names: string[], limit: number): string {
+  const full = names.join(', ');
+  if (full.length <= limit) return full;
+
+  // Keep whole labels where possible. Count only the distinct labels omitted.
+  let visible = '';
+  for (const [index, name] of names.entries()) {
+    const next = visible ? `${visible}, ${name}` : name;
+    const left = names.length - index - 1;
+    const suffix = left ? ` и ещё ${left}` : '';
+    if (next.length + suffix.length > limit) {
+      if (visible) return `${visible} и ещё ${left + 1}`;
+      // One long label. The API counts UTF-16 units, so never split a surrogate pair.
+      const short = name.slice(0, limit - suffix.length - 1).replace(/[\uD800-\uDBFF]$/u, '');
+      return `${short.trimEnd()}…${suffix}`;
+    }
+    visible = next;
+  }
+  return visible;
+}
+
+export function buildSuggestedCutName(
+  selected: ReadonlyArray<Pick<EligibleDetailDto, 'orderName' | 'filmName'>>,
+  date: string,
+): string {
+  const labels = (key: 'orderName' | 'filmName', fallback: string) => {
+    const names = new Set<string>();
+    for (const row of selected) {
+      const name = row[key]?.replace(nameControls, ' ').trim();
+      if (name) names.add(name);
+    }
+    return names.size ? [...names] : [fallback];
+  };
+  const orders = labels('orderName', '—');
+  const films = labels('filmName', 'без пленки');
+  const available = CUT_JOB_NAME_MAX - `раскрой  -  - ${date}`.length;
+  // Split space between the two lists, giving spare room to the longer one.
+  const filmReserve = Math.min(films.join(', ').length, Math.floor(available / 2));
+  const orderText = compactNames(orders, available - filmReserve);
+  const filmText = compactNames(films, available - orderText.length);
+  return `раскрой ${orderText} - ${filmText} - ${date}`;
 }
 
 /**
