@@ -7,7 +7,13 @@
   background: var(--evo-surface, transparent);
 }
 
-.messenger-page__frame {
+.messenger-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.messenger-frame__frame {
   display: block;
   width: 100%;
   height: 100%;
@@ -15,11 +21,11 @@
 }
 
 /* The chat paints itself several times while it starts: it is shown once it looks like the ERP. */
-.messenger-page__frame[data-ready='false'] {
+.messenger-frame__frame[data-ready='false'] {
   visibility: hidden;
 }
 
-.messenger-page__status {
+.messenger-frame__status {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -30,4 +36,78 @@
 :root .evolution-shell .evolution-shell__content.ant-layout-content[data-modern-route='messenger'] {
   min-height: 0;
   padding-bottom: 0;
+}
+
+/* The chat over the current screen: above the dialogs (1000) and the other floating panels, under the messages (2010). */
+.messenger-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1900;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--evo-border, rgba(128, 128, 128, 0.25));
+  background: var(--evo-surface, var(--app-surface));
+  color: var(--evo-text, var(--app-text, inherit));
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.18);
+}
+
+.messenger-panel[hidden] {
+  display: none;
+}
+
+.messenger-panel__resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.messenger-panel__resizer:hover,
+.messenger-panel__resizer:focus-visible {
+  outline: none;
+  background: linear-gradient(to right, transparent 3px, var(--evo-primary, #1677ff) 3px 5px, transparent 5px);
+}
+
+.messenger-panel__header {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  padding: 8px 8px 8px 16px;
+}
+
+.messenger-panel__header strong {
+  flex: 1;
+}
+
+.messenger-panel__body {
+  flex: 1;
+  min-height: 0;
+}
+
+.messenger-panel__links {
+  z-index: 1950;
+  max-width: 420px;
+}
+
+.messenger-panel__links .ant-dropdown-menu {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+@media (max-width: 767px), (pointer: coarse) and (max-height: 599px) and (max-width: 999px) {
+  .messenger-panel {
+    left: 0;
+    border-left: 0;
+    padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+  }
+
+  .messenger-panel__resizer {
+    display: none;
+  }
 }

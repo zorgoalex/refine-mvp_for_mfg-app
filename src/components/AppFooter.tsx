@@ -5,6 +5,7 @@ import { NotificationOutlined } from "@ant-design/icons";
 import { authStorage } from "../utils/auth";
 import { releaseNotes, REPOSITORY_LABELS, SERVICE_LABELS } from "../releaseNotes";
 import { APP_VERSION } from "../version";
+import { MessengerStatusBar } from "./MessengerStatusBar";
 
 const decodeJwtPayload = (token: string): Record<string, any> | null => {
   try {
@@ -74,6 +75,7 @@ export const AppFooter: React.FC = () => {
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <Typography.Text type="secondary" className="app-footer__meta">Сегодня: {formattedDate}</Typography.Text>
+        <MessengerStatusBar />
         <Space size={12} wrap style={{ marginLeft: "auto" }}>
           <Typography.Text type="secondary" className="app-footer__meta">Сессия: {sessionLabel}</Typography.Text>
           <Typography.Text type="secondary">v{APP_VERSION}</Typography.Text>

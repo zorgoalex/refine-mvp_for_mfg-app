@@ -57,13 +57,85 @@
     if (inErp) window.parent.postMessage({source: PLUGIN_ID, type: 'ready'}, '*');
   }
 
+  /*
+   * Links to ERP screens. The ERP page says hello after «ready»: from then on its address is known, and a click on a link
+   * there opens the screen in the ERP page around the chat instead of a new browser tab. Only pages allowed by the
+   * frame-ancestors of the server can be that page.
+   */
+  var erpOrigin = null;
+  var EDITORS = '#post_textbox,#reply_textbox';
+  var lastEditor = null;
+
+  function toErp(data) {
+    window.parent.postMessage(Object.assign({source: PLUGIN_ID}, data), erpOrigin);
+  }
+
+  function onErpMessage(event) {
+    if (event.source !== window.parent || !event.data || event.data.source !== 'erp') return;
+    if (event.data.type === 'hello') erpOrigin = event.origin;
+    if (event.data.type === 'insert' && event.origin === erpOrigin) insert(String(event.data.text));
+    if (event.data.type === 'show' && event.origin === erpOrigin) show(String(event.data.postId));
+  }
+
+  /** The text joins the message being written where the cursor was; the person sends it. */
+  function insert(text) {
+    var editor = lastEditor && lastEditor.isConnected ? lastEditor : document.querySelector(EDITORS);
+    if (!editor || editor.disabled) return toErp({type: 'no-editor'});
+    var before = editor.value.slice(0, editor.selectionStart);
+    var after = editor.value.slice(editor.selectionEnd);
+    var added = (before && !/\s$/.test(before) ? ' ' : '') + text + (/^\s/.test(after) ? '' : ' ');
+    // through the setter of the browser: React takes the change for typing
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, before + added + after);
+    editor.dispatchEvent(new Event('input', {bubbles: true}));
+    editor.focus();
+    editor.setSelectionRange(before.length + added.length, before.length + added.length);
+  }
+
+  function show(postId) {
+    var team = window.location.pathname.slice((window.basename || '').length).split('/')[1];
+    if (/^[a-z0-9]{26}$/.test(postId)) window.WebappUtils.browserHistory.push('/' + team + '/pl/' + postId);
+  }
+
+  /** Something was written or read: the ERP page asks for its counters anew. One message for a burst of events. */
+  var activityTimer = null;
+  function activity() {
+    if (!erpOrigin || activityTimer) return;
+    activityTimer = setTimeout(function () { activityTimer = null; toErp({type: 'activity'}); }, 700);
+  }
+
+  function onFocus(event) {
+    if (event.target.matches && event.target.matches(EDITORS)) lastEditor = event.target;
+  }
+
+  function onClick(event) {
+    var link = event.target.closest && event.target.closest('a[href]');
+    if (!erpOrigin || !link || link.origin !== erpOrigin) return;
+    // the usual ways to ask the browser for a new tab stay
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toErp({type: 'open', path: link.pathname + link.search + link.hash});
+  }
+
+  function listen(change) {
+    window[change]('message', onErpMessage);
+    document[change]('focusin', onFocus);
+    document[change]('click', onClick, true);
+  }
+
   function Plugin() {}
 
-  Plugin.prototype.initialize = function () {
+  Plugin.prototype.initialize = function (registry) {
     var element = document.createElement('style');
     element.id = PLUGIN_ID;
     element.textContent = style();
     document.head.appendChild(element);
+    if (inErp) {
+      listen('addEventListener');
+      ['posted', 'post_deleted', 'multiple_channels_viewed', 'post_unread', 'thread_read_changed'].forEach(function (name) {
+        registry.registerWebSocketEventHandler(name, activity);
+      });
+    }
     // the ERP shows the frame when the fonts are there, so nothing jumps before the eyes
     document.fonts.load('14px "Open Sans"', 'Чат').then(ready, ready);
   };
@@ -71,6 +143,7 @@
   Plugin.prototype.uninitialize = function () {
     var element = document.getElementById(PLUGIN_ID);
     if (element) element.remove();
+    listen('removeEventListener');
   };
 
   window.registerPlugin(PLUGIN_ID, new Plugin());

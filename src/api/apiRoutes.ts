@@ -30,6 +30,7 @@ export const apiRoutes = {
   messenger: {
     session: backendApiPath('/messenger/session'),
     look: backendApiPath('/messenger/look'),
+    status: backendApiPath('/messenger/status'),
   },
   auth: {
     login: backendApiPath('/auth/login'),

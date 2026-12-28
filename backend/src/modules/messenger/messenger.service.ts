@@ -16,6 +16,7 @@ import {
   messengerPassword,
   messengerUsername,
 } from './messenger-identity';
+import { type MessengerStatus, MessengerStatusReader, NOTHING_NEW } from './messenger-status';
 import type { MessengerStorageLimit } from './messenger-storage-limit';
 import { mattermostTheme, type MessengerPalette, messengerPaletteSchema } from './messenger-theme';
 
@@ -50,6 +51,8 @@ const ACTIVE_USERS_SQL = `SELECT u.user_id, u.username, ${AUTH_USER_FULL_NAME_SQ
 export class MessengerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MessengerService.name);
   private readonly entries = new Map<string, { session: MattermostSession; expiresAt: number }>();
+  private readonly accountIds = new Map<number, string>();
+  private readonly statusReader: MessengerStatusReader;
   private teamId: Promise<string> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private syncing: Promise<void> | null = null;
@@ -61,7 +64,9 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     private readonly settings: MessengerSettings,
     private readonly storageLimit: Pick<MessengerStorageLimit, 'assertRoom'> | null = null,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.statusReader = new MessengerStatusReader(client, now);
+  }
 
   onModuleInit(): void {
     if (!this.settings.enabled) return;
@@ -102,6 +107,18 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     await this.available(async () => {
       const account = await this.client.findUserByEmail(messengerEmail(this.secret(), Number(user.id)));
       if (account) await this.saveLook(account.id, palette, false);
+    });
+  }
+
+  /** What is new in the chat for the status bar. Asked every few seconds by every open ERP page, so it stays light. */
+  async status(currentUser: CurrentUser | undefined): Promise<MessengerStatus> {
+    const user = this.requireUser(currentUser);
+    return this.available(async () => {
+      const accountId = this.accountIds.get(Number(user.id))
+        ?? (await this.client.findUserByEmail(messengerEmail(this.secret(), Number(user.id))))?.id;
+      if (!accountId) return NOTHING_NEW;
+      this.accountIds.set(Number(user.id), accountId);
+      return this.statusReader.read(accountId, await this.resolveTeamId());
     });
   }
 
@@ -160,7 +177,10 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     const accounts = new Map<number, MattermostUser>();
     for (const account of await this.client.listUsers()) {
       const erpId = erpUserIdFromEmail(account.email);
-      if (erpId !== null) accounts.set(erpId, account);
+      if (erpId === null) continue;
+      accounts.set(erpId, account);
+      this.accountIds.set(erpId, account.id);
+      if (account.first_name) this.statusReader.rememberName(account.id, account.first_name);
     }
     const active = new Map((await this.database.query<UserRow>(ACTIVE_USERS_SQL)).rows
       .map((row) => [Number(row.user_id), erpUserFromRow(row)] as const));
