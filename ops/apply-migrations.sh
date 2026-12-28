@@ -3360,8 +3360,13 @@ probe_file() {
       "$(q_col cnc_chat_signal_messages return_reset_suppressed)" \
       "$(q_col cnc_chat_signal_messages reaction_baseline)" \
       "$(q_col cnc_chat_signal_claims reactions_revision)" ;;
+    # 324: MDF ledger totals (three tables instead of the 315 set, same mode row and write guard).
+    324_mdf_ledger_detail_totals*) probe_324_endstate ;;
     # 315: MDF ledger foundation (new backend-only tables, write guard by ledger mode, invariant triggers).
-    315_mdf_ledger_foundation*) probe_all \
+    # After 324 its tables are gone for good: the 324 end state also means that 315 has been applied.
+    315_mdf_ledger_foundation*)
+      if probe_324_endstate; then return 0; fi
+      probe_all \
       "$(q_tbl mdf_ledger_mode)" \
       "SELECT EXISTS (SELECT 1 FROM mdf_ledger_mode WHERE singleton);" \
       "$(q_tbl mdf_ledger_detail_owners)" \
@@ -3805,6 +3810,9 @@ verify_applied_effect() {
     316_mdf_ledger_shadow*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
+    324_mdf_ledger_detail_totals*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
     325_cnc_chat_sawn_signal_reactions*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
@@ -4061,6 +4069,24 @@ probe_034_endstate() {
     probe_true "SELECT pg_get_viewdef('public.$v') NOT LIKE '%m.material_name%';" || return 1
   done
   return 0
+}
+
+# 324 end-state (MDF ledger totals). Columns are checked as "all of these are
+# present", not "exactly these": a later migration may add one, and 315/324
+# must then still read as applied. The table check goes first, so a database
+# without the ledger answers false instead of an error.
+probe_324_endstate() {
+  probe_all "$(q_tbl mdf_ledger_mode)" \
+            "SELECT EXISTS (SELECT 1 FROM mdf_ledger_mode WHERE singleton);" \
+            "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND c.relname = 'mdf_ledger_mode' AND t.tgfoid = to_regprocedure('public.mdf_ledger_mode_guard()') AND (t.tgname, t.tgtype::int) IN (('mdf_ledger_mode_guard', 31), ('mdf_ledger_mode_truncate_guard', 34))) = 2;" \
+            "SELECT (SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped AND (c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull) IN (('mdf_card_progress','card_kind','text',true), ('mdf_card_progress','card_id','text',true), ('mdf_card_progress','detail_id','bigint',true), ('mdf_card_progress','kind','text',true), ('mdf_card_progress','round_id','bigint',false), ('mdf_card_progress','qty','integer',true), ('mdf_card_progress','updated_at','timestamp with time zone',true), ('mdf_bath_reservations','bath_cut_result_id','bigint',true), ('mdf_bath_reservations','detail_id','bigint',true), ('mdf_bath_reservations','qty','integer',true), ('mdf_bath_reservations','updated_at','timestamp with time zone',true), ('mdf_card_states','card_kind','text',true), ('mdf_card_states','card_id','text',true), ('mdf_card_states','version','bigint',true), ('mdf_card_states','held_column','text',false), ('mdf_card_states','held_round_ids','bigint[]',true), ('mdf_card_states','no_refill','boolean',true), ('mdf_card_states','updated_at','timestamp with time zone',true))) = 18;" \
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint k JOIN pg_index i ON i.indexrelid = k.conindid WHERE k.conrelid = to_regclass('public.mdf_card_progress') AND k.conname = 'uq_mdf_card_progress' AND k.contype = 'u' AND i.indnullsnotdistinct AND (SELECT array_agg(a.attname::text ORDER BY u.ord) FROM unnest(k.conkey) WITH ORDINALITY u(num, ord) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.num) = ARRAY['card_kind', 'card_id', 'detail_id', 'kind', 'round_id']);" \
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint k JOIN pg_index i ON i.indexrelid = k.conindid WHERE k.conrelid = to_regclass('public.mdf_bath_reservations') AND k.conname = 'mdf_bath_reservations_pkey' AND k.contype = 'p' AND (SELECT array_agg(a.attname::text ORDER BY u.ord) FROM unnest(k.conkey) WITH ORDINALITY u(num, ord) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.num) = ARRAY['bath_cut_result_id', 'detail_id']);" \
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint k JOIN pg_index i ON i.indexrelid = k.conindid WHERE k.conrelid = to_regclass('public.mdf_card_states') AND k.conname = 'mdf_card_states_pkey' AND k.contype = 'p' AND (SELECT array_agg(a.attname::text ORDER BY u.ord) FROM unnest(k.conkey) WITH ORDINALITY u(num, ord) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.num) = ARRAY['card_kind', 'card_id']);" \
+            "SELECT (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND c.relname IN ('mdf_card_progress', 'mdf_bath_reservations', 'mdf_card_states') AND t.tgfoid = to_regprocedure('public.mdf_ledger_write_guard()') AND (t.tgname, t.tgtype::int) IN (('mdf_ledger_write_guard', 30), ('mdf_ledger_truncate_guard', 34))) = 6;" \
+            "SELECT (SELECT count(*) FROM pg_proc f WHERE f.oid IN (to_regprocedure('public.mdf_ledger_mode_guard()'), to_regprocedure('public.mdf_ledger_write_guard()')) AND f.proconfig = ARRAY['search_path=public, pg_catalog, pg_temp']) = 2;" \
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace WHERE n.nspname = 'public' AND f.proname IN ('mdf_ledger_forbid_change', 'mdf_ledger_detail_owner_guard', 'mdf_ledger_detail_owner_deferred_check', 'mdf_ledger_membership_guard', 'mdf_ledger_progress_guard', 'mdf_ledger_reattribution_register', 'mdf_ledger_allocation_guard', 'mdf_ledger_progress_deferred_check', 'mdf_ledger_membership_deferred_check', 'mdf_ledger_reattribution_deferred_check'));" \
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname IN ('mdf_ledger_detail_owners', 'mdf_card_membership', 'mdf_card_evidence', 'mdf_signal_observations', 'mdf_supply_allocations', 'mdf_reattribution_ops', 'mdf_card_hold_episodes', 'mdf_card_hold_reasons', 'mdf_work_items', 'mdf_quarantine'));"
 }
 
 ledger_insert() {  # $1 filename, $2 checksum

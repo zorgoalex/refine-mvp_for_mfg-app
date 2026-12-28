@@ -6,6 +6,7 @@ import {
 } from '../../cut/render/frozen-sheet-render';
 import { readRenderSnapshotContract, type RenderSnapshotContract } from '../../cut/adapters/frozen-render-contract';
 import { normalizeSvgRenderContours, type SvgRenderContour } from '../../../shared/svg-render-contours';
+import { yieldToEventLoop } from '../../../shared/yield-to-event-loop';
 import { createHash, randomUUID } from 'node:crypto';
 import type { QueryResultRow } from 'pg';
 import { auditService } from '../../../common/audit/audit.service';
@@ -3708,6 +3709,7 @@ function packetParams(
   ];
 }
 
+/** Rows are replaced, never updated: the ledger shadow reads their `created_at` as the time of the composition. */
 async function replaceItems(
   tx: TransactionClient,
   packetId: string,
@@ -8272,7 +8274,11 @@ export async function loadMdfReturnSources(database: DatabaseClient, orderIds: n
   const today = new Date().toISOString().slice(0,10);
   const baths = await loadBathCards(database, boardWindow?.dateFrom ?? today, boardWindow?.dateTo ?? today, { scopeOrderIds: orderIds });
   const basis = await loadPeriodBazisCutSetCards(database, '2000-01-01', '2100-01-01', orderIds);
-  return buildTodayColumns(mapPacketRows(packets.rows), baths.cards, basis);
+  // Three synchronous steps over the whole period: other requests are served between them.
+  await yieldToEventLoop();
+  const mapped = mapPacketRows(packets.rows);
+  await yieldToEventLoop();
+  return buildTodayColumns(mapped, baths.cards, basis);
 }
 
 function mapBazisCutSetRows(
@@ -8460,9 +8466,12 @@ function bathSheetFromRow(row: BathJoinedRow): CncTelegramBathSheetDto | null {
   };
 }
 
+/** One collator for every comparison: `localeCompare` with options resolves its locale again on each call. */
+const BATH_ORDER_NAMES = new Intl.Collator('ru', { numeric: true });
+
 function compareBathItems(left: CncTelegramBathItemDto, right: CncTelegramBathItemDto): number {
   return (
-    left.orderName.localeCompare(right.orderName, 'ru', { numeric: true }) ||
+    BATH_ORDER_NAMES.compare(left.orderName, right.orderName) ||
     (left.detailNumber ?? Number.MAX_SAFE_INTEGER) - (right.detailNumber ?? Number.MAX_SAFE_INTEGER) ||
     left.detailId - right.detailId
   );
