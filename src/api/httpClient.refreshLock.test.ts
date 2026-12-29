@@ -163,6 +163,29 @@ describe('refresh cookie rotation across tabs', () => {
     await expect(goesOn()).resolves.toBeUndefined();
   });
 
+  it('logout while a command waits for its refresh: the command is refused, whoever signs in next', async () => {
+    const server = refreshServer(() => '2');
+    const sent: string[] = [];
+    vi.stubGlobal('navigator', { locks: sharedLocks() });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/auth/refresh')) return server.fetchMock();
+      sent.push(url);
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+    const holder = await openTab();
+    const tab = await openTab();
+    const { refreshBeforeCommand } = await import('./httpClient');
+    const held = holder.refresh().catch(() => undefined);
+    const save = refreshBeforeCommand().then(() => tab.httpClient.patch('/api/v1/users/5/sso', {}));
+    const refused = expect(save).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CHANGED' });
+    await settle();
+    tab.authSession.clear();
+    server.respond();
+    await held;
+    await refused;
+    expect(sent).toEqual([]);
+  });
+
   it('a command of a tab without a known user yet goes on after the refresh', async () => {
     const server = refreshServer(() => '2');
     const sent: Array<string | null> = [];

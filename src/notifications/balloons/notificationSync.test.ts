@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BALLOON_LEASE_SECONDS } from '../../../backend/src/modules/notifications/adapters/pg-notification-repository';
 import { CONNECTED_SYNC_MS, DISCONNECTED_SYNC_MS, STALLED_STREAM_MS, startNotificationSync } from './notificationSync';
 
 /** A controllable SSE response: push events, then end or fail. */
@@ -32,7 +33,7 @@ describe('startNotificationSync (plan part B)', () => {
     return { sync, onSync };
   };
 
-  it('syncs on `hello` and on every `changed`; polls only every 5 minutes while connected', async () => {
+  it('syncs on `hello` and on every `changed`; polls only every 2.5 minutes while connected', async () => {
     const stream = sseResponse();
     const { sync, onSync } = start(async () => stream.response);
     await flush();
@@ -170,6 +171,23 @@ describe('startNotificationSync (plan part B)', () => {
     next.fail();
     await flush();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('connection limit (429): returning to the tab syncs, but asks for the stream again only after 30 seconds', async () => {
+    const openStream = vi.fn(async () => new Response(null, { status: 429 }));
+    const { sync, onSync } = start(openStream);
+    await flush();
+    for (let i = 0; i < 5; i += 1) { visibility(); await flush(); }
+    expect(onSync).toHaveBeenCalledTimes(5);
+    expect(openStream).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(openStream).toHaveBeenCalledTimes(2);
+    sync.stop();
+  });
+
+  it('the connected safety sync comes after the balloon lease ends', () => {
+    expect(CONNECTED_SYNC_MS).toBeGreaterThan(BALLOON_LEASE_SECONDS * 1000);
+    expect(CONNECTED_SYNC_MS).toBeLessThanOrEqual(BALLOON_LEASE_SECONDS * 1000 + 30_000);
   });
 
   it('a hidden tab does not sync on signals; it syncs once when it becomes visible', async () => {
