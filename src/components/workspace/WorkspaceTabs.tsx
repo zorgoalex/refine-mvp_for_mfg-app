@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useNativeWorkspaceTabScroll } from '../../hooks/useNativeWorkspaceTabScroll';
 import { useTabStore, computeCloseTargetPath } from '../../stores/tabStore';
 import { DraggableModalWrapper } from '../DraggableModalWrapper';
+import { SendCurrentToChatButton } from '../SendCurrentToChatButton';
 import { ClientScreenTabEye } from '../../pages/clientScreen/ClientScreenGlobalIndicator';
 
 export const WorkspaceTabs: React.FC = () => {
@@ -57,6 +58,7 @@ export const WorkspaceTabs: React.FC = () => {
         label: <><ClientScreenTabEye tabKey={t.key} />{t.dirty ? `● ${t.label}` : t.label}</>,
       }))}
       style={{ padding: '4px 8px 0' }}
+      tabBarExtraContent={<SendCurrentToChatButton className="workspace-tabs__send" labelled />}
     />
   );
 };

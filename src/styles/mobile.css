@@ -21,7 +21,8 @@
 
   /* Workspace-табы: одна строка, горизонтальный скролл, короткие labels. */
   .workspace-tabs .ant-tabs-nav-wrap {
-    overflow-x: auto;
+    /* app.css shows the tabs in several rows with !important */
+    overflow-x: auto !important;
     -webkit-overflow-scrolling: touch;
   }
   .workspace-tabs .ant-tabs-nav-list {
@@ -32,6 +33,18 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .workspace-tabs__send.ant-btn > span:not(.anticon) {
+    display: none;
+  }
+  /* 44px for a finger without making the row of tabs higher */
+  .workspace-tabs .workspace-tabs__send.ant-btn {
+    margin-block: -8px;
+  }
+  /* Line и Air: в шапке телефона остаётся только зелёная точка, иначе профиль не помещается. */
+  .evolution-header__sync-state {
+    font-size: 0 !important;
   }
 
   /* Карточка заказа: строки шапки в столбик, лечит letter-per-line crush.

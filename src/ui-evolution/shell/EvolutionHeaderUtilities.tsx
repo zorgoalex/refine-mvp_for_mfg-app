@@ -18,6 +18,7 @@ import { useNavigate } from 'react-router-dom';
 import { authSession } from '../../api/authSession';
 import { GlobalSvgCutUploadAction } from '../../components/GlobalSvgCutUploadAction';
 import { NotificationBell } from '../../components/NotificationBell';
+import { SendCurrentToChatButton } from '../../components/SendCurrentToChatButton';
 import { ClientScreenGlobalIndicator } from '../../pages/clientScreen/ClientScreenGlobalIndicator';
 import { featureFlags } from '../../config/featureFlags';
 import { useAppTheme } from '../../theme/ThemeProvider';
@@ -105,6 +106,8 @@ export const EvolutionHeaderUtilities: React.FC<EvolutionHeaderUtilitiesProps> =
             Все изменения сохранены
           </span>
         ) : null}
+        {/* the other variants have it beside the tabs */}
+        {identity && operational ? <SendCurrentToChatButton /> : null}
         {identity && !tablet ? <GlobalSvgCutUploadAction /> : null}
         {identity && canScan && !operational && !tablet ? (
           <Tooltip title="Сканер бирок">

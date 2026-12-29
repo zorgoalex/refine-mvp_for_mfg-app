@@ -29,6 +29,13 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-29", title: "Отправка любой записи в чат",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "Справа от вкладок есть кнопка «В чат». Она отправляет ссылку на открытую запись: клиента, платёж, материал, запись справочника или весь раздел. Канал или собеседника можно выбрать в том же окне, что и для заказа.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-29", title: "Версия движка раскроя",
     services: ["ERP", "Cutting"], repositories: ["repo_erp", "repo_freecut"],
     added: [
