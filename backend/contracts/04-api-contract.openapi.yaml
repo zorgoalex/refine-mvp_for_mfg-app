@@ -21925,6 +21925,50 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/v1/cut-config/engine-version:
+    get:
+      tags:
+        - CutConfig
+      operationId: getCutEngineVersion
+      summary: Read the running cut engine version
+      description: Returns the FreeCut version for new calculations. Saved layouts have no implied version.
+      security:
+        - bearerAuth: []
+      x-permission: cut.view
+      responses:
+        '200':
+          description: The version reported by the configured engine, including any build metadata.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                additionalProperties: false
+                properties:
+                  version:
+                    type: string
+                    maxLength: 64
+                    example: '0.2.0+20261228.1'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Cut jobs disabled (SERVICE_UNAVAILABLE) or engine version unavailable (FREECUT_VERSION_UNAVAILABLE).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/cut-config/settings/{key}:
     put:
       tags:

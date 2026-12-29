@@ -911,7 +911,7 @@ export const ConfigurationPage: React.FC = () => {
                 Раскрой
               </span>
             ),
-            children: <CutConfigTab />,
+            children: <CutConfigTab active={activeTab === 'cut'} />,
           },
         ]
       : []),

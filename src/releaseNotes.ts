@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-29", title: "Версия движка раскроя",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp", "repo_freecut"],
+    added: [
+      "В разделе «Конфигурация → Раскрой» видны версия FreeCut и номер сборки для новых расчётов. Кнопка «Проверить версию» запрашивает их заново, сохраняя введённые настройки.",
+      "FreeCut 0.2.0 включает обновлённые алгоритмы свободной раскладки, гильотинного раскроя и вакуумного стола. Чтобы применить их к сохранённой карте, запустите расчёт заново.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-28", title: "Детали ХДФ в карточке заказа",
     services: ["ERP", "Cutting"], repositories: ["repo_erp"],
     added: [

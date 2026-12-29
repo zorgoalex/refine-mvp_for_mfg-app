@@ -1,4 +1,5 @@
 import { ApiError } from '../../../common/errors/api-error';
+import { isFreecutVersion } from '../../../shared/freecut-version';
 import type {
   FreecutOptimizeResponse,
   OptimizeRequest,
@@ -32,9 +33,45 @@ export class FreecutClient {
   private readonly fetchImpl: FetchLike;
 
   constructor(options: FreecutClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+    this.baseUrl = options.baseUrl.trim().replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs;
     this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  async getVersion(): Promise<string | null> {
+    if (!this.baseUrl) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), Math.min(this.timeoutMs, 2000));
+    try {
+      const response = await this.fetchImpl(`${this.baseUrl}/version`, {
+        method: 'GET',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      if (response.status !== 200 || !response.body) return null;
+
+      // The version document is tiny. Bound the read even for chunked responses.
+      const reader = response.body.getReader();
+      const buffer = Buffer.alloc(1024);
+      let size = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (size + value.length > buffer.length) return null;
+        buffer.set(value, size);
+        size += value.length;
+      }
+      const body = JSON.parse(buffer.toString('utf8', 0, size));
+      const version = body?.version;
+      if (controller.signal.aborted || body?.service !== 'freecut' || !isFreecutVersion(version)) return null;
+      return version;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
   }
 
   async optimize(request: OptimizeRequest): Promise<FreecutOptimizeResponse> {

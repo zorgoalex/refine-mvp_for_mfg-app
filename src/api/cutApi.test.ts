@@ -425,6 +425,16 @@ describe('cutApi', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ pdfTemplate: 'bath_profiles' });
   });
 
+  it('reads the live FreeCut version without reusing a cached response', async () => {
+    const fetchMock = mockFetch({ version: '0.2.0+20261228.1' });
+    const { signal } = new AbortController();
+    await expect(cutConfigApi.getEngineVersion(signal)).resolves.toEqual({ version: '0.2.0+20261228.1' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/cut-config/engine-version',
+      expect.objectContaining({ method: 'GET', cache: 'no-store', signal }),
+    );
+  });
+
   it('updates PDF template layouts through cut-config API', async () => {
     const fetchMock = mockFetch({ cutPdfTemplateId: 2, code: 'bath_profiles', name: 'Bath', layout: { elements: [] }, isActive: true, version: 3 });
 

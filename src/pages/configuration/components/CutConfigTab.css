@@ -1,3 +1,23 @@
+.cut-engine-version,
+.cut-engine-version__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
+.cut-engine-version {
+  justify-content: space-between;
+  row-gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
+}
+
+.cut-engine-version__hint {
+  font-size: 13px;
+}
+
 .cut-pdf-template-editor-row {
   --cut-pdf-field-panel-width: 208px;
 }
