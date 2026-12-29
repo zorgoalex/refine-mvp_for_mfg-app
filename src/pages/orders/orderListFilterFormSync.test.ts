@@ -18,6 +18,7 @@ describe("orderListFilterFormSync", () => {
         { field: "paid_amount", operator: "gte", value: "100" },
         { field: "paid_amount", operator: "lte", value: "900" },
         { field: "doweling_order_name", operator: "eq", value: "D-1" },
+        { field: "milling_type_ids", operator: "in", value: ["2", 7] },
         { field: "group_ids", operator: "in", value: [10, "20"] },
         { field: "group_mode", operator: "eq", value: "all" },
       ],
@@ -37,6 +38,7 @@ describe("orderListFilterFormSync", () => {
       paid_amount_min: 100,
       paid_amount_max: 900,
       doweling_order_name: "D-1",
+      milling_type_ids: [2, 7],
       group_ids: ["10", "20"],
       group_mode: "all",
     });

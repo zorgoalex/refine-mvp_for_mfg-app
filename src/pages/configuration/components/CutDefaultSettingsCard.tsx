@@ -336,7 +336,7 @@ export const CutDefaultSettingsCard: React.FC<Props> = ({ config, canManage, onS
                   optionType="button"
                   buttonStyle="solid"
                   value={form.vacuum?.direction ?? 'optimal'}
-                  onChange={(e) => setField('vacuum', { direction: e.target.value as 'optimal' | 'width' | 'height' })}
+                  onChange={(e) => setField('vacuum', { ...form.vacuum, direction: e.target.value as 'optimal' | 'width' | 'height' })}
                   disabled={!canManage}
                   options={[
                     { value: 'optimal', label: 'Авто' },

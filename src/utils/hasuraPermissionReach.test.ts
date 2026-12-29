@@ -46,3 +46,17 @@ describe('HASURA_PERMISSION_REACH (access groups: limits of the base Hasura role
     expect(hasuraReachGaps(['clients.create'], 'viewer', new Set(['clients.create']))).toEqual([]);
   });
 });
+
+describe('hasuraRoleReaches', () => {
+  it('films and units are closed to a worker and a packer, open to a manager and an admin', async () => {
+    const { hasuraRoleReaches } = await import('./hasuraPermissionReach');
+    for (const role of ['worker', 'packer']) {
+      expect(hasuraRoleReaches(role, 'references.view', 'films.select')).toBe(false);
+      expect(hasuraRoleReaches(role, 'references.view', 'units.select')).toBe(false);
+      expect(hasuraRoleReaches(role, 'references.view', 'milling_types.select')).toBe(true);
+    }
+    expect(hasuraRoleReaches('manager', 'references.view', 'films.select')).toBe(true);
+    expect(hasuraRoleReaches('admin', 'references.view', 'films.select')).toBe(true);
+    expect(hasuraRoleReaches(undefined, 'references.view', 'films.select')).toBe(true);
+  });
+});

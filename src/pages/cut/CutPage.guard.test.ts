@@ -424,10 +424,8 @@ describe('CutPage source guards', () => {
   });
 
   it('suggests the cut job name from unique orders, films, and current date', () => {
-    expect(source).toContain('buildSuggestedCutName');
-    expect(source).toContain('раскрой ${orders.length');
-    expect(source).toContain('films.length > 0 ? films.join');
-    expect(source).toContain("now.format('DD.MM.YYYY')");
+    expect(source).toContain("buildSuggestedCutName(rows, dayjs().format('DD.MM.YYYY'))");
+    expect(source).toContain('humanNameError(trimmedPreviewName, CUT_JOB_NAME_MAX)');
     expect(source).toContain('data-testid="cut-preview-name"');
   });
 

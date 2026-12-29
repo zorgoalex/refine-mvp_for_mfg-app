@@ -20,15 +20,19 @@ import { CutConfigController } from './http/cut-config.controller';
     CutRuntimeConfigService,
     CutPdfCache,
     {
+      provide: FreecutClient,
+      useFactory: (runtimeConfig: CutRuntimeConfigService) => new FreecutClient({
+        baseUrl: runtimeConfig.getFreecutBaseUrl() ?? '',
+        timeoutMs: runtimeConfig.getFreecutTimeoutMs(),
+      }),
+      inject: [CutRuntimeConfigService],
+    },
+    {
       provide: CutService,
-      useFactory: (database: DatabaseService, runtimeConfig: CutRuntimeConfigService) => {
+      useFactory: (database: DatabaseService, runtimeConfig: CutRuntimeConfigService, freecut: FreecutClient) => {
         if (!database.isConfigured) {
           return new CutService({ cut: new UnavailableCutRepository() });
         }
-        const freecut = new FreecutClient({
-          baseUrl: runtimeConfig.getFreecutBaseUrl() ?? '',
-          timeoutMs: runtimeConfig.getFreecutTimeoutMs(),
-        });
         return new CutService({
           cut: new PgCutRepository(database, freecut, undefined, {
             nativePortraitWriter: runtimeConfig.isNativePortraitWriterEnabled(),
@@ -36,17 +40,17 @@ import { CutConfigController } from './http/cut-config.controller';
           }),
         });
       },
-      inject: [DatabaseService, CutRuntimeConfigService],
+      inject: [DatabaseService, CutRuntimeConfigService, FreecutClient],
     },
     {
       provide: CutConfigAdminService,
-      useFactory: (database: DatabaseService) => {
+      useFactory: (database: DatabaseService, freecut: FreecutClient) => {
         if (!database.isConfigured) {
           return new CutConfigAdminService({ config: new UnavailableCutConfigAdminRepository() });
         }
-        return new CutConfigAdminService({ config: new PgCutConfigAdminRepository(database) });
+        return new CutConfigAdminService({ config: new PgCutConfigAdminRepository(database), engineVersion: freecut });
       },
-      inject: [DatabaseService],
+      inject: [DatabaseService, FreecutClient],
     },
   ],
 })

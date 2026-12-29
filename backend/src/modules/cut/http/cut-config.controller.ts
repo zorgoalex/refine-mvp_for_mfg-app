@@ -1,6 +1,7 @@
 import { humanName } from '../../../shared/human-name-schema';
-import { Body, Controller, Delete, Get, Inject, Param, Post, Put, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, Post, Put, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { ApiError } from '../../../common/errors/api-error';
 import type { RequestWithCurrentUser } from '../../../permissions/current-user';
@@ -64,6 +65,17 @@ export class CutConfigController {
   async get(@Req() request: RequestWithCurrentUser): Promise<CutConfigDto> {
     const currentUser = this.requireRead(request);
     return this.config.getConfig({ currentUser, requestId: request.requestId });
+  }
+
+  @ApiOperation({ operationId: 'getCutEngineVersion', summary: 'Read the running cut engine version' })
+  @Get('engine-version')
+  async getEngineVersion(
+    @Req() request: RequestWithCurrentUser,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ version: string }> {
+    response.setHeader('Cache-Control', 'private, no-store');
+    const currentUser = this.requireRead(request);
+    return this.config.getEngineVersion({ currentUser, requestId: request.requestId });
   }
 
   @ApiOperation({ operationId: 'updateCutSetting', summary: 'Update a cut_settings rule set' })
