@@ -1,7 +1,7 @@
 import { authSession } from './authSession';
 import { ApiError } from './apiError';
 import { apiRoutes } from './apiRoutes';
-import { httpClient, refreshAuthSession } from './httpClient';
+import { httpClient, refreshAuthSession, refreshBeforeCommand } from './httpClient';
 import type {
   LoginRequest,
   LoginResponse,
@@ -38,6 +38,8 @@ export const authApi = {
   async refresh(): Promise<RefreshResponse> {
     return refreshAuthSession();
   },
+
+  refreshBeforeCommand,
 
   // Local state is cleared only on a CONFIRMED backend logout: on failure
   // the HttpOnly refresh cookie is still alive, so pretending to be logged

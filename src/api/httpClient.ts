@@ -212,11 +212,26 @@ function assertSameActor(actor: string | null, options: RequestOptions): void {
   if (method === 'GET' || method === 'HEAD') return;
   const current = currentActorId();
   if (actor === null || current === null || current === actor) return;
-  throw new ApiError({
+  throw identityChangedError();
+}
+
+function identityChangedError(): ApiError {
+  return new ApiError({
     code: 'AUTH_IDENTITY_CHANGED',
     message: 'В браузере вошёл другой пользователь. Действие не выполнено.',
     status: 409,
   });
+}
+
+/**
+ * For handlers that refresh before a command to act with fresh permissions. A failed refresh does not stop the command
+ * (its own request decides); a session of another user does.
+ */
+export async function refreshBeforeCommand(): Promise<void> {
+  const actor = currentActorId();
+  await refreshAuthSession().catch(() => undefined);
+  const current = currentActorId();
+  if (actor !== null && current !== null && current !== actor) throw identityChangedError();
 }
 
 async function rawRequest(

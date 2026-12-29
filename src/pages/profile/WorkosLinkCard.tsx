@@ -104,7 +104,7 @@ export const WorkosLinkCard: React.FC = () => {
     try {
       // Fresh access token up front: the unlink call itself never
       // refresh-replays (a wrong-password 401 must stay a single attempt).
-      await authApi.refresh().catch(() => undefined);
+      await authApi.refreshBeforeCommand();
       await authApi.workosUnlinkOne(selectedLink.identityId, password);
       setLinks((currentLinks) =>
         currentLinks.filter((link) => link.identityId !== selectedLink.identityId),

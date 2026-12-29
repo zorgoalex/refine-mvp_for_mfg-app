@@ -193,6 +193,9 @@ export const BalloonCenterProvider: React.FC<{ children: React.ReactNode }> = ({
         });
         if (!st.alive) return;
         for (const id of superseded ?? []) closeServerBalloon(st, `notification-${id}`);
+        // The tab was hidden while the request was on its way: a balloon shown now would pass unseen. Not acknowledged, it
+        // stays leased to this tab and comes back with the sync on return.
+        if (!isVisible()) return;
         for (const item of items) {
           const key = `notification-${item.notificationId}`;
           // Свежий балун слота заменяет открытый прежний (не копятся: запрос пользователя 18.11.2026).
