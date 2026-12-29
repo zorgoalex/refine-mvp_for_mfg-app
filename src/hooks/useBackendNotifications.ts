@@ -1,6 +1,7 @@
 import { ApiError } from '../api/httpClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NOTIFICATIONS_CHANGED_EVENT } from '../notifications/balloons/notificationEvents';
+import { authSession } from '../api/authSession';
 import { notificationsApi } from '../api/notificationsApi';
 import type { BackendNotificationDto } from '../api/types/notificationApi.types';
 import type { NotificationLevel } from '../stores/notificationStore';
@@ -49,6 +50,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
   snapshotRef.current = snapshot;
   const mountedRef = useRef(true);
   const refreshRequestIdRef = useRef(0);
+  const refreshInFlightRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!enabledRef.current) {
@@ -60,6 +62,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
 
     const requestId = refreshRequestIdRef.current + 1;
     refreshRequestIdRef.current = requestId;
+    refreshInFlightRef.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -78,14 +81,20 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
       }
     } finally {
       if (isCurrentRefresh(requestId, refreshRequestIdRef, enabledRef, mountedRef)) {
+        refreshInFlightRef.current = false;
         setLoading(false);
       }
     }
   }, []);
 
-  const invalidatePendingRefresh = useCallback(() => {
+  /** Drops the answer of a list request in flight. true = there was one: the caller re-reads the list afterwards,
+   *  otherwise a notification only that answer carried would stay out of the bell until the next signal. */
+  const invalidatePendingRefresh = useCallback((): boolean => {
+    const dropped = refreshInFlightRef.current;
+    refreshInFlightRef.current = false;
     refreshRequestIdRef.current += 1;
     setLoading(false);
+    return dropped;
   }, []);
 
   useEffect(() => {
@@ -93,6 +102,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
 
     return () => {
       mountedRef.current = false;
+      refreshInFlightRef.current = false;
       refreshRequestIdRef.current += 1;
     };
   }, []);
@@ -101,6 +111,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
     enabledRef.current = enabled;
 
     if (!enabled) {
+      refreshInFlightRef.current = false;
       refreshRequestIdRef.current += 1;
       setSnapshot(EMPTY_SNAPSHOT);
       setLoading(false);
@@ -117,17 +128,31 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
     };
   }, [enabled, refresh]);
 
-  const markAsRead = useCallback(async (ids: string | string[]) => {
+  // Another user signed in in this browser (or a logout): the previous user's list and any answer on its way are dropped
+  // at once, the new user's list is read with the new session.
+  useEffect(() => authSession.subscribeBeforeClear((transition) => {
+    if (transition.initialIdentity) return;
     invalidatePendingRefresh();
+    setSnapshot(EMPTY_SNAPSHOT);
+    setError(null);
+    if (transition.nextUser) void Promise.resolve().then(() => { if (mountedRef.current) void refresh(); });
+  }), [invalidatePendingRefresh, refresh]);
+
+  const markAsRead = useCallback(async (ids: string | string[]) => {
+    let dropped = invalidatePendingRefresh();
     const idList = Array.isArray(ids) ? ids : [ids];
 
-    for (const id of idList) {
-      const response = await notificationsApi.markRead(id);
-      const next = toPanelNotification(response.notification);
-      invalidatePendingRefresh();
-      setSnapshot((current) => replaceNotificationInSnapshot(current, next));
+    try {
+      for (const id of idList) {
+        const response = await notificationsApi.markRead(id);
+        const next = toPanelNotification(response.notification);
+        dropped = invalidatePendingRefresh() || dropped;
+        setSnapshot((current) => replaceNotificationInSnapshot(current, next));
+      }
+    } finally {
+      if (dropped) void refresh();
     }
-  }, [invalidatePendingRefresh]);
+  }, [invalidatePendingRefresh, refresh]);
 
   // «Все прочитаны» — только то, что показано в списке: уведомление, пришедшее после последней загрузки, остаётся
   // непрочитанным (и ещё всплывёт балуном), а не гасится вслепую.
@@ -137,8 +162,13 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
       .filter((notification) => shown.has(notification.id) && !notification.read)
       .map((notification) => notification.id);
     if (shownUnread.length === 0) return;
-    invalidatePendingRefresh();
-    await notificationsApi.markAllRead(shownUnread);
+    const dropped = invalidatePendingRefresh();
+    try {
+      await notificationsApi.markAllRead(shownUnread);
+    } catch (error) {
+      if (dropped) void refresh();
+      throw error;
+    }
     invalidatePendingRefresh();
     const marked = new Set(shownUnread);
     setSnapshot((current) => {
@@ -156,21 +186,25 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
   }, [invalidatePendingRefresh, refresh]);
 
   const deleteNotification = useCallback(async (ids: string | string[]) => {
-    invalidatePendingRefresh();
+    let dropped = invalidatePendingRefresh();
     const idList = Array.isArray(ids) ? ids : [ids];
 
-    for (const id of idList) {
-      try {
-        await notificationsApi.delete(id);
-      } catch (error) {
-        // Обязательный балун ещё не показан (409): строка остаётся, остальные удаляются.
-        if (error instanceof ApiError && error.status === 409) continue;
-        throw error;
+    try {
+      for (const id of idList) {
+        try {
+          await notificationsApi.delete(id);
+        } catch (error) {
+          // Обязательный балун ещё не показан (409): строка остаётся, остальные удаляются.
+          if (error instanceof ApiError && error.code === 'NOTIFICATION_BALLOON_PENDING') continue;
+          throw error;
+        }
+        dropped = invalidatePendingRefresh() || dropped;
+        setSnapshot((current) => removeNotificationFromSnapshot(current, id));
       }
-      invalidatePendingRefresh();
-      setSnapshot((current) => removeNotificationFromSnapshot(current, id));
+    } finally {
+      if (dropped) void refresh();
     }
-  }, [invalidatePendingRefresh]);
+  }, [invalidatePendingRefresh, refresh]);
 
   return useMemo(
     () => ({

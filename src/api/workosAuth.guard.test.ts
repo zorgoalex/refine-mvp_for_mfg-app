@@ -72,14 +72,14 @@ describe('workos callback helpers contract', () => {
   it('BOTH self and admin unlink refresh the session BEFORE submit (R17/R9 invariant)', () => {
     const card = readFileSync(new URL('../pages/profile/WorkosLinkCard.tsx', import.meta.url), 'utf8');
     const confirm = card.split('const confirmUnlink')[1] ?? '';
-    expect(confirm).toContain('authApi.refresh()');
-    expect(confirm.indexOf('authApi.refresh()')).toBeLessThan(confirm.indexOf('workosUnlinkOne'));
+    expect(confirm).toContain('authApi.refreshBeforeCommand()');
+    expect(confirm.indexOf('authApi.refreshBeforeCommand()')).toBeLessThan(confirm.indexOf('workosUnlinkOne'));
     const adminCard = readFileSync(
       new URL('../pages/users/WorkosAdminLinksCard.tsx', import.meta.url),
       'utf8',
     );
     const adminConfirm = adminCard.split('workosAdminUnlinkOne')[0] ?? '';
-    expect(adminConfirm).toContain('authApi.refresh()');
+    expect(adminConfirm).toContain('authApi.refreshBeforeCommand()');
   });
 
   it('profile card renders a link LIST and admin controls live only on the edit page', () => {
