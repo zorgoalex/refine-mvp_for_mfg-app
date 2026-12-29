@@ -230,6 +230,7 @@ export const apiRoutes = {
   },
   cutConfig: {
     root: backendApiPath('/cut-config'),
+    engineVersion: backendApiPath('/cut-config/engine-version'),
     setting: (key: string) => backendApiPath(`/cut-config/settings/${encodeURIComponent(key)}`),
     paramProfiles: backendApiPath('/cut-config/param-profiles'),
     paramProfile: (id: number) => backendApiPath(`/cut-config/param-profiles/${id}`),
@@ -362,6 +363,7 @@ export const apiRoutes = {
     readAll: backendApiPath('/notifications/read-all'),
     balloonsClaim: backendApiPath('/notifications/balloons/claim'),
     balloonsAck: backendApiPath('/notifications/balloons/ack'),
+    stream: backendApiPath('/notifications/stream'),
   },
   deadlinePolicies: {
     list: backendApiPath('/deadline-policies'),

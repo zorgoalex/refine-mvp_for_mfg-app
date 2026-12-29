@@ -94,7 +94,7 @@ export const WorkosAdminLinksCard: React.FC<WorkosAdminLinksCardProps> = ({ user
     setBusy(true);
     setError(null);
     try {
-      await authApi.refresh().catch(() => undefined);
+      await authApi.refreshBeforeCommand();
       setSettings(await authApi.workosAdminUpdateSettings(userId, settings));
     } catch (settingsError) {
       setError(describeError(settingsError));
@@ -109,7 +109,7 @@ export const WorkosAdminLinksCard: React.FC<WorkosAdminLinksCardProps> = ({ user
     setCopyStatus(null);
     setInvitationNotice(null);
     try {
-      await authApi.refresh().catch(() => undefined);
+      await authApi.refreshBeforeCommand();
       setInvitation(await authApi.workosAdminCreateInvitation(userId));
     } catch (invitationError) {
       setError(describeError(invitationError));
@@ -123,7 +123,7 @@ export const WorkosAdminLinksCard: React.FC<WorkosAdminLinksCardProps> = ({ user
     setError(null);
     setInvitationNotice(null);
     try {
-      await authApi.refresh().catch(() => undefined);
+      await authApi.refreshBeforeCommand();
       const result = await authApi.workosAdminRevokeInvitations(userId);
       setInvitation(null);
       setCopyStatus(null);
@@ -173,7 +173,7 @@ export const WorkosAdminLinksCard: React.FC<WorkosAdminLinksCardProps> = ({ user
     setBusy(true);
     setUnlinkError(null);
     try {
-      await authApi.refresh().catch(() => undefined);
+      await authApi.refreshBeforeCommand();
       await authApi.workosAdminUnlinkOne(
         userId,
         selectedLink.identityId,
@@ -420,6 +420,9 @@ export const WorkosAdminLinksCard: React.FC<WorkosAdminLinksCardProps> = ({ user
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "AUTH_IDENTITY_CHANGED") {
+      return `${error.message} Обновите страницу и проверьте, под кем вы вошли.`;
+    }
     if (error.status === 404) {
       return "линк не найден";
     }

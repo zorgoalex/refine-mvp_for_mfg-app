@@ -369,10 +369,19 @@ export function buildOptimizeRequestWithWarnings(input: BuildOptimizeRequestInpu
         )
       : { items: [...orientedInput.items], warningsByItemId: new Map<string, VacuumOrientationWarning>() };
 
+  // Older profiles could store any value here. FreeCut now parses this enum even
+  // for non-vacuum layouts. Preserve its default without changing the saved profile.
+  const params = { ...resolvedParams, include_svg: input.includeSvg === true };
+  const vacuum = params.vacuum;
+  if (vacuum && typeof vacuum === 'object' && 'algorithm' in vacuum) {
+    const { algorithm, ...rest } = vacuum;
+    if (algorithm !== 'standard' && algorithm !== 'min_film') params.vacuum = rest;
+  }
+
   return {
     request: {
       units: 'mm',
-      params: { ...resolvedParams, include_svg: input.includeSvg === true },
+      params,
       // qty:0 = unlimited stock unless a warehouse constraint is applied later.
       stock: [
         {

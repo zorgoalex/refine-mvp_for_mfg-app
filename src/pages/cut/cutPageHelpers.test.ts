@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { humanNameError } from '@shared/human-name';
 import {
   buildCutAddWarning,
+  buildSuggestedCutName,
   buildFilmTextureMap,
   formatPlacementsMessage,
   CUT_JOB_PROFILE_FILTER_DEFAULT,
@@ -25,6 +27,58 @@ import {
   selectableDetailIds,
   sheetMaterialFilmNames,
 } from './cutPageHelpers';
+
+describe('buildSuggestedCutName', () => {
+  const date = '28.12.2026';
+  const detail = (orderName: string | null, filmName: string | null) => ({ orderName, filmName });
+
+  it('keeps short names and dates, in first-seen order without duplicates', () => {
+    expect(buildSuggestedCutName([
+      detail(' Б ', 'Белая'), detail('А', 'Дуб'),
+      detail('Б', ' Белая '), detail('А', null),
+    ], date)).toBe('раскрой Б, А - Белая, Дуб - 28.12.2026');
+    expect(buildSuggestedCutName([detail('Кухня', null)], date)).toBe('раскрой Кухня - без пленки - 28.12.2026');
+    expect(buildSuggestedCutName([detail(null, ' ')], date)).toBe('раскрой — - без пленки - 28.12.2026');
+  });
+
+  it('preserves a 200-unit name exactly and abbreviates only the long section above the limit', () => {
+    const fixed = `раскрой  - Дуб - ${date}`;
+    const order = 'Ю'.repeat(200 - fixed.length);
+    expect(buildSuggestedCutName([detail(order, 'Дуб')], date)).toBe(`раскрой ${order} - Дуб - ${date}`);
+    const oneOver = buildSuggestedCutName([detail(order + 'А', 'Дуб')], date);
+    expect(oneOver).toBe(`раскрой ${order.slice(1)}… - Дуб - ${date}`);
+    const film = buildSuggestedCutName([detail('Заказ', 'Д'.repeat(200))], date);
+    expect(film).toMatch(/^раскрой Заказ - Д+… - 28\.12\.2026$/);
+    expect(film).toHaveLength(200);
+  });
+
+  it('budgets both sections, counts omitted names once and never changes the basket', () => {
+    const rows = Array.from({ length: 504 }, (_, i) => detail(`Заказ ${i % 35}`, `Плёнка ${i % 59}`));
+    const before = structuredClone(rows);
+    const name = buildSuggestedCutName(rows, date);
+    expect(name).toMatch(/^раскрой Заказ 0, .* и ещё \d+ - Плёнка 0, .* и ещё \d+ - 28\.12\.2026$/);
+    const [orders, films] = name.split(' - ');
+    for (const [part, total] of [[orders, 35], [films, 59]] as const) {
+      const [visible, omitted] = part.split(' и ещё ');
+      expect(visible.split(', ').length + Number(omitted)).toBe(total);
+    }
+    expect(humanNameError(name, 200)).toBeNull();
+    expect(rows).toEqual(before);
+  });
+
+  it('normalizes control characters before de-duplication, without splitting Unicode pairs', () => {
+    const name = buildSuggestedCutName([
+      detail('Кухня\tСевер', 'Дуб\nСветлый'), detail('Кухня Север', 'Дуб\u0085Светлый'),
+    ], date);
+    expect(name).toBe('раскрой Кухня Север - Дуб Светлый - 28.12.2026');
+    for (const prefix of ['', 'А']) {
+      const long = buildSuggestedCutName([detail(prefix + '🪵'.repeat(100), 'Дуб'), detail('Б', 'Дуб')], date);
+      expect(long).toContain('… и ещё 1 - Дуб');
+      expect(humanNameError(long, 200)).toBeNull();
+      expect(long).toBe(Buffer.from(long).toString());
+    }
+  });
+});
 
 describe('parseJobQueryParam', () => {
   it('parses a positive integer job id', () => {

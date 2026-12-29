@@ -21,6 +21,33 @@ function fakePort(): CutConfigAdminPort {
 }
 
 describe('CutConfigAdminService RBAC', () => {
+  it('requires literal cut.view before looking up the engine and records a denial', async () => {
+    const config = fakePort();
+    const engineVersion = { getVersion: vi.fn(async () => '0.2.0+20261228.1') };
+    const service = new CutConfigAdminService({ config, engineVersion });
+    const context = { currentUser: user(['cut.manage']), requestId: 'read-version' };
+    await expect(service.getEngineVersion(context)).rejects.toMatchObject({ statusCode: 403, code: 'PERMISSION_DENIED' });
+    expect(config.recordPermissionDenied).toHaveBeenCalledWith({ ...context, requiredPermissions: ['cut.view'] });
+    expect(engineVersion.getVersion).not.toHaveBeenCalled();
+    const reader = { currentUser: user(['cut.view']) };
+    await service.getConfig(reader);
+    expect(engineVersion.getVersion).not.toHaveBeenCalled();
+    await expect(service.getEngineVersion(reader)).resolves.toEqual({ version: '0.2.0+20261228.1' });
+    expect(config.getConfig).toHaveBeenCalledOnce();
+  });
+
+  it('reports the same safe error for a missing port and an unavailable engine', async () => {
+    for (const engineVersion of [undefined, { getVersion: async () => null }]) {
+      const service = new CutConfigAdminService({ config: fakePort(), engineVersion });
+      await expect(service.getEngineVersion({ currentUser: user(['cut.view']) })).rejects.toMatchObject({
+        statusCode: 503,
+        code: 'FREECUT_VERSION_UNAVAILABLE',
+        message: 'Не удалось получить версию движка раскроя',
+        details: undefined,
+      });
+    }
+  });
+
   it('allows reads with cut.view and writes with cut.manage', async () => {
     const port = fakePort();
     const service = new CutConfigAdminService({ config: port });

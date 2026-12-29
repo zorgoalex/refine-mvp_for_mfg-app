@@ -1,19 +1,26 @@
-import type { CalendarFilters, CalendarOrder } from '../types/calendar';
-import { isDefaultMdf16Material } from './statusColors';
+import type { CalendarFilterOption, CalendarFilters, CalendarMillingKind, CalendarOrder, ProductionWorkflowDisplay } from '../types/calendar';
+import { getMillingDisplayValue, isDefaultMdf16Material } from './statusColors';
 
-const FILTER_KEYS: Array<keyof CalendarFilters> = [
+type CalendarListFilterKey = 'orderStatusNames' | 'millingKinds' | 'productionStageCodes';
+type CalendarTextFilterKey = Exclude<keyof CalendarFilters, CalendarListFilterKey>;
+
+const TEXT_FILTER_KEYS: CalendarTextFilterKey[] = [
   'quickSearch',
   'orderQuery',
   'clientQuery',
   'materialName',
   'millingTypeName',
   'paymentStatusName',
-  'orderStatusName',
 ];
+
+const LIST_FILTER_KEYS: CalendarListFilterKey[] = ['orderStatusNames', 'millingKinds', 'productionStageCodes'];
+
+/** The milling captions of the calendar card, in the order of the filter. */
+export const CALENDAR_MILLING_KINDS: readonly CalendarMillingKind[] = ['Модерн', 'Фрезеровка', 'Выборка', 'Неоклассика'];
 
 const normalize = (value: unknown) => String(value ?? '').trim().toLowerCase();
 
-const hasValue = (value: unknown): boolean => normalize(value).length > 0;
+const hasValue = (value: unknown): boolean => (Array.isArray(value) ? value.some((item) => normalize(item).length > 0) : normalize(value).length > 0);
 
 const includesNormalized = (value: unknown, query: unknown): boolean => {
   const normalizedQuery = normalize(query);
@@ -46,18 +53,38 @@ const detailMillingNames = (order: CalendarOrder) =>
     .map((detail) => detail.milling_type?.milling_type_name)
     .filter(Boolean);
 
+/** What the card shows as its milling, as filter options: «Выборка, неоклассика» is both. */
+export const calendarMillingKinds = (order: CalendarOrder): CalendarMillingKind[] => {
+  const shown = getMillingDisplayValue(order.order_details).split(',').map(normalize);
+  return CALENDAR_MILLING_KINDS.filter((kind) => shown.includes(normalize(kind)));
+};
+
+/** The production stages of the card's bottom strip as filter options, in its order: «О — Отрисован». */
+export const calendarStageOptions = (display: ProductionWorkflowDisplay | undefined): CalendarFilterOption[] =>
+  [...new Set([...(display?.displayOrderCodes ?? []), ...Object.keys(display?.codeToName ?? {})])]
+    .filter((code) => display?.codeToName?.[code])
+    .map((code) => ({ value: code, label: `${display?.codeToLetter?.[code] ?? '?'} — ${display?.codeToName?.[code]}` }));
+
 export const getCalendarActiveFilterCount = (filters: CalendarFilters): number =>
-  FILTER_KEYS.reduce((count, key) => count + (hasValue(filters[key]) ? 1 : 0), 0);
+  [...TEXT_FILTER_KEYS, ...LIST_FILTER_KEYS].reduce((count, key) => count + (hasValue(filters[key]) ? 1 : 0), 0);
 
 export const hasCalendarActiveFilters = (filters: CalendarFilters): boolean =>
   getCalendarActiveFilterCount(filters) > 0;
 
-export const cleanCalendarFilters = (filters: CalendarFilters): CalendarFilters =>
-  FILTER_KEYS.reduce<CalendarFilters>((next, key) => {
+export const cleanCalendarFilters = (filters: CalendarFilters): CalendarFilters => {
+  const next: CalendarFilters = {};
+  for (const key of TEXT_FILTER_KEYS) {
     const value = String(filters[key] ?? '').trim();
     if (value) next[key] = value;
-    return next;
-  }, {});
+  }
+  const statuses = (filters.orderStatusNames ?? []).map((name) => name.trim()).filter(Boolean);
+  if (statuses.length > 0) next.orderStatusNames = [...new Set(statuses)];
+  const kinds = CALENDAR_MILLING_KINDS.filter((kind) => filters.millingKinds?.includes(kind));
+  if (kinds.length > 0) next.millingKinds = kinds;
+  const stages = (filters.productionStageCodes ?? []).map((code) => code.trim()).filter(Boolean);
+  if (stages.length > 0) next.productionStageCodes = [...new Set(stages)];
+  return next;
+};
 
 export const matchesCalendarFilters = (
   order: CalendarOrder,
@@ -107,7 +134,18 @@ export const matchesCalendarFilters = (
     return false;
   }
 
-  if (hasValue(filters.orderStatusName) && !equalsNormalized(order.order_status_name, filters.orderStatusName)) {
+  if (hasValue(filters.orderStatusNames)
+    && !filters.orderStatusNames?.some((name) => hasValue(name) && equalsNormalized(order.order_status_name, name))) {
+    return false;
+  }
+
+  if (hasValue(filters.millingKinds)) {
+    const kinds = calendarMillingKinds(order);
+    if (!filters.millingKinds?.some((kind) => kinds.includes(kind))) return false;
+  }
+
+  if (hasValue(filters.productionStageCodes)
+    && !filters.productionStageCodes?.some((code) => order.passedProductionCodes?.includes(code))) {
     return false;
   }
 

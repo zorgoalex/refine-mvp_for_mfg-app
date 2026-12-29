@@ -104,7 +104,7 @@ export const WorkosLinkCard: React.FC = () => {
     try {
       // Fresh access token up front: the unlink call itself never
       // refresh-replays (a wrong-password 401 must stay a single attempt).
-      await authApi.refresh().catch(() => undefined);
+      await authApi.refreshBeforeCommand();
       await authApi.workosUnlinkOne(selectedLink.identityId, password);
       setLinks((currentLinks) =>
         currentLinks.filter((link) => link.identityId !== selectedLink.identityId),
@@ -229,6 +229,9 @@ export const WorkosLinkCard: React.FC = () => {
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "AUTH_IDENTITY_CHANGED") {
+      return `${error.message} Обновите страницу и проверьте, под кем вы вошли.`;
+    }
     if (error.code === "UNLINK_FORBIDDEN_EXTERNAL_POLICY") {
       return "Нельзя отвязать SSO: вход по паролю для вашей учётной записи отключён.";
     }

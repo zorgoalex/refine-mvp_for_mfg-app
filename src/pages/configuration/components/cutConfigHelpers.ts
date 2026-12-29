@@ -77,7 +77,7 @@ export interface ParamProfileForm {
   engine: FreecutEngineChoice;
   cutQuality: FreecutCutQuality;
   groupShift: boolean;
-  vacuum?: { direction?: 'optimal' | 'width' | 'height' };
+  vacuum?: { direction?: 'optimal' | 'width' | 'height'; algorithm?: 'standard' | 'min_film' };
 }
 
 /** Defaults = the seeded "default" profile (calibrated prod budget, commit dcfa2db). */
@@ -124,6 +124,8 @@ function deriveQuality(p: Record<string, unknown>): FreecutQuality {
 export function paramsToForm(params: Record<string, unknown> | null | undefined): ParamProfileForm {
   const p = params ?? {};
   const trim = (p.trim_mm ?? {}) as Record<string, unknown>;
+  const vacuum = isPlainObject(p.vacuum) ? p.vacuum : null;
+  const algorithm = vacuum?.algorithm;
   const d = DEFAULT_PARAM_FORM;
   return {
     kerf_mm: num(p.kerf_mm, d.kerf_mm),
@@ -141,8 +143,14 @@ export function paramsToForm(params: Record<string, unknown> | null | undefined)
     engine: p.engine === 'heuristic' ? 'heuristic' : p.engine === 'ga' ? 'ga' : 'auto',
     cutQuality: oneOf(p.cut_quality, FREECUT_CUT_QUALITIES, 'max'),
     groupShift: isPlainObject(p.group_shift) && (p.group_shift as { enabled?: unknown }).enabled === true,
-    ...(isPlainObject(p.vacuum)
-      ? { vacuum: { direction: oneOf((p.vacuum as Record<string, unknown>).direction, ['optimal', 'width', 'height'] as const, 'optimal') } }
+    ...(vacuum
+      ? {
+          vacuum: {
+            direction: oneOf(vacuum.direction, ['optimal', 'width', 'height'] as const, 'optimal'),
+            // Both editors replace the entire profile when saving unrelated fields.
+            ...(algorithm === 'standard' || algorithm === 'min_film' ? { algorithm } : {}),
+          },
+        }
       : {}),
   };
 }
@@ -165,7 +173,9 @@ export function formToParams(form: ParamProfileForm): Record<string, unknown> {
       : {}),
     ...(form.layout_mode !== 'vacuum_table' && form.engine === 'ga' ? { engine: 'ga' } : {}),
     ...(form.groupShift ? { group_shift: { enabled: true, min_shift_mm: 5, max_passes: 4 } } : {}),
-    ...(form.layout_mode === 'vacuum_table' ? { vacuum: { direction: form.vacuum?.direction ?? 'optimal' } } : {}),
+    ...(form.layout_mode === 'vacuum_table'
+      ? { vacuum: { ...form.vacuum, direction: form.vacuum?.direction ?? 'optimal' } }
+      : {}),
   };
 }
 

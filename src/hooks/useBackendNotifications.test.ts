@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/httpClient';
+import { authSession } from '../api/authSession';
 import type {
   BackendNotificationDto,
   NotificationListResponse,
@@ -614,6 +616,104 @@ describe('useBackendNotifications hook', () => {
 
     expect(state.notifications).toEqual([]);
     expect(state.unreadCount).toBe(0);
+  });
+
+  it.each(['read', 'delete'] as const)('a list answer dropped by a %s is asked for again: the new notification in it is not lost', async (action) => {
+    const known = createBackendNotification();
+    const arrived = createBackendNotification({ notificationId: '22222222-2222-4222-8222-222222222222' });
+    const mutation = createDeferred<unknown>();
+    const dropped = createDeferred<NotificationListResponse>();
+    notificationsApiMock.list
+      .mockResolvedValueOnce(createListResponse([known], 1))
+      .mockReturnValueOnce(dropped.promise)
+      .mockResolvedValueOnce(createListResponse([arrived], 1));
+    if (action === 'read') notificationsApiMock.markRead.mockReturnValueOnce(mutation.promise);
+    else notificationsApiMock.delete.mockReturnValueOnce(mutation.promise);
+
+    renderHook(true);
+    await flushPromises();
+    const loaded = renderHook(true);
+    const callsBefore = notificationsApiMock.list.mock.calls.length;
+    const mutated = action === 'read' ? loaded.markAsRead(known.notificationId) : loaded.deleteNotification(known.notificationId);
+    const refreshed = loaded.refresh(); // the stream signal of the new notification
+    mutation.resolve(action === 'read'
+      ? { notification: { ...known, readAt: '2026-05-23T10:01:00.000Z' } } : { notificationId: known.notificationId, deleted: true });
+    await mutated;
+    dropped.resolve(createListResponse([arrived, known], 2));
+    await refreshed;
+    await flushPromises();
+
+    expect(notificationsApiMock.list.mock.calls.length).toBe(callsBefore + 2);
+    expect(renderHook(true).notifications.map((item) => item.id)).toContain(arrived.notificationId);
+  });
+
+  it('a failed «Все прочитаны» that dropped a list answer asks for the list again', async () => {
+    const known = createBackendNotification();
+    const arrived = createBackendNotification({ notificationId: '22222222-2222-4222-8222-222222222222' });
+    let failBulk!: (error: Error) => void;
+    const bulk = new Promise<never>((_resolve, reject) => { failBulk = reject; });
+    const dropped = createDeferred<NotificationListResponse>();
+    notificationsApiMock.list
+      .mockResolvedValueOnce(createListResponse([known], 1))
+      .mockReturnValueOnce(dropped.promise)
+      .mockResolvedValueOnce(createListResponse([arrived, known], 2));
+    notificationsApiMock.markAllRead.mockReturnValueOnce(bulk);
+    renderHook(true);
+    await flushPromises();
+    const loaded = renderHook(true);
+    const refreshed = loaded.refresh();
+    const marked = loaded.markAllAsRead([known.notificationId]);
+    failBulk(new Error('network'));
+    await expect(marked).rejects.toThrow('network');
+    dropped.resolve(createListResponse([arrived, known], 2));
+    await refreshed;
+    await flushPromises();
+    expect(renderHook(true).notifications.map((item) => item.id)).toContain(arrived.notificationId);
+  });
+
+  it('another user signed in: the previous list and its late answer disappear, the new list is read', async () => {
+    const theirs = createBackendNotification();
+    const mine = createBackendNotification({ notificationId: '33333333-3333-4333-8333-333333333333' });
+    const late = createDeferred<NotificationListResponse>();
+    notificationsApiMock.list
+      .mockResolvedValueOnce(createListResponse([theirs], 1))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(createListResponse([mine], 1));
+    authSession.setUser({ id: '1', username: 'a', role: 'admin' });
+    renderHook(true);
+    await flushPromises();
+    expect(renderHook(true).notifications).toHaveLength(1);
+    const pending = renderHook(true).refresh();
+    authSession.setUser({ id: '2', username: 'b', role: 'admin' });
+    expect(renderHook(true).notifications).toEqual([]);
+    late.resolve(createListResponse([theirs], 1));
+    await pending;
+    await flushPromises();
+    expect(renderHook(true).notifications.map((item) => item.id)).toEqual([mine.notificationId]);
+    authSession.clear();
+    expect(renderHook(true).notifications).toEqual([]);
+  });
+
+  it('a delete refused because another user signed in is not taken for a pending balloon', async () => {
+    const known = createBackendNotification();
+    notificationsApiMock.list.mockResolvedValue(createListResponse([known], 1));
+    notificationsApiMock.delete.mockRejectedValue(new ApiError({ code: 'AUTH_IDENTITY_CHANGED', message: 'other', status: 409 }));
+    renderHook(true);
+    await flushPromises();
+    await expect(renderHook(true).deleteNotification([known.notificationId, 'x'])).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CHANGED' });
+    expect(notificationsApiMock.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read with no list request in flight asks for nothing extra', async () => {
+    const known = createBackendNotification();
+    notificationsApiMock.list.mockResolvedValueOnce(createListResponse([known], 1));
+    notificationsApiMock.markRead.mockResolvedValueOnce({ notification: { ...known, readAt: '2026-05-23T10:01:00.000Z' } });
+    renderHook(true);
+    await flushPromises();
+    const callsBefore = notificationsApiMock.list.mock.calls.length;
+    await renderHook(true).markAsRead(known.notificationId);
+    await flushPromises();
+    expect(notificationsApiMock.list.mock.calls.length).toBe(callsBefore);
   });
 });
 

@@ -33,16 +33,23 @@ export function buildApiUrl(path: string): string {
  * access token, while backend requests refresh after a 401. Both paths must
  * share this promise: refresh-token rotation is single-use, so parallel POSTs
  * with the same cookie make the losing request look like token reuse.
+ *
+ * The promise covers one tab; `withRefreshLock` covers all tabs of the browser: they share the cookie, and the server
+ * answers 401 to a cookie another tab has just rotated — that tab would land on /login (seen on stage, 28.12.2026).
  */
 export async function refreshAuthSession(): Promise<RefreshResponse> {
   if (!refreshPromise) {
     const sessionVersionAtStart = authSession.getAccessTokenVersion();
-    refreshPromise = fetch(buildApiUrl(apiRoutes.auth.refresh), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+    refreshPromise = withRefreshLock(async () => {
+      // A login or logout may have happened while another tab held the lock: do not rotate its cookie.
+      if (authSession.getAccessTokenVersion() !== sessionVersionAtStart) throw refreshSupersededError();
+      return fetch(buildApiUrl(apiRoutes.auth.refresh), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
     })
       .then(async (response) => {
         if (!response.ok) {
@@ -97,6 +104,29 @@ export async function refreshAuthSession(): Promise<RefreshResponse> {
   }
 
   return refreshPromise;
+}
+
+const REFRESH_LOCK_NAME = 'erp.auth.refresh';
+
+/**
+ * The next tab starts its request only after this tab's response, i.e. already with the rotated cookie. There is no
+ * waiting limit on purpose: refreshing beside a slow holder is the very race. A closed or crashed tab frees the lock.
+ */
+async function withRefreshLock(run: () => Promise<Response>): Promise<Response> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks?.request) return run();
+
+  let started = false;
+  try {
+    return await locks.request(REFRESH_LOCK_NAME, () => {
+      started = true;
+      return run();
+    });
+  } catch (error) {
+    // Locks may be unavailable to the document (SecurityError): refresh without them, as before.
+    if (started) throw error;
+    return run();
+  }
 }
 
 function getSupersedingSession(sessionVersionAtStart: number): RefreshResponse | null {
@@ -167,12 +197,49 @@ async function download(
   };
 }
 
+function currentActorId(): string | null {
+  const id = authSession.getUser()?.id;
+  return id == null ? null : String(id);
+}
+
+/**
+ * Another tab may have signed in as someone else: a refresh then answers with THEIR session (one cookie per browser) and
+ * this tab becomes that user. A command given by the previous user must not leave under the new name; a read may, it
+ * returns what the new user is allowed to see.
+ */
+function assertSameActor(actor: string | null, options: RequestOptions): void {
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return;
+  if (actor === null || currentActorId() === actor) return;
+  throw identityChangedError();
+}
+
+function identityChangedError(): ApiError {
+  return new ApiError({
+    code: 'AUTH_IDENTITY_CHANGED',
+    message: 'Пользователь в браузере сменился или вышел. Действие не выполнено.',
+    status: 409,
+  });
+}
+
+/**
+ * For handlers that refresh before a command to act with fresh permissions. A failed refresh does not stop the command
+ * (its own request decides); a session of another user, or a logout meanwhile, does.
+ */
+export async function refreshBeforeCommand(): Promise<void> {
+  const actor = currentActorId();
+  await refreshAuthSession().catch(() => undefined);
+  if (actor !== null && currentActorId() !== actor) throw identityChangedError();
+}
+
 async function rawRequest(
   path: string,
   options: RequestOptions = {},
   retryOnUnauthorized = true,
+  actor = currentActorId(),
 ): Promise<Response> {
   const requestAccessToken = await getRequestAccessToken(options);
+  assertSameActor(actor, options);
   const response = await fetch(buildApiUrl(path), buildRequestInit(options, requestAccessToken));
 
   if (response.status !== 401 || !retryOnUnauthorized || options.skipAuthRefresh) {
@@ -181,12 +248,14 @@ async function rawRequest(
 
   const currentAccessToken = authSession.getAccessToken();
   if (currentAccessToken && currentAccessToken !== requestAccessToken) {
-    return rawRequest(path, options, false);
+    assertSameActor(actor, options);
+    return rawRequest(path, options, false, actor);
   }
 
   const newAccessToken = await refreshAccessToken();
   if (newAccessToken) {
-    return rawRequest(path, options, false);
+    assertSameActor(actor, options);
+    return rawRequest(path, options, false, actor);
   }
 
   authSession.expire();
