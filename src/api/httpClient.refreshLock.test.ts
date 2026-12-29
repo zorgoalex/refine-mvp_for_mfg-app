@@ -148,6 +148,37 @@ describe('refresh cookie rotation across tabs', () => {
     expect(tab.expired).not.toHaveBeenCalled();
   });
 
+  it('an explicit refresh before a command stops it when the session is another user\'s, not when the refresh fails', async () => {
+    vi.stubGlobal('navigator', { locks: sharedLocks() });
+    const answer = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', answer(200, { accessToken: 'theirs', user: { id: '2', username: 'b', role: 'admin', permissions: [] } }));
+    const other = await openTab();
+    const { refreshBeforeCommand: stopped } = await import('./httpClient');
+    await expect(stopped()).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CHANGED' });
+    expect(other.authSession.getUser()?.id).toBe('2');
+
+    vi.stubGlobal('fetch', answer(503, { error: { code: 'UNAVAILABLE', message: 'later' } }));
+    await openTab();
+    const { refreshBeforeCommand: goesOn } = await import('./httpClient');
+    await expect(goesOn()).resolves.toBeUndefined();
+  });
+
+  it('a command of a tab without a known user yet goes on after the refresh', async () => {
+    const server = refreshServer(() => '2');
+    const sent: Array<string | null> = [];
+    vi.stubGlobal('navigator', { locks: sharedLocks() });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/auth/refresh')) { const answer = server.fetchMock(); await Promise.resolve(); server.respond(); return answer; }
+      const token = new Headers(init?.headers).get('Authorization');
+      sent.push(token);
+      return new Response('{}', { status: token === 'Bearer token-2' ? 200 : 401, headers: { 'Content-Type': 'application/json' } });
+    }));
+    const tab = await openTab();
+    tab.authSession.clear();
+    await expect(tab.httpClient.post('/api/v1/notifications/balloons/claim', {})).resolves.toEqual({});
+    expect(sent.at(-1)).toBe('Bearer token-2');
+  });
+
   it('a request of a tab without a known user yet (cookie-only start) goes on after the refresh', async () => {
     const server = refreshServer(() => '2');
     const sent: Array<string | null> = [];

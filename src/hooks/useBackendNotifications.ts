@@ -1,6 +1,7 @@
 import { ApiError } from '../api/httpClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NOTIFICATIONS_CHANGED_EVENT } from '../notifications/balloons/notificationEvents';
+import { authSession } from '../api/authSession';
 import { notificationsApi } from '../api/notificationsApi';
 import type { BackendNotificationDto } from '../api/types/notificationApi.types';
 import type { NotificationLevel } from '../stores/notificationStore';
@@ -127,6 +128,16 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
     };
   }, [enabled, refresh]);
 
+  // Another user signed in in this browser (or a logout): the previous user's list and any answer on its way are dropped
+  // at once, the new user's list is read with the new session.
+  useEffect(() => authSession.subscribeBeforeClear((transition) => {
+    if (transition.initialIdentity) return;
+    invalidatePendingRefresh();
+    setSnapshot(EMPTY_SNAPSHOT);
+    setError(null);
+    if (transition.nextUser) void Promise.resolve().then(() => { if (mountedRef.current) void refresh(); });
+  }), [invalidatePendingRefresh, refresh]);
+
   const markAsRead = useCallback(async (ids: string | string[]) => {
     let dropped = invalidatePendingRefresh();
     const idList = Array.isArray(ids) ? ids : [ids];
@@ -184,7 +195,7 @@ export function useBackendNotifications(enabled: boolean): BackendNotificationsS
           await notificationsApi.delete(id);
         } catch (error) {
           // Обязательный балун ещё не показан (409): строка остаётся, остальные удаляются.
-          if (error instanceof ApiError && error.status === 409) continue;
+          if (error instanceof ApiError && error.code === 'NOTIFICATION_BALLOON_PENDING') continue;
           throw error;
         }
         dropped = invalidatePendingRefresh() || dropped;

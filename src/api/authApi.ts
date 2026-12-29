@@ -1,7 +1,7 @@
 import { authSession } from './authSession';
 import { ApiError } from './apiError';
 import { apiRoutes } from './apiRoutes';
-import { httpClient, refreshAuthSession } from './httpClient';
+import { httpClient, refreshAuthSession, refreshBeforeCommand } from './httpClient';
 import type {
   LoginRequest,
   LoginResponse,
@@ -38,6 +38,8 @@ export const authApi = {
   async refresh(): Promise<RefreshResponse> {
     return refreshAuthSession();
   },
+
+  refreshBeforeCommand,
 
   // «Доска задач»: a one-time handoff code bound to the board's state. No refresh-and-replay: a replay could run as
   // another user restored from the shared cookie (the backend also compares `expect` with the token user).

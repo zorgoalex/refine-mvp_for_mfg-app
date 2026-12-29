@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api/httpClient';
+import { authSession } from '../api/authSession';
 import type {
   BackendNotificationDto,
   NotificationListResponse,
@@ -667,6 +669,39 @@ describe('useBackendNotifications hook', () => {
     await refreshed;
     await flushPromises();
     expect(renderHook(true).notifications.map((item) => item.id)).toContain(arrived.notificationId);
+  });
+
+  it('another user signed in: the previous list and its late answer disappear, the new list is read', async () => {
+    const theirs = createBackendNotification();
+    const mine = createBackendNotification({ notificationId: '33333333-3333-4333-8333-333333333333' });
+    const late = createDeferred<NotificationListResponse>();
+    notificationsApiMock.list
+      .mockResolvedValueOnce(createListResponse([theirs], 1))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(createListResponse([mine], 1));
+    authSession.setUser({ id: '1', username: 'a', role: 'admin' });
+    renderHook(true);
+    await flushPromises();
+    expect(renderHook(true).notifications).toHaveLength(1);
+    const pending = renderHook(true).refresh();
+    authSession.setUser({ id: '2', username: 'b', role: 'admin' });
+    expect(renderHook(true).notifications).toEqual([]);
+    late.resolve(createListResponse([theirs], 1));
+    await pending;
+    await flushPromises();
+    expect(renderHook(true).notifications.map((item) => item.id)).toEqual([mine.notificationId]);
+    authSession.clear();
+    expect(renderHook(true).notifications).toEqual([]);
+  });
+
+  it('a delete refused because another user signed in is not taken for a pending balloon', async () => {
+    const known = createBackendNotification();
+    notificationsApiMock.list.mockResolvedValue(createListResponse([known], 1));
+    notificationsApiMock.delete.mockRejectedValue(new ApiError({ code: 'AUTH_IDENTITY_CHANGED', message: 'other', status: 409 }));
+    renderHook(true);
+    await flushPromises();
+    await expect(renderHook(true).deleteNotification([known.notificationId, 'x'])).rejects.toMatchObject({ code: 'AUTH_IDENTITY_CHANGED' });
+    expect(notificationsApiMock.delete).toHaveBeenCalledTimes(1);
   });
 
   it('a read with no list request in flight asks for nothing extra', async () => {

@@ -142,6 +142,24 @@ describe('BalloonCenterProvider (code review R1)', () => {
     expect(lastClaim.limit).toBe(3); // 5 − уведомление − WhatsApp
   });
 
+  it('hidden while the claim was on its way: not shown, not acknowledged; shown on return', async () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('document', page);
+    const answer = deferred<{ items: unknown[] }>();
+    mocks.claim.mockImplementationOnce(() => answer.promise).mockResolvedValueOnce({ items: [item(ID(6))] }).mockResolvedValue({ items: [] });
+    await mount();
+    page.visibilityState = 'hidden';
+    await act(async () => { answer.resolve({ items: [item(ID(6))] }); await answer.promise; });
+    await flush();
+    expect(mocks.opened).toHaveLength(0);
+    expect(mocks.ack).not.toHaveBeenCalled();
+    page.visibilityState = 'visible';
+    await act(async () => { page.dispatchEvent(new Event('visibilitychange')); });
+    await flush();
+    expect(mocks.opened.map((o) => o.key)).toEqual([`notification-${ID(6)}`]);
+    expect(mocks.claim.mock.calls.at(-1)![0].limit).toBeGreaterThan(0); // the reserved places were given back
+  });
+
   it('click: marks read, opens the order, closes the balloon', async () => {
     mocks.claim.mockResolvedValueOnce({ items: [item(ID(5), { entityType: 'order', entityId: '42' })] }).mockResolvedValue({ items: [] });
     await mount();
