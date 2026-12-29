@@ -1,0 +1,71 @@
+.order-hdf-heading, .order-hdf-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  vertical-align: middle;
+}
+
+.order-hdf-toggle {
+  padding: 1px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  min-width: 22px;
+  min-height: 22px;
+  max-width: 100%;
+}
+
+.order-hdf-toggle > .anticon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+  color: var(--evo-primary, #1677ff);
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  background: var(--app-surface);
+}
+
+.order-hdf-toggle:is(:focus-visible, :hover, [aria-expanded="true"]) > .anticon {
+  background: var(--app-selection-bg);
+  border-color: currentColor;
+}
+
+.order-hdf-toggle .order-detail-hdf-cell--status, .order-hdf-heading .order-detail-hdf-cell--status {
+  white-space: normal;
+  line-height: 1.15;
+}
+
+.order-hdf-mobile, .ant-table-tbody > tr.order-hdf-child > td.ant-table-cell {
+  background: var(--app-surface-muted);
+  font-size: 12px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  padding: 4px;
+  text-align: center;
+}
+
+.order-hdf-child [data-hdf-column="detail_number"] {
+  box-shadow: inset 3px 0 var(--evo-primary, #1677ff);
+}
+
+.order-hdf-branch, .order-hdf-child [data-hdf-column="hdf_parameter_override_mm"] {
+  color: var(--evo-primary, #1677ff);
+  font-weight: 600;
+}
+
+.order-hdf-child a, .order-hdf-mobile a {
+  display: block;
+}
+
+.order-hdf-mobile {
+  text-align: left;
+  padding: 8px;
+  margin-top: 4px;
+}

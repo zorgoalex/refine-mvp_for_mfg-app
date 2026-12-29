@@ -2,6 +2,7 @@ import { resolveOrderBasisProject } from '../../../utils/orderBasisProject';
 import React, { useEffect, useRef } from 'react';
 import { Card, Checkbox, Space, Typography } from 'antd';
 import { Link } from 'react-router-dom';
+import { HdfCell, HdfChildRow, HdfHeader } from '../OrderHdfRows';
 import { buildDetailCardModel } from './detailCardModel';
 import type { DetailCardLookups } from './detailCardModel';
 import { BasisProjectLink } from '../components/BasisProjectLink';
@@ -30,6 +31,7 @@ export const DetailCardList: React.FC<{
 
   return (
     <div>
+      <HdfHeader />
       {rows.map((row, i) => {
         const m = buildDetailCardModel(row, lookups);
         const detailId = Number(row.detail_id);
@@ -83,7 +85,9 @@ export const DetailCardList: React.FC<{
                 style={{ minWidth: 40, minHeight: 40, display: 'inline-flex', alignItems: 'center' }}
               />}
               <Typography.Text strong style={{ display: 'block' }}>{m.num} · {m.size}</Typography.Text>
+              <HdfCell rowKey={detailId} withQuantity />
             </Space>
+            <HdfChildRow rowKey={detailId} />
             <Typography.Text style={{ display: 'block' }}>{m.material}</Typography.Text>
             <Typography.Text type="secondary" style={{ display: 'block' }}>{m.milling}</Typography.Text>
             {m.stage && <Typography.Text style={{ display: 'block' }}>Этап: {m.stage}</Typography.Text>}

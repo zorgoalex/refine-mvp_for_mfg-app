@@ -76,9 +76,9 @@ describe('order card under the NewLine variant', () => {
     expect(show).toContain('aria-controls="order-show-side"');
   });
 
-  it('heads every group and hides the ХДФ column without ХДФ only in NewLine', () => {
+  it('heads every group and hides the ХДФ column without ХДФ in all layouts', () => {
     expect(show).toContain('includeLeadingSeparator: cutSelectionShown || isWorkbench');
-    expect(show).toContain(".filter((column) => !isWorkbench || orderHasHdf || column.key !== 'hdf_parameter_override_mm')");
+    expect(show).toContain(".filter((column) => orderHasHdf || column.key !== 'hdf_parameter_override_mm')");
   });
 
   it('keeps the two original material tables for the other variants', () => {

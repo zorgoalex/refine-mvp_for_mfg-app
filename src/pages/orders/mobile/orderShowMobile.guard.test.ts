@@ -15,8 +15,11 @@ describe('order show header phone stacking', () => {
   });
   it('show.tsx branches details table for phone', () => {
     const src = read('pages/orders/show.tsx');
-    expect(src).toContain('useIsMobile');
-    expect(src).toContain('DetailCardList');
+    expect(src).toContain("const isMobile = tier === 'phone'");
+    expect(src).toMatch(/isMobile\s*\?\s*\(\s*<DetailCardList/);
+    const cards = read('pages/orders/mobile/DetailCardList.tsx');
+    expect(cards).toContain('<HdfCell rowKey={detailId}');
+    expect(cards).toContain('<HdfChildRow rowKey={detailId}');
   });
   it('edit header summary reuses stacking class', () => {
     const src = read('pages/orders/components/sections/OrderHeaderSummary.tsx');

@@ -300,6 +300,8 @@ const RESOURCE_FIELDS: Record<string, string[]> = {
     "cost_per_sqm",
     "min_width_mm",
     "min_height_mm",
+    "hdf_enabled",
+    "hdf_edge_mm",
     "sort_order",
     "description",
     "is_active",

@@ -194,7 +194,7 @@ describe('OrderShow sticky detail header guards', () => {
     expect(showSource).toContain('const OrderShowDetailBodyCell = forwardRef<');
     expect(showSource).toContain('onMouseEnter: _onMouseEnter');
     expect(showSource).toContain('onMouseLeave: _onMouseLeave');
-    expect(showSource).toContain('body: { cell: OrderShowDetailBodyCell }');
+    expect(showSource).toContain('body: { cell: OrderShowDetailBodyCell, row: HdfBodyRow }');
   });
 
   it('keeps show details sortable with a fixed position column and horizontal edge button', () => {

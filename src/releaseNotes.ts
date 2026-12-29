@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-28", title: "Детали ХДФ в карточке заказа",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp"],
+    added: [
+      "Нажмите «+» в колонке «ХДФ», чтобы увидеть размеры, количество, материал и раскрой ХДФ под основной позицией. Кнопка в заголовке раскрывает или сворачивает все такие строки.",
+      "Браузер запоминает раскрытые строки для каждого пользователя и заказа. Если ХДФ не требуется ни одной позиции, колонка скрыта.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-28", title: "Отправка заказа в чат, список чатов слева",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

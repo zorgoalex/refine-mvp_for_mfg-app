@@ -7,12 +7,14 @@ const registrySource = readFileSync(resolve(__dirname, 'workspaceCheckpointRegis
 const uiStoreSource = readFileSync(resolve(__dirname, 'workspaceUiStateStore.ts'), 'utf8');
 
 describe('workspace checkpoint SSE boundary', () => {
-  it('keeps transport state out of the order-show checkpoint adapter', () => {
+  it('keeps transport and per-order ХДФ expansion out of the order-show checkpoint adapter', () => {
     const adapterStart = showSource.indexOf("useWorkspaceCheckpointAdapter(tabKey, 'order-show'");
-    const adapterEnd = showSource.indexOf('useLayoutEffect(() => restoreWorkspaceDomCheckpoint', adapterStart);
+    const adapterEnd = showSource.indexOf('restoreWorkspaceDomCheckpoint(tabKey, dom)', adapterStart);
     const adapter = showSource.slice(adapterStart, adapterEnd);
 
     expect(adapterStart).toBeGreaterThan(-1);
+    expect(adapterEnd).toBeGreaterThan(adapterStart);
+    expect(adapter).not.toMatch(/hdf|хдф/i);
     expect(adapter).not.toMatch(/streamCursor|etag|reconnect|parser|transport|orderRealtime/i);
   });
 

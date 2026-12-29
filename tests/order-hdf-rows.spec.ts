@@ -1,0 +1,305 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createWorkflowMockDb, setupWorkflowMockApi } from './helpers/mockWorkflowApi';
+
+async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench') {
+  const db = createWorkflowMockDb();
+  db.milling_types[0].hdf_enabled = false;
+  db.milling_types.push({ ...db.milling_types[0], milling_type_id: 2, milling_type_name: 'Тест рамка', hdf_enabled: true });
+  db.milling_types.push({ ...db.milling_types[0], milling_type_id: 3, milling_type_name: 'Тест архив', is_active: false, hdf_enabled: true });
+  await setupWorkflowMockApi(page, db, {
+    uiVariant: variant, preserveStorage: true,
+    runtimeConfig: { backendOrdersRead: true, backendCut: true, bazisCut: true, orderRealtime: false },
+    authUser: {
+      id: '1', user_id: 1, username: 'Тест', role: 'manager', role_id: 2,
+      permissions: ['references.view', 'orders.view', 'orders.update', 'clients.view', 'cut.view'],
+    },
+  });
+  await page.route(/\/api\/v1\/orders\/(15|16|17|18|19|20)$/, async (route) => {
+    const orderId = Number(route.request().url().split('/').pop());
+    const ids = Array.from({ length: orderId === 20 ? 10 : orderId === 18 ? 12 : 4 }, (_, i) => i + 1);
+    const details = ids.map((id) => ({
+      id, orderId, detailNumber: id, detailName: `Тест позиция ${id}`, height: 600, width: 400, quantity: 2,
+      area: 0.48, sheetMaterialTypeId: 1, materialName: 'МДФ', millingTypeId: orderId === 16 || (id === 3 && orderId !== 20) ? 1 : orderId === 19 && id === 4 ? 3 : 2,
+      hdfParameterOverrideMm: id === 3 ? 55 : null, productionStatusId: 1, version: 1,
+      cutJob: { cutJobId: 11, cutNumber: '71', resultNo: 1, name: 'Тест основное задание' },
+    }));
+    const hdfDetails = orderId === 16 ? [] : (orderId === 20 ? ids : [1, 2]).map((id) => ({
+      id: 100 + id, sourceOrderDetailId: id, sourceOrderDetailIdSnapshot: id, sourceDetailNumber: id,
+      millingTypeId: 2, hdfHeightMm: 479, hdfWidthMm: 279, quantity: 2, areaM2: 0.27,
+      hdfSheetMaterialName: 'ХДФ 3 мм', status: 'ok', version: 1,
+      cutJob: id === 1 ? { cutJobId: 567, cutNumber: '31', name: 'Тест ЧПУ', resultNo: 4 } : null,
+      bazisCutSets: id === 2 ? [{ bazisCutSetId: 988, name: 'Тест набор' }] : [],
+    }));
+    await route.fulfill({ json: { order: {
+      header: {
+        orderId, orderName: `Тест ХДФ ${orderId}`, clientId: 1, orderDate: '2026-12-01',
+        orderStatusId: 1, paymentStatusId: 1, productionStatusId: 1, version: 1,
+      },
+      details, hdfDetails, payments: [], workshops: [], requirements: [], dowelingLinks: [], version: 1,
+      totals: { partsCount: 8, totalArea: 1.92, totalAmount: 0, finalAmount: 0, paidAmount: 0, debtAmount: 0 },
+    } } });
+  });
+}
+
+test.describe('ХДФ в деталях заказа', () => {
+  test.setTimeout(300_000);
+  test.use({ viewport: { width: 1700, height: 920 } });
+
+  test('shows only linked rows, their own cuts and the saved subset in view and edit', async ({ page }) => {
+    await setup(page);
+    const table = page.locator('.order-show-details-table');
+    const child = table.locator('tr.order-hdf-child');
+    const all = table.getByRole('button', { name: /все строки ХДФ/ });
+    const row = (n: number) => table.locator(`tr[data-row-key="${n}"]`);
+    const first = row(1).getByRole('button', { name: /ХДФ позиции/ });
+    await page.goto('/orders/show/15', { waitUntil: 'domcontentloaded' });
+    await expect(first).toHaveAttribute('aria-expanded', 'false', { timeout: 150000 });
+    await expect(child).toHaveCount(0);
+    await expect(row(3).locator('.order-hdf-toggle')).toHaveCount(0);
+    await expect(row(4).locator('.order-hdf-toggle')).toContainText('Нет расчёта');
+    await expect(row(1)).toContainText('Тест рамка');
+    const total = await table.locator('tfoot').first().innerText();
+    await first.click();
+    await expect(child).toHaveCount(1);
+    await expect(child).toContainText('ХДФ 3 мм');
+    await expect(child.locator('[data-hdf-column="height"]')).toHaveText('479');
+    await expect(child.locator('[data-hdf-column="width"]')).toHaveText('279');
+    await expect(child.locator('[data-hdf-column="quantity"]')).toHaveText('2');
+    await expect(child.locator('[data-hdf-column="milling_type"]')).toHaveText('—');
+    await expect(child.locator('a')).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(child).not.toContainText('основное задание');
+    await expect(child.locator('a')).toHaveText('Тест ЧПУ');
+    await all.press('Enter');
+    await expect(child).toHaveCount(3);
+    await expect(all.locator('xpath=ancestor::th')).not.toHaveAttribute('aria-sort', /ascending|descending/);
+    await expect(child.nth(1).getByText('Тест набор')).toHaveAttribute('href', '/bazis-cut/988');
+    expect(await table.locator('tfoot').first().innerText()).toBe(total);
+    await page.screenshot({ path: test.info().outputPath('hdf-view.png') });
+    await all.click();
+    await expect(child).toHaveCount(0);
+    await first.click();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(first).toHaveAttribute('aria-expanded', 'true', { timeout: 30000 });
+    await expect(child).toHaveCount(1);
+    await page.getByRole('button', { name: /Группировать/ }).click();
+    await page.getByRole('menuitem', { name: 'по фрезеровке' }).click();
+    await expect(table.locator('.wb-group-head')).toHaveCount(2);
+    await expect(table.locator('tr[data-row-key="1"] + tr.order-hdf-child')).toHaveCount(1);
+    await expect(child.locator('input')).toHaveCount(0);
+    expect(await child.locator('td').count()).toBe(await row(1).locator('td').count());
+    await page.goto('/orders/show/17', { waitUntil: 'domcontentloaded' });
+    await expect(first).toHaveAttribute('aria-expanded', 'false', { timeout: 30000 });
+    await page.goto('/orders/edit/15', { waitUntil: 'domcontentloaded' });
+    const edit = page.locator('.order-details-table');
+    await expect(edit.locator('tr.order-hdf-child')).toHaveCount(1, { timeout: 45000 });
+    await expect(edit.locator('tr.order-hdf-child input, tr.order-hdf-child button')).toHaveCount(0);
+    await edit.getByRole('button', { name: /все строки ХДФ/ }).click();
+    await expect(edit.locator('tr.order-hdf-child')).toHaveCount(3);
+    await expect.poll(() => edit.locator('.ant-table-body').evaluate((body) => body.scrollHeight - body.clientHeight))
+      .toBeLessThanOrEqual(1);
+    await page.screenshot({ path: test.info().outputPath('hdf-edit.png') });
+    await edit.getByRole('button', { name: /все строки ХДФ/ }).click();
+    await expect(edit.locator('tr.order-hdf-child')).toHaveCount(0);
+    const ordinary = edit.locator('td[data-order-detail-column-key="milling_type_id"]').filter({ hasText: 'Модерн' }).last();
+    const noHdf = ordinary.locator('..').locator('td[data-order-detail-column-key="hdf_parameter_override_mm"]');
+    await noHdf.dblclick();
+    await noHdf.press('F2');
+    await noHdf.press('6');
+    await noHdf.evaluate((cell) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', '67');
+      cell.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
+    });
+    await expect(noHdf.locator('input')).toHaveCount(0);
+    await expect(noHdf).toHaveText('—');
+    await ordinary.dblclick({ timeout: 10000 });
+    const search = edit.locator('td[data-order-detail-column-key="milling_type_id"] input');
+    let remoteSearch = false;
+    page.on('request', (req) => {
+      const body = req.postData() ?? '';
+      if (body.includes('milling_types') && body.includes('Модерн')) remoteSearch = true;
+    });
+    await search.fill('Модерн', { timeout: 10000 });
+    await expect(page.locator('.ant-select-item-option-content').filter({ hasText: /^Модерн$/ }).first()).toBeVisible();
+    await expect(page.locator('.ant-select-item-option-content').filter({ hasText: /^Тест рамка$/ })).toHaveCount(0);
+    await expect(edit.getByRole('button', { name: /ХДФ позиции №4$/ })).toBeVisible();
+    expect(remoteSearch).toBe(false);
+    await search.press('Escape');
+    await search.press('Tab');
+    const edge = edit.locator('td[data-order-detail-column-key="edge_type_id"] input');
+    await expect(edge).toBeVisible();
+    await edge.press('Escape');
+    const third = edit.locator('tr[data-row-key]').filter({ hasText: 'Тест позиция 3' });
+    const normal = third.locator('td[data-order-detail-column-key="milling_type_id"]');
+    await normal.dblclick();
+    await normal.locator('input').fill('Тест рамка');
+    await page.locator('.ant-select-item-option-content').filter({ hasText: /^Тест рамка$/ }).first().click();
+    await expect(third.locator('td[data-order-detail-column-key="hdf_parameter_override_mm"]')).toContainText('55 мм');
+  });
+
+  test('uses the saved column order and includes inactive millings missing from the picker', async ({ page }) => {
+    await setup(page);
+    await page.setViewportSize({ width: 1860, height: 940 });
+    await page.route('**/api/v1/me/preferences', (r) => r.fulfill({ json: { preferences: {
+      themeMode: 'light', tabletMode: false, uiVariant: 'workbench', orderDetailColumns: { orderShow: {
+        order: ['detail_number', 'height', 'width', 'quantity', 'area', 'milling_type', 'material', 'cut_job', 'bazis_cut_sets', 'detail_cost'],
+        hidden: ['hdf_parameter_override_mm', 'edge_type', 'production_status_id', 'basis_project', 'film', 'note', 'doweling'],
+      } },
+    } } }));
+    await page.goto('/orders/show/19', { waitUntil: 'domcontentloaded' });
+    const table = page.locator('.order-show-details-table');
+    const child = table.locator('tr.order-hdf-child');
+    await table.getByRole('button', { name: /ХДФ позиции №4/ }).waitFor({ timeout: 90000 });
+    await expect(table.locator('thead th').filter({ hasText: 'Обкат' })).toHaveCount(0);
+    await table.getByRole('button', { name: /ХДФ позиции №1/ }).click();
+    await table.getByRole('button', { name: /ХДФ позиции №2/ }).click();
+    await expect(child).toHaveCount(2);
+    await expect(child.first().locator('[data-hdf-column="cut_job"] a')).toHaveText('Тест ЧПУ');
+    await expect(child.nth(1).locator('[data-hdf-column="bazis_cut_sets"] a')).toHaveText('Тест набор');
+    await expect(child.first().locator('[data-hdf-column="detail_cost"]')).toHaveText('—');
+    await page.mouse.move(50, 90);
+    await table.screenshot({ path: test.info().outputPath('hdf-cut.png') });
+    await page.goto('/orders/edit/19', { waitUntil: 'domcontentloaded' });
+    const editor = page.locator('.order-details-table');
+    await expect(editor.getByRole('button', { name: /ХДФ позиции №4/ })).toBeVisible({ timeout: 45000 });
+    const archived = editor.locator('td[data-order-detail-column-key="milling_type_id"]').nth(3);
+    await expect(archived).toHaveText('Тест архив');
+    await archived.dblclick();
+    await expect(archived.locator('.ant-select-selection-item')).toHaveText('Тест архив');
+    await archived.locator('input').press('Escape', { timeout: 10000 });
+    const pending = editor.locator('td[data-order-detail-column-key="hdf_parameter_override_mm"]').nth(3);
+    await pending.locator('.order-detail-hdf-cell').dblclick({ timeout: 10000 });
+    await pending.locator('input').fill('67');
+    await pending.locator('input').press('Tab');
+    await expect(pending).toContainText('67 мм');
+    await editor.locator('td[data-order-detail-column-key="height"]').nth(3).dblclick();
+    await editor.locator('td[data-order-detail-column-key="height"] input').press('Escape', { timeout: 10000 });
+    await expect(pending).toContainText('Нет расчёта');
+    const body = editor.locator('.ant-table-body');
+    await body.evaluate((node) => { node.scrollLeft = node.scrollWidth; });
+    const left = (selector: string) => editor.locator(selector).first().evaluate((el) => el.getBoundingClientRect().left);
+    expect(Math.abs(await left('[data-hdf-column="detail_number"]') - await left('[data-order-detail-column-key="detail_number"]'))).toBeLessThan(2);
+  });
+
+  test('keeps sorted keyboard navigation across pages and double-click editing', async ({ page }) => {
+    await setup(page);
+    await page.route('**/api/v1/me/preferences', (r) => r.fulfill({ json: { preferences: {
+      themeMode: 'light', tabletMode: false, uiVariant: 'workbench', pageSizePreferences: { 'orders:details-edit': 10 },
+      orderDetailColumns: { orderEdit: { order: [], hidden: ['hdf_parameter_override_mm'] } },
+    } } }));
+    await page.goto('/orders/edit/18', { waitUntil: 'domcontentloaded' });
+    const grid = page.locator('.order-details-table');
+    const header = grid.locator('thead th').filter({ hasText: 'ХДФ' });
+    const cells = grid.locator('td[data-order-detail-column-key="height"]');
+    await expect(cells).toHaveCount(10, { timeout: 90000 });
+    await header.locator('.order-hdf-heading').click({ position: { x: 4, y: 6 } });
+    await expect(header).toHaveAttribute('aria-sort', 'ascending');
+    await expect(grid.getByRole('button', { name: /ХДФ позиции №12$/ })).toBeVisible();
+    await cells.last().press('ArrowDown');
+    const first = grid.locator('tr[data-row-key]').filter({ has: page.getByRole('button', { name: /ХДФ позиции №1$/ }) });
+    await expect(first.locator('td[data-order-detail-column-key="height"]')).toBeFocused();
+    // The value and its toggle are replaced by the input during editing.
+    const hdf = grid.locator('td[data-order-detail-column-key="hdf_parameter_override_mm"]').first();
+    await hdf.locator('.order-detail-hdf-cell__size').dblclick();
+    await expect(hdf.locator('input')).toBeVisible();
+    await expect(grid.locator('tr.order-hdf-child')).toHaveCount(0);
+    await hdf.locator('input').press('Escape');
+    const toggle = first.getByRole('button', { name: /ХДФ позиции №1$/ });
+    await toggle.click();
+    // Enter belongs to the toggle even when its row has an open editor.
+    const height = cells.first();
+    await height.dblclick();
+    await height.locator('input').fill('610');
+    await toggle.click();
+    await expect(grid.locator('tr.order-hdf-child')).toHaveCount(0);
+    await toggle.press('Enter');
+    await expect(grid.locator('tr.order-hdf-child')).toHaveCount(1);
+    await expect(height.locator('input')).toHaveAttribute('aria-valuenow', '610');
+    await height.locator('input').press('Escape');
+    await expect(height).toHaveText('600');
+    const milling = grid.locator('td[data-order-detail-column-key="milling_type_id"]').first();
+    await milling.dblclick();
+    await milling.locator('input').fill('Модерн', { timeout: 10000 });
+    await page.locator('.ant-select-item-option-content').filter({ hasText: /^Модерн$/ }).first().click({ timeout: 10000 });
+    await expect(grid.locator('tr.order-hdf-child')).toHaveCount(0);
+    await grid.getByRole('button', { name: /ХДФ позиции №2$/ }).click({ timeout: 10000 });
+    await expect(grid.locator('tr.order-hdf-child')).toHaveCount(1);
+    await cells.first().dblclick();
+    await cells.first().locator('input').press('Escape', { timeout: 10000 });
+    await expect(grid.locator('tr.order-hdf-child')).toHaveCount(2);
+  });
+
+  test('shows the same ХДФ and its own cut in the phone layout', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setup(page);
+    const button = page.getByRole('button', { name: 'Развернуть ХДФ позиции №1' });
+    await page.goto('/orders/show/15', { waitUntil: 'domcontentloaded' });
+    await button.click({ timeout: 90000 });
+    const child = page.locator('.order-hdf-mobile');
+    await expect(child).toContainText('479 × 279 мм');
+    await expect(child.locator('a')).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(page.getByRole('button', { name: /ХДФ позиции №3/ })).toHaveCount(0);
+  });
+
+  test('focuses quick add on the next page after sorting a full page by ХДФ', async ({ page }) => {
+    await setup(page);
+    await page.route('**/api/v1/me/preferences', (r) => r.fulfill({ json: { preferences: {
+      themeMode: 'light', tabletMode: false, uiVariant: 'workbench', pageSizePreferences: { 'orders:details-edit': 10 },
+    } } }));
+    await page.goto('/orders/edit/20', { waitUntil: 'domcontentloaded' });
+    const grid = page.locator('.order-details-table');
+    const header = grid.locator('thead th').filter({ hasText: 'ХДФ' });
+    await expect(grid.locator('tbody tr[data-row-key]')).toHaveCount(10, { timeout: 60000 });
+    await header.locator('.order-hdf-heading').click({ position: { x: 4, y: 6 } });
+    await expect(header).toHaveAttribute('aria-sort', 'ascending');
+    await page.getByRole('button', { name: 'Быстрое добавление', exact: true }).click();
+    await expect(grid.locator('td[data-order-detail-column-key="height"] input')).toBeFocused();
+    await expect(grid.locator('.ant-pagination-item-active')).toHaveText('2');
+  });
+
+  test('previews the first ХДФ in quick add and removes it on cancel', async ({ page }) => {
+    await setup(page, 'legacy');
+    await page.goto('/orders/edit/16', { waitUntil: 'domcontentloaded' });
+    const grid = page.locator('.order-details-table');
+    await expect(grid.locator('tbody tr[data-row-key]').first()).toBeVisible({ timeout: 60000 });
+    await page.getByRole('button', { name: 'Быстрое добавление' }).click();
+    const input = (key: string) => grid.locator(`td[data-order-detail-column-key="${key}"] input`);
+    await expect(input('height')).toBeVisible();
+    await expect(grid.locator('.order-hdf-toggle')).toHaveCount(0);
+    for (const [key, value] of [['height', '600'], ['width', '400'], ['quantity', '2']]) {
+      await input(key).fill(value);
+      await input(key).press('Tab');
+    }
+    await input('milling_type_id').fill('Тест рамка');
+    await expect(page.locator('.ant-select-item-option-content').filter({ hasText: /^Тест рамка$/ }).first()).toBeVisible();
+    await input('milling_type_id').press('Enter');
+    await expect(grid.getByRole('button', { name: /ХДФ позиции/ })).toHaveCount(1);
+    await input('milling_type_id').press('Tab');
+    await input('hdf_parameter_override_mm').fill('61');
+    await input('hdf_parameter_override_mm').press('Escape');
+    await expect(grid.locator('thead th').filter({ hasText: 'ХДФ' })).toHaveCount(0);
+    await expect(grid.locator('.order-hdf-toggle')).toHaveCount(0);
+  });
+
+  test('hides the entire column when only an old parameter remains', async ({ page }) => {
+    await setup(page, 'legacy');
+    for (const mode of ['show', 'edit']) {
+      await page.goto(`/orders/${mode}/16`, { waitUntil: 'domcontentloaded' });
+      const table = page.locator(mode === 'show' ? '.order-show-details-table' : '.order-details-table');
+      await expect(table.locator('tbody tr[data-row-key]').first()).toBeVisible({ timeout: 60000 });
+      await expect(table.locator('thead th').filter({ hasText: 'ХДФ' })).toHaveCount(0);
+      await expect(table.locator('.order-hdf-toggle')).toHaveCount(0);
+      if (mode === 'edit') {
+        const milling = table.locator('td[data-order-detail-column-key="milling_type_id"]').first();
+        await milling.dblclick();
+        await milling.locator('input').fill('Тест рамка');
+        await page.locator('.ant-select-item-option-content').filter({ hasText: /^Тест рамка$/ }).first().click({ timeout: 10000 });
+        await expect(table.getByRole('button', { name: /ХДФ позиции №1$/ })).toBeVisible();
+        const height = table.locator('td[data-order-detail-column-key="height"]').first();
+        await height.dblclick();
+        await height.locator('input').press('Escape', { timeout: 10000 });
+        await expect(table.locator('.order-hdf-toggle')).toHaveCount(0);
+      }
+    }
+  });
+});

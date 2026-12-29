@@ -26,8 +26,10 @@ import {
   orderDetailRowsAsSorted,
   publishOrderDetailTableMirror,
 } from '../../../clientScreen/orderDetailTableMirror';
-import { OrderLifecycleReadSurface, useSelect } from '../../../../query/orderLifecycleQueries';
-import type { OrderDetail, OrderHdfDetail } from '../../../../types/orders';
+import { OrderLifecycleReadSurface, useList, useSelect } from '../../../../query/orderLifecycleQueries';
+import type { OrderDetail } from '../../../../types/orders';
+import { buildOrderHdfRows, hdfCellText } from '../../hdfDetailRows';
+import { HdfBodyRow, HdfCell, HdfHeader, OrderHdfRows } from '../../OrderHdfRows';
 import { TableTopScroll } from '../../../../components/TableTopScroll';
 import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../../../hooks/usePageSizePreference';
 import { formatNumber } from '../../../../utils/numberFormat';
@@ -328,7 +330,7 @@ const ORDER_DETAIL_EDIT_COLUMN_DEFINITIONS: OrderDetailColumnDefinition[] = [
   { key: 'quantity', label: 'Кол-во' },
   { key: 'area', label: 'Площадь' },
   { key: 'milling_type_id', label: 'Фрезеровка' },
-  { key: 'hdf_parameter_override_mm', label: 'ХДФ параметр', defaultAfter: 'milling_type_id' },
+  { key: 'hdf_parameter_override_mm', label: 'ХДФ параметр', lockVisible: true, defaultAfter: 'milling_type_id' },
   { key: 'edge_type_id', label: 'Обкат' },
   { key: 'sheet_material_type_id', label: 'Материал' },
   { key: 'note', label: 'Примечание' },
@@ -358,7 +360,7 @@ const ORDER_DETAIL_COLUMN_WIDTHS = {
   quantity: 54,
   area: 90,
   millingType: 119,
-  hdfParameter: 106,
+  hdfParameter: 116,
   edgeType: 73,
   sheetMaterial: 126,
   millingCostPerSqm: 78,
@@ -369,130 +371,7 @@ const ORDER_DETAIL_TABLE_MAX_SCROLL_Y = 560;
 const ORDER_DETAIL_TABLE_SCROLL_ROW_HEIGHT = 39;
 const ORDER_DETAIL_TABLE_SCROLL_SAFETY_ROWS = 1;
 
-type OrderDetailHdfDisplay = {
-  heightMm: number | null;
-  widthMm: number | null;
-  areaM2: number;
-  status: string;
-  isStale: boolean;
-};
-
-const ORDER_DETAIL_HDF_STATUS_LABELS: Record<string, string> = {
-  ok: 'ХДФ',
-  too_narrow: 'Узкая деталь',
-  config_missing: 'нет настр.',
-  source_changed: 'деталь изм.',
-};
-
-function buildOrderDetailHdfDisplayBySourceDetailId(
-  hdfDetails: readonly OrderHdfDetail[],
-): Map<number, OrderDetailHdfDisplay> {
-  const bySourceDetailId = new Map<number, OrderDetailHdfDisplay>();
-  hdfDetails.forEach((detail) => {
-    const sourceDetailId = positiveSafeInteger(
-      detail.source_order_detail_id ?? detail.source_order_detail_id_snapshot,
-    );
-    if (!sourceDetailId) return;
-    const display: OrderDetailHdfDisplay = {
-      heightMm: nullableFiniteNumber(detail.hdf_height_mm),
-      widthMm: nullableFiniteNumber(detail.hdf_width_mm),
-      areaM2: finiteNumber(detail.area_m2),
-      status: detail.status,
-      isStale: detail.is_stale === true,
-    };
-    const current = bySourceDetailId.get(sourceDetailId);
-    if (!current || hdfDisplayRank(display) > hdfDisplayRank(current)) {
-      bySourceDetailId.set(sourceDetailId, display);
-    }
-  });
-  return bySourceDetailId;
-}
-
-function getOrderDetailHdfDisplay(
-  bySourceDetailId: ReadonlyMap<number, OrderDetailHdfDisplay>,
-  detail: OrderDetail,
-): OrderDetailHdfDisplay | null {
-  const detailId = positiveSafeInteger(detail.detail_id);
-  return detailId ? bySourceDetailId.get(detailId) ?? null : null;
-}
-
-function orderDetailHdfSortValue(
-  bySourceDetailId: ReadonlyMap<number, OrderDetailHdfDisplay>,
-  detail: OrderDetail,
-): number {
-  const display = getOrderDetailHdfDisplay(bySourceDetailId, detail);
-  if (display?.status === 'ok' && !display.isStale) return display.areaM2;
-  return nullableFiniteNumber(detail.hdf_parameter_override_mm) ?? 0;
-}
-
-function hdfDisplayRank(display: OrderDetailHdfDisplay): number {
-  if (display.status === 'ok' && !display.isStale) return 4;
-  if (!display.isStale && display.status === 'too_narrow') return 3;
-  if (!display.isStale && display.status === 'config_missing') return 2;
-  if (!display.isStale) return 1;
-  return 0;
-}
-
-function positiveSafeInteger(value: unknown): number | null {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function finiteNumber(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function nullableFiniteNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function formatOrderDetailHdfDimension(value: number | null): string {
-  if (value === null) return '—';
-  return formatNumber(value, value % 1 === 0 ? 0 : 1);
-}
-
-/** The text of the HDF cell, as the cell below draws it; null for the empty cell. */
-export function orderDetailHdfCellText(display: OrderDetailHdfDisplay | null, parameterMm: unknown): string | null {
-  if (display?.status === 'ok' && !display.isStale && display.heightMm !== null && display.widthMm !== null) {
-    return `${formatOrderDetailHdfDimension(display.heightMm)}×${formatOrderDetailHdfDimension(display.widthMm)}`;
-  }
-  if (display) return display.isStale ? 'устар.' : ORDER_DETAIL_HDF_STATUS_LABELS[display.status] ?? display.status;
-  const parameter = nullableFiniteNumber(parameterMm);
-  return parameter === null ? null : `${formatNumber(parameter, parameter % 1 === 0 ? 0 : 2)} мм`;
-}
-
-function OrderDetailHdfDisplayCell({
-  display,
-  parameterMm,
-}: {
-  display: OrderDetailHdfDisplay | null;
-  parameterMm: unknown;
-}) {
-  if (display?.status === 'ok' && !display.isStale && display.heightMm !== null && display.widthMm !== null) {
-    const dimensions = `${formatOrderDetailHdfDimension(display.heightMm)}×${formatOrderDetailHdfDimension(display.widthMm)}`;
-    return (
-      <span className="order-detail-hdf-cell" title={dimensions}>
-        <span className="order-detail-hdf-cell__size">{dimensions}</span>
-      </span>
-    );
-  }
-  if (display) {
-    const label = display.isStale ? 'устар.' : ORDER_DETAIL_HDF_STATUS_LABELS[display.status] ?? display.status;
-    return <span className="order-detail-hdf-cell order-detail-hdf-cell--status" title={label}>{label}</span>;
-  }
-  const parameter = nullableFiniteNumber(parameterMm);
-  if (parameter !== null) {
-    return (
-      <span className="order-detail-hdf-cell order-detail-hdf-cell--parameter" title={`Параметр ХДФ: ${formatNumber(parameter, 2)} мм`}>
-        {formatNumber(parameter, parameter % 1 === 0 ? 0 : 2)} мм
-      </span>
-    );
-  }
-  return <span className="order-detail-hdf-cell order-detail-hdf-cell--empty">—</span>;
-}
+export { hdfCellText as orderDetailHdfCellText } from '../../hdfDetailRows';
 
 const ORDER_DETAIL_EDITABLE_CELL_KEYS = new Set<React.Key>([
   'height',
@@ -690,7 +569,7 @@ const OrderDetailBodyRow = React.forwardRef<
     className,
     editing ? 'order-detail-row-editing dg-editing' : '',
   ].filter(Boolean).join(' ');
-  return <tr ref={ref} className={rowClassName} {...props} />;
+  return <HdfBodyRow ref={ref} className={rowClassName} {...props} />;
 });
 OrderDetailBodyRow.displayName = 'OrderDetailBodyRow';
 
@@ -932,24 +811,6 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     () => sortedDetails.filter(isOrderDetailPlaceholder),
     [sortedDetails],
   );
-  const hdfDisplayBySourceDetailId = useMemo(
-    () => buildOrderDetailHdfDisplayBySourceDetailId(hdfDetails),
-    [hdfDetails],
-  );
-  const hdfSummaryVersion = useMemo(
-    () => hdfDetails.map((detail) => [
-      detail.order_hdf_detail_id,
-      detail.version,
-      detail.status,
-      detail.is_stale === true ? 1 : 0,
-      detail.hdf_height_mm ?? '',
-      detail.hdf_width_mm ?? '',
-      detail.quantity ?? '',
-      detail.area_m2 ?? '',
-    ].join(':')).join('|'),
-    [hdfDetails],
-  );
-
   // Drag selection hook
   const getRowKey = useCallback((detail: OrderDetail) => detail.temp_id || detail.detail_id || 0, []);
 
@@ -1253,6 +1114,67 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     pagination: { mode: 'off' },
     queryOptions: { enabled: selectsEnabled && !useBackendReferences },
   });
+  const millings = useBackendReferences ? orderFormData.data?.millingTypes : millingTypeQueryResult.data?.data;
+  // Existing orders can refer to an inactive milling that the picker must
+  // never offer. Resolve only missing references, without changing its options.
+  const missingMillings = useMemo(() => {
+    if (!millings) return [];
+    const known = new Set(millings.map((row) => Number('milling_type_id' in row ? row.milling_type_id : row.id)));
+    return [...new Set(realSortedDetails.map((d) => Number(d.milling_type_id))
+      .filter((id) => id > 0 && !known.has(id)))];
+  }, [millings, realSortedDetails]);
+  const { data: archivedMillings } = useList<{ milling_type_id: number; milling_type_name: string; hdf_enabled: boolean; hdf_edge_mm?: number | null }>({
+    resource: 'milling_types',
+    filters: [
+      { field: 'milling_type_id', operator: 'in', value: missingMillings },
+      { field: 'is_active', operator: 'eq', value: false },
+    ],
+    pagination: { mode: 'off' },
+    queryOptions: { enabled: missingMillings.length > 0 && (!featureFlags.useBackendPermissions || can('references.view')) },
+  });
+  const millingReferences = useMemo(
+    () => [...(archivedMillings?.data ?? []), ...(millings ?? [])],
+    [millings, archivedMillings?.data],
+  );
+  const savedHdfRows = useMemo(
+    () => buildOrderHdfRows(realSortedDetails, hdfDetails, millingReferences, true),
+    [realSortedDetails, hdfDetails, millingReferences],
+  );
+  const watchedQuantity = Form.useWatch('quantity', form);
+  const watchedHdfParameter = Form.useWatch('hdf_parameter_override_mm', form);
+  // Only the active editor is mounted. Read preserved values as well, so Tab
+  // keeps the preview, Escape restores the saved part and typing never sorts.
+  const hdfRows = useMemo(() => {
+    if (editingKey == null) return savedHdfRows;
+    const source = sortedDetails.find((d) => String(getRowKey(d)) === String(editingKey));
+    if (!source) return savedHdfRows;
+    // Quick add keeps the placeholder flag until confirmation. Preview only
+    // the active, changed row without turning it into a saved position.
+    if (source.is_placeholder) {
+      const opened = openedRowValuesRef.current;
+      if (opened && String(opened.key) === String(editingKey)
+        && canLeaveOpenRowUnchecked(source, opened.values, form.getFieldsValue(true))) {
+        return savedHdfRows;
+      }
+    }
+    const draft = { ...source, is_placeholder: false, ...form.getFieldsValue([
+      'milling_type_id', 'height', 'width', 'quantity', 'hdf_parameter_override_mm',
+    ]) };
+    const key = String(editingKey);
+    const preview = buildOrderHdfRows([draft], hdfDetails, millingReferences, true).get(key);
+    const rows = new Map(savedHdfRows);
+    if (preview) rows.set(key, preview);
+    else rows.delete(key);
+    return rows;
+  }, [
+    savedHdfRows, form, sortedDetails, getRowKey, hdfDetails, millingReferences, editingKey, editingField,
+    watchedHeight, watchedWidth, watchedQuantity, watchedMillingTypeId, watchedHdfParameter,
+  ]);
+  const fieldApplies = (field: React.Key, rowKey: React.Key | null) =>
+    field !== 'hdf_parameter_override_mm' || hdfRows.has(String(rowKey));
+  const compareHdf = useCallback((a: OrderDetail, b: OrderDetail) =>
+    (savedHdfRows.get(String(getRowKey(a)))?.areaM2 ?? 0) - (savedHdfRows.get(String(getRowKey(b)))?.areaM2 ?? 0),
+  [getRowKey, savedHdfRows]);
   const legacyMillingDimensionsById = useMemo(() => new Map(
     (millingTypeQueryResult.data?.data ?? []).map((record: any) => [
       Number(record.milling_type_id),
@@ -1378,10 +1300,15 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       status: recentOrderDetailReferenceIds(sortedDetails, editingDetailForOptions, 'production_status_id'),
     };
   }, [editingDetailForOptions, sortedDetails]);
-  const orderedMillingOptions = useMemo(
-    () => promoteOrderDetailOptions((resolvedMillingTypeSelectProps.options ?? []) as any[], localRecentIds.milling),
-    [localRecentIds.milling, resolvedMillingTypeSelectProps.options],
-  );
+  const orderedMillingOptions = useMemo(() => {
+    const active = promoteOrderDetailOptions((resolvedMillingTypeSelectProps.options ?? []) as any[], localRecentIds.milling);
+    const value = editingDetailForOptions?.milling_type_id;
+    if (value == null || active.some((option) => Number(option.value) === Number(value))) return active;
+    // rc-select displays the raw value without an option. Keep the saved
+    // label available for this editor without offering it as a new choice.
+    const archived = archivedMillings?.data.find((row) => Number(row.milling_type_id) === Number(value));
+    return [...active, { value, label: archived?.milling_type_name?.trim() || '—', disabled: true }];
+  }, [archivedMillings?.data, editingDetailForOptions, localRecentIds.milling, resolvedMillingTypeSelectProps.options]);
   const orderedEdgeOptions = useMemo(
     () => promoteOrderDetailOptions((resolvedEdgeTypeSelectProps.options ?? []) as any[], localRecentIds.edge),
     [localRecentIds.edge, resolvedEdgeTypeSelectProps.options],
@@ -1540,12 +1467,13 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   ) => {
     importHasPendingEdits.current = initialValue !== undefined;
     if (!groupingActive) {
-      setCurrentPage(pageContainingOrderDetail(paginatedDetails, record, pageSize));
+      setCurrentPage(pageContainingOrderDetail(spreadsheetNavigationDetails, record, pageSize));
     }
-    const nextEditingField = requestedField && ORDER_DETAIL_EDITABLE_CELL_KEYS.has(requestedField)
-      ? requestedField
-      : inlineTabFieldsRef.current[0] ?? 'height';
     const rowKey = record.temp_id || record.detail_id || null;
+    const nextEditingField = requestedField && ORDER_DETAIL_EDITABLE_CELL_KEYS.has(requestedField)
+      && fieldApplies(requestedField, rowKey)
+      ? requestedField
+      : inlineTabFieldsRef.current.find((field) => fieldApplies(field, rowKey)) ?? 'height';
     scrollToEditingRowRef.current = scrollToRow;
     setEditingKey(rowKey);
     setEditingField(nextEditingField);
@@ -2183,6 +2111,9 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
             <Select
               {...resolvedMillingTypeSelectProps}
               options={orderedMillingOptions}
+              // The active catalog is already loaded in full. Remote filtering
+              // would also filter pending ХДФ rows elsewhere in this order.
+              onSearch={undefined}
               placeholder="Тип фрезеровки"
               showSearch
               filterOption={(input, option) => ((option?.label as string) || '').toLowerCase().includes((input as string).toLowerCase())}
@@ -2204,7 +2135,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     {
       title: (
         <div style={{ lineHeight: '1.1', textAlign: 'center' }}>
-          <span style={{ fontSize: '75%' }}>ХДФ</span>
+          <span style={{ fontSize: '75%' }}><HdfHeader /></span>
           <br />
           <span style={{ fontSize: '70%', fontWeight: 'normal' }}>мм</span>
         </div>
@@ -2213,8 +2144,9 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       key: 'hdf_parameter_override_mm',
       width: ORDER_DETAIL_COLUMN_WIDTHS.hdfParameter,
       align: 'center',
-      sorter: (a: OrderDetail, b: OrderDetail) =>
-        orderDetailHdfSortValue(hdfDisplayBySourceDetailId, a) - orderDetailHdfSortValue(hdfDisplayBySourceDetailId, b),
+      // activeCompare orders the real rows before the empty entry rows
+      // are appended. A second Ant sort would move the empty rows up.
+      sorter: true,
       onCell: (row: any) => row?.kind === 'separator' ? { colSpan: 0 } : {},
       render: (_: any, row: any) => {
         const d = asDetail(row);
@@ -2230,10 +2162,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
             />
           </Form.Item>
         ) : (
-          <OrderDetailHdfDisplayCell
-            display={getOrderDetailHdfDisplay(hdfDisplayBySourceDetailId, d)}
-            parameterMm={getDisplayedField(d, 'hdf_parameter_override_mm')}
-          />
+          <HdfCell rowKey={getRowKey(d)} editable />
         );
       },
     },
@@ -2811,14 +2740,16 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     };
   });
   const visibleColumns = useMemo(
-    () => applyOrderDetailColumnSettings(blankPlaceholderColumns, columnSettings),
-    [blankPlaceholderColumns, columnSettings],
+    () => applyOrderDetailColumnSettings(blankPlaceholderColumns, columnSettings)
+      .filter((column) => hdfRows.size > 0 || column.key !== 'hdf_parameter_override_mm'),
+    [blankPlaceholderColumns, columnSettings, hdfRows],
   );
-  const inlineTabFields = orderDetailInlineTabFields(
+  const visibleTabFields = orderDetailInlineTabFields(
     visibleColumns.map((column) => String(column.key ?? getTableColumnDataIndex(column) ?? '')),
     { detailCostEditable: isSumEditable },
   );
-  inlineTabFieldsRef.current = inlineTabFields;
+  inlineTabFieldsRef.current = visibleTabFields;
+  const inlineTabFields = visibleTabFields.filter((field) => fieldApplies(field, editingKey));
   const spreadsheetColumnKeys = orderDetailSpreadsheetColumnKeys(
     visibleColumns.map((column) => String(column.key ?? getTableColumnDataIndex(column) ?? '')),
   );
@@ -2860,7 +2791,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     columnKey: React.Key,
     initialValue?: string | number,
   ) => {
-    if (!isSpreadsheetCellEditable(columnKey)) return false;
+    if (!isSpreadsheetCellEditable(columnKey) || !fieldApplies(columnKey, getRowKey(record))) return false;
     const rowKey = String(getRowKey(record));
     activeSpreadsheetCellRef.current = { rowKey, columnKey: String(columnKey) };
 
@@ -2963,7 +2894,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     }
 
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
+    if (!(target instanceof HTMLElement) || target.closest('.order-hdf-toggle')) return;
     const editingRow = target.closest<HTMLTableRowElement>('tr[data-row-key]');
     if (!editingRow || editingRow.dataset.rowKey !== String(editingKey)) return;
 
@@ -3129,7 +3060,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const activeSheetMaterialNames = activeSorter.key === 'sheet_material_type_id'
     ? sheetMaterials.byId
     : null;
-  const activeCompare = useMemo<((left: OrderDetail, right: OrderDetail) => number) | undefined>(
+  const standardCompare = useMemo<((left: OrderDetail, right: OrderDetail) => number) | undefined>(
     () => {
       switch (activeSorter.key) {
         case 'detail_number':
@@ -3144,8 +3075,6 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
           return (left, right) => (left.area || 0) - (right.area || 0);
         case 'milling_type_id':
           return (left, right) => (left.milling_type_id || 0) - (right.milling_type_id || 0);
-        case 'hdf_parameter_override_mm':
-          return (left, right) => (left.hdf_parameter_override_mm || 0) - (right.hdf_parameter_override_mm || 0);
         case 'sheet_material_type_id':
           return (left, right) => {
             const leftName = activeSheetMaterialNames?.get(left.sheet_material_type_id ?? 0)?.label ?? '';
@@ -3162,6 +3091,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     },
     [activeSheetMaterialNames, activeSorter.key],
   );
+  const activeCompare = activeSorter.key === 'hdf_parameter_override_mm' ? compareHdf : standardCompare;
   const paginatedDetails = useMemo(
     () => sortOrderDetailsForPagination(realSortedDetails, activeCompare, activeSorter.order),
     [activeCompare, activeSorter.order, realSortedDetails],
@@ -3182,7 +3112,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         const detail = asDetail(row);
         if (!detail || key === 'actions') return cellProps;
         const rowKey = String(getRowKey(detail));
-        const editable = isSpreadsheetCellEditable(column.key);
+        const editable = isSpreadsheetCellEditable(column.key) && fieldApplies(column.key, rowKey);
         return {
           ...cellProps,
           tabIndex: 0,
@@ -3307,24 +3237,26 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
 
   useEffect(() => {
     if (groupingActive) return;
-    const lastPage = Math.max(1, Math.ceil(paginatedDetails.length / pageSize));
+    const lastPage = Math.max(1, Math.ceil(spreadsheetNavigationDetails.length / pageSize));
     setCurrentPage((page) => Math.min(page, lastPage));
-  }, [groupingActive, pageSize, paginatedDetails.length]);
+  }, [groupingActive, pageSize, spreadsheetNavigationDetails.length]);
 
   useEffect(() => {
     if (editingKey == null || groupingActive) return;
-    const editingDetail = paginatedDetails.find(
+    // Quick add appends a placeholder after the sorted positions. Its page
+    // becomes known once the new row is present in the table's data source.
+    const editingDetail = spreadsheetNavigationDetails.find(
       (detail) => (detail.temp_id ?? detail.detail_id) === editingKey,
     );
     if (!editingDetail) return;
-    setCurrentPage(pageContainingOrderDetail(paginatedDetails, editingDetail, pageSize));
+    setCurrentPage(pageContainingOrderDetail(spreadsheetNavigationDetails, editingDetail, pageSize));
   }, [
     activeSorter.key,
     activeSorter.order,
     editingKey,
     groupingActive,
     pageSize,
-    paginatedDetails,
+    spreadsheetNavigationDetails,
   ]);
 
   useEffect(() => {
@@ -3444,17 +3376,33 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     [sheetMaterials.options]
   );
   const millingNameById = useMemo(
-    () =>
-      useBackendReferences
+    () => {
+      const active = useBackendReferences
         ? orderFormData.references.millingTypeNameById
-        : getOptionsMap(millingTypeSelectProps.options as any[] | undefined),
+        : getOptionsMap(millingTypeSelectProps.options as any[] | undefined);
+      if (!archivedMillings?.data.length) return active;
+      const names = new Map(active);
+      for (const row of archivedMillings.data) {
+        const id = Number(row.milling_type_id);
+        if (!names.has(id) && row.milling_type_name?.trim()) names.set(id, row.milling_type_name);
+      }
+      return names;
+    },
     [
+      archivedMillings?.data,
       getOptionsMap,
       millingTypeSelectProps.options,
       orderFormData.references.millingTypeNameById,
       useBackendReferences,
     ]
   );
+  useEffect(() => {
+    if (!archivedMillings?.data.length) return;
+    const ids = new Set(archivedMillings.data.map((m) => Number(m.milling_type_id)));
+    for (const detail of realSortedDetails) {
+      if (ids.has(Number(detail.milling_type_id))) cellRuntime.notifyCell(getRowKey(detail), 'milling_type_id');
+    }
+  }, [archivedMillings?.data, cellRuntime, getRowKey, realSortedDetails]);
   const edgeNameById = useMemo(
     () =>
       useBackendReferences
@@ -3616,6 +3564,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       getTableCells: (rowKey) => {
         const detail = mirrorDetailByKey.get(rowKey);
         if (!detail) return null;
+        const hdf = hdfRows.get(String(getRowKey(detail)));
         const detailId = Number(detail.detail_id);
         const known = Number.isInteger(detailId);
         const label = (value: string) => (value === '—' ? null : value);
@@ -3624,7 +3573,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         return {
           cut_job: cutJob(cutJobByDetailId, detail.cut_job),
           bath_cut_job: cutJob(bathCutJobByDetailId, detail.bath_cut_job),
-          hdf_parameter: orderDetailHdfCellText(getOrderDetailHdfDisplay(hdfDisplayBySourceDetailId, detail), detail.hdf_parameter_override_mm),
+          hdf_parameter: hdf ? hdfCellText(hdf, hdf.detail.hdf_parameter_override_mm) : null,
         };
       },
       getActiveCell: () => {
@@ -3637,7 +3586,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   }, [
     bathCutJobByDetailId, cellRuntime, currentPage, cutJobByDetailId, details, draftStoreApi, editingField, editingKey, form, groupField,
     groupingActive, groupLabelOf,
-    hdfDisplayBySourceDetailId, mirrorColumnKeys, mirrorSortKey, mirrorSortOrder, pageSize, sheetMaterials.byId, tableRows,
+    getRowKey, hdfRows, mirrorColumnKeys, mirrorSortKey, mirrorSortOrder, pageSize, sheetMaterials.byId, tableRows,
   ]);
   useEffect(() => () => clearOrderDetailTableMirror(draftStoreApi), [draftStoreApi]);
 
@@ -3784,7 +3733,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       selectionAggregates.hasEmptyMilling,
       sortByLabel(selectionAggregates.millingIds, millingNameById).map(id => ({
         key: `select:milling:${id}`,
-        label: renderMenuValue(millingNameById.get(id) || `ID: ${id}`),
+        label: renderMenuValue(millingNameById.get(id) || '—'),
       }))
     );
 
@@ -4060,7 +4009,6 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     inlineInvalidDetailKey ?? '',
     [...invalidDetailKeys].map(String).sort().join(','),
     validationScrollTargetKey ?? '',
-    hdfSummaryVersion,
   ].join('|');
   const [tableRowsReady, setTableRowsReady] = useState(false);
   useEffect(() => {
@@ -4076,9 +4024,9 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const mountedTableRows = tableRowsReady ? tableRows : EMPTY_ORDER_DETAIL_TABLE_ROWS;
   const tableBodyScrollY = useMemo(() => {
     const height = calculateOrderDetailTableBodyScrollY(filledDetailRowsCount, details.length);
-    // Ant uses a max-height. Let short orders grow with multiline cut rows before scrolling.
-    return cutColumn.expanded ? Math.max(height, ORDER_DETAIL_TABLE_MAX_SCROLL_Y) : height;
-  }, [cutColumn.expanded, details.length, filledDetailRowsCount]);
+    // Ant uses a max-height. Let short orders grow with expanded cut and ХДФ rows before scrolling.
+    return cutColumn.expanded || hdfRows.size > 0 ? Math.max(height, ORDER_DETAIL_TABLE_MAX_SCROLL_Y) : height;
+  }, [cutColumn.expanded, details.length, filledDetailRowsCount, hdfRows.size]);
 
   return (
     <>
@@ -4108,6 +4056,8 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         horizontalEdgeScrollButton
         className={tableRowsReady ? undefined : 'order-details-table-scroll-shell--initializing'}
       >
+      <OrderHdfRows rows={hdfRows} orderId={header?.order_id} columns={stableRenderedColumns}
+        selectionWidth={rowSelection?.columnWidth ?? 0} canLinkBazis={bazisCutLinkEnabled}>
       <OrderCutColumn.Provider value={cutColumn}>
       <OrderDetailCellRuntimeContext.Provider value={cellRuntime}>
       <MemoizedOrderDetailTable
@@ -4268,6 +4218,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         />
       </OrderDetailCellRuntimeContext.Provider>
       </OrderCutColumn.Provider>
+      </OrderHdfRows>
       </TableTopScroll>
 
         <Dropdown
@@ -4385,7 +4336,7 @@ const MillingTypeCell: React.FC<{
       {millingTypeName}
     </span>
   ) : (
-    <span style={{ color: '#ff4d4f' }}>Не найден (ID: {millingTypeId})</span>
+    <span style={{ color: '#999' }}>—</span>
   );
 };
 

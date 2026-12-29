@@ -15,6 +15,7 @@ export interface WorkflowMockApiOptions {
     authToken?: string;
     authRefreshToken?: string;
     authUser?: Row;
+    preserveStorage?: boolean;
 }
 
 const AUTH_TOKEN =
@@ -469,12 +470,12 @@ export async function setupWorkflowMockApi(
             'sheet_materials.manage',
         ],
     };
-    await page.addInitScript(({ token, refreshToken, user }) => {
-        localStorage.clear();
+    await page.addInitScript(({ token, refreshToken, user, preserveStorage }) => {
+        if (!preserveStorage) localStorage.clear();
         localStorage.setItem('access_token', token);
         localStorage.setItem('refresh_token', refreshToken);
         localStorage.setItem('user', JSON.stringify(user));
-    }, { token: authToken, refreshToken: authRefreshToken, user: authUser });
+    }, { token: authToken, refreshToken: authRefreshToken, user: authUser, preserveStorage: options.preserveStorage });
 
     await page.route(/\/api\/refresh$/, async (route) => {
         await route.fulfill({

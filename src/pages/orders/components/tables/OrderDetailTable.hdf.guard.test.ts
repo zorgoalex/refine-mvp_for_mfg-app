@@ -20,27 +20,21 @@ const appStyles = readFileSync(
 );
 
 describe('order HDF display guards', () => {
-  it('renders calculated HDF rows in the main edit details column', () => {
-    expect(table).toContain('details, hdfDetails, updateDetail');
-    expect(table).toContain('buildOrderDetailHdfDisplayBySourceDetailId(hdfDetails)');
-    expect(table).toContain('detail.source_order_detail_id ?? detail.source_order_detail_id_snapshot');
-    expect(table).toContain('<OrderDetailHdfDisplayCell');
-    expect(table).toContain('display={getOrderDetailHdfDisplay(hdfDisplayBySourceDetailId, d)}');
-    expect(table).toContain('hdfSummaryVersion');
-    expect(table).toContain('ХДФ');
-    expect(table).toContain(">мм</span>");
-    expect(table).not.toContain('order-detail-hdf-cell__qty');
-    expect(table).not.toContain('шт.</span>');
-    expect(table).toContain("too_narrow: 'Узкая деталь'");
+  it('uses the same ХДФ rows, controls and conditional column in both order tables', () => {
+    for (const source of [show, table]) {
+      expect(source).toContain('buildOrderHdfRows(');
+      expect(source).toContain('<OrderHdfRows');
+      expect(source).toContain('<HdfHeader />');
+      expect(source).toContain('<HdfCell rowKey=');
+      expect(source).toContain("column.key !== 'hdf_parameter_override_mm'");
+      expect(source).toContain('HdfBodyRow');
+    }
+    expect(table).toContain('<Form.Item name="hdf_parameter_override_mm"');
+    expect(show).toContain('<HdfCell rowKey={detail.detail_id} withQuantity />');
   });
 
-  it('renders calculated HDF rows in the order show details column', () => {
-    expect(show).toContain('buildOrderShowHdfDisplayBySourceDetailId(hdfDetails)');
-    expect(show).toContain('const hdfDetailBySourceDetailId = useMemo');
-    expect(show).toContain('renderOrderShowHdfCell(');
-    expect(show).toContain('getOrderShowHdfDisplay(hdfDetailBySourceDetailId, detail)');
-    expect(show).toContain('ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH');
-    expect(show).toContain("too_narrow: 'Узкая деталь'");
+  it('uses the live ХДФ parameter in the customer screen mirror after Tab', () => {
+    expect(table).toContain('hdf_parameter: hdf ? hdfCellText(hdf, hdf.detail.hdf_parameter_override_mm) : null');
   });
 
   it('keeps the HDF tab compact and includes original source dimensions', () => {

@@ -8,7 +8,7 @@ import { LeftOutlined, WalletOutlined, FolderOutlined, ApartmentOutlined, Scisso
 import type { ColumnsType } from "antd/es/table";
 import { getTableColumnDataIndex, getTableStickyOffsetHeader } from './utils/tableCompatibility';
 import { resolveStickySummaryStuck } from './utils/stickySummaryStuck';
-import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useReactToPrint } from "react-to-print";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useTabStore } from "../../stores/tabStore";
@@ -159,7 +159,8 @@ import {
   shouldStopOrderDetailStatusRefresh,
 } from "./orderDetailStatusRefresh";
 import { BasisProjectLink } from "./components/BasisProjectLink";
-import type { OrderHdfDetail } from "../../types/orders";
+import { buildOrderHdfRows, hdfCellText } from './hdfDetailRows';
+import { HdfBodyRow, HdfCell, HdfHeader, OrderHdfRows } from './OrderHdfRows';
 import { formatOrderRefreshSuccessMessage } from './orderRefresh';
 import { useAuthCacheNamespace } from "../../query/authCacheNamespace";
 import {
@@ -258,132 +259,13 @@ const ORDER_DETAIL_SHOW_NOTE_COLUMN_WIDTH = 96;
 const ORDER_DETAIL_SHOW_DETAIL_COST_COLUMN_WIDTH = 81.25;
 const ORDER_DETAIL_SHOW_BASIS_PROJECT_COLUMN_WIDTH = 96;
 const ORDER_DETAIL_SHOW_BAZIS_CUT_COLUMN_WIDTH = 104;
-const ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH = 86;
+const ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH = 116;
 const ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT = 40;
 const ORDER_SHOW_COMPACT_HEADER_TALL_HEIGHT = 60;
 const ORDER_DETAIL_STATUS_REFRESH_MS = 15_000;
 const ORDER_CUT_ISSUES_REFRESH_MS = 60_000;
 const EMPTY_DETAIL_PRODUCTION_STATUS_MAP = new Map<number, number | null>();
 const ORDER_SHOW_SORT_COLLATOR = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
-
-type OrderShowHdfDisplay = {
-  heightMm: number | null;
-  widthMm: number | null;
-  quantity: number | null;
-  areaM2: number;
-  status: string;
-  isStale: boolean;
-};
-
-const ORDER_SHOW_HDF_STATUS_LABELS: Record<string, string> = {
-  ok: 'ХДФ',
-  too_narrow: 'Узкая деталь',
-  config_missing: 'нет настр.',
-  source_changed: 'деталь изм.',
-};
-
-function buildOrderShowHdfDisplayBySourceDetailId(
-  hdfDetails: readonly OrderHdfDetail[],
-): Map<number, OrderShowHdfDisplay> {
-  const bySourceDetailId = new Map<number, OrderShowHdfDisplay>();
-  hdfDetails.forEach((detail) => {
-    const sourceDetailId = orderShowPositiveSafeInteger(
-      detail.source_order_detail_id ?? detail.source_order_detail_id_snapshot,
-    );
-    if (!sourceDetailId) return;
-    const display: OrderShowHdfDisplay = {
-      heightMm: orderShowNullableFiniteNumber(detail.hdf_height_mm),
-      widthMm: orderShowNullableFiniteNumber(detail.hdf_width_mm),
-      quantity: orderShowNullableFiniteNumber(detail.quantity),
-      areaM2: orderShowFiniteNumber(detail.area_m2),
-      status: detail.status,
-      isStale: detail.is_stale === true,
-    };
-    const current = bySourceDetailId.get(sourceDetailId);
-    if (!current || orderShowHdfRank(display) > orderShowHdfRank(current)) {
-      bySourceDetailId.set(sourceDetailId, display);
-    }
-  });
-  return bySourceDetailId;
-}
-
-function getOrderShowHdfDisplay(
-  bySourceDetailId: ReadonlyMap<number, OrderShowHdfDisplay>,
-  detail: any,
-): OrderShowHdfDisplay | null {
-  const detailId = orderShowPositiveSafeInteger(detail?.detail_id);
-  return detailId ? bySourceDetailId.get(detailId) ?? null : null;
-}
-
-function orderShowHdfRank(display: OrderShowHdfDisplay): number {
-  if (display.status === 'ok' && !display.isStale) return 4;
-  if (!display.isStale && display.status === 'too_narrow') return 3;
-  if (!display.isStale && display.status === 'config_missing') return 2;
-  if (!display.isStale) return 1;
-  return 0;
-}
-
-function orderShowPositiveSafeInteger(value: unknown): number | null {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function orderShowFiniteNumber(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function orderShowNullableFiniteNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function formatOrderShowHdfDimension(value: number | null): string {
-  if (value === null) return '—';
-  return formatNumber(value, value % 1 === 0 ? 0 : 1);
-}
-
-/** The text of the HDF cell, as the cell below draws it; null for the empty cell. */
-export function orderShowHdfCellText(display: OrderShowHdfDisplay | null, parameterMm: unknown): string | null {
-  if (display?.status === 'ok' && !display.isStale && display.heightMm !== null && display.widthMm !== null) {
-    const quantity = display.quantity === null ? '—' : formatNumber(display.quantity, display.quantity % 1 === 0 ? 0 : 1);
-    return `${formatOrderShowHdfDimension(display.heightMm)}×${formatOrderShowHdfDimension(display.widthMm)}, ${quantity} шт.`;
-  }
-  if (display) return display.isStale ? 'устар.' : ORDER_SHOW_HDF_STATUS_LABELS[display.status] ?? display.status;
-  const parameter = orderShowNullableFiniteNumber(parameterMm);
-  return parameter === null ? null : `${formatNumber(parameter, parameter % 1 === 0 ? 0 : 2)} мм`;
-}
-
-function renderOrderShowHdfCell(
-  display: OrderShowHdfDisplay | null,
-  parameterMm: unknown,
-): ReactNode {
-  if (display?.status === 'ok' && !display.isStale && display.heightMm !== null && display.widthMm !== null) {
-    const dimensions = `${formatOrderShowHdfDimension(display.heightMm)}×${formatOrderShowHdfDimension(display.widthMm)}`;
-    const quantity = display.quantity === null
-      ? '—'
-      : formatNumber(display.quantity, display.quantity % 1 === 0 ? 0 : 1);
-    return (
-      <span className="order-detail-hdf-cell" title={`${dimensions}, ${quantity} шт., ${formatNumber(display.areaM2, 2)} м²`}>
-        <span className="order-detail-hdf-cell__size">{dimensions}</span>
-        <span className="order-detail-hdf-cell__qty">{quantity} шт.</span>
-      </span>
-    );
-  }
-  if (display) {
-    const label = display.isStale ? 'устар.' : ORDER_SHOW_HDF_STATUS_LABELS[display.status] ?? display.status;
-    return <span className="order-detail-hdf-cell order-detail-hdf-cell--status" title={label}>{label}</span>;
-  }
-  const parameter = orderShowNullableFiniteNumber(parameterMm);
-  return parameter === null ? (
-    <span className="order-detail-hdf-cell order-detail-hdf-cell--empty">—</span>
-  ) : (
-    <span className="order-detail-hdf-cell order-detail-hdf-cell--parameter" title={`Параметр ХДФ: ${formatNumber(parameter, 2)} мм`}>
-      {formatNumber(parameter, parameter % 1 === 0 ? 0 : 2)} мм
-    </span>
-  );
-}
 
 function cncOrderCuttingSequenceStatusLabel(status: CncTelegramOrderCuttingSequence['completionStatus']): string {
   return status === 'completed' ? 'распилено' : 'не распилено';
@@ -431,7 +313,7 @@ const ORDER_DETAIL_SHOW_COLUMN_DEFINITIONS: OrderDetailColumnDefinition[] = [
   { key: 'quantity', label: 'Кол-во' },
   { key: 'area', label: 'м²' },
   { key: 'milling_type', label: 'Фрезеровка' },
-  { key: 'hdf_parameter_override_mm', label: 'ХДФ параметр', defaultAfter: 'milling_type' },
+  { key: 'hdf_parameter_override_mm', label: 'ХДФ параметр', lockVisible: true, defaultAfter: 'milling_type' },
   { key: 'edge_type', label: 'Обкат' },
   { key: 'material', label: 'Материал' },
   { key: 'note', label: 'Пр-е' },
@@ -642,7 +524,7 @@ OrderShowDetailBodyCell.displayName = 'OrderShowDetailBodyCell';
 
 const ORDER_SHOW_DETAIL_TABLE_COMPONENTS = {
   header: { cell: OrderShowDetailHeaderCell },
-  body: { cell: OrderShowDetailBodyCell },
+  body: { cell: OrderShowDetailBodyCell, row: HdfBodyRow },
 };
 
 type OrderShowColumnRenderer = (value: any, row: any, index: number) => React.ReactNode;
@@ -1214,10 +1096,6 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     () => resolveOrderShowHdfDetails(backendOrder),
     [backendOrder],
   );
-  const hdfDetailBySourceDetailId = useMemo(
-    () => buildOrderShowHdfDisplayBySourceDetailId(hdfDetails),
-    [hdfDetails],
-  );
   const showLoading = shouldShowOrderLoading({
     orderLoading: isLoading,
     detailsLoading,
@@ -1621,11 +1499,17 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
   }, [orderShowStickyEnabled, workspaceTabsHeight]);
 
   // Загрузка справочников для отображения названий
-  const { data: millingTypesData } = useList({
+  const { data: millingTypesData } = useList<{ milling_type_id: number; milling_type_name: string; hdf_enabled?: boolean; hdf_edge_mm?: number | null }>({
     resource: "milling_types",
+    filters: [{ field: "is_active", operator: "in", value: [true, false] }],
     pagination: { pageSize: 10000 },
     queryOptions: { enabled: canViewReferences },
   });
+
+  const hdfRows = useMemo(
+    () => buildOrderHdfRows(details, hdfDetails, millingTypesData?.data ?? []),
+    [details, hdfDetails, millingTypesData],
+  );
 
   const { data: edgeTypesData } = useList({
     resource: "edge_types",
@@ -2349,6 +2233,11 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
           return compareOrderShowNumbers(left?.quantity, right?.quantity);
         case 'area':
           return compareOrderShowNumbers(left?.area, right?.area);
+        case 'hdf_parameter_override_mm':
+          return compareOrderShowNumbers(
+            hdfRows.get(String(left?.detail_id))?.areaM2,
+            hdfRows.get(String(right?.detail_id))?.areaM2,
+          );
         case 'milling_type':
           return compareOrderShowText(
             millingTypesMap.get(left?.milling_type_id) || left?.milling_type_name,
@@ -2417,6 +2306,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     filmsMap,
     materialsMap,
     millingTypesMap,
+    hdfRows,
     orderShowActiveSorter,
     productionStatusesById,
     resolvedNameByDetailId,
@@ -2927,19 +2817,18 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       key: 'milling_type',
       width: 128,
       sorter: true,
+      // A reference response can arrive after the saved parts, with the same detail objects.
+      shouldCellUpdate: () => true,
       render: (_, detail) => millingTypesMap.get(detail.milling_type_id) || '—',
     },
     {
-      title: 'ХДФ',
+      title: <HdfHeader />,
       dataIndex: 'hdf_parameter_override_mm',
       key: 'hdf_parameter_override_mm',
       width: ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH,
       align: 'center',
       sorter: true,
-      render: (value, detail) => renderOrderShowHdfCell(
-        getOrderShowHdfDisplay(hdfDetailBySourceDetailId, detail),
-        value,
-      ),
+      render: (_, detail) => <HdfCell rowKey={detail.detail_id} withQuantity />,
     },
     {
       title: 'Обкат',
@@ -3125,15 +3014,13 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     },
   ];
 
-  // «NewLine»: the ХДФ column appears only when the order really has ХДФ (a part or a parameter).
-  const orderHasHdf = hdfDetails.length > 0
-    || details.some((detail: any) => detail?.hdf_parameter_override_mm != null);
+  const orderHasHdf = hdfRows.size > 0;
   const visibleDetailColumns = useMemo(
     () => applyOrderDetailColumnSettings(
       filterOrderFinancialItems(detailColumns, canViewFinancials),
       showColumnSettings,
-    ).filter((column) => !isWorkbench || orderHasHdf || column.key !== 'hdf_parameter_override_mm'),
-    [canViewFinancials, detailColumns, isWorkbench, orderHasHdf, showColumnSettings],
+    ).filter((column) => orderHasHdf || column.key !== 'hdf_parameter_override_mm'),
+    [canViewFinancials, detailColumns, orderHasHdf, showColumnSettings],
   );
 
   const renderGroupedSummaryValue = useCallback((row: any, key: string): React.ReactNode => {
@@ -3501,8 +3388,11 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     materialOf: (detail: any) => resolveDetailMaterialName(detail, resolvedNameByDetailId, materialsMap),
   }), [clientScreenPaymentTypes, edgeTypesMap, filmsMap, materialsMap, millingTypesMap, productionStatusesById, resolvedNameByDetailId]);
   const clientScreenHdfTextOf = useCallback(
-    (detail: any) => orderShowHdfCellText(getOrderShowHdfDisplay(hdfDetailBySourceDetailId, detail), detail?.hdf_parameter_override_mm),
-    [hdfDetailBySourceDetailId],
+    (detail: any) => {
+      const row = hdfRows.get(String(detail.detail_id));
+      return row ? hdfCellText(row, detail.hdf_parameter_override_mm, true) : null;
+    },
+    [hdfRows],
   );
   const clientScreenEmployeeName = useCallback(
     (id: number) => {
@@ -4805,6 +4695,11 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
           </Card>}
           <div ref={orderShowDetailsBlockRef} className="order-show-details-section">
             {cutColumnEnabled && <OrderColumnCutIssuesAlert jobs={cutOrderIssues} columnCutJobIds={columnCutJobIds} />}
+            <OrderHdfRows
+              rows={hdfRows} orderId={record?.order_id} columns={stableRenderedDetailColumns}
+              selectionWidth={cutSelectionShown ? 32 : 0} canLinkBazis={bazisCutLinkEnabled}
+              mobile={isMobile} canViewCut={cutColumnEnabled}
+            >
             {isMobile ? (
               <DetailCardList rows={details} lookups={detailCardLookups} highlightDetailId={highlightDetail}
                 selectionEnabled={cutSelectMode} selectedIds={cutSelectedDetailIds}
@@ -4828,6 +4723,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               rowSelection={
                 cutSelectionShown
                   ? {
+                      columnWidth: 32,
                       selectedRowKeys: cutSelectedDetailIds,
                       onChange: (keys) => setCutSelectedDetailIds(filterNumericKeys(keys)),
                       getCheckboxProps: (row: any) =>
@@ -4945,6 +4841,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
             </OrderCutColumn.Provider>
             </TableTopScroll>
             )}
+            </OrderHdfRows>
           </div>
 
           {/* Скрытый компонент для печати */}
