@@ -48,11 +48,11 @@
 }
 
 .order-hdf-child, .order-hdf-mobile {
-  color: #b04b12;
+  color: #c45500;
 }
 
 [data-theme="dark"] :is(.order-hdf-child, .order-hdf-mobile) {
-  color: #f0a36b;
+  color: #ffa348;
 }
 
 /* The dark table theme sets a text color on each cell with !important. */
@@ -71,7 +71,7 @@
 }
 
 .order-hdf-child [data-hdf-column="detail_number"] {
-  box-shadow: inset 3px 0 var(--evo-primary, #1677ff);
+  box-shadow: inset 3px 0 currentColor;
 }
 
 .order-hdf-branch, .order-hdf-child [data-hdf-column="hdf_parameter_override_mm"] {
