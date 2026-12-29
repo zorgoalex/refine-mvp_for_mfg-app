@@ -961,6 +961,24 @@ body .ant-notification .ant-notification-notice.app-balloon.app-balloon--critica
   font-size: 11px;
 }
 
+/* «В чат» stays at the right end of the first row of tabs. */
+.workspace-tabs .ant-tabs-extra-content {
+  align-self: flex-start;
+}
+.workspace-tabs__send.ant-btn {
+  height: 22px;
+  margin: 2px 0 0 4px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.evolution-workspace-tabs .workspace-tabs__send.ant-btn {
+  height: 32px;
+  margin-top: 0;
+  font-size: 13px;
+  line-height: 30px;
+}
+
 /* Configuration page tabs: show every section, wrapping to new rows. */
 .configuration-tabs-wrap > .ant-tabs-nav .ant-tabs-nav-wrap {
   overflow: visible !important;

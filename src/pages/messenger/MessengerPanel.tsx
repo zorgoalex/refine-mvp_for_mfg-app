@@ -1,14 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CloseOutlined, FullscreenOutlined, LinkOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons';
 import { Button, Dropdown, type MenuProps } from 'antd';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { messengerApi } from '../../api/messengerApi';
 import { useIsMobile } from '../../hooks/useDeviceTier';
 import { useMessengerPanel } from '../../stores/messengerPanelStore';
 import { useTabStore } from '../../stores/tabStore';
-import { resolveTabLabel } from '../../utils/tabLabels';
 import { erpLinkMarkdown, erpLinkOfTab, type ErpLink } from './erpLinks';
 import { MessengerFrame, type MessengerFrameHandle } from './MessengerFrame';
+import { useCurrentErpTab } from './useCurrentErpTab';
 import './messenger.css';
 
 /** The chat shows the list of talks beside the talk itself in a frame wider than 768 pixels, else over it. */
@@ -35,7 +35,7 @@ function onWindowResize(listener: () => void) {
 export const MessengerPanel: React.FC = () => {
   const { open, close, post, postShown, refreshStatus } = useMessengerPanel();
   const tabs = useTabStore((state) => state.tabs);
-  const { pathname, search } = useLocation();
+  const current = useCurrentErpTab();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const frameRef = useRef<MessengerFrameHandle | null>(null);
@@ -50,12 +50,8 @@ export const MessengerPanel: React.FC = () => {
   const clampWidth = (value: number) => Math.round(Math.max(min, Math.min(value, max, windowWidth - VISIBLE_REST)));
   const width = clampWidth(widths[mode]);
 
-  const links = useMemo(() => {
-    const current = tabs.find((tab) => tab.key === pathname)
-      ?? { key: pathname, path: `${pathname}${search}`, label: resolveTabLabel(pathname) };
-    const found = [current, ...tabs].map(erpLinkOfTab).filter((link): link is ErpLink => link !== null);
-    return found.filter((link, index) => found.findIndex((other) => other.path === link.path) === index);
-  }, [pathname, search, tabs]);
+  const found = [current, ...tabs].map(erpLinkOfTab).filter((link): link is ErpLink => link !== null);
+  const links = found.filter((link, index) => found.findIndex((other) => other.path === link.path) === index);
 
   const openPath = useCallback((path: string) => {
     navigate(path);

@@ -2,6 +2,7 @@ import React from 'react';
 import { message, Modal, Tabs } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { DraggableModalWrapper } from '../../components/DraggableModalWrapper';
+import { SendCurrentToChatButton } from '../../components/SendCurrentToChatButton';
 import { ClientScreenTabEye } from '../../pages/clientScreen/ClientScreenGlobalIndicator';
 import { useNativeWorkspaceTabScroll } from '../../hooks/useNativeWorkspaceTabScroll';
 import { computeCloseTargetPath, type WorkspaceTab, useTabStore } from '../../stores/tabStore';
@@ -94,6 +95,7 @@ export const EvolutionWorkspaceTabs: React.FC = () => {
         navigate(tab ? tab.path : key);
       }}
       onEdit={onEdit}
+      tabBarExtraContent={<SendCurrentToChatButton className="workspace-tabs__send" labelled />}
       type="editable-card"
     />
   );
