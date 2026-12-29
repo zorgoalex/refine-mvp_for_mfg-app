@@ -420,6 +420,9 @@ export const WorkosAdminLinksCard: React.FC<WorkosAdminLinksCardProps> = ({ user
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "AUTH_IDENTITY_CHANGED") {
+      return `${error.message} Обновите страницу и проверьте, под кем вы вошли.`;
+    }
     if (error.status === 404) {
       return "линк не найден";
     }

@@ -2,8 +2,9 @@ import { createParser, type EventSourceMessage } from 'eventsource-parser';
 
 /** Poll while the server stream is not connected (disabled by flag, limit, network) — as before part B. */
 export const DISCONNECTED_SYNC_MS = 60_000;
-/** Safety re-sync while the stream is connected: a signal lost somewhere still shows up. */
-export const CONNECTED_SYNC_MS = 5 * 60_000;
+/** Safety re-sync while the stream is connected: a signal lost somewhere still shows up. Just above the 120 s balloon
+ *  lease of the server: a balloon taken by a tab that was hidden then goes to a visible one, no signal announces that. */
+export const CONNECTED_SYNC_MS = 150_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const DISABLED_RECHECK_MS = 10 * 60_000;
@@ -30,7 +31,7 @@ export interface NotificationSync {
 /**
  * Keeps one server stream per tab (plan part B): `hello` (every connect/reconnect), `changed` and a return to the tab
  * all run one «sync» — the bell list and the balloons. While not connected the same sync runs every minute, while
- * connected every 5 minutes as a safety net. Reconnects with a 1–30 s backoff; 204 (stream disabled on the server) →
+ * connected every 2.5 minutes as a safety net. Reconnects with a 1–30 s backoff; 204 (stream disabled on the server) →
  * polling only, re-checked every 10 minutes. A hidden tab keeps the stream but syncs only when it becomes visible: it
  * must not take balloons nobody sees, nor query the server together with the visible tab.
  */
@@ -51,6 +52,8 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
   let syncTimer: unknown = null;
   let stallTimer: unknown = null;
   let backoffMs = RECONNECT_MIN_MS;
+  /** The server refused by the connection limit (429, Retry-After 30): no attempt before this moment. */
+  let refusedUntil = 0;
 
   const sync = () => {
     if (!stopped && isVisible()) deps.onSync();
@@ -131,7 +134,10 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
       }
       const contentType = response.headers.get('Content-Type')?.toLowerCase() ?? '';
       if (!response.ok || !response.body || !contentType.startsWith('text/event-stream')) {
-        if (response.status === 429) overrideDelay = RECONNECT_MAX_MS;
+        if (response.status === 429) {
+          overrideDelay = RECONNECT_MAX_MS;
+          refusedUntil = Date.now() + RECONNECT_MAX_MS;
+        }
         return;
       }
       const decoder = new TextDecoder();
@@ -167,7 +173,7 @@ export function startNotificationSync(deps: NotificationSyncDeps): NotificationS
   const removeVisibilityListener = addVisibilityListener(() => {
     if (!isVisible() || stopped) return;
     sync();
-    if (!connected && !abort) {
+    if (!connected && !abort && Date.now() >= refusedUntil) {
       if (reconnectTimer !== null) clearTimer(reconnectTimer);
       reconnectTimer = null;
       backoffMs = RECONNECT_MIN_MS;

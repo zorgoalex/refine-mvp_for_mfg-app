@@ -229,6 +229,9 @@ export const WorkosLinkCard: React.FC = () => {
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "AUTH_IDENTITY_CHANGED") {
+      return `${error.message} Обновите страницу и проверьте, под кем вы вошли.`;
+    }
     if (error.code === "UNLINK_FORBIDDEN_EXTERNAL_POLICY") {
       return "Нельзя отвязать SSO: вход по паролю для вашей учётной записи отключён.";
     }
