@@ -1,6 +1,11 @@
 import dayjs from "dayjs";
 import type { Dayjs } from "dayjs";
 
+import {
+  filterIdsOf, filterListOf, ORDER_FILM_FILTER_FIELD, ORDER_MATERIAL_FILTER_FIELD, ORDER_MILLING_FILTER_FIELD,
+  ORDER_MY_ORDERS_FILTER_FIELD,
+} from "../../query/orderMillingFilter";
+
 export type OrderListGroupMode = "any" | "all" | "primary" | "none";
 
 export interface OrderListFilterRow {
@@ -21,6 +26,9 @@ export interface OrderListFilterFormValues {
   paid_amount_min: number | undefined;
   paid_amount_max: number | undefined;
   doweling_order_name: string | undefined;
+  milling_type_ids: number[];
+  sheet_material_type_ids: number[];
+  film_ids: number[];
   group_ids: string[];
   group_mode: OrderListGroupMode;
 }
@@ -28,6 +36,8 @@ export interface OrderListFilterFormValues {
 export interface OrderListFilterFormSyncResult {
   values: OrderListFilterFormValues;
   groupMode: OrderListGroupMode;
+  /** «Мои заказы»: the quick filter, not a field of the form. */
+  onlyMyOrders: boolean;
   hasActiveFilters: boolean;
 }
 
@@ -58,13 +68,17 @@ export function buildOrderListFilterFormSync(
     paid_amount_min: toOptionalNumber(readFilterValue(rows, "paid_amount", "gte")),
     paid_amount_max: toOptionalNumber(readFilterValue(rows, "paid_amount", "lte")),
     doweling_order_name: toOptionalString(readFilterValue(rows, "doweling_order_name", "eq")),
-    group_ids: toStringArray(readFilterValue(rows, "group_ids", "in")),
+    milling_type_ids: filterIdsOf(readFilterValue(rows, ORDER_MILLING_FILTER_FIELD, "in")),
+    sheet_material_type_ids: filterIdsOf(readFilterValue(rows, ORDER_MATERIAL_FILTER_FIELD, "in")),
+    film_ids: filterIdsOf(readFilterValue(rows, ORDER_FILM_FILTER_FIELD, "in")),
+    group_ids: filterListOf(readFilterValue(rows, "group_ids", "in")),
     group_mode: groupMode,
   };
 
   return {
     values,
     groupMode,
+    onlyMyOrders: String(readFilterValue(rows, ORDER_MY_ORDERS_FILTER_FIELD)) === "true",
     hasActiveFilters: rows.length > 0,
   };
 }
@@ -102,13 +116,6 @@ function toDayjsOrNull(value: unknown): Dayjs | null {
   if (value === undefined || value === null || value === "") return null;
   const parsed = dayjs(String(value));
   return parsed.isValid() ? parsed : null;
-}
-
-function toStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((item) => item !== undefined && item !== null && item !== "")
-    .map(String);
 }
 
 function normalizeGroupMode(value: unknown): OrderListGroupMode | null {
