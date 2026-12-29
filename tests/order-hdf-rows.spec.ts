@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { createWorkflowMockDb, setupWorkflowMockApi } from './helpers/mockWorkflowApi';
 
-async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench') {
+async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', distribution = false) {
   const db = createWorkflowMockDb();
   db.milling_types[0].hdf_enabled = false;
   db.milling_types.push({ ...db.milling_types[0], milling_type_id: 2, milling_type_name: 'Тест рамка', hdf_enabled: true });
@@ -28,7 +28,10 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench') 
       millingTypeId: 2, hdfHeightMm: 479, hdfWidthMm: 279, quantity: 2, areaM2: 0.27,
       hdfSheetMaterialName: 'ХДФ 3 мм', status: 'ok', version: 1,
       cutJob: id === 1 ? { cutJobId: 567, cutNumber: '31', name: 'Тест ЧПУ', resultNo: 4 } : null,
-      bazisCutSets: id === 2 ? [{ bazisCutSetId: 988, name: 'Тест набор' }] : [],
+      bazisCutSets: id === 1 && distribution ? [
+        { bazisCutSetId: 989, name: 'Тест лист', quantity: 2 },
+        { bazisCutSetId: 990, name: 'Тест добор', quantity: 1 },
+      ] : id === 2 ? [{ bazisCutSetId: 988, name: 'Тест набор' }] : [],
     }));
     await route.fulfill({ json: { order: {
       header: {
@@ -39,6 +42,14 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench') 
       totals: { partsCount: 8, totalArea: 1.92, totalAmount: 0, finalAmount: 0, paidAmount: 0, debtAmount: 0 },
     } } });
   });
+  await page.route('**/api/v1/cut-jobs/order-distribution?*', (r) => r.fulfill({ json: {
+    placements: [{ orderDetailId: 1, cutJobId: 11, cutNumber: '71', resultNo: 1, name: 'Тест основное задание', quantity: 2, inBasket: true }],
+    hdfPlacements: distribution ? [
+      { orderHdfDetailId: 101, cutJobId: 562, cutNumber: '25', name: 'Тест карта', resultNo: 3, quantity: 1, inBasket: true },
+      { orderHdfDetailId: 101, cutJobId: 567, cutNumber: '31', name: 'Тест ЧПУ', resultNo: 4, quantity: 1, inBasket: true },
+      { orderHdfDetailId: 102, cutJobId: 572, cutNumber: '36', name: 'Тест остаток', resultNo: 2, quantity: 1, inBasket: false },
+    ] : undefined,
+  } }));
 }
 
 test.describe('ХДФ в деталях заказа', () => {
@@ -82,7 +93,7 @@ test.describe('ХДФ в деталях заказа', () => {
     await all.press('Enter');
     await expect(child).toHaveCount(3);
     await expect(all.locator('xpath=ancestor::th')).not.toHaveAttribute('aria-sort', /ascending|descending/);
-    await expect(child.nth(1).getByText('Тест набор')).toHaveAttribute('href', '/bazis-cut/988');
+    await expect(child.nth(1).getByRole('link', { name: 'Тест набор' })).toHaveAttribute('href', '/bazis-cut/988');
     expect(await table.locator('tfoot').first().innerText()).toBe(total);
     await page.screenshot({ path: test.info().outputPath('hdf-view.png') });
     await all.click();
@@ -152,7 +163,7 @@ test.describe('ХДФ в деталях заказа', () => {
   });
 
   test('uses the saved column order and includes inactive millings missing from the picker', async ({ page }) => {
-    await setup(page);
+    await setup(page, 'workbench', true);
     await page.setViewportSize({ width: 1860, height: 940 });
     await page.route('**/api/v1/me/preferences', (r) => r.fulfill({ json: { preferences: {
       themeMode: 'light', tabletMode: false, uiVariant: 'workbench', orderDetailColumns: { orderShow: {
@@ -165,17 +176,40 @@ test.describe('ХДФ в деталях заказа', () => {
     const child = table.locator('tr.order-hdf-child');
     await table.getByRole('button', { name: /ХДФ позиции №4/ }).waitFor({ timeout: 90000 });
     await expect(table.locator('thead th').filter({ hasText: 'Обкат' })).toHaveCount(0);
-    await table.getByRole('button', { name: /ХДФ позиции №1/ }).click();
+    const toggle = table.getByRole('button', { name: /ХДФ позиции №1/ });
+    await expect(table.getByText('Тест карта')).toHaveCount(0);
+    await expect(table.getByText('Тест лист')).toHaveCount(0);
+    await toggle.click();
     await table.getByRole('button', { name: /ХДФ позиции №2/ }).click();
     await expect(child).toHaveCount(2);
-    await expect(child.first().locator('[data-hdf-column="cut_job"] a')).toHaveText('Тест ЧПУ');
+    const jobs = child.first().locator('[data-hdf-column="cut_job"]');
+    const sets = child.first().locator('[data-hdf-column="bazis_cut_sets"]');
+    await expect(jobs).toContainText('2 из 2');
+    await expect(jobs.getByRole('link', { name: /25.*Тест карта.*1 шт/ })).toHaveAttribute('href', '/cut?job=562&result=3');
+    await expect(jobs.getByRole('link', { name: /31.*Тест ЧПУ.*1 шт/ })).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(jobs.getByText('Тест карта')).toHaveCSS('color', hdfInk);
+    await expect(sets.getByRole('link', { name: /Тест лист.*2 шт/ })).toHaveAttribute('href', '/bazis-cut/989');
+    await expect(sets.getByRole('link', { name: /Тест добор.*1 шт/ })).toHaveAttribute('href', '/bazis-cut/990');
+    await expect(child.nth(1)).toContainText('Без ЧПУ 1 шт.');
+    await expect(child.nth(1)).toContainText('Убрано из корзины');
+    await expect(child.first()).not.toContainText('Тест основное задание');
+    await expect(table.locator('tr[data-row-key="1"]')).not.toContainText('Тест карта');
     await expect(child.nth(1).locator('[data-hdf-column="bazis_cut_sets"] a')).toHaveText('Тест набор');
     await expect(child.first().locator('[data-hdf-column="detail_cost"]')).toHaveText('—');
     await page.mouse.move(50, 90);
     await table.screenshot({ path: test.info().outputPath('hdf-cut.png') });
+    await table.getByRole('button', { name: /распределение по раскроям/i }).click();
+    await expect(jobs.getByRole('link')).toHaveCount(2);
+    await toggle.click();
+    await expect(table.getByText('Тест карта')).toHaveCount(0);
+    await expect(table.getByText('Тест добор')).toHaveCount(0);
+    await toggle.click();
     await page.goto('/orders/edit/19', { waitUntil: 'domcontentloaded' });
     const editor = page.locator('.order-details-table');
     await expect(editor.getByRole('button', { name: /ХДФ позиции №4/ })).toBeVisible({ timeout: 45000 });
+    const expanded = editor.locator('tr.order-hdf-child').first();
+    await expect(expanded.locator('[data-hdf-column="cut_job"] a')).toHaveCount(2);
+    await expect(expanded.locator('[data-hdf-column="bazis_cut_sets"] a')).toHaveCount(2);
     const archived = editor.locator('td[data-order-detail-column-key="milling_type_id"]').nth(3);
     await expect(archived).toHaveText('Тест архив');
     await archived.dblclick();
@@ -245,15 +279,17 @@ test.describe('ХДФ в деталях заказа', () => {
 
   test('shows the same ХДФ and its own cut in the phone layout', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await setup(page);
+    await setup(page, 'workbench', true);
     const button = page.getByRole('button', { name: 'Развернуть ХДФ позиции №1' });
     await page.goto('/orders/show/15', { waitUntil: 'domcontentloaded' });
     await button.click({ timeout: 90000 });
     const child = page.locator('.order-hdf-mobile');
     await expect(child).toContainText('479 × 279 мм');
     await expect(child).toHaveCSS('color', hdfInk);
-    await expect(child.locator('a')).toHaveCSS('color', hdfInk);
-    await expect(child.locator('a')).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(child.locator('a')).toHaveCount(4);
+    await expect(child.locator('a').first()).toHaveCSS('color', hdfInk);
+    await expect(child.getByRole('link', { name: /Тест ЧПУ/ })).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(child.getByRole('link', { name: /Тест лист/ })).toHaveAttribute('href', '/bazis-cut/989');
     await expect(page.getByRole('button', { name: /ХДФ позиции №3/ })).toHaveCount(0);
   });
 

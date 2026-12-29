@@ -239,7 +239,7 @@ export class CutController {
 
   @ApiOperation({
     operationId: 'listOrderCutDistribution',
-    summary: 'Quantities of order details placed on current regular cut sheets, oldest jobs first',
+    summary: 'Quantities of ordinary and HDF details on current regular cut sheets, oldest jobs first',
   })
   @Get('order-distribution')
   async orderDistribution(

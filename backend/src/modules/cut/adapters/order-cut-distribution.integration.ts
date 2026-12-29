@@ -43,8 +43,10 @@ describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', (
       CREATE TABLE cut_result_archive_state (cut_job_id bigint, result_no int);
       CREATE TABLE cut_result_sheet_map (cut_result_sheet_map_id bigint PRIMARY KEY, cut_result_id bigint, is_effective boolean);
       CREATE TABLE cut_result_placement (cut_result_sheet_map_id bigint, cut_result_id bigint, cut_job_id bigint,
-        order_id bigint, order_detail_id bigint);
-      CREATE TABLE cut_job_item (cut_job_id bigint, order_id bigint, order_detail_id bigint, is_active boolean, qty int);
+        order_id bigint, order_detail_id bigint, order_hdf_detail_id bigint);
+      CREATE TABLE order_hdf_details (order_hdf_detail_id bigint PRIMARY KEY, order_id bigint, delete_flag boolean);
+      CREATE TABLE cut_job_item (cut_job_id bigint, order_id bigint, order_detail_id bigint, is_active boolean, qty int, order_hdf_detail_id bigint);
+      INSERT INTO order_hdf_details VALUES (1,7,false),(2,7,false),(3,7,true),(4,8,false);
       INSERT INTO orders VALUES (7,'Тест'), (8,'Тест другой');
       INSERT INTO order_details (detail_id,order_id,delete_flag) VALUES (1,7,false),(2,7,false),(3,7,true),(4,8,false);
       INSERT INTO cut_job (cut_job_id,current_cut_result_id,name,source_display_number,created_at) VALUES
@@ -71,6 +73,12 @@ describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', (
       INSERT INTO cut_result_placement VALUES
         (111,111,11,7,1),(111,111,11,7,2),(1000,111,11,7,1),(111,111,11,7,NULL),
         (111,111,11,7,3),(111,111,11,7,4),(111,111,11,8,4),(111,111,11,8,1);
+      -- Same numeric keys for different kinds, including a job with only the ordinary item active.
+      INSERT INTO cut_result_placement SELECT cut_result_id,cut_result_id,cut_job_id,7,NULL,1 FROM cut_result WHERE cut_job_id<>10;
+      INSERT INTO cut_result_placement VALUES
+        (91,91,9,7,NULL,1),(111,111,11,7,NULL,2),(1000,111,11,7,NULL,1),
+        (111,111,11,7,NULL,3),(111,111,11,7,NULL,4),(111,111,11,8,NULL,4),(111,111,11,8,NULL,1);
+      INSERT INTO cut_job_item VALUES (11,7,NULL,false,3,1),(11,7,NULL,true,1,2),(9,7,NULL,true,4,1);
       INSERT INTO cut_job_item VALUES (11,7,1,true,7),(11,7,1,false,9),(11,7,2,true,1),(9,7,1,true,1),(10,7,1,true,1);
     `);
   });
@@ -89,6 +97,15 @@ describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', (
       { orderDetailId: 1, cutJobId: 9, resultNo: 1, cutNumber: null, name: 'Тест два', quantity: 1, inBasket: true },
       { orderDetailId: 1, cutJobId: 10, resultNo: 1, cutNumber: null, name: 'Тест три', quantity: 1, inBasket: true },
       { orderDetailId: 2, cutJobId: 11, resultNo: 1, cutNumber: '03', name: 'Тест один', quantity: 1, inBasket: true },
+    ]);
+  });
+
+  it('keeps HDF placements and basket membership separate even when ordinary detail numbers overlap', async () => {
+    const { hdfPlacements } = await cuts.listOrderCutDistribution({ currentUser, orderId: 7 });
+    expect(hdfPlacements).toEqual([
+      { orderHdfDetailId: 1, cutJobId: 11, resultNo: 1, cutNumber: '03', name: 'Тест один', quantity: 1, inBasket: false },
+      { orderHdfDetailId: 1, cutJobId: 9, resultNo: 1, cutNumber: null, name: 'Тест два', quantity: 2, inBasket: true },
+      { orderHdfDetailId: 2, cutJobId: 11, resultNo: 1, cutNumber: '03', name: 'Тест один', quantity: 1, inBasket: true },
     ]);
   });
 

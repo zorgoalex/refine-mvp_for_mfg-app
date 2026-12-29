@@ -41,6 +41,7 @@ describe('order cut quantities', () => {
     const render = (available: boolean, fail: boolean) => (
       <StaticRouter location="/">
         <OrderCutColumn.Provider value={{
+          hdfJobs: undefined, awaitingDistribution: false,
           available, expanded: true, toggle: vi.fn(), latest: new Map(), rows: fail ? undefined : rows,
           isError: fail, visiblePlacements: undefined,
         }}>
@@ -74,6 +75,7 @@ describe('order cut quantities', () => {
     const render = (expanded: boolean) => (
       <StaticRouter location="/">
         <OrderCutColumn.Provider value={{
+          hdfJobs: undefined, awaitingDistribution: false,
           available: true, expanded, toggle: vi.fn(), latest, rows, isError: false, visiblePlacements: undefined,
         }}>
           <OrderCutCell detailId={1} />
@@ -96,6 +98,7 @@ describe('order cut quantities', () => {
     const render = (quantity: number, id: number, resultNo = 1) => (
       <StaticRouter location="/">
         <OrderCutColumn.Provider value={{
+          hdfJobs: undefined, awaitingDistribution: false,
           available: true, toggle: vi.fn(), expanded: false, latest: new Map([[1, ref(id, resultNo)]]),
           rows: orderCutBalances([{ detail_id: 1, quantity }], [job(1, 3), job(2, 2)]),
           isError: false, visiblePlacements: undefined,

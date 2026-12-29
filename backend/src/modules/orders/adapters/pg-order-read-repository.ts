@@ -1070,7 +1070,8 @@ export class PgOrderReadRepository
              cut.profile_is_active AS cut_job_profile_is_active,
              (SELECT jsonb_agg(jsonb_build_object(
                 'bazisCutSetId', s.bazis_cut_set_id,
-                'name', s.name
+                'name', s.name,
+                'quantity', d.quantity
               ) ORDER BY s.bazis_cut_set_id)
               FROM bazis_cut_set_details d
               JOIN bazis_cut_sets s ON s.bazis_cut_set_id = d.bazis_cut_set_id
@@ -1150,6 +1151,7 @@ export class PgOrderReadRepository
       requirements.rows,
       dowelingLinks.rows,
       groupLinks.rows.map(mapGroupLinkRow),
+      command.currentUser.permissions.includes('cut.view'),
       includeDeleted,
     );
     result.catalogLines = await readOrderCatalogLines(this.database, command.orderId);
@@ -1754,6 +1756,7 @@ function mapOrderDto(
   requirements: OrderRequirementRow[],
   dowelingLinks: OrderDowelingLinkRow[],
   groups: OrderGroupSummaryDto[],
+  canViewCut: boolean,
   includeDeleted: boolean = false,
 ): OrderDto {
   return {
@@ -1827,7 +1830,7 @@ function mapOrderDto(
       version: toNumber(row.version),
     },
     details: details.map(mapDetail),
-    hdfDetails: hdfDetails.map(mapHdfDetail),
+    hdfDetails: hdfDetails.map((part) => mapHdfDetail(part, canViewCut)),
     payments: payments.map(mapPayment),
     workshops: workshops.map(mapWorkshop),
     requirements: requirements.map(mapRequirement),
@@ -1964,7 +1967,7 @@ function mapDetail(row: OrderDetailRow) {
   };
 }
 
-function mapHdfDetail(row: OrderHdfDetailRow) {
+function mapHdfDetail(row: OrderHdfDetailRow, canViewCut: boolean) {
   return {
     id: toNumber(row.order_hdf_detail_id),
     orderId: toNumber(row.order_id),
@@ -1994,7 +1997,8 @@ function mapHdfDetail(row: OrderHdfDetailRow) {
     productionStatusLocked: row.production_status_locked === true,
     version: toNumber(row.version),
     cutJob: mapHdfCutJob(row),
-    bazisCutSets: mapBazisCutSetRefs(row.bazis_cut_sets),
+    // Set membership is part of the order. The editable set quantity requires cut.view.
+    bazisCutSets: mapBazisCutSetRefs(row.bazis_cut_sets, canViewCut),
   };
 }
 
@@ -2013,7 +2017,7 @@ function mapHdfCutJob(row: OrderHdfDetailRow) {
   };
 }
 
-function mapBazisCutSetRefs(value: unknown): Array<{ bazisCutSetId: number; name: string }> {
+function mapBazisCutSetRefs(value: unknown, includeQuantity = false): Array<{ bazisCutSetId: number; name: string; quantity?: number }> {
   if (!Array.isArray(value)) return [];
   return value
     .flatMap((entry) => {
@@ -2024,6 +2028,7 @@ function mapBazisCutSetRefs(value: unknown): Array<{ bazisCutSetId: number; name
       return [{
         bazisCutSetId,
         name: typeof candidate.name === 'string' ? candidate.name : '',
+        ...(includeQuantity && typeof candidate.quantity === 'number' && candidate.quantity > 0 ? { quantity: candidate.quantity } : {}),
       }];
     })
     .sort((left, right) => left.bazisCutSetId - right.bazisCutSetId);

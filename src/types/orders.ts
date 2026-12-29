@@ -143,7 +143,7 @@ export interface OrderHdfDetail {
   production_status_locked?: boolean;
   version: number;
   cut_job?: CutDetailLastReadyJobRef | null;
-  bazis_cut_sets?: Array<{ bazisCutSetId: number; name: string }>;
+  bazis_cut_sets?: Array<{ bazisCutSetId: number; name: string; quantity?: number }>;
 }
 
 // ============================================================================

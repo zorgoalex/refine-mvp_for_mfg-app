@@ -468,9 +468,13 @@ export interface CutOrderPlacement {
   inBasket: boolean;
 }
 
+export type CutOrderHdfPlacement = Omit<CutOrderPlacement, 'orderDetailId'> & { orderHdfDetailId: number };
+
 export interface CutOrderDistributionResponse {
   /** One entry per detail and current regular result, oldest job first for each detail. */
   placements: CutOrderPlacement[];
+  /** Absent on older servers. An empty array confirms no placements. */
+  hdfPlacements?: CutOrderHdfPlacement[];
 }
 
 export interface CutDetailLastReadyJobRef {

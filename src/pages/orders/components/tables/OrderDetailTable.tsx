@@ -87,7 +87,7 @@ import { OrderDetailsToolbar } from '../OrderDetailsToolbar';
 import type { CutDetailLastReadyJobRef } from '../../../../api/types/cutApi.types';
 import { CutJobVersionLines } from '../../CutJobVersionLines';
 import { OrderCutCell, OrderCutColumn, OrderCutColumnHeader } from '../../OrderCutColumn';
-import { useOrderCutColumn } from '../../useOrderCutColumn';
+import { useEditorHdfLinks, useOrderCutColumn } from '../../useOrderCutColumn';
 import { cutJobDeepLink } from '../../cutColumnHelpers';
 import { featureFlags } from '../../../../config/featureFlags';
 import { can } from '../../../../utils/permissions';
@@ -730,7 +730,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   groupingControls,
   toolbarActions,
 }, ref) => {
-  const { header, details, hdfDetails, updateDetail, deleteDetail, setDetailEditing } = useOrderFormStore();
+  const { header, details, hdfDetails: savedHdfDetails, isDirty, originalHeader, version, updateDetail, deleteDetail, setDetailEditing } = useOrderFormStore();
   // read when a row opens: cell handlers are memoized and would otherwise see the defaults of an earlier render
   const newRowDefaultsRef = useRef(newRowDefaults);
   newRowDefaultsRef.current = newRowDefaults;
@@ -763,6 +763,11 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const orderFormData = useOrderFormData();
   const useBackendReferences = orderFormData.enabled;
   const bazisCutLinkEnabled = featureFlags.bazisCut && can('cut.view');
+  const { settings: columnSettings, ready: columnsReady, loadSettings: loadColumnSettings, saveSettings: saveColumnSettings } = useOrderDetailColumnPreferences(
+    'orderEdit',
+    ORDER_DETAIL_EDIT_DEFAULT_ORDER,
+    ORDER_DETAIL_EDIT_COLUMN_DEFINITIONS,
+  );
   const bazisProjectLinkEnabled = featureFlags.useBackendBazis && can('bazis.view');
   const inventoryViewAllowed = featureFlags.inventory && can('inventory.view');
   const filmStockQuery = useQuery({
@@ -1135,6 +1140,17 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const millingReferences = useMemo(
     () => [...(archivedMillings?.data ?? []), ...(millings ?? [])],
     [millings, archivedMillings?.data],
+  );
+  // Session drafts omit both originalHeader and saved HDF. Recover only the
+  // display data, leaving the unsaved detail fields and dirty flags alone.
+  const restoreHdf = useMemo(() => isDirty && !originalHeader.order_id && !savedHdfDetails.length
+    && buildOrderHdfRows(realSortedDetails, [], millingReferences, true).size > 0,
+  [isDirty, originalHeader.order_id, savedHdfDetails.length, realSortedDetails, millingReferences]);
+  const hdfDetails = useEditorHdfLinks(
+    savedHdfDetails, header?.order_id, version,
+    columnsReady && ((bazisCutLinkEnabled && !columnSettings.hidden.includes('bazis_cut_sets'))
+      || (restoreHdf && !!cutJobByDetailId && !columnSettings.hidden.includes('cut_job'))),
+    restoreHdf,
   );
   const savedHdfRows = useMemo(
     () => buildOrderHdfRows(realSortedDetails, hdfDetails, millingReferences, true),
@@ -1897,11 +1913,6 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     });
   }, [form, recalcSum]);
 
-  const { settings: columnSettings, loadSettings: loadColumnSettings, saveSettings: saveColumnSettings } = useOrderDetailColumnPreferences(
-    'orderEdit',
-    ORDER_DETAIL_EDIT_DEFAULT_ORDER,
-    ORDER_DETAIL_EDIT_COLUMN_DEFINITIONS,
-  );
   const cutColumn = useOrderCutColumn({
     enabled: !!cutJobByDetailId && !columnSettings.hidden.includes('cut_job'),
     active: !cutRefsPending,

@@ -4,6 +4,7 @@ import { StaticRouter } from 'react-router-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authSession } from '../../api/authSession';
 import type { OrderDetail, OrderHdfDetail } from '../../types/orders';
+import { OrderCutColumn } from './OrderCutColumn';
 import { buildOrderHdfRows } from './hdfDetailRows';
 import { HdfCell, HdfChildRow, OrderHdfRows } from './OrderHdfRows';
 
@@ -16,7 +17,7 @@ function actor(id: string) {
 
 const detail = { detail_id: 7, temp_id: 91, detail_number: 1, milling_type_id: 1 } as OrderDetail;
 const part = {
-  source_order_detail_id: 7, status: 'ok', quantity: 1, hdf_height_mm: 100, hdf_width_mm: 200,
+  order_hdf_detail_id: 7, source_order_detail_id: 7, status: 'ok', quantity: 1, hdf_height_mm: 100, hdf_width_mm: 200,
   bazis_cut_sets: [{ bazisCutSetId: 9821, name: 'Тест набор' }],
   cut_job: { cutJobId: 9517, resultNo: 1, name: 'Тест ЧПУ', cutNumber: '9517' },
 } as OrderHdfDetail;
@@ -73,13 +74,37 @@ describe('remembered ХДФ rows', () => {
     expect(stored.size).toBe(0);
   });
 
-  it('recovers from bad storage, respects cut visibility and prioritizes a ready CNC job', async () => {
+  it('waits for placements and only falls back to the basket link on an old server or failed read', async () => {
+    const tree = (state: 'pending' | 'empty' | 'legacy' | 'failed') => (
+      <OrderCutColumn.Provider value={{
+        available: true, expanded: false, toggle: vi.fn(), latest: undefined, rows: undefined, visiblePlacements: undefined,
+        hdfJobs: state === 'empty' ? new Map() : undefined, isError: state === 'failed', awaitingDistribution: state === 'pending',
+      }}>
+        {card(1)}
+      </OrderCutColumn.Provider>
+    );
+    const hrefs = () => renderer.root.findAllByType('a').map((link) => link.props.href);
+    await act(async () => { renderer = create(tree('pending')); });
+    await click();
+    expect(hrefs()).toEqual(['/bazis-cut/9821']);
+    expect(JSON.stringify(renderer.toJSON())).toContain('Загрузка…');
+    await act(async () => renderer.update(tree('empty')));
+    expect(hrefs()).toEqual(['/bazis-cut/9821']);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('Загрузка…');
+    await act(async () => renderer.update(tree('legacy')));
+    expect(hrefs()).toEqual(['/cut?job=9517&result=1', '/bazis-cut/9821']);
+    await act(async () => renderer.update(tree('failed')));
+    expect(hrefs()).toEqual(['/cut?job=9517&result=1', '/bazis-cut/9821']);
+    expect(JSON.stringify(renderer.toJSON())).toContain('Нет данных');
+  });
+
+  it('recovers from bad storage, shows both independent links on older servers and respects cut visibility', async () => {
     stored.set('order-details:hdf:2:1', 'broken');
     await act(async () => { renderer = create(card(1)); });
     expect(states()).toEqual([false]);
     await click();
-    expect(renderer.root.findAllByType('a').map((link) => link.props.href)).toEqual(['/cut?job=9517&result=1']);
-    expect(renderer.root.findByType('a').children).toEqual(['Тест ЧПУ']);
+    expect(renderer.root.findAllByType('a').map((link) => link.props.href)).toEqual(['/cut?job=9517&result=1', '/bazis-cut/9821']);
+    expect(renderer.root.findAllByType('a')[0].children).toEqual(['Тест ЧПУ']);
     await act(async () => renderer.update(card(1, false, true, false)));
     expect(renderer.root.findAllByType('a').map((link) => link.props.href)).toEqual(['/bazis-cut/9821']);
     await act(async () => renderer.update(card(1, false, false)));

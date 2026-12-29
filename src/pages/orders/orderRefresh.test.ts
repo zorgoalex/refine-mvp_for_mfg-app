@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { OrderDetail } from '../../types/orders';
+import type { OrderDetail, OrderHdfDetail } from '../../types/orders';
 import {
   formatOrderRefreshSuccessMessage,
+  mergeHdfDocumentLinks,
   mergeOrderRefreshDetails,
   noteRequiresDoweling,
 } from './orderRefresh';
@@ -53,6 +54,23 @@ describe('order refresh draft merge', () => {
         bazis_projects: server.bazis_projects,
       }),
     ]);
+  });
+
+  it('refreshes HDF membership and edited quantities by HDF key without resetting a draft', () => {
+    const first = {
+      order_hdf_detail_id: 7, source_order_detail_id_snapshot: 2, production_status_id: 3, version: 5,
+      quantity: 2, status: 'ok', area_m2: 1, bazis_cut_sets: [{ bazisCutSetId: 55, name: 'Тест', quantity: 2 }],
+    } satisfies OrderHdfDetail;
+    const second = { ...first, order_hdf_detail_id: 2, source_order_detail_id_snapshot: 7 };
+    const saved = [
+      { ...second, bazis_cut_sets: [] },
+      { ...first, production_status_id: 1, bazis_cut_sets: [{ ...first.bazis_cut_sets[0], quantity: 4 }] },
+    ];
+    expect(mergeHdfDocumentLinks([], saved)).toEqual(saved);
+    const next = mergeHdfDocumentLinks([first, second], saved);
+    expect(next[0]).toMatchObject({ production_status_id: 3, quantity: 2, version: 5, bazis_cut_sets: [{ quantity: 4 }] });
+    expect(next[1].bazis_cut_sets).toEqual([]);
+    expect(first.bazis_cut_sets[0].quantity).toBe(2);
   });
 
   it('forces doweling from the current draft note without clearing manual true', () => {

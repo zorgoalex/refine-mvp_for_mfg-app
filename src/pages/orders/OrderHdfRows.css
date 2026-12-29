@@ -85,6 +85,20 @@
   text-underline-offset: 2px;
 }
 
+:is(.order-hdf-child, .order-hdf-mobile) a.order-cut-pair {
+  display: flex;
+}
+
+:is(.order-hdf-child, .order-hdf-mobile) .order-cut-pair > :only-child {
+  white-space: normal;
+  font-weight: inherit;
+}
+
+:is(.order-hdf-child, .order-hdf-mobile) :is(.order-cut-name, .order-cut-total, .order-cut-missing, .order-cut-note),
+:is(.order-hdf-child, .order-hdf-mobile) .order-cut-pair > :last-child {
+  color: inherit;
+}
+
 .order-hdf-mobile {
   text-align: left;
   padding: 8px;

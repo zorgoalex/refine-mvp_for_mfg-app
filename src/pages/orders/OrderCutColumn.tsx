@@ -3,7 +3,7 @@ import React, { createContext, useContext, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
 import { cutJobDeepLink, cutJobVersionLabel } from './cutColumnHelpers';
 import { CutJobVersionLines } from './CutJobVersionLines';
-import { orderCutBalances, type useOrderCutColumn } from './useOrderCutColumn';
+import { orderCutBalances, type CutRow, type useOrderCutColumn } from './useOrderCutColumn';
 import './OrderCutColumn.css';
 
 // Both Ant tables memoize column titles and cells. Subscribe to live quantities and refs here
@@ -61,10 +61,14 @@ export function OrderCutCell({ detailId, nameFontSize, draftQuantity }: {
     );
   }
 
-  const missing = row.target - row.assigned;
+  return <OrderCutBreakdown row={row} />;
+}
+
+export function OrderCutBreakdown({ row, missingLabel = 'Без раскроя' }: { row: CutRow; missingLabel?: string }) {
+  const missing = row.target == null ? 0 : row.target - row.assigned;
   return (
     <div className="order-cut-breakdown">
-      {row.jobs.length > 0 && (row.jobs.length > 1 || missing !== 0) && (
+      {row.target != null && row.jobs.length > 0 && (row.jobs.length > 1 || missing !== 0) && (
         <div className="order-cut-total">{row.assigned} из {row.target}</div>
       )}
       {row.jobs.map((job) => (
@@ -82,7 +86,7 @@ export function OrderCutCell({ detailId, nameFontSize, draftQuantity }: {
           )}
         </div>
       ))}
-      {missing > 0 && <div className="order-cut-pair order-cut-missing">Без раскроя <span>{missing} шт.</span></div>}
+      {missing > 0 && <div className="order-cut-pair order-cut-missing">{missingLabel} <span>{missing} шт.</span></div>}
       {!row.jobs.length && !missing && '—'}
     </div>
   );

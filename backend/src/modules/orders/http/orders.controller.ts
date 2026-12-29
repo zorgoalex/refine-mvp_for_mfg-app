@@ -254,6 +254,50 @@ const orderDetailBazisCutSetRefSwaggerSchema = {
   },
 } as const;
 
+const orderHdfDetailResponseSwaggerSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'integer' },
+    orderId: { type: 'integer' },
+    sourceOrderDetailId: nullableIntegerSwaggerSchema,
+    sourceOrderDetailIdSnapshot: { type: 'integer' },
+    sourceDetailNumber: nullableIntegerSwaggerSchema,
+    sourceDetailName: nullableStringSwaggerSchema,
+    sourceHeightMm: nullableNumberSwaggerSchema,
+    sourceWidthMm: nullableNumberSwaggerSchema,
+    sourceQuantity: nullableNumberSwaggerSchema,
+    millingTypeId: nullableIntegerSwaggerSchema,
+    millingTypeName: nullableStringSwaggerSchema,
+    edgeMm: nullableNumberSwaggerSchema,
+    thresholdMm: nullableNumberSwaggerSchema,
+    hdfSheetMaterialTypeId: nullableIntegerSwaggerSchema,
+    hdfSheetMaterialName: nullableStringSwaggerSchema,
+    hdfHeightMm: nullableNumberSwaggerSchema,
+    hdfWidthMm: nullableNumberSwaggerSchema,
+    quantity: nullableNumberSwaggerSchema,
+    areaM2: { type: 'number' },
+    status: { type: 'string' },
+    configErrors: { type: 'array', items: { type: 'string' } },
+    configRevision: { type: 'integer' },
+    isStale: { type: 'boolean' },
+    productionStatusId: nullableIntegerSwaggerSchema,
+    productionStatusName: nullableStringSwaggerSchema,
+    productionStatusLocked: { type: 'boolean' },
+    version: { type: 'integer' },
+    cutJob: { ...orderDetailCutJobRefSwaggerSchema, nullable: true },
+    bazisCutSets: {
+      type: 'array',
+      items: {
+        ...orderDetailBazisCutSetRefSwaggerSchema,
+        properties: {
+          ...orderDetailBazisCutSetRefSwaggerSchema.properties,
+          quantity: { type: 'integer', minimum: 1, description: 'Количество ХДФ в наборе, доступно только с cut.view' },
+        },
+      },
+    },
+  },
+} as const;
+
 const orderDetailBazisProjectRefSwaggerSchema = {
   type: 'object',
   required: ['bazisProjectId', 'bazisRevisionId', 'revisionNo', 'name'],
@@ -634,6 +678,7 @@ const orderSwaggerSchema = {
   properties: {
     header: orderHeaderResponseSwaggerSchema,
     details: { type: 'array', items: orderDetailResponseSwaggerSchema },
+    hdfDetails: { type: 'array', items: orderHdfDetailResponseSwaggerSchema },
     catalogLines: { type: 'array', items: orderCatalogLineSwaggerSchema },
     payments: { type: 'array', items: orderPaymentResponseSwaggerSchema },
     workshops: { type: 'array', items: orderWorkshopResponseSwaggerSchema },

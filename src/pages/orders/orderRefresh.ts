@@ -1,4 +1,4 @@
-import type { OrderDetail } from '../../types/orders';
+import type { OrderDetail, OrderHdfDetail } from '../../types/orders';
 import type { OrderRefreshResponse } from '../../api/types/orderApi.types';
 
 const DOWELING_WORD_RE = /(^|[^\p{L}\p{N}_])присадка(?=$|[^\p{L}\p{N}_])/iu;
@@ -28,6 +28,25 @@ export function mergeOrderRefreshDetails(
           }
         : {}),
       doweling: noteRequiresDoweling(detail.note) || detail.doweling === true,
+    };
+  });
+}
+
+// Reconcile only document links. In particular, never replace draft status, dimensions or versions.
+export function mergeHdfDocumentLinks(
+  current: OrderHdfDetail[],
+  incoming: OrderHdfDetail[] | undefined,
+): OrderHdfDetail[] {
+  if (!incoming) return current;
+  // A restored session draft has no saved HDF snapshot to reconcile.
+  if (!current.length) return incoming;
+  const byId = new Map(incoming.map((part) => [part.order_hdf_detail_id, part]));
+  return current.map((part) => {
+    const saved = byId.get(part.order_hdf_detail_id);
+    return {
+      ...part,
+      cut_job: saved?.cut_job ?? null,
+      bazis_cut_sets: saved?.bazis_cut_sets ?? [],
     };
   });
 }

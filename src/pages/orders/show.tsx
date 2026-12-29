@@ -1863,7 +1863,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     orderDetailShowColumnDefinitions,
   );
   const cutColumn = useOrderCutColumn({
-    enabled: cutColumnEnabled && !isMobile && !showColumnSettings.hidden.includes('cut_job'),
+    enabled: cutColumnEnabled && (isMobile ? hdfRows.size > 0 : !showColumnSettings.hidden.includes('cut_job')),
+    hdfOnly: isMobile,
     active: !(isWorkbench && activeInfoPanel)
       && (orderRealtimeEnabled || fetchedCutJobMaps.loaded || !!fetchedCutJobMaps.initialReadFailed),
     orderId: record?.order_id,
@@ -4700,6 +4701,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               selectionWidth={cutSelectionShown ? 32 : 0} canLinkBazis={bazisCutLinkEnabled}
               mobile={isMobile} canViewCut={cutColumnEnabled}
             >
+            <OrderCutColumn.Provider value={cutColumn}>
             {isMobile ? (
               <DetailCardList rows={details} lookups={detailCardLookups} highlightDetailId={highlightDetail}
                 selectionEnabled={cutSelectMode} selectedIds={cutSelectedDetailIds}
@@ -4708,7 +4710,6 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                 bazisProjectLinkEnabled={bazisProjectLinkEnabled} />
             ) : (
             <TableTopScroll className="order-show-details-table-wrap" horizontalEdgeScrollButton horizontalBackScrollButton={isWorkbench}>
-            <OrderCutColumn.Provider value={cutColumn}>
             <CadFocus.Provider value={cadPlanning ? focusCad : null}>
             <MemoizedOrderShowTable
               renderVersion={orderShowDetailTableRenderVersion}
@@ -4838,9 +4839,9 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               }}
             />
             </CadFocus.Provider>
-            </OrderCutColumn.Provider>
             </TableTopScroll>
             )}
+            </OrderCutColumn.Provider>
             </OrderHdfRows>
           </div>
 

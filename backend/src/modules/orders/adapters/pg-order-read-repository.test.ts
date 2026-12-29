@@ -421,6 +421,20 @@ describe('PgOrderReadRepository', () => {
     });
   });
 
+  it('exposes the editable HDF set quantity only with cut.view, including permissionless internal reads', async () => {
+    const repo = new PgOrderReadRepository(createDatabase().service);
+    const read = async (permissions: CurrentUser['permissions']) => {
+      const order = await repo.getOrderById({ currentUser: { ...currentUser('42'), permissions }, orderId: 100 });
+      expect(order?.hdfDetails[0]).toMatchObject({ id: 901, sourceOrderDetailId: 200, quantity: 5 });
+      return order?.hdfDetails[0].bazisCutSets;
+    };
+    const set = { bazisCutSetId: 13, name: 'Тест ХДФ' };
+    expect(await read(['orders.view', 'cut.view'])).toEqual([{ ...set, quantity: 2 }]);
+    expect(await read(['orders.view'])).toEqual([set]);
+    expect(await read(['orders.view', 'cut.manage'])).toEqual([set]);
+    expect(await read([])).toEqual([set]);
+  });
+
   it('reads linked Basis-cut sets by direct/order and indirect/node provenance plus Basis projects', async () => {
     const database = createDatabase();
     const repository = new PgOrderReadRepository(database.service);
@@ -433,6 +447,9 @@ describe('PgOrderReadRepository', () => {
     const detailQuery = database.queries.find((query) => (
       query.text.includes('WITH linked_bazis_project_candidates AS MATERIALIZED')
     ))?.text ?? '';
+    const hdfQuery = database.queries.find((query) => query.text.includes('FROM order_hdf_details h'))?.text;
+    expect(hdfQuery).toContain('d.source_order_hdf_detail_id = h.order_hdf_detail_id');
+    expect(hdfQuery).toContain("'quantity', d.quantity");
     expect(detailQuery).toContain('FROM bazis_cut_set_details d');
     expect(detailQuery).toContain('d.source_order_detail_id = od.detail_id');
     expect(detailQuery).toContain('d.source_bazis_node_id = detail_map.node_id');
@@ -903,6 +920,13 @@ function createDatabase() {
         return { rows: [orderRow()] };
       }
 
+      if (text.includes('FROM order_hdf_details h')) {
+        return { rows: [{
+          order_hdf_detail_id: 901, order_id: 100, source_order_detail_id: 200, source_order_detail_id_snapshot: 200,
+          quantity: 5, status: 'ok', config_revision: 1, version: 1,
+          bazis_cut_sets: [{ bazisCutSetId: 13, name: 'Тест ХДФ', quantity: 2 }],
+        }] };
+      }
       if (text.includes('FROM order_details')) {
         return {
           rows: [

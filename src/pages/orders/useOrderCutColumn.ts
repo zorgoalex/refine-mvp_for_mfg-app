@@ -1,24 +1,41 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { cutApi } from '../../api/cutApi';
-import type { CutDetailLastReadyJobRef, CutOrderPlacement } from '../../api/types/cutApi.types';
+import { ordersApi } from '../../api/ordersApi';
+import type { OrderHdfDetail } from '../../types/orders';
+import type { CutDetailLastReadyJobRef, CutOrderHdfPlacement, CutOrderPlacement } from '../../api/types/cutApi.types';
 import { isWorkspaceOrdinaryReadActive, useKeepAlive } from '../../components/workspace/KeepAliveContext';
 import { useAppActivitySnapshot } from '../../performance/appActivityCoordinator';
 import { useAuthCacheNamespace } from '../../query/authCacheNamespace';
 import { useOrderLifecycleReadActive } from '../../query/orderLifecycleQueries';
 import { cutJobReadyAffects, subscribeCutJobReady } from '../cut/cutJobEvents';
+import { resolveOrderShowHdfDetails } from './orderShowHdfDetails';
 import { useOrderCutExpanded } from './useOrderCutExpanded';
 
 type Detail = { detail_id?: number | null; quantity?: number | null };
-type CutRow = {
-  target: number;
+type Placement = CutOrderPlacement | CutOrderHdfPlacement;
+export type CutRow<T extends Placement = Placement> = {
+  target: number | null;
   assigned: number;
-  jobs: Array<CutOrderPlacement & { excess: number }>;
+  jobs: Array<T & { excess: number }>;
 };
 
-/** Placements arrive in creation order. Allocate the remaining allowance independently for each detail. */
+// Jobs arrive in creation order. Never combine allowance across details or material kinds.
+function addPlacement<T extends Placement>(row: CutRow<T>, job: T) {
+  const remaining = row.target == null ? job.quantity : Math.max(0, row.target - row.assigned);
+  row.jobs.push({ ...job, excess: Math.max(0, job.quantity - remaining) });
+  row.assigned += job.quantity;
+}
+
+export function hdfCutBalance(target: number | null, jobs: readonly CutOrderHdfPlacement[]) {
+  const valid = target != null && Number.isSafeInteger(target) && target > 0;
+  const row: CutRow<CutOrderHdfPlacement> = { target: valid ? target : null, assigned: 0, jobs: [] };
+  for (const job of jobs) addPlacement(row, job);
+  return row;
+}
+
 export function orderCutBalances(details: readonly Detail[], placements: readonly CutOrderPlacement[]) {
-  const rows = new Map<number, CutRow>();
+  const rows = new Map<number, CutRow<CutOrderPlacement>>();
   for (const { detail_id: id, quantity } of details) {
     if (id && id > 0 && quantity != null && Number.isSafeInteger(quantity) && quantity >= 0) {
       rows.set(id, { target: quantity, assigned: 0, jobs: [] });
@@ -26,30 +43,78 @@ export function orderCutBalances(details: readonly Detail[], placements: readonl
   }
   for (const job of placements) {
     const row = rows.get(job.orderDetailId);
-    if (!row) continue;
-    const remaining = Math.max(0, row.target - row.assigned);
-    row.jobs.push({ ...job, excess: Math.max(0, job.quantity - remaining) });
-    row.assigned += job.quantity;
+    if (row) addPlacement(row, job);
   }
   return rows;
 }
 
+// Save, transfer and HDF recalculation omit protected set quantities. A new
+// store snapshot can have the same order version but different memberships.
+export function useEditorHdfLinks(
+  parts: OrderHdfDetail[], orderId: number | undefined, version: number, enabled: boolean, restoreHdf = false,
+) {
+  const scope = useAuthCacheNamespace('order-hdf-links');
+  const workspace = useKeepAlive();
+  const active = useOrderLifecycleReadActive();
+  const { documentVisible } = useAppActivitySnapshot();
+  const read = enabled && active && documentVisible && isWorkspaceOrdinaryReadActive(workspace);
+  const snapshot = useMemo(() => ({ parts, orderId, version, scope, enabled, restoreHdf }),
+    [parts, orderId, version, scope, enabled, restoreHdf]);
+  const [loaded, setLoaded] = useState<{ snapshot: typeof snapshot; parts: OrderHdfDetail[] }>();
+  useEffect(() => {
+    if (!read || loaded?.snapshot === snapshot || !orderId || !Number.isSafeInteger(orderId) || orderId < 1) return;
+    const recover = restoreHdf && !parts.length;
+    if (!recover && !parts.some((part) => part.bazis_cut_sets?.some((set) => set.quantity == null))) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void ordersApi.getById(orderId, { signal }).then((order) => {
+      if (signal.aborted || order.header.orderId !== orderId || order.version !== version) return;
+      if (recover) {
+        setLoaded({ snapshot, parts: resolveOrderShowHdfDetails(order) });
+        return;
+      }
+      const quantities = new Map<number, Map<number, number>>();
+      for (const part of order.hdfDetails ?? []) {
+        const sets = new Map<number, number>();
+        for (const set of part.bazisCutSets ?? []) {
+          if (set.quantity != null) sets.set(set.bazisCutSetId, set.quantity);
+        }
+        quantities.set(part.id, sets);
+      }
+      // Only enrich existing pairs. A supplemental read cannot restore
+      // removed links, replace a job or overwrite editable draft fields.
+      const enriched = parts.map((part) => ({
+        ...part,
+        bazis_cut_sets: part.bazis_cut_sets?.map((set) => ({
+          ...set, quantity: set.quantity ?? quantities.get(part.order_hdf_detail_id)?.get(set.bazisCutSetId),
+        })),
+      }));
+      setLoaded({ snapshot, parts: enriched });
+    }).catch(() => { /* Keep the saved membership links if quantities are unavailable. */ });
+    return () => controller.abort();
+  }, [read, orderId, version, parts, snapshot, loaded, restoreHdf]);
+  return loaded?.snapshot === snapshot ? loaded.parts : parts;
+}
+
 interface CutColumnOptions {
   enabled: boolean;
+  /** Phone cards display only the HDF breakdown, independent of the desktop preference. */
+  hdfOnly?: boolean;
   active?: boolean;
   orderId?: number | null;
   details: readonly Detail[];
   latest?: ReadonlyMap<number, CutDetailLastReadyJobRef>;
 }
 
-export function useOrderCutColumn({ enabled, active: panelActive = true, orderId, details, latest }: CutColumnOptions) {
+export function useOrderCutColumn({ enabled, hdfOnly = false, active: panelActive = true, orderId, details, latest }: CutColumnOptions) {
   const scope = useAuthCacheNamespace('order-cut-distribution');
   const workspace = useKeepAlive();
   const lifecycleActive = useOrderLifecycleReadActive();
   const { documentVisible } = useAppActivitySnapshot();
   const available = enabled && Number.isSafeInteger(orderId) && (orderId ?? 0) > 0;
   const active = available && panelActive && lifecycleActive && isWorkspaceOrdinaryReadActive(workspace) && documentVisible;
-  const { expanded, toggle } = useOrderCutExpanded(active);
+  const { expanded: showAll, toggle } = useOrderCutExpanded(active && !hdfOnly);
+  const expanded = !hdfOnly && showAll;
   const detailIds = useMemo(() => details.flatMap((d) => d.detail_id && d.detail_id > 0 ? [d.detail_id] : []), [details]);
   // A new current result must never inherit an old red marker. Include the latest refs supplied by
   // the existing order realtime stream, and refresh older jobs independently of the last one.
@@ -72,7 +137,8 @@ export function useOrderCutColumn({ enabled, active: panelActive = true, orderId
         for (;;) {
           changed.clear();
           const result = await cutApi.listOrderDistribution(orderId!, { signal });
-          if (signal?.aborted || !result.placements.some((p) => changed.has(p.cutJobId))) return result;
+          if (signal?.aborted || (!result.placements.some((p) => changed.has(p.cutJobId))
+            && !result.hdfPlacements?.some((p) => changed.has(p.cutJobId)))) return result;
         }
       } finally {
         if (pendingEvents.current === changed) pendingEvents.current = null;
@@ -93,7 +159,8 @@ export function useOrderCutColumn({ enabled, active: panelActive = true, orderId
       // Selecting a historical result can restore placements for an order that is
       // absent from both baskets and from the previously selected result.
       if (event.currentResultChanged !== true && !cutJobReadyAffects(event, { orderId, detailIds })
-        && !data?.placements.some((p) => p.cutJobId === event.cutJobId)) {
+        && !data?.placements.some((p) => p.cutJobId === event.cutJobId)
+        && !data?.hdfPlacements?.some((p) => p.cutJobId === event.cutJobId)) {
         pendingEvents.current?.add(event.cutJobId);
         return;
       }
@@ -103,10 +170,22 @@ export function useOrderCutColumn({ enabled, active: panelActive = true, orderId
     });
   }, [client, queryKey, read, orderId, detailIds, data]);
 
-  const placements = available && !isError ? data?.placements : undefined;
+  const placements = available && !hdfOnly && !isError ? data?.placements : undefined;
+  const hdfPlacements = available && !isError ? data?.hdfPlacements : undefined;
+  const hdfJobs = useMemo(() => {
+    if (!hdfPlacements) return undefined;
+    const byPart = new Map<number, CutOrderHdfPlacement[]>();
+    for (const job of hdfPlacements) {
+      const jobs = byPart.get(job.orderHdfDetailId);
+      if (jobs) jobs.push(job);
+      else byPart.set(job.orderHdfDetailId, [job]);
+    }
+    return byPart;
+  }, [hdfPlacements]);
   const rows = useMemo(() => placements && orderCutBalances(details, placements), [details, placements]);
   return useMemo(() => ({
-    available, expanded: available && expanded, toggle, latest, rows, isError,
+    available, expanded: available && expanded, toggle, latest, rows, hdfJobs, isError,
+    awaitingDistribution: available && !data && !isError,
     visiblePlacements: expanded && rows ? placements?.filter((p) => rows.has(p.orderDetailId)) : undefined,
-  }), [available, expanded, toggle, latest, rows, isError, placements]);
+  }), [available, expanded, toggle, latest, rows, hdfJobs, isError, placements, data]);
 }

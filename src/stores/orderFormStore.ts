@@ -125,7 +125,7 @@ export type OrderDetailInput = Omit<OrderDetail, 'temp_id' | 'detail_number'>
   // ========== UTILITY ==========
   reset: () => void;
   loadOrder: (order: OrderFormValues) => void;
-  applyOrderRefresh: (details: OrderDetail[], version: number) => void;
+  applyOrderRefresh: (details: OrderDetail[], version: number, hdfDetails?: OrderHdfDetail[]) => void;
   getFormValues: () => OrderFormValues;
     setDirty: (isDirty: boolean) => void;
     setInitializing: (isInitializing: boolean) => void;
@@ -791,10 +791,11 @@ const createOrderDraftStore = (orderKey: string, namespace: string): OrderDraftS
             'loadOrder'
           ),
 
-        applyOrderRefresh: (details, version) =>
+        applyOrderRefresh: (details, version, hdfDetails) =>
           set(
             (state) => ({
               details,
+              hdfDetails: hdfDetails ?? state.hdfDetails,
               version,
               header: { ...state.header, version },
             }),

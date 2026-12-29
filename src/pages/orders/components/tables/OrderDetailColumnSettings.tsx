@@ -127,9 +127,11 @@ export function useOrderDetailColumnPreferences(
     normalizeOrderDetailColumnSettings(defaultOrder, definitions, readCachedColumnSettings(cacheKey))
   ));
   const confirmed = useRef(settings);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     let alive = true;
+    setReady(false);
     const initialRevision = saveRevision.current;
     profileApi.getTableColumns({ force: false })
       .then((nextAll) => {
@@ -143,7 +145,8 @@ export function useOrderDetailColumnPreferences(
           confirmed.current = normalizeOrderDetailColumnSettings(defaultOrder, definitions, readCachedColumnSettings(cacheKey));
           setSettings(confirmed.current);
         }
-      });
+      })
+      .finally(() => { if (alive) setReady(true); });
     return () => {
       alive = false;
     };
@@ -179,7 +182,7 @@ export function useOrderDetailColumnPreferences(
     }
   }, [cacheKey, defaultOrder, definitions, tableKey]);
 
-  return { settings, loadSettings, saveSettings };
+  return { settings, ready, loadSettings, saveSettings };
 }
 
 function isAbortError(error: unknown): boolean {

@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom';
 import { currentPreferencesUserId } from '../../api/profileApi';
 import { authSession } from '../../api/authSession';
 import { formatNumber } from '../../utils/numberFormat';
+import { OrderCutBreakdown, OrderCutColumn } from './OrderCutColumn';
+import { hdfCutBalance } from './useOrderCutColumn';
 import { cutJobDeepLink } from './cutColumnHelpers';
 import { hdfCellText, hdfNumber, hdfStatus, type HdfRow } from './hdfDetailRows';
 import './OrderHdfRows.css';
@@ -155,37 +157,56 @@ export function HdfCell({ rowKey, withQuantity = false, editable }: {
   return <Toggle row={row}>{summary}</Toggle>;
 }
 
-function cutLinks(row: HdfRow, view: NonNullable<React.ContextType<typeof View>>) {
-  const ref = row.part?.cut_job;
-  const sets = row.part?.bazis_cut_sets;
+function cutLinks(
+  row: HdfRow,
+  view: NonNullable<React.ContextType<typeof View>>,
+  distribution: React.ContextType<typeof OrderCutColumn>,
+) {
+  const part = row.part;
+  if (!part) return {};
   const hasCut = view.mobile ? view.canViewCut : view.columns.some((column) => column.key === 'cut_job');
   const hasBazis = view.canLinkBazis && (view.mobile || view.columns.some((column) => column.key === 'bazis_cut_sets'));
-  // Show one accessible source. Prefer CNC when both are visible, but
-  // hiding its column must not hide an available Bazis set as well.
-  if (ref && hasCut) {
-    return {
-      // A legacy HDF cutNumber can be the internal ID. Link the named job
-      // directly to the saved result without exposing that ambiguous field.
-      cut: <Link to={cutJobDeepLink(ref)}>{ref.name?.trim() || 'Задание ЧПУ'}</Link>,
-    };
+  const sets = hasBazis ? part.bazis_cut_sets : undefined;
+  // Only an open HDF row gets a breakdown. The regular column's +/- controls ordinary details.
+  const jobs = hasCut ? distribution?.hdfJobs?.get(part.order_hdf_detail_id) : undefined;
+  let cut: React.ReactNode;
+  if (jobs?.length) {
+    const balance = hdfCutBalance(row.quantity, jobs);
+    cut = <OrderCutBreakdown row={balance} missingLabel="Без ЧПУ" />;
+  } else if (hasCut && distribution?.awaitingDistribution) {
+    cut = <span className="order-cut-note">Загрузка…</span>;
+  } else if (hasCut && !distribution?.hdfJobs && part.cut_job) {
+    // Older servers only supply a named reference. Its cutNumber may be an internal ID.
+    cut = <Link to={cutJobDeepLink(part.cut_job)}>{part.cut_job.name?.trim() || 'Задание ЧПУ'}</Link>;
   }
-  if (!sets?.length || !hasBazis) return {};
-  return {
-    bazis: sets.map((set) => (
-      <Link key={set.bazisCutSetId} to={`/bazis-cut/${set.bazisCutSetId}`}>{set.name?.trim() || 'Набор Базис-раскроя'}</Link>
-    )),
-  };
+  if (hasCut && distribution?.isError) {
+    cut = <>{cut}<span className="order-cut-note">Нет данных</span></>;
+  }
+  const bazis = sets?.length ? (
+    <div className="order-cut-breakdown">
+      {sets.map((set) => (
+        <div className="order-cut-entry" key={set.bazisCutSetId}>
+          <Link className="order-cut-pair" to={`/bazis-cut/${set.bazisCutSetId}`}>
+            <span>{set.name?.trim() || 'Набор Базис-раскроя'}</span>
+            {set.quantity != null && <span>{set.quantity} шт.</span>}
+          </Link>
+        </div>
+      ))}
+    </div>
+  ) : null;
+  return { cut, bazis };
 }
 
 // A sibling tr follows its parent through Ant sorting, grouping and paging.
 // It has no data-row-key, selection handlers, editors or contribution to totals.
 export function HdfChildRow({ rowKey }: { rowKey?: React.Key }) {
   const view = useContext(View);
+  const distribution = useContext(OrderCutColumn);
   const row = view?.rows.get(String(rowKey));
   if (!view || !row || !view.open(row)) return null;
   const status = hdfStatus(row);
   const material = row.part?.hdf_sheet_material_name?.trim() || 'ХДФ';
-  const { cut, bazis } = cutLinks(row, view);
+  const { cut, bazis } = cutLinks(row, view, distribution);
   const values: Record<string, React.ReactNode> = {
     detail_number: <span className="order-hdf-branch">↳</span>,
     detail_name: row.detail.detail_name || '—',

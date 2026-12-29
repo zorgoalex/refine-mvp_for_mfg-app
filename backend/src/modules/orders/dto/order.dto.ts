@@ -293,6 +293,7 @@ export interface OrderHdfDetailDto {
 export interface OrderDetailBazisCutSetRefDto {
   bazisCutSetId: number;
   name: string;
+  quantity?: number;
 }
 
 export interface OrderDetailBazisProjectRefDto {

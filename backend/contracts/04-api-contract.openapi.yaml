@@ -20827,7 +20827,7 @@ paths:
       tags:
         - CutJobs
       operationId: listOrderCutDistribution
-      summary: Placed quantities per order detail and current regular cut result
+      summary: Placed quantities per ordinary or HDF detail and current regular cut result
       security:
         - bearerAuth: []
       x-permission: cut.view
@@ -20857,6 +20857,21 @@ paths:
                       required: [orderDetailId, cutJobId, resultNo, cutNumber, name, quantity, inBasket]
                       properties:
                         orderDetailId: { type: integer, minimum: 1 }
+                        cutJobId: { type: integer, minimum: 1 }
+                        resultNo: { type: integer, minimum: 1 }
+                        cutNumber: { type: string, nullable: true }
+                        name: { type: string }
+                        quantity: { type: integer, minimum: 1 }
+                        inBasket:
+                          type: boolean
+                          description: Whether the placed detail still belongs to the job's active basket.
+                  hdfPlacements:
+                    type: array
+                    items:
+                      type: object
+                      required: [orderHdfDetailId, cutJobId, resultNo, cutNumber, name, quantity, inBasket]
+                      properties:
+                        orderHdfDetailId: { type: integer, minimum: 1 }
                         cutJobId: { type: integer, minimum: 1 }
                         resultNo: { type: integer, minimum: 1 }
                         cutNumber: { type: string, nullable: true }
@@ -31563,6 +31578,60 @@ components:
         order:
           $ref: '#/components/schemas/OrderDto'
 
+    OrderHdfDetailDto:
+      type: object
+      properties:
+        id: { type: integer }
+        orderId: { type: integer }
+        sourceOrderDetailId: { type: integer, nullable: true }
+        sourceOrderDetailIdSnapshot: { type: integer }
+        sourceDetailNumber: { type: integer, nullable: true }
+        sourceDetailName: { type: string, nullable: true }
+        sourceHeightMm: { type: number, nullable: true }
+        sourceWidthMm: { type: number, nullable: true }
+        sourceQuantity: { type: number, nullable: true }
+        millingTypeId: { type: integer, nullable: true }
+        millingTypeName: { type: string, nullable: true }
+        edgeMm: { type: number, nullable: true }
+        thresholdMm: { type: number, nullable: true }
+        hdfSheetMaterialTypeId: { type: integer, nullable: true }
+        hdfSheetMaterialName: { type: string, nullable: true }
+        hdfHeightMm: { type: number, nullable: true }
+        hdfWidthMm: { type: number, nullable: true }
+        quantity: { type: number, nullable: true }
+        areaM2: { type: number }
+        status: { type: string }
+        configErrors: { type: array, items: { type: string } }
+        configRevision: { type: integer }
+        isStale: { type: boolean }
+        productionStatusId: { type: integer, nullable: true }
+        productionStatusName: { type: string, nullable: true }
+        productionStatusLocked: { type: boolean }
+        version: { type: integer }
+        cutJob:
+          type: object
+          nullable: true
+          properties:
+            cutJobId: { type: integer }
+            resultNo: { type: integer }
+            cutNumber: { type: string }
+            name: { type: string }
+            paramProfileId: { type: integer, nullable: true }
+            profileName: { type: string, nullable: true }
+            profileIsActive: { type: boolean, nullable: true }
+        bazisCutSets:
+          type: array
+          items:
+            type: object
+            required: [bazisCutSetId, name]
+            properties:
+              bazisCutSetId: { type: integer, format: int64 }
+              name: { type: string }
+              quantity:
+                type: integer
+                minimum: 1
+                description: Количество ХДФ в наборе, доступно только с cut.view
+
     OrderDto:
       type: object
       required:
@@ -31583,6 +31652,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/OrderDetailDto'
+        hdfDetails:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderHdfDetailDto'
         catalogLines:
           type: array
           items:

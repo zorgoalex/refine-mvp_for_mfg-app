@@ -3534,7 +3534,8 @@ export class PgCutRepository implements CutRepositoryPort {
 
   async listOrderCutDistribution(query: OrderCutQuery): Promise<CutOrderDistributionResponseDto> {
     const { rows } = await this.database.query<{
-      order_detail_id: string | number;
+      order_detail_id: string | number | null;
+      order_hdf_detail_id: string | number | null;
       cut_job_id: string | number;
       result_no: string | number;
       source_display_number: string | number | null;
@@ -3544,13 +3545,15 @@ export class PgCutRepository implements CutRepositoryPort {
     }>(
       `
       WITH counts AS MATERIALIZED (
-        SELECT p.order_detail_id, p.cut_job_id, p.cut_result_id, count(*) AS quantity
+        SELECT p.order_detail_id, p.order_hdf_detail_id, p.cut_job_id, p.cut_result_id, count(*) AS quantity
         FROM cut_result_placement p
         JOIN cut_result_sheet_map s ON s.cut_result_sheet_map_id = p.cut_result_sheet_map_id AND s.is_effective
-        JOIN order_details od ON od.detail_id = p.order_detail_id AND od.order_id = p.order_id AND NOT od.delete_flag
+        LEFT JOIN order_details od ON od.detail_id = p.order_detail_id AND od.order_id = p.order_id AND NOT od.delete_flag
+        LEFT JOIN order_hdf_details h ON h.order_hdf_detail_id = p.order_hdf_detail_id AND h.order_id = p.order_id AND NOT h.delete_flag
         JOIN cut_job cj ON cj.cut_job_id = p.cut_job_id AND cj.current_cut_result_id = p.cut_result_id
         WHERE p.order_id = $1 AND cj.status = 'ready' AND cj.last_calc_basis IS NOT NULL
-        GROUP BY p.order_detail_id, p.cut_job_id, p.cut_result_id
+          AND (od.detail_id IS NOT NULL OR h.order_hdf_detail_id IS NOT NULL)
+        GROUP BY p.order_detail_id, p.order_hdf_detail_id, p.cut_job_id, p.cut_result_id
       ), jobs AS MATERIALIZED (
         -- Inspect the frozen group summaries once per selected result, never per placed piece.
         SELECT cr.cut_result_id, cr.result_no, ${ORDER_RESULT_IS_VACUUM_SQL} AS is_vacuum
@@ -3560,29 +3563,39 @@ export class PgCutRepository implements CutRepositoryPort {
           SELECT 1 FROM cut_result_archive_state a WHERE a.cut_job_id = cr.cut_job_id AND a.result_no = cr.result_no
         )
       )
-      SELECT c.order_detail_id, c.cut_job_id, j.result_no, cj.source_display_number, cj.name, c.quantity,
+      SELECT c.order_detail_id, c.order_hdf_detail_id, c.cut_job_id, j.result_no, cj.source_display_number, cj.name, c.quantity,
              EXISTS (
                SELECT 1 FROM cut_job_item i
-               WHERE i.cut_job_id = c.cut_job_id AND i.order_id = $1 AND i.order_detail_id = c.order_detail_id AND i.is_active
+               WHERE i.cut_job_id = c.cut_job_id AND i.order_id = $1 AND i.is_active
+                 AND (i.order_detail_id = c.order_detail_id OR i.order_hdf_detail_id = c.order_hdf_detail_id)
              ) AS in_basket
       FROM counts c
       JOIN jobs j ON j.cut_result_id = c.cut_result_id AND NOT j.is_vacuum
       JOIN cut_job cj ON cj.cut_job_id = c.cut_job_id
-      ORDER BY c.order_detail_id, cj.created_at, cj.cut_job_id
+      ORDER BY c.order_detail_id, c.order_hdf_detail_id, cj.created_at, cj.cut_job_id
       `,
       [query.orderId],
     );
-    return {
-      placements: rows.map((row) => ({
-        orderDetailId: toNum(row.order_detail_id),
+    // The two kinds have independent numbering. Ordinary consumers (including
+    // the issues panel) must never see HDF quantities as ordinary placements.
+    const placements: CutOrderDistributionResponseDto['placements'] = [];
+    const hdfPlacements: NonNullable<CutOrderDistributionResponseDto['hdfPlacements']> = [];
+    for (const row of rows) {
+      const job = {
         cutJobId: toNum(row.cut_job_id),
         resultNo: toNum(row.result_no),
         cutNumber: normalizeCutJobDisplayNumber(row.source_display_number),
         name: row.name,
         quantity: toNum(row.quantity),
         inBasket: row.in_basket,
-      })),
-    };
+      };
+      if (row.order_hdf_detail_id != null) {
+        hdfPlacements.push({ orderHdfDetailId: toNum(row.order_hdf_detail_id), ...job });
+      } else if (row.order_detail_id != null) {
+        placements.push({ orderDetailId: toNum(row.order_detail_id), ...job });
+      }
+    }
+    return { placements, hdfPlacements };
   }
 
   /**
