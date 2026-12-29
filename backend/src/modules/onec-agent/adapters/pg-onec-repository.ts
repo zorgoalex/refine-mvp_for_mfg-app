@@ -825,6 +825,20 @@ export class PgOnecRepository {
     }));
   }
 
+  /**
+   * Milliseconds until the earliest pending event may be claimed: 0 — one is due already (it became due while the pass
+   * worked, or the pass took a full batch); null — none within the horizon.
+   */
+  async nextOutboxRetryInMs(horizonMs: number): Promise<number | null> {
+    const { rows } = await this.database.query<{ ms: string | null }>(
+      `SELECT ceil(extract(epoch FROM min(next_attempt_at) - now()) * 1000) AS ms FROM onec_outbox_events
+        WHERE status = 'pending' AND next_attempt_at <= now() + ($1::int * interval '1 millisecond')`,
+      [horizonMs],
+    );
+    const ms = rows[0]?.ms;
+    return ms === null || ms === undefined ? null : Math.max(0, Number(ms));
+  }
+
   async markOutboxProcessed(client: DatabaseClient, eventId: string, workerId: string): Promise<boolean> {
     const { rowCount } = await client.query(
       `UPDATE onec_outbox_events SET status = 'processed', processed_at = now(), locked_at = NULL, locked_by = NULL
@@ -832,6 +846,15 @@ export class PgOnecRepository {
       [eventId, workerId],
     );
     return (rowCount ?? 0) > 0;
+  }
+
+  /** Lets a claimed event go as it was: pending, with the same attempts and retry time (only the error is noted). */
+  async releaseOutboxEvent(eventId: string, workerId: string, error: string): Promise<void> {
+    await this.database.query(
+      `UPDATE onec_outbox_events SET status = 'pending', last_error = left($3, 500), locked_at = NULL, locked_by = NULL
+        WHERE event_id = $1 AND status = 'processing' AND locked_by = $2`,
+      [eventId, workerId, error],
+    );
   }
 
   async markOutboxRetry(eventId: string, workerId: string, error: string, maxAttempts: number): Promise<void> {

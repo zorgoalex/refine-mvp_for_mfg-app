@@ -96,6 +96,9 @@ export const onecWriteApi = {
   /** 1C nomenclature a film may be linked to, by name or code. */
   filmNomenclature: (search: string) =>
     httpClient.get<{ items: OnecWriteCandidate[] }>(backendApiPath(`/film-nomenclature?search=${encodeURIComponent(search)}`)),
+  /** The 1C nomenclature a linked film is linked to: name and code only. */
+  filmLinkedNomenclature: (filmId: number) =>
+    httpClient.get<{ item: { name: string; code: string | null } | null }>(backendApiPath(`/films/${filmId}/onec-nomenclature`)),
   linkFilm: (filmId: number, body: { refKey1c: string; expectedRefKey1c: string | null }, idempotencyKey: string) =>
     httpClient.put<{ filmId: number; refKey1c: string }>(backendApiPath(`/films/${filmId}/onec-nomenclature`), body, keyHeaders(idempotencyKey)),
 };

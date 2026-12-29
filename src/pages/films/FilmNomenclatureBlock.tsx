@@ -1,10 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Popconfirm, Select, Space, Typography, message } from 'antd';
 import { useGetIdentity } from '@refinedev/core';
 import { ApiError } from '../../api/apiError';
 import { onecWriteApi, type OnecWriteCandidate } from '../../api/onecWriteApi';
 import { OnecWritePanel } from '../../components/onecWrite/OnecWritePanel';
-import { counterpartyName, newWriteKey, onecWriteErrorMessage } from '../../components/onecWrite/onecWriteModel';
+import { counterpartyName, linkedNomenclatureText, newWriteKey, onecWriteErrorMessage } from '../../components/onecWrite/onecWriteModel';
 
 interface Props {
   filmId: number | null | undefined;
@@ -28,8 +28,19 @@ export const FilmNomenclatureBlock: React.FC<Props> = ({ filmId, refKey1c, isAli
   const epochRef = useRef(0);
   /** The key of a link whose answer was lost: the same choice again is the same command. */
   const keyRef = useRef<{ request: string; key: string } | null>(null);
-  if (!filmId || !can('references.manage')) return null;
   const linked = refKey1c ? refKey1c.toLowerCase() : null;
+  const allowed = Boolean(filmId) && can('references.manage');
+  /** What the film is linked to (name and code), read for the link it was asked for. */
+  const [linkedItem, setLinkedItem] = useState<{ ref: string; item: { name: string; code: string | null } | null } | null>(null);
+  useEffect(() => {
+    if (!allowed || !filmId || !linked) return undefined;
+    let current = true;
+    onecWriteApi.filmLinkedNomenclature(filmId)
+      .then(({ item }) => { if (current) setLinkedItem({ ref: linked, item }); })
+      .catch(() => { /* the plain «Связана» stays */ });
+    return () => { current = false; };
+  }, [allowed, filmId, linked]);
+  if (!filmId || !allowed) return null;
 
   const search = async (text: string) => {
     const epoch = ++epochRef.current; // only the latest search may fill the list
@@ -65,7 +76,7 @@ export const FilmNomenclatureBlock: React.FC<Props> = ({ filmId, refKey1c, isAli
   return (
     <Card size="small" title="Номенклатура 1С" style={{ marginTop: 12 }}>
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
-        <Typography.Text type={linked ? undefined : 'secondary'}>{linked ? 'Связана с номенклатурой 1С' : 'Не связана'}</Typography.Text>
+        <Typography.Text type={linked ? undefined : 'secondary'}>{linked ? linkedNomenclatureText(linkedItem?.ref === linked ? linkedItem.item : null, linked) : 'Не связана'}</Typography.Text>
         {isAlias ? <Alert type="info" showIcon message="Это дубль другой плёнки — связь с 1С хранится у основной." /> : null}
         {!linked && !isAlias ? (
           <Space wrap>

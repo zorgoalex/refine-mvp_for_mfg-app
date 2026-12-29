@@ -20,6 +20,7 @@ import { OnecCommandWakeups } from '../onec-agent/application/onec-command-wakeu
 import { OnecCommandsService } from '../onec-agent/application/onec-commands.service';
 import { OnecEtlRevocationService } from '../onec-agent/application/onec-etl-revocation.service';
 import { OnecMonitorService } from '../onec-agent/application/onec-monitor.service';
+import { OnecOutboxRelayKick } from '../onec-agent/application/onec-outbox-relay-kick';
 import type { OnecRuntimeConfig, OnecRuntimeConfigService } from '../onec-agent/onec-runtime-config.service';
 import { ClientCounterpartyRepository } from '../party-contacts/client-counterparty.repository';
 import type { SupplierOnecContactsService } from '../party-contacts/supplier-onec-contacts.service';
@@ -631,6 +632,69 @@ suite('ERP → 1C writes: a client and a film — isolated PostgreSQL', () => {
     expect(await filmRef(8)).toBeNull();
   });
 
+  it('the result of 1C is applied right after it is stored, without the monitor tick; the linked film names its nomenclature', async () => {
+    rights = [...FILM_PERMISSIONS];
+    expect(await films.linkedItem(7)).toBeNull();
+    // The wiring of the module: the command service asks, the monitor relays.
+    const kick = new OnecOutboxRelayKick();
+    const kicked = new OnecCommandsService(new PgOnecCommandRepository(db), new PgOnecRepository(db), new OnecAuditWriter(new PgOnecRepository(db)), wakeups,
+      runtime, new PgOnecEtlRepository(db), kick);
+    kick.listen(() => monitor.relaySoon());
+    try {
+      const created = await createFilm();
+      const commandId = await commandOf(created.intentId);
+      await kicked.result(agent, commandId, Buffer.from(JSON.stringify({ commandId, resultVersion: 1, status: 'succeeded', document: filmDocument(REF) })));
+      for (let i = 0; i < 100 && (await filmRef()) === null; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await filmRef()).toBe(REF);
+      expect(await intent(created.intentId)).toMatchObject({ state: 'succeeded' });
+      // the early relay asks the database when the earliest event that was put off may be tried again
+      const repo = new PgOnecRepository(db);
+      expect(await repo.nextOutboxRetryInMs(65000)).toBeNull();
+      await q(`UPDATE onec_outbox_events SET status = 'pending', next_attempt_at = now() + interval '3 seconds' WHERE event_type = 'onec.command.completed'`);
+      const wait = await repo.nextOutboxRetryInMs(65000);
+      expect(wait).toBeGreaterThan(2000);
+      expect(wait).toBeLessThanOrEqual(3000);
+      expect(await repo.nextOutboxRetryInMs(1000)).toBeNull(); // beyond the horizon: the tick's business
+      // already due (it became due while a pass worked): zero, not «nothing»
+      await q(`UPDATE onec_outbox_events SET next_attempt_at = now() - interval '1 second' WHERE event_type = 'onec.command.completed'`);
+      expect(await repo.nextOutboxRetryInMs(65000)).toBe(0);
+      // an early pass lets a failed event go exactly as it was
+      await q(`UPDATE onec_outbox_events SET status = 'processing', locked_by = 'w', attempts = 3, next_attempt_at = now() - interval '5 seconds' WHERE event_type = 'onec.command.completed'`);
+      const before = (await q(`SELECT event_id, next_attempt_at FROM onec_outbox_events WHERE event_type = 'onec.command.completed'`)).rows[0];
+      await repo.releaseOutboxEvent(String(before.event_id), 'w', 'lock wait');
+      expect((await q(`SELECT status, attempts, next_attempt_at, locked_by, last_error FROM onec_outbox_events WHERE event_id = $1`, [before.event_id])).rows[0])
+        .toEqual({ status: 'pending', attempts: 3, next_attempt_at: before.next_attempt_at, locked_by: null, last_error: 'lock wait' });
+      await q(`UPDATE onec_outbox_events SET status = 'processed' WHERE event_type = 'onec.command.completed'`);
+    } finally {
+      kick.listen(null);
+    }
+    // The 1C copy has not read the new item yet: the name and the code are those of ERP's own write.
+    expect(await films.linkedItem(7)).toEqual({ name: 'Лен светлый Алер', code: filmDocument(REF).code });
+    // The copy has it: its name and code, even when 1C renamed the item.
+    await item(REF, 'Лен светлый AL55 ; Алер');
+    expect(await films.linkedItem(7)).toMatchObject({ name: 'Лен светлый AL55 ; Алер' });
+    expect(await films.linkedItem(8)).toBeNull();
+    // a key in place of the name or the code (the copy or the answer of 1C) is never returned
+    await q(`UPDATE onec_etl_mirror_rows SET data = data || jsonb_build_object('Description', $1::text, 'Code', upper($1::text)) WHERE entity_code = 'items' AND lower(source_key) = $1`, [REF]);
+    expect(await films.linkedItem(7)).toEqual({ name: '—', code: null });
+    await q(`UPDATE onec_etl_mirror_rows SET data = data || jsonb_build_object('Description', 'Плёнка (' || $1::text || ')', 'Code', 'НФ-7') WHERE entity_code = 'items' AND lower(source_key) = $1`, [REF]);
+    expect(await films.linkedItem(7)).toEqual({ name: 'Плёнка', code: 'НФ-7' });
+    await q(`UPDATE onec_etl_mirror_rows SET data = data || jsonb_build_object('Description', 'Film_' || $1::text || 'x', 'Code', 'AL-7-') WHERE entity_code = 'items' AND lower(source_key) = $1`, [REF]);
+    expect(await films.linkedItem(7)).toEqual({ name: 'Filmx', code: 'AL-7-' });
+    // a row marked for deletion or a folder is not the linked item either (the same rule as the search and the link)
+    for (const flag of ['DeletionMark', 'IsFolder']) {
+      await q(`UPDATE onec_etl_mirror_rows SET data = data || jsonb_build_object($2::text, 'true') WHERE entity_code = 'items' AND lower(source_key) = $1`, [REF, flag]);
+      expect(await films.linkedItem(7)).toEqual({ name: 'Лен светлый Алер', code: filmDocument(REF).code });
+      await q(`UPDATE onec_etl_mirror_rows SET data = data - $2::text WHERE entity_code = 'items' AND lower(source_key) = $1`, [REF, flag]);
+    }
+    // an item that is gone from the base is not what the film is shown as linked to (the write below is used instead)
+    await q(`UPDATE onec_etl_mirror_rows SET missing_in_source_at = now() WHERE entity_code = 'items' AND lower(source_key) = $1`, [REF]);
+    expect(await films.linkedItem(7)).toEqual({ name: 'Лен светлый Алер', code: filmDocument(REF).code });
+    await q(`DELETE FROM onec_etl_mirror_rows WHERE entity_code = 'items'`);
+    await q(`UPDATE onec_write_intents SET result_facts = result_facts || jsonb_build_object('objectCode', $1::text) WHERE entity_id = 7`, [REF]);
+    expect(await films.linkedItem(7)).toEqual({ name: 'Лен светлый Алер', code: null });
+  });
+
   it('film: the same name in 1C refuses the creation (any case and spaces), whoever confirms', async () => {
     await item(REF, 'ЛЕН  светлый алер');
     rights = [...FILM_PERMISSIONS];
@@ -708,6 +772,10 @@ suite('ERP → 1C writes: a client and a film — isolated PostgreSQL', () => {
     rights = [...FILM_PERMISSIONS];
     await writes.resolve(created.intentId, { action: 'link', refKey1c: OTHER_REF }, await seen(created.intentId, 'needs_reconciliation', 1), filmUser, ctx());
     expect(await filmRef()).toBe(OTHER_REF);
+    // the write was closed by a person's «Связать» with another object: its approved name is not that object's name
+    expect(await films.linkedItem(7)).toEqual({ name: 'Совсем другая', code: '00-9' });
+    await q(`DELETE FROM onec_etl_mirror_rows WHERE entity_code = 'items' AND lower(source_key) = $1`, [OTHER_REF]);
+    expect(await films.linkedItem(7)).toBeNull();
     await q('DELETE FROM films WHERE film_id = 7'); // a finished write does not hold
   });
 

@@ -45,6 +45,7 @@ describe('ERP → 1C writes: routes', () => {
       .find((value) => Array.isArray(value) && value.some((entry) => typeof entry === 'string' && entry.includes('.')));
     expect(of('linkFilm')).toEqual(['references.manage']);
     expect(of('filmNomenclature')).toEqual(['references.manage']);
+    expect(of('filmLinkedNomenclature')).toEqual(['references.manage']);
     expect(of('createFilm')).toEqual(FILM);
     expect(of('create')).toEqual(CLIENT);
     expect(of('retry')).toEqual(['onec.write.request']);

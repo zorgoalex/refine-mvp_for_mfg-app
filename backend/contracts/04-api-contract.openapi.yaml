@@ -2770,6 +2770,20 @@ paths:
         '409': {description: 'ONEC_WRITE_IN_PROGRESS, ONEC_WRITE_ALREADY_LINKED, ONEC_WRITE_ALREADY_CREATED, ONEC_MIRROR_STALE, ONEC_WRITE_PAYLOAD_CHANGED, ONEC_WRITE_CANDIDATES_FOUND, ONEC_WRITE_SIMILAR_UNCONFIRMED, ONEC_WRITE_IDEMPOTENCY_CONFLICT, ONEC_WRITE_CHANGED'}
         '422': {description: 'VALIDATION_ERROR, IDEMPOTENCY_KEY_REQUIRED, ONEC_WRITE_NOT_READY, ONEC_WRITE_NOT_ENABLED, ONEC_WRITE_AGENT_AMBIGUOUS, ONEC_INTEGRATION_DISABLED'}
   /api/v1/films/{id}/onec-nomenclature:
+    get:
+      tags: [1C writes]
+      operationId: getFilmOnecNomenclature
+      summary: 'The 1C nomenclature a film is linked to: name and code'
+      description: 'For the film card. The item of the loaded 1C data (bases of active agents); while that data does not have the item yet, the name and the code of the creation from ERP that 1C confirmed. item is null when the film is not linked, does not exist, or nothing is known about the linked object. The 1C key is never returned.'
+      security: [{bearerAuth: []}]
+      x-permissions: [references.manage]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: The linked nomenclature, content: {application/json: {schema: {type: object, required: [item], properties: {item: {type: object, nullable: true, required: [name, code], properties: {name: {type: string}, code: {type: string, nullable: true}}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {description: 'VALIDATION_ERROR'}
     put:
       tags: [1C writes]
       operationId: setFilmOnecNomenclature

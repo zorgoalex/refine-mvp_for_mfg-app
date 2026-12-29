@@ -77,6 +77,12 @@ export class OnecWriteController {
     return { items: text.length >= 2 ? await this.films.search(text) : [] };
   }
 
+  @ApiOperation({ summary: 'The 1C nomenclature a film is linked to: its name and code (null — not linked or not known yet)' })
+  @Get('films/:id/onec-nomenclature') @RequirePermissions(['references.manage'])
+  async filmLinkedNomenclature(@Param('id') id: string) {
+    return { item: await this.films.linkedItem(parseId(id)) };
+  }
+
   @ApiOperation({ summary: 'Link a film to 1C nomenclature (Idempotency-Key required; compare-and-swap on the previous link)' })
   @Put('films/:id/onec-nomenclature') @RequirePermissions(['references.manage'])
   async linkFilm(@Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key: string | string[] | undefined, @Req() request: RequestWithCurrentUser) {

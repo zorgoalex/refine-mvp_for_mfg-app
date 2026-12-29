@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../api/apiError';
-import { counterpartyName, onecWriteErrorMessage, onecWriteExistsText, onecWriteStateText, onecWriteWillCreate } from './onecWriteModel';
+import { counterpartyName, linkedNomenclatureText, onecWriteErrorMessage, onecWriteExistsText, onecWriteStateText, onecWriteWillCreate } from './onecWriteModel';
 
 const REF = '0a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b';
 
@@ -27,6 +27,23 @@ describe('ERP → 1C write: what people see', () => {
     for (const type of ['client', 'film'] as const) {
       expect(onecWriteErrorMessage(new ApiError({ code: 'ONEC_WRITE_EXISTS_REFUSED', message: 'm', status: 409 } as never), type)).toContain('повторить нельзя');
     }
+  });
+
+  it('a linked film names its 1C nomenclature by name and code, never by the key', () => {
+    const REF_KEY = '0a1b2c3d-4e5f-4061-8a7b-9c0d1e2f3a4b';
+    expect(linkedNomenclatureText({ name: 'Плёнка Альфа', code: 'НФ-001' }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Плёнка Альфа», код НФ-001');
+    expect(linkedNomenclatureText({ name: 'Плёнка Альфа', code: null }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Плёнка Альфа»');
+    expect(linkedNomenclatureText({ name: REF_KEY, code: 'НФ-001' }, REF_KEY)).toBe('Связана с номенклатурой 1С: код НФ-001');
+    expect(linkedNomenclatureText({ name: '—', code: null }, REF_KEY)).toBe('Связана с номенклатурой 1С');
+    expect(linkedNomenclatureText(null, REF_KEY)).toBe('Связана с номенклатурой 1С');
+    // 1C answered with its key in place of the code (any case, another object's key too): it is not shown either
+    expect(linkedNomenclatureText({ name: 'Плёнка Альфа', code: REF_KEY.toUpperCase() }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Плёнка Альфа»');
+    expect(linkedNomenclatureText({ name: 'Плёнка Альфа', code: '11111111-2222-4333-8444-555555555555' }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Плёнка Альфа»');
+    expect(linkedNomenclatureText({ name: REF_KEY, code: REF_KEY }, REF_KEY)).toBe('Связана с номенклатурой 1С');
+    expect(linkedNomenclatureText({ name: `Плёнка (${REF_KEY})`, code: `НФ ${REF_KEY.toUpperCase()}` }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Плёнка», код НФ');
+    expect(linkedNomenclatureText({ name: `Film_${REF_KEY}x`, code: `A1${REF_KEY}9Z` }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Filmx», код A19Z');
+    // punctuation of a real code is not touched
+    expect(linkedNomenclatureText({ name: 'Плёнка (мат.) -', code: 'AL-7-' }, REF_KEY)).toBe('Связана с номенклатурой 1С: «Плёнка (мат.) -», код AL-7-');
   });
 
   it('«свяжите» is offered only while a found object is free', () => {

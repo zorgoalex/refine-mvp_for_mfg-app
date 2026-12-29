@@ -143,6 +143,23 @@ export function onecWriteExistsText(type: OnecWriteEntityType, found: ReadonlyAr
   return found.every((item) => item.linkedClientName || item.linkedFilmName) ? texts.existsTaken : texts.exists;
 }
 
+/** A 1C key anywhere in a text. */
+const UUID_SHAPED = /[\s_:;,([{-]*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[)}\]]?/gi;
+
+/** «Связана с …»: the name and the code of the 1C nomenclature when they are known, never its key. */
+export function linkedNomenclatureText(item: { name: string; code: string | null } | null | undefined, refKey1c: string): string {
+  if (!item) return 'Связана с номенклатурой 1С';
+  // Neither field may carry a 1C key: the key of this object or anything shaped like one.
+  const shown = (value: string | null) => {
+    const text = counterpartyName(value, refKey1c).replace(UUID_SHAPED, '').trim(); // a text without a key stays as it is
+    return text === '' || text === '—' ? null : text;
+  };
+  const name = shown(item.name);
+  const code = shown(item.code);
+  const parts = [name ? `«${name}»` : null, code ? `код ${code}` : null].filter(Boolean);
+  return parts.length > 0 ? `Связана с номенклатурой 1С: ${parts.join(', ')}` : 'Связана с номенклатурой 1С';
+}
+
 /** The state of a write in words (no ids). */
 export function onecWriteStateText(intent: Pick<OnecWriteIntent, 'state' | 'resultCode' | 'attemptStatus' | 'objectCode' | 'existsRefused'>): string {
   const reason = intent.resultCode ? RESULT_TEXT[intent.resultCode] ?? intent.resultCode : null;

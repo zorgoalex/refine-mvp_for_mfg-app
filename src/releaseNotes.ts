@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-29", title: "Создание в 1С: результат виден за секунды",
+    services: ["ERP"], repositories: ["repo_erp"],
+    changed: [
+      "После «Создать в 1С» карточка клиента и плёнки показывает результат через несколько секунд после ответа 1С, а не через минуту.",
+      "Связанная плёнка показывает название и код своей номенклатуры 1С.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-29", title: "Отправка любой записи в чат",
     services: ["ERP"], repositories: ["repo_erp"],
     added: [

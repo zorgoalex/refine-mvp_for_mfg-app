@@ -17,6 +17,7 @@ import { OnecEtlRevocationService } from './onec-etl-revocation.service';
 import { etlAutoResetDue, etlStall } from '../domain/onec-etl-stall';
 import { OnecCommandsService } from './onec-commands.service';
 import { OnecCommandCompletionHooks } from './onec-command-completion-hooks';
+import { OnecOutboxRelayKick } from './onec-outbox-relay-kick';
 
 /** Monitor events are system-initiated; one request/correlation id per tick. */
 function systemEventBase(now: Date) {
@@ -31,6 +32,19 @@ const OUTBOX_BATCH = 50;
 const OUTBOX_MAX_ATTEMPTS = 10;
 const OUTBOX_STALE_LOCK_MS = 10 * 60 * 1000;
 const WORKER_ID = `onec-monitor-${process.pid}`;
+/** Requests that come together (several results in a row) are relayed by one pass. */
+const RELAY_KICK_DELAY_MS = 50;
+/**
+ * The early relay could not finish its work — the monitor lock was held by another process, or an event failed in it and
+ * was let go untouched: it comes back after this pause, a few times, well inside one tick interval.
+ */
+const RELAY_LOCK_RETRY_MS = 2000;
+/** Passes owed to unfinished work after one request (events put off by a tick are waited for by their own retry time). */
+const RELAY_RETRY_PASSES = 5;
+/** A failed event becomes eligible by the database clock; the pass comes a little after. */
+const RELAY_RETRY_MARGIN_MS = 250;
+/** Only deadlines this near are waited for by the early relay; later ones belong to the tick. */
+const RELAY_RETRY_HORIZON_MS = 65_000;
 /** Source module of ERP's own `etl_reset` (idempotency keys are per source module). */
 const ETL_AUTO_RESET_SOURCE = 'onec-monitor';
 
@@ -46,6 +60,18 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private lastRetentionAt = 0;
+  private relayTimer: NodeJS.Timeout | null = null;
+  /** A relay was asked for while a tick or a relay was running: one more pass follows it. */
+  private relayAgain = false;
+  /** A tick came due while a relay was running: it runs right after the relay, not a whole interval later. */
+  private tickAgain = false;
+  private retryPassesLeft = 0;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private retryDueAt = 0;
+  private relaying = false;
+  /** Events the current early pass could not apply and let go. */
+  private earlyFailures = 0;
+  private stopped = false;
 
   constructor(
     @Inject(OnecRuntimeConfigService) private readonly runtime: OnecRuntimeConfigService,
@@ -59,6 +85,7 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
     @Optional() @Inject(OnecAlertNotifier) private readonly notifier?: OnecAlertNotifier,
     @Optional() @Inject(OnecCommandsService) private readonly commandsService?: OnecCommandsService,
     @Optional() @Inject(OnecCommandCompletionHooks) private readonly completionHooks?: OnecCommandCompletionHooks,
+    @Optional() @Inject(OnecOutboxRelayKick) private readonly relayKick?: OnecOutboxRelayKick,
   ) {}
 
   onModuleInit(): void {
@@ -66,15 +93,29 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
     if (!config.enabled || config.monitorOwner !== 'in_process') return;
     this.timer = setInterval(() => void this.tick(), config.monitorIntervalMs);
     this.timer.unref();
+    this.relayKick?.listen(() => this.relaySoon());
   }
 
   onModuleDestroy(): void {
+    this.stopped = true;
+    this.relayAgain = false;
+    this.tickAgain = false;
+    this.relayKick?.listen(null);
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.relayTimer) clearTimeout(this.relayTimer);
+    this.relayTimer = null;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
 
   async tick(now = new Date()): Promise<void> {
-    if (this.running) return;
+    if (this.running) {
+      // An overlapping tick is skipped as before; a tick delayed by a short relay is not lost.
+      if (this.relaying) this.tickAgain = true;
+      return;
+    }
+    this.tickAgain = false;
     this.running = true;
     try {
       await this.database.withAdvisoryLock('onec-agent-monitor', async () => {
@@ -101,7 +142,93 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`1C monitor tick failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.running = false;
+      this.relayIfAsked();
     }
+  }
+
+  /**
+   * Relays the outbox between ticks, right after an event that somebody waits for (the result of a business command: its
+   * owner learns the outcome in seconds, not at the next tick). The same loop flag and the same advisory lock as the tick,
+   * so there is still one relay at a time; anything it cannot do now is done by the tick.
+   */
+  relaySoon(): void {
+    this.retryPassesLeft = RELAY_RETRY_PASSES;
+    this.scheduleRelay(RELAY_KICK_DELAY_MS);
+  }
+
+  private scheduleRelay(delayMs: number): void {
+    if (this.stopped || this.relayTimer) return;
+    this.relayTimer = setTimeout(() => {
+      this.relayTimer = null;
+      void this.relayNow();
+    }, delayMs);
+    this.relayTimer.unref();
+  }
+
+  /**
+   * One more pass when the unfinished work becomes possible: its own timer, so a request that comes meanwhile (an
+   * immediate pass) does not cancel it. The earliest moment wins; the number of such passes after a request is bounded,
+   * and every one that is scheduled is run (right away, or as soon as the loop is free).
+   */
+  private scheduleRetry(delayMs: number): void {
+    if (this.stopped) return;
+    const dueAt = Date.now() + delayMs;
+    if (this.retryTimer) {
+      if (this.retryDueAt <= dueAt) return;
+      clearTimeout(this.retryTimer);
+    } else {
+      if (this.retryPassesLeft <= 0) return;
+      this.retryPassesLeft -= 1;
+    }
+    this.retryDueAt = dueAt;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.relayNow();
+    }, delayMs);
+    this.retryTimer.unref();
+  }
+
+  async relayNow(): Promise<void> {
+    if (this.stopped) return;
+    if (this.running) {
+      this.relayAgain = true; // run when the loop is free: nothing is dropped, no budget is spent on waiting
+      return;
+    }
+    this.running = true;
+    this.relaying = true;
+    let retryInMs: number | null = null;
+    this.earlyFailures = 0;
+    try {
+      // After the pass the database says when the earliest event that was put off (by this pass or an earlier one) may be
+      // tried again: every outstanding deadline is seen, not only those of this pass.
+      const done = await this.database.withAdvisoryLock('onec-agent-monitor', async () => {
+        await this.relayOutbox(true);
+        return { nextRetryInMs: await this.repository.nextOutboxRetryInMs(RELAY_RETRY_HORIZON_MS) };
+      });
+      // Another process held the lock and may have claimed before our event was committed: look again soon.
+      // An event let go by this pass is due at once; it is not hammered — the same pause as for a missed lock.
+      retryInMs = done === null || this.earlyFailures > 0 ? RELAY_LOCK_RETRY_MS : done.nextRetryInMs === null ? null
+        : done.nextRetryInMs === 0 ? RELAY_KICK_DELAY_MS : done.nextRetryInMs + RELAY_RETRY_MARGIN_MS;
+    } catch (error) {
+      this.logger.error(`1C outbox relay failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.running = false;
+      this.relaying = false;
+      if (retryInMs !== null) this.scheduleRetry(retryInMs);
+      this.relayIfAsked();
+    }
+  }
+
+  /** What was asked for while the loop was busy: first the tick that came due (it relays too), then one more relay. */
+  private relayIfAsked(): void {
+    if (this.stopped) return;
+    if (this.tickAgain) {
+      void this.tick(); // its end comes back here for a relay that is still owed
+      return;
+    }
+    if (!this.relayAgain) return;
+    this.relayAgain = false;
+    this.scheduleRelay(RELAY_KICK_DELAY_MS);
   }
 
   /** Episode journal ↔ onec_alerts (plan 2026-10-19 §2.2); a failure is logged and does not stop the tick. */
@@ -402,7 +529,12 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
     return removed;
   }
 
-  async relayOutbox(): Promise<number> {
+  /**
+   * `speculative` — the early pass between ticks: an event that fails in it is only let go, with its attempts and its retry
+   * time untouched, so the regular tick sees it exactly as if the early pass had never tried (the early relay may only
+   * make a result earlier, never later). The retry accounting belongs to the tick.
+   */
+  async relayOutbox(speculative = false): Promise<number> {
     const events = await this.repository.claimOutboxEvents(WORKER_ID, OUTBOX_BATCH, OUTBOX_STALE_LOCK_MS);
     let processed = 0;
     for (const event of events) {
@@ -418,7 +550,12 @@ export class OnecMonitorService implements OnModuleInit, OnModuleDestroy {
         processed += 1;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        await this.repository.markOutboxRetry(event.eventId, WORKER_ID, message, OUTBOX_MAX_ATTEMPTS);
+        if (speculative) {
+          this.earlyFailures += 1;
+          await this.repository.releaseOutboxEvent(event.eventId, WORKER_ID, message);
+        } else {
+          await this.repository.markOutboxRetry(event.eventId, WORKER_ID, message, OUTBOX_MAX_ATTEMPTS);
+        }
         this.logger.warn(`1C outbox event ${event.eventId} (${event.eventType}) failed: ${message}`);
       }
     }

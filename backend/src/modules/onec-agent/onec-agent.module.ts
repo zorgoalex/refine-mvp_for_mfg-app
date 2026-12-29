@@ -15,6 +15,7 @@ import { PgOnecAlertNotificationsRepository } from './adapters/pg-onec-alert-not
 import { OnecAlertsPort } from './application/onec-alerts-port';
 import { OnecAuditWriter } from './application/onec-audit';
 import { OnecCommandWakeups } from './application/onec-command-wakeups';
+import { OnecOutboxRelayKick } from './application/onec-outbox-relay-kick';
 import { OnecCommandsService } from './application/onec-commands.service';
 import { OnecEtlAdminService } from './application/onec-etl-admin.service';
 import { OnecJournalService } from './application/onec-journal.service';
@@ -66,6 +67,7 @@ import { OnecCommandCompletionHooks } from './application/onec-command-completio
     OnecPermissionsGuard,
     PgOnecCommandRepository,
     OnecCommandWakeups,
+    OnecOutboxRelayKick,
     OnecCommandsService,
     OnecCommandCompletionHooks,
     PgOnecEtlRepository,

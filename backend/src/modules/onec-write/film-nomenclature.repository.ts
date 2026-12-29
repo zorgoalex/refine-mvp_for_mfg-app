@@ -33,6 +33,9 @@ const ITEM_COLUMNS = `lower(m.source_key) AS ref, COALESCE(NULLIF(btrim(m.data->
 /** The comparison of 1C (`NAME_EXISTS`): the case and extra spaces do not matter. */
 const plainName = (expr: string) => `lower(btrim(regexp_replace(coalesce(${expr}, ''), '\\s+', ' ', 'g')))`;
 
+/** A 1C key anywhere in a text. */
+const KEY_SHAPED = /[\s_:;,([{-]*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[)}\]]?/gi;
+
 interface ItemRow { ref: string; name: string; code: string | null; film_name: string | null }
 const toItem = (row: ItemRow): NomenclatureItem => ({ refKey1c: row.ref, name: row.name, code: row.code, linkedFilmName: row.film_name });
 
@@ -71,6 +74,33 @@ export class FilmNomenclatureRepository {
           AND m.source_id IN (SELECT source_id FROM onec_agents WHERE status = 'active')
           AND (m.data->>'Description' ILIKE $1 ESCAPE '\\' OR m.data->>'Code' ILIKE $1 ESCAPE '\\')
         ORDER BY 2, 1 LIMIT 30`, [like])).rows.map(toItem);
+  }
+
+  /**
+   * What a linked film is linked to, in words. The item of the 1C copy; while the copy does not have it yet (created a
+   * moment ago, the next read brings it) — the name and the code of ERP's own creation that 1C confirmed (a write closed by
+   * a manual «Связать» names another object, so it is not used). Null: not linked or unknown.
+   */
+  async linkedItem(filmId: number): Promise<{ name: string; code: string | null } | null> {
+    const row = (await this.database.query<{ name: string | null; code: string | null }>(
+      `SELECT x.name, x.code FROM films f CROSS JOIN LATERAL (
+          (SELECT NULLIF(btrim(m.data->>'Description'), '') AS name, NULLIF(btrim(m.data->>'Code'), '') AS code, 0 AS ord
+             FROM onec_etl_mirror_rows m
+            WHERE ${LIVE_ITEM} AND lower(m.source_key) = f.ref_key_1c::text
+              AND m.source_id IN (SELECT source_id FROM onec_agents WHERE status = 'active')
+            ORDER BY m.source_id LIMIT 1)
+          UNION ALL
+          (SELECT NULLIF(btrim(i.approved_payload->>'name'), ''), NULLIF(btrim(i.result_facts->>'objectCode'), ''), 1
+             FROM onec_write_intents i
+            WHERE i.entity_type = 'film' AND i.entity_id = f.film_id AND i.state = 'succeeded' AND i.result_ref = f.ref_key_1c
+              AND i.result_facts->>'via' IN ('created', 'duplicate_key')
+            ORDER BY i.updated_at DESC LIMIT 1)) x
+        WHERE f.film_id = $1 AND f.ref_key_1c IS NOT NULL ORDER BY x.ord LIMIT 1`, [filmId])).rows[0];
+    if (!row) return null;
+    // Names and codes only: a value shaped like a 1C key (1C may answer with it in place of a code) never leaves the backend.
+    // The key goes with the separators that led to it; a text without a key is returned as it is.
+    const shown = (value: string | null) => (value === null ? null : value.replace(KEY_SHAPED, '').trim() || null);
+    return { name: shown(row.name) ?? '—', code: shown(row.code) };
   }
 
   /** The row of the copy is held until the commit. `sourceId` null — any base of an active agent (a manual link). */

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { ApiError } from '../../../common/errors/api-error';
 import type { DatabaseClient } from '../../../database/database.types';
@@ -21,6 +21,7 @@ import { buildOnecEvent } from '../domain/onec-events';
 import { OnecRuntimeConfigService } from '../onec-runtime-config.service';
 import { OnecAuditWriter, type OnecAgentContext, type OnecRequestContext } from './onec-audit';
 import { OnecCommandWakeups } from './onec-command-wakeups';
+import { OnecOutboxRelayKick } from './onec-outbox-relay-kick';
 
 /** Fallback poll while a long poll waits (a lost NOTIFY only delays delivery). */
 const FALLBACK_POLL_MS = 5000;
@@ -104,6 +105,7 @@ export class OnecCommandsService {
     @Inject(OnecCommandWakeups) private readonly wakeups: OnecCommandWakeups,
     @Inject(OnecRuntimeConfigService) private readonly runtime: OnecRuntimeConfigService,
     @Inject(PgOnecEtlRepository) private readonly etl: PgOnecEtlRepository,
+    @Optional() @Inject(OnecOutboxRelayKick) private readonly relayKick?: OnecOutboxRelayKick,
   ) {}
 
   // ------------------------------------------------------------------ enqueue (port)
@@ -506,6 +508,8 @@ export class OnecCommandsService {
       await this.incident(agent, 'result_conflict', `result_conflict:${commandId}`, { commandId, storedStatus: verdict.conflict });
       throw new ApiError(409, 'RESULT_CONFLICT', 'A different result is already stored for this command');
     }
+    // The result is committed: the owner of the command should not wait for the monitor's next tick to learn it.
+    this.relayKick?.request();
   }
 
   // ------------------------------------------------------------------ admin
