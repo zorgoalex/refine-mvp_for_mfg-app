@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { CloseOutlined, FullscreenOutlined, LinkOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons';
+import { BorderBottomOutlined, BorderTopOutlined, CloseOutlined, ColumnHeightOutlined, FullscreenOutlined, LinkOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from '@ant-design/icons';
 import { Button, Dropdown, type MenuProps } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { messengerApi } from '../../api/messengerApi';
@@ -20,6 +20,21 @@ const SIDEBAR_KEY = 'erp.messengerPanel.sidebar';
 /** Of the screen under the chat. */
 const VISIBLE_REST = 80;
 const KEYBOARD_STEP = 24;
+
+type Dock = 'full' | 'top' | 'bottom';
+const DOCKS: Record<Dock, { label: string; icon: React.ReactNode }> = {
+  full: { label: 'На всю высоту', icon: <ColumnHeightOutlined /> },
+  top: { label: 'Половина сверху', icon: <BorderTopOutlined /> },
+  bottom: { label: 'Половина снизу', icon: <BorderBottomOutlined /> },
+};
+const DOCK_KEY = 'erp.messengerPanel.dock';
+/** Half of a lower window has no room for a talk. */
+const HALF_MIN_WINDOW = 600;
+
+const storedDock = (): Dock => {
+  const value = localStorage.getItem(DOCK_KEY);
+  return value === 'top' || value === 'bottom' ? value : 'full';
+};
 
 const storedWidth = ({ key, usual }: (typeof LAYOUTS)['talk']) => Number(localStorage.getItem(key)) || usual;
 
@@ -43,6 +58,9 @@ export const MessengerPanel: React.FC = () => {
   const [widths, setWidths] = useState(() => ({ talk: storedWidth(LAYOUTS.talk), sidebar: storedWidth(LAYOUTS.sidebar) }));
   // the account knows better (MessengerFrame onSidebar), this is until it answers
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'false');
+  const [chosenDock, setChosenDock] = useState(storedDock);
+  const halfFits = useSyncExternalStore(onWindowResize, () => window.innerHeight >= HALF_MIN_WINDOW);
+  const dock = halfFits ? chosenDock : 'full';
   const windowWidth = useSyncExternalStore(onWindowResize, () => window.innerWidth);
   const sidebarFits = !isMobile && windowWidth >= LAYOUTS.sidebar.min + VISIBLE_REST;
   const mode = sidebar && sidebarFits ? 'sidebar' : 'talk';
@@ -55,9 +73,9 @@ export const MessengerPanel: React.FC = () => {
 
   const openPath = useCallback((path: string) => {
     navigate(path);
-    // on a phone the chat covers the whole screen
-    if (isMobile) close();
-  }, [close, isMobile, navigate]);
+    // on a phone the chat of the full height covers the whole screen
+    if (isMobile && dock === 'full') close();
+  }, [close, dock, isMobile, navigate]);
 
   useEffect(() => {
     if (!ready || !post) return;
@@ -81,6 +99,15 @@ export const MessengerPanel: React.FC = () => {
     messengerApi.updatePanel({ sidebar: !sidebar }).catch(() => undefined);
   };
 
+  const dockMenu: MenuProps = {
+    items: Object.entries(DOCKS).map(([key, { label, icon }]) => ({ key, label, icon })),
+    selectedKeys: [dock],
+    onClick: ({ key }) => {
+      setChosenDock(key as Dock);
+      localStorage.setItem(DOCK_KEY, key);
+    },
+  };
+
   const menu: MenuProps = {
     items: [{
       key: 'open',
@@ -95,7 +122,7 @@ export const MessengerPanel: React.FC = () => {
   };
 
   return (
-    <section aria-label="Чат" className="messenger-panel" hidden={!open} style={{ width: isMobile ? undefined : width }}>
+    <section aria-label="Чат" className="messenger-panel" data-dock={dock} hidden={!open} style={{ width: isMobile ? undefined : width }}>
       <div
         aria-label="Ширина чата"
         aria-orientation="vertical"
@@ -114,6 +141,7 @@ export const MessengerPanel: React.FC = () => {
         tabIndex={0}
       />
       <header className="messenger-panel__header">
+        <Button aria-label="Закрыть чат" icon={<CloseOutlined />} onClick={close} size="small" title="Закрыть" type="text" />
         {sidebarFits ? (
           <Button
             aria-label={sidebar ? 'Скрыть список чатов' : 'Показать список чатов'}
@@ -135,6 +163,17 @@ export const MessengerPanel: React.FC = () => {
         >
           <Button icon={<LinkOutlined />} size="small">Ссылка</Button>
         </Dropdown>
+        {halfFits ? (
+          <Dropdown menu={dockMenu} overlayClassName="messenger-panel__links" placement="bottomRight" trigger={['click']}>
+            <Button
+              aria-label={`Высота чата: ${DOCKS[dock].label.toLowerCase()}`}
+              icon={DOCKS[dock].icon}
+              size="small"
+              title="Высота и положение чата"
+              type="text"
+            />
+          </Dropdown>
+        ) : null}
         <Button
           aria-label="Открыть чат на весь экран"
           icon={<FullscreenOutlined />}
@@ -143,7 +182,6 @@ export const MessengerPanel: React.FC = () => {
           title="На весь экран"
           type="text"
         />
-        <Button aria-label="Закрыть чат" icon={<CloseOutlined />} onClick={close} size="small" title="Закрыть" type="text" />
       </header>
       <div className="messenger-panel__body">
         <MessengerFrame handle={frameRef} onActivity={refreshStatus} onOpenPath={openPath} onReadyChange={setReady} onSidebar={applySidebar} />
