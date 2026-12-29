@@ -114,11 +114,11 @@ test.describe('Calendar frontend', () => {
         expect(await card.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
         await expect(page.locator('.wb-cal-toolbar__period span')).toContainText('запланировано');
 
-        // номер — тёмно-голубой и на 20% крупнее; полоса этапов внизу; у пустых дней нет «отправить в чат»
+        // номер — тёмно-голубой и крупный; полоса этапов внизу; у пустых дней нет «отправить в чат»
         expect(await card.locator('.order-card__number').evaluate((element) => {
             const style = getComputedStyle(element);
             return [style.color, style.fontSize];
-        })).toEqual(['rgb(25, 118, 210)', '15.5px']);
+        })).toEqual(['rgb(25, 118, 210)', '17.8px']);
         await expect(card.locator('.order-card__stage-bar')).toHaveCount(1);
         // номер занимает всю ширину карточки и не переносится по буквам, даже рядом с размерами материалов
         expect(await page.locator('.order-card--wb .order-card__number').evaluateAll((numbers) => numbers.map((element) => {

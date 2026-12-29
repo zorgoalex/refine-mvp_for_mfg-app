@@ -9,6 +9,14 @@ test.use({ actionTimeout: 15_000,
   ...(process.env.PLAYWRIGHT_BASE_URL ? { baseURL: process.env.PLAYWRIGHT_BASE_URL } : {}),
 });
 
+/** The cell of the first row under a column: the set of columns depends on the order (the HDF one hides itself). */
+async function firstRowCell(grid: Locator, column: string): Promise<Locator> {
+  const headers = await grid.locator('thead th:not(.ant-table-selection-column)').allTextContents();
+  const index = headers.findIndex((header) => header.includes(column));
+  expect(index, `column «${column}»`).toBeGreaterThanOrEqual(0);
+  return grid.getByRole('gridcell').nth(index);
+}
+
 async function openImport(page: Page, mode: 'create' | 'edit' = 'create', prepare?: () => Promise<void>, savedDetail = false, uiVariant: 'legacy' | 'air' = 'legacy') {
   const db = createWorkflowMockDb();
   db.orders.push({ order_id: 501, order_name: 'Excel 501', client_id: 1, manager_id: 1,
@@ -292,7 +300,7 @@ for (const format of ['Excel', 'PDF']) {
     const dialog = await openImport(page);
     await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
     const grid = page.getByRole('grid', { name: 'Детали заказа, табличный режим' });
-    const noteCell = grid.getByRole('gridcell').nth(9);
+    const noteCell = await firstRowCell(grid, 'Примечание');
     await noteCell.dblclick();
     const note = noteCell.getByRole('textbox');
     await note.fill('Не терять ручной ввод');
@@ -309,8 +317,8 @@ test('Excel wizard saves a valid pending row before filling the following slots'
   const dialog = await openImport(page);
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   const grid = page.getByRole('grid', { name: 'Детали заказа, табличный режим' });
-  for (const [index, value] of [[1, '888'], [2, '400'], [3, '2'], [11, '100']] as const) {
-    const cell = grid.getByRole('gridcell').nth(index);
+  for (const [column, value] of [['Высота', '888'], ['Ширина', '400'], ['Кол-во', '2'], ['Цена за кв.м.', '100']] as const) {
+    const cell = await firstRowCell(grid, column);
     await cell.dblclick();
     const input = cell.getByRole('spinbutton');
     await expect(input).toBeVisible();

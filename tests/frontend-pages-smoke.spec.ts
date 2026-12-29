@@ -193,6 +193,11 @@ async function setupFrontendPageApiMocks(page: Page) {
         });
     });
 
+    // 204 — the server has the notification stream turned off.
+    await page.route(/\/api\/v1\/notifications\/stream$/, async (route) => {
+        await route.fulfill({ status: 204 });
+    });
+
     await page.route(/\/api\/v1\/notifications(?:\?.*)?$/, async (route) => {
         await route.fulfill({
             status: 200,
