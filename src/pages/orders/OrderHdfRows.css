@@ -41,6 +41,25 @@
   line-height: 1.15;
 }
 
+/* The summary is inside the toggle in view mode and beside it in the editor. */
+.order-hdf-toggle[aria-expanded="true"] > .order-detail-hdf-cell > span,
+.order-hdf-toggle[aria-expanded="true"] + .order-detail-hdf-cell > span {
+  color: #999;
+}
+
+.order-hdf-child, .order-hdf-mobile {
+  color: #b04b12;
+}
+
+[data-theme="dark"] :is(.order-hdf-child, .order-hdf-mobile) {
+  color: #f0a36b;
+}
+
+/* The dark table theme sets a text color on each cell with !important. */
+.ant-table-tbody > tr.order-hdf-child > td.ant-table-cell {
+  color: inherit !important;
+}
+
 .order-hdf-mobile, .ant-table-tbody > tr.order-hdf-child > td.ant-table-cell {
   background: var(--app-surface-muted);
   font-size: 12px;
@@ -56,12 +75,14 @@
 }
 
 .order-hdf-branch, .order-hdf-child [data-hdf-column="hdf_parameter_override_mm"] {
-  color: var(--evo-primary, #1677ff);
   font-weight: 600;
 }
 
 .order-hdf-child a, .order-hdf-mobile a {
   display: block;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .order-hdf-mobile {

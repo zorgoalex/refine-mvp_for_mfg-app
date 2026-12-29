@@ -59,8 +59,15 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(row(4).locator('.order-hdf-toggle')).toContainText('Нет расчёта');
     await expect(row(1)).toContainText('Тест рамка');
     const total = await table.locator('tfoot').first().innerText();
+    const size = first.locator('.order-detail-hdf-cell__size');
+    const originalColor = await size.evaluate((node) => getComputedStyle(node).color);
     await first.click();
     await expect(child).toHaveCount(1);
+    await expect(size).toHaveCSS('color', 'rgb(153, 153, 153)');
+    await expect(first.getByText('2 шт.')).toHaveCSS('color', 'rgb(153, 153, 153)');
+    await expect(row(2).locator('.order-detail-hdf-cell__size')).toHaveCSS('color', originalColor);
+    await expect(child.locator('[data-hdf-column="height"]')).toHaveCSS('color', 'rgb(176, 75, 18)');
+    await expect(child.locator('a')).toHaveCSS('color', 'rgb(176, 75, 18)');
     await expect(child).toContainText('ХДФ 3 мм');
     await expect(child.locator('[data-hdf-column="height"]')).toHaveText('479');
     await expect(child.locator('[data-hdf-column="width"]')).toHaveText('279');
@@ -77,6 +84,7 @@ test.describe('ХДФ в деталях заказа', () => {
     await page.screenshot({ path: test.info().outputPath('hdf-view.png') });
     await all.click();
     await expect(child).toHaveCount(0);
+    await expect(size).toHaveCSS('color', originalColor);
     await first.click();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(first).toHaveAttribute('aria-expanded', 'true', { timeout: 30000 });
@@ -95,6 +103,8 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(edit.locator('tr.order-hdf-child input, tr.order-hdf-child button')).toHaveCount(0);
     await edit.getByRole('button', { name: /все строки ХДФ/ }).click();
     await expect(edit.locator('tr.order-hdf-child')).toHaveCount(3);
+    await expect(edit.locator('.order-detail-hdf-cell__size').first()).toHaveCSS('color', 'rgb(153, 153, 153)');
+    await expect(edit.locator('.order-detail-hdf-cell--status').first()).toHaveCSS('color', 'rgb(153, 153, 153)');
     await expect.poll(() => edit.locator('.ant-table-body').evaluate((body) => body.scrollHeight - body.clientHeight))
       .toBeLessThanOrEqual(1);
     await page.screenshot({ path: test.info().outputPath('hdf-edit.png') });
@@ -237,6 +247,8 @@ test.describe('ХДФ в деталях заказа', () => {
     await button.click({ timeout: 90000 });
     const child = page.locator('.order-hdf-mobile');
     await expect(child).toContainText('479 × 279 мм');
+    await expect(child).toHaveCSS('color', 'rgb(176, 75, 18)');
+    await expect(child.locator('a')).toHaveCSS('color', 'rgb(176, 75, 18)');
     await expect(child.locator('a')).toHaveAttribute('href', '/cut?job=567&result=4');
     await expect(page.getByRole('button', { name: /ХДФ позиции №3/ })).toHaveCount(0);
   });
