@@ -68,7 +68,7 @@ function order(details: number): OrderFormData {
     totalAmount: 987654, discount: 0, finalAmount: 987654, paidAmount: 111111, prisadkaName: 'П-12', prisadkaDesignerName: 'Иванов',
     headerMaterial: null,
     details: Array.from({ length: details }, (_, index) => ({
-      detailId: index + 1, height: 700 + index, width: 400, quantity: 1, millingType: 'Фасад', edgeType: 'R3', film: index % 2 ? 'Белый' : 'Дуб',
+      detailId: index + 1, detailNumber: index + 1, height: 700 + index, width: 400, quantity: 1, millingType: 'Фасад', edgeType: 'R3', film: index % 2 ? 'Белый' : 'Дуб',
       material: 'МДФ 16', note: `Деталь-${index + 1}`, doweling: index === 0, millingCostPerSqm: 54321, detailCost: null,
     })),
     payments: [{ type: 'ТестКаспи', date: new Date('2026-10-02T00:00:00Z'), amount: 111111 }],
@@ -127,6 +127,18 @@ describe('order forms', () => {
     const excel = await generateOrderForm(order(60), 'order_excel', true);
     expect(excel.extension).toBe('xlsx');
     expect(excel.pages[0].subarray(0, 2).toString()).toBe('PK');
+  });
+
+  it('the Excel form keeps the position numbers of the order, gaps included', async () => {
+    const data = order(3);
+    data.details.forEach((detail, index) => { detail.detailNumber = [1, 2, 4][index]; });
+    const { default: ExcelJS } = await import('exceljs');
+    for (const form of ['order_excel', 'production_excel'] as const) {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load((await generateOrderForm(data, form, true)).pages[0] as never);
+      const sheet = workbook.worksheets[0];
+      expect([12, 13, 14].map((row) => sheet.getCell(`A${row}`).value)).toEqual([1, 2, 4]);
+    }
   });
 });
 

@@ -217,7 +217,7 @@ function columnValue(row: Row, key: string, financial: boolean): string {
   if (row.kind === 'blank') return '';
   const detail = row.detail;
   switch (key) {
-    case 'no': return String(row.ordinal);
+    case 'no': return String(row.number);
     case 'height': return detail.height === null ? '' : String(detail.height);
     case 'width': return detail.width === null ? '' : String(detail.width);
     case 'quantity': return String(detail.quantity);

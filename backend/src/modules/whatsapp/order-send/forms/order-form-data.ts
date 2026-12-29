@@ -26,6 +26,8 @@ export interface OrderFormData {
 
 export interface OrderFormDetail {
   detailId: number;
+  /** Position number in the order: every form shows it, whatever order the rows go in. */
+  detailNumber: number | null;
   height: number | null;
   width: number | null;
   quantity: number;
@@ -65,11 +67,11 @@ export async function readOrderFormData(tx: DatabaseClient, orderId: number): Pr
     FOR SHARE OF o`, [orderId])).rows[0];
   if (!header) return null;
   const details = (await tx.query<QueryResultRow & {
-    detail_id: string; height: string | null; width: string | null; quantity: string | null; note: string | null; doweling: boolean | null;
+    detail_id: string; detail_number: string | number | null; height: string | null; width: string | null; quantity: string | null; note: string | null; doweling: boolean | null;
     milling_cost_per_sqm: string | null; detail_cost: string | null; milling_type_name: string | null; edge_type_name: string | null;
     film_name: string | null; material_name: string | null;
   }>(`
-    SELECT od.detail_id, od.height, od.width, od.quantity, od.note, od.doweling, od.milling_cost_per_sqm, od.detail_cost,
+    SELECT od.detail_id, od.detail_number, od.height, od.width, od.quantity, od.note, od.doweling, od.milling_cost_per_sqm, od.detail_cost,
       mt.milling_type_name, et.edge_type_name, f.film_name, smt.name AS material_name
     FROM order_details od
     LEFT JOIN milling_types mt ON mt.milling_type_id = od.milling_type_id
@@ -110,6 +112,7 @@ export async function readOrderFormData(tx: DatabaseClient, orderId: number): Pr
     headerMaterial: header.material_name,
     details: details.map((row) => ({
       detailId: Number(row.detail_id),
+      detailNumber: num(row.detail_number),
       height: num(row.height),
       width: num(row.width),
       quantity: num(row.quantity) ?? 1,

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { OrderFormData, OrderFormDetail } from './order-form-data';
+import { resolveOrderExportDetailNumber } from './shared/excel/orderExcelBuilder';
 
 /** Layout shared by the PDF and the image forms: the same rows, numbers and texts as the print form. */
 // Column widths follow the print form (orderProductionPdf.ts colgroup, % of the table width).
@@ -8,12 +9,13 @@ export const COLUMN_PERCENTS = [3.06, 6.48, 6.36, 5.53, 4.36, 15.79, 4.36, 18.73
 export const HEADERS = ['№', 'Высота', 'Ширина', 'Кол-во', 'Площадь', 'Тип детали', 'Обкат', 'Примечание', 'Цена за кв.м.', 'Сумма', 'Пленка'];
 export const NUMERIC = new Set([0, 1, 2, 3, 4, 8, 9]);
 
-export type Row = { kind: 'detail'; ordinal: number; detail: OrderFormDetail } | { kind: 'blank' };
+/** `number` is the «№» of the row: the position number of the order, not a row counter. */
+export type Row = { kind: 'detail'; number: number; detail: OrderFormDetail } | { kind: 'blank' };
 
 /** Production layout groups details by film with a blank row between groups (as the print form). */
 export function rows(data: OrderFormData, financial: boolean): Row[] {
   const list = data.details;
-  if (financial) return list.map((detail, index) => ({ kind: 'detail', ordinal: index + 1, detail }));
+  if (financial) return list.map((detail, index) => ({ kind: 'detail', number: resolveOrderExportDetailNumber(detail.detailNumber, index + 1), detail }));
   const groups = new Map<string, OrderFormDetail[]>();
   for (const detail of list) {
     const key = detail.film?.trim() || '';
@@ -24,7 +26,10 @@ export function rows(data: OrderFormData, financial: boolean): Row[] {
   let ordinal = 0;
   ordered.forEach(([, group], index) => {
     if (index > 0) result.push({ kind: 'blank' });
-    for (const detail of group) result.push({ kind: 'detail', ordinal: (ordinal += 1), detail });
+    for (const detail of group) {
+      ordinal += 1;
+      result.push({ kind: 'detail', number: resolveOrderExportDetailNumber(detail.detailNumber, ordinal), detail });
+    }
   });
   return result;
 }
