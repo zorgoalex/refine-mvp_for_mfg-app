@@ -155,7 +155,8 @@ describe('order detail required numeric validation', () => {
     expect(orderFormSource).toContain('appendOrderDetailEmptyTailRowsForDisplay(');
     expect(tableSource).toContain('saveCurrentRow({ allowEmptyTailRow: true })');
     expect(tableSource).toContain('clearOrderDetailTailRowValues(currentRecord)');
-    expect(tableSource).toContain('countOrderDetailsWithRequiredEntryValues(details)');
+    expect(tableSource).toContain('const summaryDetails = hdfFilter.only ? realSortedDetails : details;');
+    expect(tableSource).toContain('countOrderDetailsWithRequiredEntryValues(summaryDetails)');
     expect(tableSource).toContain('scroll={{ x: tableScrollWidth, y: tableBodyScrollY }}');
     expect(tableSource).toContain("classes.push('order-detail-validation-error')");
     expect(tableSource).toContain('setValidationScrollTargetKey(firstInvalidRowKey)');

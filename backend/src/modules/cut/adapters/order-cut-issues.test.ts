@@ -52,8 +52,16 @@ describe('order cut issues', () => {
         { kind: 'deleted', orderDetailId: 7, detailNumber: 7, calculated: null, current: null },
       ],
     }, {
-      cutJobId: 1031, cutNumber: 'В-1031', name: 'Тест раскрой', isVacuum: true, requiresRecalc: true, issues: [],
+      cutJobId: 1031, cutNumber: '—', name: 'Тест раскрой', isVacuum: true, requiresRecalc: true, issues: [],
     }]);
+  });
+
+  it('prefixes a numbered vacuum job on an order card without using its internal id', async () => {
+    const { repo } = repository([
+      row({ cut_job_id: 1031, source_display_number: '412', is_vacuum: true, requires_recalc: true }),
+    ]);
+    const result = await repo.listOrderCutIssues({ currentUser, orderId: 11881 });
+    expect(result.jobs).toMatchObject([{ cutJobId: 1031, cutNumber: 'В-412' }]);
   });
 
   it('returns no jobs when every cut of the order matches its details', async () => {
