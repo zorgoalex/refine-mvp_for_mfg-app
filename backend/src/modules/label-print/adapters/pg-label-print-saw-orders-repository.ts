@@ -196,25 +196,27 @@ ${FOLDER_TARGETS}`,
     tx: Pick<DatabaseService, 'query'> = this.db): Promise<LabelPrintFolderLinks[]> {
     if (!folders.length || (!scope.sawOrders && !scope.cutSets)) return [];
     const result = await tx.query(
+// The view of the files in force is read once for the page: joined folder by folder it was built anew for each (20 ms a row).
       `WITH ev AS (
          SELECT k.station_id, k.order_folder FROM unnest($1::bigint[], $2::text[]) AS k(station_id, order_folder)
+       ), files AS MATERIALIZED (
+         SELECT e.station_id, e.order_folder, e.xbir_sha256 AS sha FROM ev JOIN label_print_events e USING (station_id, order_folder)
+          WHERE e.event_type = 'label_printed' AND e.xbir_sha256 IS NOT NULL
+         UNION
+         SELECT x.station_id, x.order_folder, m.item->'xbir'->>'sha256'
+           FROM ev JOIN label_print_xbir_reads x USING (station_id, order_folder) CROSS JOIN LATERAL jsonb_array_elements(x.maps) AS m(item)
+          WHERE m.item->'xbir'->>'sha256' IS NOT NULL
+       ), v AS MATERIALIZED (
+         SELECT DISTINCT sha256, bazis_saw_order_id FROM bazis_saw_order_cutting_files
+       ), h AS MATERIALIZED (
+         SELECT files.station_id, files.order_folder, count(DISTINCT t.id) AS n, CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
+           FROM files JOIN v ON v.sha256 = files.sha JOIN bazis_saw_orders o USING (bazis_saw_order_id)
+          CROSS JOIN LATERAL (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id) t
+          GROUP BY files.station_id, files.order_folder
        )
        SELECT ev.station_id AS "stationId", ev.order_folder AS "orderFolder",
-              CASE WHEN h.n = 0 THEN f.id ELSE h.id END AS "sawOrderId", c.id AS "cutSetId", c.name AS "cutSetName"
-         FROM ev
-         LEFT JOIN LATERAL (
-           SELECT count(DISTINCT t.id) AS n, CASE WHEN count(DISTINCT t.id) = 1 THEN min(t.id) END AS id
-             FROM (SELECT COALESCE(o.merged_into_order_id, o.bazis_saw_order_id) AS id
-                     FROM (SELECT e.xbir_sha256 AS sha FROM label_print_events e
-                            WHERE e.station_id = ev.station_id AND e.order_folder = ev.order_folder AND e.event_type = 'label_printed'
-                              AND e.xbir_sha256 IS NOT NULL
-                           UNION
-                           SELECT m.item->'xbir'->>'sha256'
-                             FROM label_print_xbir_reads x CROSS JOIN LATERAL jsonb_array_elements(x.maps) AS m(item)
-                            WHERE x.station_id = ev.station_id AND x.order_folder = ev.order_folder
-                              AND m.item->'xbir'->>'sha256' IS NOT NULL) files
-                     JOIN bazis_saw_order_cutting_files v ON v.sha256 = files.sha
-                     JOIN bazis_saw_orders o USING (bazis_saw_order_id)) t) h ON true${FOLDER_TARGETS}`,
+              CASE WHEN h.n IS NULL THEN f.id ELSE h.id END AS "sawOrderId", c.id AS "cutSetId", c.name AS "cutSetName"
+         FROM ev LEFT JOIN h USING (station_id, order_folder)${FOLDER_TARGETS}`,
       [folders.map((folder) => folder.stationId), folders.map((folder) => folder.orderFolder)]);
     return result.rows.map((row) => ({
       stationId: Number(row.stationId), orderFolder: String(row.orderFolder),
