@@ -82,6 +82,9 @@ PIN_RUNNING=0
 DANGLING=0
 REPOS=(erp-backend cad-service erp-cnc-telegram-worker)
 BUILD_STAGE_ROLE=backend-build-stage
+# Docker 29 with the containerd image store omits Parent for BuildKit images, and
+# `{{.Parent}}` then fails the whole inspect. This form prints an empty string.
+PARENT_FMT='{{with index . "Parent"}}{{.}}{{end}}'
 
 log() { printf 'prune-old-images: %s\n' "$*"; }
 die() { printf 'prune-old-images: %s\n' "$*" >&2; exit 1; }
@@ -197,7 +200,7 @@ remove_orphan_layers() {
     steps=$((steps + 1))
     if (( build_started )); then queue_orphan "$id"; return 0; fi
     # A layer that is already gone ends the walk; an inspect error is retried later.
-    meta="$(docker image inspect --format '{{.Parent}}|{{len .RepoTags}}|{{len .RepoDigests}}' "$id" 2>/dev/null)" \
+    meta="$(docker image inspect --format "$PARENT_FMT"'|{{len .RepoTags}}|{{len .RepoDigests}}' "$id" 2>/dev/null)" \
       || { image_missing "$id" || queue_orphan "$id"; return 0; }
     IFS='|' read -r parent tag_count digest_count <<<"$meta"
     [[ "$tag_count" == 0 && "$digest_count" == 0 ]] || return 0
@@ -239,13 +242,20 @@ for repo in "${REPOS[@]}"; do
   # All tags of the repo, newest image first:
   # "<ref>\t<full id>\t<created epoch>\t<parent id, empty if none>".
   rows=""
+  unreadable=""
   while IFS= read -r ref; do
     [[ -n "$ref" ]] || continue
-    # A tag that vanished meanwhile is simply ignored.
-    meta="$(docker image inspect --format '{{.Id}}|{{.Created}}|{{.Parent}}' "$ref" 2>/dev/null)" || continue
+    # A tag that vanished meanwhile is simply ignored. Any other failure may hide a
+    # pin, `local` or release tag of an image, so the whole repository is left alone.
+    meta="$(docker image inspect --format '{{.Id}}|{{.Created}}|'"$PARENT_FMT" "$ref" 2>/dev/null)" \
+      || { image_missing "$ref" || unreadable="$ref"; continue; }
     IFS='|' read -r image_id created_at parent_id <<<"$meta"
     rows+="$ref"$'\t'"$image_id"$'\t'"$(date -d "$created_at" +%s)"$'\t'"$parent_id"$'\n'
   done < <(docker images "$repo" --filter dangling=false --format '{{.Repository}}:{{.Tag}}')
+  if [[ -n "$unreadable" ]]; then
+    log "skip   $repo (docker inspect failed for $unreadable; nothing removed)"
+    continue
+  fi
   rows="$(sort -t$'\t' -k3,3nr <<<"$rows" | sed '/^$/d')"
   [[ -n "$rows" ]] || continue
 
@@ -327,8 +337,9 @@ if (( DANGLING )); then
       short="<none>@${short:0:12}"
       # An image that vanished meanwhile is simply ignored.
       meta="$(docker image inspect --format \
-        '{{.Created}}|{{len .RepoTags}}|{{len .RepoDigests}}|{{index .Config.Labels "app.erp.image-role"}}|{{.Parent}}' \
-        "$id" 2>/dev/null)" || continue
+        '{{.Created}}|{{len .RepoTags}}|{{len .RepoDigests}}|{{index .Config.Labels "app.erp.image-role"}}|'"$PARENT_FMT" \
+        "$id" 2>/dev/null)" \
+        || { image_missing "$id" || log "skip   $short (docker inspect failed)"; continue; }
       IFS='|' read -r created_at tag_count digest_count role parent <<<"$meta"
       created="$(date -d "$created_at" +%s)" || die "cannot parse the creation time of $short"
       if [[ "$role" != "$BUILD_STAGE_ROLE" ]]; then log "keep   $short (not a backend build stage)"

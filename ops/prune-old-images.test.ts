@@ -61,14 +61,20 @@ case "$1" in
     awk -F'\\t' -v repo="$2" '{ split($1, a, ":"); if (a[1] == repo) print $1 }' "$D/images.tsv"
     exit 0 ;;
   image)
+    # Docker 29 (containerd image store) has no Parent key for BuildKit images.
+    case "$4" in *'{{.Parent}}'*)
+      echo 'template parsing error: template: :1:23: executing "" at <.Parent>: map has no entry for key "Parent"' >&2
+      exit 1 ;;
+    esac
+    [ -f "$D/inspect-fails-for" ] && [ "$4" != '{{.Id}}' ] && grep -qxF "$5" "$D/inspect-fails-for" && exit 1
     if [ "$2" = inspect ] && [ "$4" = '{{.Id}}' ]; then
       [ -f "$D/layer-inspect-fails" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
-      { cut -f2 "$D/images.tsv"; cut -f1 "$D/dangling.tsv"; cut -f1 "$D/layers.tsv"; } | grep -qxF "$5" \\
+      { cut -f1,2 "$D/images.tsv" | tr '\\t' '\\n'; cut -f1 "$D/dangling.tsv"; cut -f1 "$D/layers.tsv"; } | grep -qxF "$5" \\
         || { echo "Error response from daemon: No such image: $5" >&2; exit 1; }
       echo "$5"
       exit 0
     fi
-    if [ "$2" = inspect ] && [ "$4" = '{{.Parent}}|{{len .RepoTags}}|{{len .RepoDigests}}' ]; then
+    if [ "$2" = inspect ] && [ "$4" = '{{with index . "Parent"}}{{.}}{{end}}|{{len .RepoTags}}|{{len .RepoDigests}}' ]; then
       out="$(awk -F'\\t' -v id="$5" '$1 == id {print $2 "|" $3 "|" $4}' "$D/layers.tsv")"
       [ -n "$out" ] || out="$(awk -F'\\t' -v id="$5" '$1 == id {print $6 "|" $3 "|" $4}' "$D/dangling.tsv")"
       [ -n "$out" ] || out="$(awk -F'\\t' -v id="$5" '$2 == id {print $4 "|1|0"; exit}' "$D/images.tsv")"
@@ -77,11 +83,12 @@ case "$1" in
       echo "$out"
       exit 0
     fi
-    if [ "$2" = inspect ] && [ "\${5#sha256:}" != "$5" ] && grep -q "^$5	" "$D/dangling.tsv"; then
+    if [ "$2" = inspect ] && [ "$4" = '{{.Created}}|{{len .RepoTags}}|{{len .RepoDigests}}|{{index .Config.Labels "app.erp.image-role"}}|{{with index . "Parent"}}{{.}}{{end}}' ]; then
+      grep -q "^$5	" "$D/dangling.tsv" || exit 1
       awk -F'\\t' -v id="$5" '$1 == id {print $2 "|" $3 "|" $4 "|" $5 "|" $6}' "$D/dangling.tsv"
       exit 0
     fi
-    if [ "$2" = inspect ]; then
+    if [ "$2" = inspect ] && [ "$4" = '{{.Id}}|{{.Created}}|{{with index . "Parent"}}{{.}}{{end}}' ]; then
       line="$(awk -F'\\t' -v ref="$5" '$1 == ref' "$D/images.tsv")"
       [ -n "$line" ] || exit 1
       printf '%s|%s|%s\\n' "$(cut -f2 <<<"$line")" "$(cut -f3 <<<"$line")" "$(cut -f4 <<<"$line")"
@@ -229,6 +236,34 @@ describe('prune-old-images.sh', () => {
     expect(result.stdout).toContain('keep   erp-backend:a5 (used by a container)');
     expect(result.stdout).toContain('keep   erp-backend:a6 (referenced by a release file)');
     expect(result.stdout).toContain('keep   cad-service:c8sha (local tag)');
+  });
+
+  it('leaves a repository alone when one of its tags cannot be inspected; other repositories are cleaned', () => {
+    // g5 is protected only by its fresh pin; losing sight of it must not cost the revision tag.
+    const pin = `erp-backend:pinned-${now - HOUR}-g5`;
+    const images = [
+      ...['g1', 'g2', 'g3', 'g4', 'g5'].map((sha, i) => backend(sha, 30 + i * 10)),
+      { ref: pin, id: 'sha256:g5', ageHours: 70 },
+      ...[1, 2, 3, 4].map((n) => ({ ref: `cad-service:c${n}`, id: `sha256:c${n}`, ageHours: 40 + n })),
+    ];
+    const { dir, root } = setup(images, []);
+    writeFileSync(resolve(dir, 'inspect-fails-for'), `${pin}\n`);
+    const result = run(dir, ['--root', root]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.rmi).toEqual(['rmi cad-service:c4']);
+    expect(result.stdout).toContain(`skip   erp-backend (docker inspect failed for ${pin}; nothing removed)`);
+  });
+
+  it('--dangling reports a build-stage leftover it could not inspect and keeps it', () => {
+    const { dir, root } = setup([], [], {}, [
+      { id: 'sha256:d1', ageHours: 48 },
+      { id: 'sha256:d2', ageHours: 48 },
+    ]);
+    writeFileSync(resolve(dir, 'inspect-fails-for'), 'sha256:d1\n');
+    const result = run(dir, ['--root', root, '--dangling']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.rmi).toEqual(['rmi sha256:d2']);
+    expect(result.stdout).toContain('skip   <none>@d1 (docker inspect failed)');
   });
 
   it('keeps images younger than the age window even outside the newest N', () => {
