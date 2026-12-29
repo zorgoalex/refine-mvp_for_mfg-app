@@ -40,6 +40,7 @@ import {
 import { notifyCutPdfTemplatesChanged } from '../../../api/cutPdfTemplateEvents';
 import type { LabelCustomExpressionNode, LabelFieldCatalogItem } from '../../../api/types/labelsApi.types';
 import { ApiError } from '../../../api/httpClient';
+import { isWorkspaceOrdinaryReadActive, useKeepAlive } from '../../../components/workspace/KeepAliveContext';
 import { can } from '../../../utils/permissions';
 import {
   DEFAULT_PARAM_FORM,
@@ -61,6 +62,7 @@ import {
   summarizeParams,
 } from './cutConfigHelpers';
 import { CutDefaultSettingsCard } from './CutDefaultSettingsCard';
+import { CutEngineVersion } from './CutEngineVersion';
 import { CutRenderStylesForm } from './CutRenderStylesForm';
 import { CustomFieldExpressionEditor, type CustomFieldAggregateSourceOption } from './CustomFieldExpressionEditor';
 import {
@@ -133,7 +135,21 @@ function isCutQuality(value: string | number): value is FreecutCutQuality {
  * onboarding: define sheet specs -> link materials -> eligibility surfaces
  * no_sheet_spec until done.
  */
-export const CutConfigTab: React.FC = () => {
+export const CutConfigTab: React.FC<{ active: boolean }> = ({ active }) => {
+  const workspace = useKeepAlive();
+  if (!can('cut.view')) {
+    return <Alert type="error" showIcon message="Недостаточно прав для конфигурации раскроя" />;
+  }
+  return (
+    <>
+      <Title level={4}>Раскрой</Title>
+      {active && isWorkspaceOrdinaryReadActive(workspace) && <CutEngineVersion />}
+      <CutConfigSettings />
+    </>
+  );
+};
+
+const CutConfigSettings: React.FC = () => {
   const canManage = can('cut.manage');
   const [config, setConfig] = useState<CutConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -309,17 +325,12 @@ export const CutConfigTab: React.FC = () => {
     [],
   );
 
-  if (!can('cut.view')) {
-    return <Alert type="error" showIcon message="Недостаточно прав для конфигурации раскроя" />;
-  }
   if (loading || !config) {
     return <Spin />;
   }
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
-      <Title level={4}>Раскрой</Title>
-
       <Tabs
         activeKey={activeInnerTabKey}
         onChange={(key) => setActiveInnerTabKey(key as CutConfigInnerTabKey)}
@@ -3403,7 +3414,7 @@ const ProfileModal: React.FC<ProfileModalProps> = ({ open, editing, onClose, onS
                   optionType="button"
                   buttonStyle="solid"
                   value={params.vacuum?.direction ?? 'optimal'}
-                  onChange={(e) => setField('vacuum', { direction: e.target.value as 'optimal' | 'width' | 'height' })}
+                  onChange={(e) => setField('vacuum', { ...params.vacuum, direction: e.target.value as 'optimal' | 'width' | 'height' })}
                   options={[
                     { value: 'optimal', label: 'Авто' },
                     { value: 'width', label: 'Вдоль' },

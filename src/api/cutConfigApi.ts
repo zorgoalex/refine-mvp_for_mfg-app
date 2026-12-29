@@ -76,6 +76,10 @@ export const cutConfigApi = {
     return httpClient.get<CutConfig>(apiRoutes.cutConfig.root);
   },
 
+  getEngineVersion(signal?: AbortSignal): Promise<{ version: string }> {
+    return httpClient.get<{ version: string }>(apiRoutes.cutConfig.engineVersion, { cache: 'no-store', signal });
+  },
+
   listPdfTemplateFields(): Promise<CutPdfFieldCatalogItem[]> {
     return httpClient.get<CutPdfFieldCatalogItem[]>(apiRoutes.cutConfig.pdfTemplateFields);
   },

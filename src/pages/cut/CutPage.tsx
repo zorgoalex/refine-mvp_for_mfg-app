@@ -30,6 +30,7 @@ import {
 } from '@ant-design/icons';
 import { useNavigation } from '@refinedev/core';
 import dayjs, { type Dayjs } from 'dayjs';
+import { humanNameError } from '@shared/human-name';
 import { CUT_RENDER_STYLE_MDF_BOARD_PREVIEW, CUT_RENDER_STYLE_VACUUM_TASK_PREVIEW } from '@shared/cut-render-style';
 import { cutApi } from '../../api/cutApi';
 import { cutConfigApi } from '../../api/cutConfigApi';
@@ -100,6 +101,8 @@ import {
 } from './cutLayoutGeometry';
 import type { CutAxisOrigin, ManualViolation } from './cutLayoutGeometry';
 import {
+  buildSuggestedCutName,
+  CUT_JOB_NAME_MAX,
   CUT_JOB_PROFILE_FILTER_DEFAULT,
   CUT_JOB_STATUS_FILTER_ALL,
   CUT_JOB_STATUS_FILTER_OPTIONS,
@@ -818,23 +821,6 @@ function cutJobItemOrderTintByOrderId(items: CutJobItemDto[]): Map<number, numbe
   return byOrderId;
 }
 
-function uniqueNonBlank(values: Array<string | number | null | undefined>): string[] {
-  const set = new Set<string>();
-  for (const value of values) {
-    const text = value == null ? '' : String(value).trim();
-    if (text) set.add(text);
-  }
-  return [...set];
-}
-
-function buildSuggestedCutName(details: EligibleDetailDto[], now: Dayjs = dayjs()): string {
-  const candidates = details.filter((detail) => detail.eligible);
-  const source = candidates.length > 0 ? candidates : details;
-  const orders = uniqueNonBlank(source.map((detail) => detail.orderName || `#${detail.orderId}`));
-  const films = uniqueNonBlank(source.map((detail) => detail.filmName));
-  return `раскрой ${orders.length > 0 ? orders.join(', ') : 'без заказов'} - ${films.length > 0 ? films.join(', ') : 'без пленки'} - ${now.format('DD.MM.YYYY')}`;
-}
-
 function cutPreviewOrderLabel(detail: EligibleDetailDto): string {
   return detail.orderName?.trim() || `#${detail.orderId}`;
 }
@@ -1092,7 +1078,18 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
   const [eligible, setEligible] = useState<EligibleDetailDto[] | null>(null);
   const [noSheetSpecCount, setNoSheetSpecCount] = useState(0);
   const [selected, setSelected] = useState<number[]>([]);
-  const [previewName, setPreviewName] = useState('');
+  const [customPreviewName, setCustomPreviewName] = useState<string | null>(null);
+  const previewName = useMemo(() => {
+    if (customPreviewName !== null) return customPreviewName;
+    if (job || !eligible || !selected.length) return '';
+    const ids = new Set(selected);
+    const rows = eligible.filter((detail) => ids.has(detail.orderDetailId));
+    return buildSuggestedCutName(rows, dayjs().format('DD.MM.YYYY'));
+  }, [customPreviewName, eligible, job, selected]);
+  const trimmedPreviewName = previewName.trim();
+  const previewNameError = trimmedPreviewName
+    ? humanNameError(trimmedPreviewName, CUT_JOB_NAME_MAX)
+    : 'Укажите название раскроя';
   const [busy, setBusy] = useState(false);
   const [mdfBoardCardActions, setMdfBoardCardActions] = useState<Record<number, 'create' | 'delete'>>({});
   const [sheetImages, setSheetImages] = useState<Record<string, string>>({});
@@ -2357,7 +2354,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
       const response = await cutApi.listEligibleDetailsPreview(criteriaFromForm());
       if (openSeqRef.current !== seq || !cutPageReadGuard.isCurrent(token)) return;
       const selectable = selectableDetailIds(response.details);
-      setPreviewName(buildSuggestedCutName(response.details));
+      setCustomPreviewName(null);
       currentJobIdRef.current = null;
       setJob(null);
       setSelectedResult(null);
@@ -2384,11 +2381,11 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
       message.warning('Выберите детали для раскроя');
       return;
     }
-    const name = previewName.trim();
-    if (!name) {
-      message.warning('Укажите название раскроя');
+    if (previewNameError) {
+      message.warning(previewNameError);
       return;
     }
+    const name = trimmedPreviewName;
     const writeToken = cutPageReadGuard.capture();
     if (!writeToken) return;
     let jobContextId = currentJobIdRef.current;
@@ -2420,7 +2417,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
       });
       setEligible(null);
       setSelected([]);
-      setPreviewName('');
+      setCustomPreviewName(null);
       resetSheetViews(); // new job context: drop any previewed prior job's blobs
       message.success('Раскрой создан');
       await loadJobs();
@@ -2429,7 +2426,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
     } finally {
       if (canPublishCreate()) setBusy(false);
     }
-  }, [applyPdfTemplateState, canPublishCutWrite, canViewOrders, embeddedOrderId, form, handleError, isEmbeddedOrder, loadJobs, previewName, resetSheetViews, selected]);
+  }, [applyPdfTemplateState, canPublishCutWrite, canViewOrders, embeddedOrderId, form, handleError, isEmbeddedOrder, loadJobs, previewNameError, resetSheetViews, selected, trimmedPreviewName]);
 
   const loadEligible = useCallback(async () => {
     if (!job) return;
@@ -2459,7 +2456,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
     setEligible(null);
     setNoSheetSpecCount(0);
     setSelected([]);
-    setPreviewName('');
+    setCustomPreviewName(null);
     setBusy(false);
   }, []);
 
@@ -3952,7 +3949,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
             value={jobNameDraft}
             onChange={(event) => setJobNameDraft(event.target.value)}
             onPressEnter={() => void saveJobName()}
-            maxLength={200}
+            maxLength={CUT_JOB_NAME_MAX}
             autoFocus
             disabled={jobNameSaving}
             data-testid="cut-job-name-input"
@@ -4331,7 +4328,7 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
           extra={
             <Space>
               <Text type="secondary">Выбрано: {selected.length}</Text>
-              <Button type="primary" onClick={createJobFromPreview} disabled={!canManage || selected.length === 0} loading={busy}>
+              <Button type="primary" onClick={createJobFromPreview} disabled={!canManage || selected.length === 0 || !!previewNameError} loading={busy}>
                 Создать
               </Button>
               <Button icon={<CloseOutlined />} onClick={cancelCreationPreview} data-testid="cut-preview-cancel">
@@ -4343,10 +4340,14 @@ export const CutPage: React.FC<CutPageProps> = ({ embeddedOrderId }) => {
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
             <Input
               value={previewName}
-              onChange={(event) => setPreviewName(event.target.value)}
+              onChange={(event) => setCustomPreviewName(event.target.value)}
+              status={selected.length && previewNameError ? 'error' : undefined}
+              aria-invalid={selected.length > 0 && !!previewNameError}
+              suffix={`${trimmedPreviewName.length}/${CUT_JOB_NAME_MAX}`}
               placeholder="Название раскроя"
               data-testid="cut-preview-name"
             />
+            {selected.length > 0 && previewNameError && <Text type="danger" role="alert">{previewNameError}</Text>}
             {noSheetMsg && <Alert type="warning" showIcon message={noSheetMsg} />}
             <TableTopScroll>
               <Table<EligibleDetailDto>

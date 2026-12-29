@@ -139,6 +139,27 @@ describe('freecut optimize request builder (§6)', () => {
     expect(request.params.vacuum?.direction).toBe('optimal');
   });
 
+  it.each(['vacuum_table', 'nested', 'guillotine'] as const)(
+    'omits an unsupported legacy vacuum algorithm only on the wire (%s)',
+    (layout_mode) => {
+      const vacuum = Object.freeze({ direction: 'optimal' as const, algorithm: 'fastest', extra: 7 });
+      const profile = Object.freeze({ ...params, layout_mode, vacuum });
+      const request = buildOptimizeRequest({ stock, items, params: profile });
+      expect(request.params.vacuum).toEqual({ direction: 'optimal', extra: 7 });
+      expect(request.params.layout_mode).toBe(layout_mode);
+      expect(profile.vacuum.algorithm).toBe('fastest');
+    },
+  );
+
+  it.each(['standard', 'min_film'] as const)('keeps the supported vacuum algorithm %s', (algorithm) => {
+    const vacuum = { direction: 'width' as const, algorithm };
+    const request = buildOptimizeRequest({
+      stock, items, params: { ...params, layout_mode: 'vacuum_table', vacuum }, nativePortrait: true,
+    });
+    expect(request.params.vacuum).toEqual({ direction: 'height', algorithm });
+    expect(vacuum.direction).toBe('width');
+  });
+
   it.each([
     ['missing vacuum', undefined],
     ['empty vacuum', {}],
