@@ -675,7 +675,7 @@ function mapHdfDetailsFromDto(details: NonNullable<OrderDto['hdfDetails']>, orde
     production_status_locked: detail.productionStatusLocked,
     version: detail.version,
     cut_job: detail.cutJob ?? null,
-    bazis_cut_sets: detail.bazisCutSets ?? [],
+    bazis_cut_sets: detail.bazisCutSets,
   }));
 }
 

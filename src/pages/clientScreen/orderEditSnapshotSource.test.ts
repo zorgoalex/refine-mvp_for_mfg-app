@@ -46,6 +46,19 @@ function input(over: Partial<OrderEditSourceInput> = {}): OrderEditSourceInput {
 }
 
 describe('buildOrderEditSource', () => {
+  it('mirrors an explicit filter even in grouped mode without reducing summary totals', () => {
+    const base = input();
+    const filtered = buildOrderEditSource({
+      ...base, detailRowsFiltered: true, detailRowOrder: [71],
+      grouping: { field: 'film', groups: [{ key: '0', label: 'Белый софт', rowKeys: [71] }] },
+    });
+    expect(filtered.summary).toEqual(buildOrderEditSource(base).summary);
+    expect(filtered.summary).toMatchObject({ positions: '2', parts: '6', final: expect.stringContaining('115') });
+    expect(filtered.details.rows.map((row) => row.key)).toEqual(['71']);
+    expect(filtered.details.grouping?.groups[0].rowKeys).toEqual(['71']);
+    expect(buildOrderEditSource({ ...base, detailRowsFiltered: true, detailRowOrder: [] }).details.rows).toEqual([]);
+  });
+
   it('shows names instead of ids and the formats of the form', () => {
     const source = buildOrderEditSource(input());
     expect(source.summary).toMatchObject({ number: '2418', client: 'Садыков Арман', parts: '6' });

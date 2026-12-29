@@ -104,3 +104,137 @@
   padding: 8px;
   margin-top: 4px;
 }
+
+.order-hdf-header,
+.order-hdf-mark,
+.order-hdf-balance {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-hdf-header {
+  vertical-align: middle;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.order-hdf-counter, .order-hdf-balance {
+  font-size: 11px;
+  white-space: normal;
+}
+
+.order-hdf-counter {
+  white-space: nowrap;
+  font-weight: normal;
+  color: var(--app-text-muted);
+}
+
+.order-hdf-menu, .order-hdf-only {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 4px;
+  font: inherit;
+  color: var(--app-text);
+  cursor: pointer;
+}
+
+.order-hdf-menu {
+  font-size: 14px;
+  padding: 0;
+  width: 20px;
+  height: 20px;
+  line-height: 1;
+}
+
+.order-hdf-only {
+  font-size: 12px;
+  white-space: nowrap;
+  height: 24px;
+  padding: 0 8px;
+}
+
+.order-hdf-only:disabled { opacity: .55; cursor: default; }
+.order-hdf-menu:hover, .order-hdf-only:enabled:hover {
+  border-color: var(--evo-primary, #1677ff);
+}
+.order-hdf-only[aria-pressed="true"] {
+  border-color: #c45500;
+  background: color-mix(in srgb, #f58822 15%, var(--app-surface));
+  font-weight: 600;
+}
+.order-hdf-only[aria-pressed="true"]::before { content: '✓ '; }
+.order-hdf-menu-item {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 10px 1fr auto;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.order-hdf-dot {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: #999;
+}
+.order-hdf-mark { min-width: 10px; align-self: center; gap: 1px; }
+.order-hdf-mark strong { font-size: 10.5px; line-height: 1; }
+.order-hdf-dot[data-state="pending"] { background: transparent; border: 1px solid #999; }
+.order-hdf-dot[data-state="none"] { background: #dc474c; }
+.order-hdf-dot[data-state="partial"] { background: #ee9800; }
+.order-hdf-dot[data-state="exact"] { background: #159258; }
+.order-hdf-dot[data-state="stale"] { background: #8556c8; }
+.order-hdf-dot[data-state="excess"] {
+  background: #c02731;
+  border-radius: 2px;
+  transform: rotate(45deg) scale(.9);
+}
+.order-hdf-balance { display: flex; font-weight: 400; gap: 1px; }
+.order-hdf-balance .order-cut-excess { font-size: 11px; }
+.order-hdf-mobile .order-hdf-balance { align-items: start; margin: 4px 0; }
+
+/* Highlight just the matching document and the plan overrun, in both themes. */
+:is(.order-hdf-child, .order-hdf-mobile) .order-cut-pair:has(.order-cut-excess) > :last-child {
+  color: #bc242b;
+}
+[data-theme="dark"] :is(.order-hdf-child, .order-hdf-mobile) .order-cut-pair:has(.order-cut-excess) > :last-child {
+  color: #ff9096;
+}
+:is(.order-hdf-child, .order-hdf-mobile) .order-cut-pair:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 3px;
+  outline: 1px solid currentColor;
+}
+.order-hdf-branch {
+  display: inline-block;
+  position: relative;
+}
+.order-hdf-branch::before {
+  content: '';
+  position: absolute;
+  height: 9px;
+  bottom: 75%;
+  left: 1px;
+  border-left: 1px solid currentColor;
+  opacity: .65;
+}
+
+.ant-table-tbody > tr.order-hdf-child > td.ant-table-cell, .order-hdf-mobile {
+  background-color: color-mix(in srgb, #ed8014 5%, var(--app-surface)) !important;
+}
+:root :is(.order-show-details-table, .order-details-table) .ant-table-container .ant-table-tbody > tr:has(+ .order-hdf-child):hover > td.ant-table-cell,
+:root :is(.order-show-details-table, .order-details-table) .ant-table-container .ant-table-tbody > tr:has(+ .order-hdf-child:hover) > td.ant-table-cell,
+:root :is(.order-show-details-table, .order-details-table) .ant-table-container .ant-table-tbody > tr:hover + tr.order-hdf-child > td.ant-table-cell,
+:root :is(.order-show-details-table, .order-details-table) .ant-table-container .ant-table-tbody > tr.order-hdf-child:hover > td.ant-table-cell,
+.ant-card:has(.order-hdf-mobile):hover .order-hdf-mobile {
+  background-color: color-mix(in srgb, #f79532 16%, var(--app-surface)) !important;
+}
+:root :is(.order-show-details-table, .order-details-table) .ant-table-container .ant-table-tbody > tr:is([data-hdf-related], .order-hdf-child[data-related]) > td.ant-table-cell,
+.ant-card:has(.order-hdf-mobile[data-related]) .ant-card-body {
+  background-color: color-mix(in srgb, #f4a426 25%, var(--app-surface)) !important;
+}

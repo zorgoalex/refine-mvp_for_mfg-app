@@ -1,4 +1,5 @@
 import type { OrderDetail, OrderHdfDetail } from '../../types/orders';
+import { mapOrderDtoToFormValues } from '../../api/mappers/orderMapper';
 import type { OrderRefreshResponse } from '../../api/types/orderApi.types';
 
 const DOWELING_WORD_RE = /(^|[^\p{L}\p{N}_])присадка(?=$|[^\p{L}\p{N}_])/iu;
@@ -32,12 +33,19 @@ export function mergeOrderRefreshDetails(
   });
 }
 
+// Form initialization defaults missing collections to []. A refresh needs to
+// distinguish an older response with no HDF field from a confirmed empty list.
+export function mapOrderRefreshRows(order: OrderRefreshResponse['order']) {
+  const { details, hdfDetails } = mapOrderDtoToFormValues(order);
+  return { details, hdfDetails: order.hdfDetails == null ? undefined : hdfDetails };
+}
+
 // Reconcile only document links. In particular, never replace draft status, dimensions or versions.
 export function mergeHdfDocumentLinks(
   current: OrderHdfDetail[],
   incoming: OrderHdfDetail[] | undefined,
 ): OrderHdfDetail[] {
-  if (!incoming) return current;
+  if (!incoming) return current.map((part) => ({ ...part, bazis_cut_sets: undefined }));
   // A restored session draft has no saved HDF snapshot to reconcile.
   if (!current.length) return incoming;
   const byId = new Map(incoming.map((part) => [part.order_hdf_detail_id, part]));
@@ -46,7 +54,7 @@ export function mergeHdfDocumentLinks(
     return {
       ...part,
       cut_job: saved?.cut_job ?? null,
-      bazis_cut_sets: saved?.bazis_cut_sets ?? [],
+      bazis_cut_sets: saved ? saved.bazis_cut_sets : [],
     };
   });
 }

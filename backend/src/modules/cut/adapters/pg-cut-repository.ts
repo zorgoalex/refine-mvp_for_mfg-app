@@ -3542,6 +3542,7 @@ export class PgCutRepository implements CutRepositoryPort {
       name: string;
       quantity: string | number;
       in_basket: boolean;
+      job_created_ms: string;
     }>(
       `
       WITH counts AS MATERIALIZED (
@@ -3564,6 +3565,7 @@ export class PgCutRepository implements CutRepositoryPort {
         )
       )
       SELECT c.order_detail_id, c.order_hdf_detail_id, c.cut_job_id, j.result_no, cj.source_display_number, cj.name, c.quantity,
+             floor(extract(epoch FROM cj.created_at::timestamptz) * 1000)::bigint AS job_created_ms,
              EXISTS (
                SELECT 1 FROM cut_job_item i
                WHERE i.cut_job_id = c.cut_job_id AND i.order_id = $1 AND i.is_active
@@ -3590,7 +3592,9 @@ export class PgCutRepository implements CutRepositoryPort {
         inBasket: row.in_basket,
       };
       if (row.order_hdf_detail_id != null) {
-        hdfPlacements.push({ orderHdfDetailId: toNum(row.order_hdf_detail_id), ...job });
+        hdfPlacements.push({
+          orderHdfDetailId: toNum(row.order_hdf_detail_id), createdAtMs: toNum(row.job_created_ms), ...job,
+        });
       } else if (row.order_detail_id != null) {
         placements.push({ orderDetailId: toNum(row.order_detail_id), ...job });
       }

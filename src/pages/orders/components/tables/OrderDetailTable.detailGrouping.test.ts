@@ -116,7 +116,10 @@ describe('edit-form detail grouping', () => {
   });
   it('quick-adds a new detail row on ArrowDown from the last row and preserves the target column', () => {
     expect(table).toContain('requestQuickAddFromLastRow');
-    expect(table).toContain("direction === 'down' && isLastOrderDetailRow(spreadsheetNavigationDetails, record)");
+    expect(table).toContain("direction === 'down' && isLastSpreadsheetRow(record)");
+    expect(table).toContain('currentRecord && isLastSpreadsheetRow(currentRecord)');
+    expect(table).toContain('getSpreadsheetNavigationRowKeys().at(-1) === String(getRowKey(detail))');
+    expect(table).toContain('isLastOrderDetailRow(spreadsheetNavigationDetails, detail)');
     expect(table).toContain("editorDirection === 'down'");
     expect(table).toContain('pendingQuickAddFocusFieldRef.current = columnKey');
     expect(table).toContain('focusSpreadsheetCoordinate({');

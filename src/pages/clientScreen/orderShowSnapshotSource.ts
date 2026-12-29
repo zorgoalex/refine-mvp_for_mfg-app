@@ -29,6 +29,8 @@ export interface OrderShowSourceInput {
   clientContacts?: ClientScreenClientContacts | null;
   /** Details in the order on screen (the page's own sorting). */
   details: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  /** Full order while the details table is filtered. */
+  summaryDetails?: OrderShowSourceInput['details'];
   /** The page's grouped data source while grouping is on (separators and details), otherwise null. */
   groupedRows: ReadonlyArray<unknown> | null;
   groupField: string | null;
@@ -104,7 +106,7 @@ export function buildOrderShowSource(input: OrderShowSourceInput): ClientScreenO
   // The name the page itself falls back to when its reference list has no entry for the id.
   const nameOf = (map: Names, idKey: string, nameKey: string) => {
     const extra = new Map<number, string>();
-    for (const detail of input.details) {
+    for (const detail of input.summaryDetails ?? input.details) {
       const id = idOf(detail[idKey]);
       const text = textOrNull(detail[nameKey]);
       if (id !== null && text) extra.set(id, text);
@@ -148,7 +150,8 @@ export function buildOrderShowSource(input: OrderShowSourceInput): ClientScreenO
       .map((item) => item.detail)
     : input.details;
   const details = sourceDetails.map(asDetail);
-  const partsCount = details.reduce((sum, detail) => sum + (Number(detail.quantity) || 0), 0);
+  const summary = input.summaryDetails?.map(asDetail) ?? details;
+  const partsCount = summary.reduce((sum, detail) => sum + (Number(detail.quantity) || 0), 0);
   const finalAmount = Number(record.final_amount) || Number(record.total_amount) || 0;
   const paidAmount = Number(record.paid_amount) || 0;
   const totalKnown = input.canViewFinancials && (record.final_amount !== undefined || record.total_amount !== undefined);
@@ -187,9 +190,12 @@ export function buildOrderShowSource(input: OrderShowSourceInput): ClientScreenO
       client_phone: input.clientContacts?.phone,
       client_phones: input.clientContacts?.otherPhones,
       deadline: clientScreenDate(record.planned_completion_date as string | null | undefined),
-      ...clientScreenHeaderFromDetails(detailRows.map((row) => row.values), input.hdfDetails, resolveHeaderMaterialName(record as never)),
+      ...clientScreenHeaderFromDetails(
+        input.summaryDetails ? summary.map((detail) => orderDetailDisplayValues(detail, detailNames)) : detailRows.map((row) => row.values),
+        input.hdfDetails, resolveHeaderMaterialName(record as never),
+      ),
       parts: formatNumber(partsCount, 0),
-      area: `${formatNumber(calculateOrderTotalArea(details), 2)} м²`,
+      area: `${formatNumber(calculateOrderTotalArea(summary), 2)} м²`,
       final: totalKnown ? money(finalAmount) : undefined,
       discount: clientScreenExtraMoney(record.discount, totalKnown),
       surcharge: clientScreenExtraMoney(record.surcharge, totalKnown),
@@ -200,7 +206,7 @@ export function buildOrderShowSource(input: OrderShowSourceInput): ClientScreenO
       production_status: textOrNull(record.production_status_name),
       priority: record.priority === null || record.priority === undefined ? null : formatNumber(Number(record.priority) || 0, 0),
       ...clientScreenHeaderPeople({
-        details: sourceDetails, dowelingLinks: (input.dowelingLinks ?? []) as never, header: record as never,
+        details: input.summaryDetails ?? sourceDetails, dowelingLinks: (input.dowelingLinks ?? []) as never, header: record as never,
         employeeName: (id) => input.employeeName?.(id),
       }),
       // A project line only when the page has one; who created the order as the page names them.

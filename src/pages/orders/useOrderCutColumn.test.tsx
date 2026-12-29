@@ -173,6 +173,22 @@ describe('order distribution read scope', () => {
     expect(parts).toEqual([]);
   });
 
+  it('fills missing creation and inclusion fields in a partially upgraded snapshot', async () => {
+    const set = { bazisCutSetId: 1, name: 'Тест', quantity: 5 };
+    const parts = [{ order_hdf_detail_id: 8, source_order_detail_id_snapshot: 6, status: 'ok', area_m2: 1, version: 1, bazis_cut_sets: [set] }];
+    vi.mocked(ordersApi.getById).mockResolvedValue({
+      header: { orderId: 7 }, version: 1, hdfDetails: [
+        { id: 8, bazisCutSets: [{ ...set, quantity: 10, cutEnabled: false, createdAtMs: 42 }] },
+      ],
+    } as OrderDto);
+    function PartialSet() {
+      const current = useEditorHdfLinks(parts, 7, 1, true)[0]?.bazis_cut_sets?.[0];
+      return <span>{JSON.stringify(current)}</span>;
+    }
+    await act(async () => { renderer = create(<PartialSet />); });
+    expect(JSON.parse(String(value()))).toMatchObject({ quantity: 5, cutEnabled: false, createdAtMs: 42 });
+  });
+
   it('restores quantities only for visible current memberships, including another snapshot at the same version', async () => {
     const set = { bazisCutSetId: 12, name: 'Тест' };
     const other = { bazisCutSetId: 13, name: 'Тест ещё' };
@@ -184,7 +200,7 @@ describe('order distribution read scope', () => {
     } as OrderDto);
     get.mockResolvedValue(response(3));
     const part = { order_hdf_detail_id: 8, source_order_detail_id_snapshot: 1, status: 'ok', area_m2: 1, version: 1 };
-    type Props = { version: number; visible: boolean; sets: Array<typeof set & { quantity?: number }> };
+    type Props = { version: number; visible: boolean; sets: Array<typeof set & { quantity?: number; createdAtMs?: number; cutEnabled?: boolean }> };
     function Editor({ version, visible, sets }: Props) {
       const current = React.useMemo(() => [{ ...part, bazis_cut_sets: sets }], [sets]);
       const parts = useEditorHdfLinks(current, 7, version, visible);
@@ -194,7 +210,7 @@ describe('order distribution read scope', () => {
       const tree = <Editor {...{ version, visible, sets }} />;
       await act(async () => { if (renderer) renderer.update(tree); else renderer = create(tree); });
     };
-    await edit(1, [{ ...set, quantity: 2 }]);
+    await edit(1, [{ ...set, quantity: 2, createdAtMs: 1, cutEnabled: true }]);
     expect(value()).toBe('2');
     await edit(2, [set, other], false);
     expect(get).not.toHaveBeenCalled();

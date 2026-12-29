@@ -292,6 +292,8 @@ const orderHdfDetailResponseSwaggerSchema = {
         properties: {
           ...orderDetailBazisCutSetRefSwaggerSchema.properties,
           quantity: { type: 'integer', minimum: 1, description: 'Количество ХДФ в наборе, доступно только с cut.view' },
+          cutEnabled: { type: 'boolean', description: 'Кроить ХДФ, доступно только с cut.view' },
+          createdAtMs: { type: 'integer', format: 'int64', description: 'Дата создания набора в миллисекундах Unix, только с cut.view' },
         },
       },
     },

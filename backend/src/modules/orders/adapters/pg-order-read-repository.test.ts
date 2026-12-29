@@ -429,7 +429,7 @@ describe('PgOrderReadRepository', () => {
       return order?.hdfDetails[0].bazisCutSets;
     };
     const set = { bazisCutSetId: 13, name: 'Тест ХДФ' };
-    expect(await read(['orders.view', 'cut.view'])).toEqual([{ ...set, quantity: 2 }]);
+    expect(await read(['orders.view', 'cut.view'])).toEqual([{ ...set, quantity: 2, cutEnabled: false, createdAtMs: 2000 }]);
     expect(await read(['orders.view'])).toEqual([set]);
     expect(await read(['orders.view', 'cut.manage'])).toEqual([set]);
     expect(await read([])).toEqual([set]);
@@ -924,7 +924,7 @@ function createDatabase() {
         return { rows: [{
           order_hdf_detail_id: 901, order_id: 100, source_order_detail_id: 200, source_order_detail_id_snapshot: 200,
           quantity: 5, status: 'ok', config_revision: 1, version: 1,
-          bazis_cut_sets: [{ bazisCutSetId: 13, name: 'Тест ХДФ', quantity: 2 }],
+          bazis_cut_sets: [{ bazisCutSetId: 13, name: 'Тест ХДФ', quantity: 2, cutEnabled: false, createdAtMs: 2000 }],
         }] };
       }
       if (text.includes('FROM order_details')) {

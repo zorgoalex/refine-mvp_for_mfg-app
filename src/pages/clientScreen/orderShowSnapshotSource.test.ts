@@ -36,6 +36,19 @@ function input(over: Partial<OrderShowSourceInput> = {}): OrderShowSourceInput {
 const ALL = [...CLIENT_SCREEN_CODES];
 
 describe('buildOrderShowSource', () => {
+  it('mirrors only filtered rows while keeping the full order summary and money', () => {
+    const base = input();
+    const filtered = buildOrderShowSource({
+      ...base, details: [base.details[0]], summaryDetails: base.details,
+      groupedRows: [{ kind: 'detail', detail: base.details[0], groupIndex: 0 }],
+      groupField: 'film', groupLabelOf: () => 'Белый софт',
+    });
+    expect(filtered.summary).toEqual(buildOrderShowSource(base).summary);
+    expect(filtered.summary).toMatchObject({ positions: '2', parts: '6', final: expect.stringContaining('115') });
+    expect(filtered.details.rows.map((row) => row.key)).toEqual(['71']);
+    expect(filtered.details.grouping?.groups[0].rowKeys).toEqual(['71']);
+  });
+
   it('gives the two tabs of the view page, names instead of ids, the page formats', () => {
     const source = buildOrderShowSource(input());
     expect(source.tabs.map((tab) => tab.key)).toEqual(['details', 'finance']);

@@ -9,6 +9,8 @@ export interface OrderDetailTableMirror {
   columnKeys: readonly string[];
   /** Keys of the detail rows in the order on screen (all pages). */
   rowKeys: readonly string[];
+  /** A filtered table intentionally omits rows from the order. */
+  filtered?: boolean;
   /** The page on screen; null while the table shows everything (grouping). */
   page: { current: number; size: number } | null;
   /** Grouping on screen: the grouping field of detailGrouping.ts and the groups top to bottom. */

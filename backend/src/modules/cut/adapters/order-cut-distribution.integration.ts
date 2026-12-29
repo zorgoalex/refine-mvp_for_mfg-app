@@ -11,7 +11,7 @@ const databaseUrl = process.env.CUT_INTEGRATION_DATABASE_URL ?? process.env.TEST
 
 describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', () => {
   const schema = `order_cut_${randomUUID().replaceAll('-', '_')}`;
-  const db = new Pool({ connectionString: databaseUrl, max: 2, options: `-c search_path=${schema}` });
+  const db = new Pool({ connectionString: databaseUrl, max: 2, options: `-c search_path=${schema} -c timezone=Asia/Almaty` });
   const database = db as unknown as DatabaseService;
   const prefs = new PgProfilePreferencesRepository(database);
   const cuts = new PgCutRepository(database, { optimize: async () => { throw new Error('read only'); } });
@@ -36,7 +36,7 @@ describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', (
       CREATE TABLE order_details (detail_id bigint PRIMARY KEY, order_id bigint, delete_flag boolean DEFAULT false,
         detail_number int DEFAULT 1, quantity int DEFAULT 4, height int, width int, sheet_material_type_id bigint, production_status_id bigint);
       CREATE TABLE cut_job (cut_job_id bigint PRIMARY KEY, current_cut_result_id bigint, name text,
-        source_display_number text, created_at date, status text DEFAULT 'ready', last_calc_basis text DEFAULT 'ok',
+        source_display_number text, created_at timestamp, status text DEFAULT 'ready', last_calc_basis text DEFAULT 'ok',
         last_calc_params jsonb DEFAULT '{}', param_profile_id bigint, params jsonb DEFAULT '{"layout_mode":"regular"}');
       CREATE TABLE cut_result (cut_result_id bigint PRIMARY KEY, cut_job_id bigint, result_no int,
         snapshot_job jsonb DEFAULT '{"groups":[{"summary":{"engine_used":"heuristic"}}]}');
@@ -50,7 +50,7 @@ describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', (
       INSERT INTO orders VALUES (7,'Тест'), (8,'Тест другой');
       INSERT INTO order_details (detail_id,order_id,delete_flag) VALUES (1,7,false),(2,7,false),(3,7,true),(4,8,false);
       INSERT INTO cut_job (cut_job_id,current_cut_result_id,name,source_display_number,created_at) VALUES
-        (11,111,'Тест один',' 03 ','2026-01-01'), (9,91,'Тест два',NULL,'2026-01-02'),
+        (11,111,'Тест один',' 03 ','2026-01-01 09:00:00.123'), (9,91,'Тест два',NULL,'2026-01-01 09:00:00.234'),
         (10,101,'Тест три','  ','2026-01-02'), (12,121,'Тест ванна','90','2026-01-03'),
         (13,131,'Тест архив','91','2026-01-04'), (14,141,'Тест черновик','92','2026-01-05'),
         (15,151,'Тест пересчёт','93','2026-01-06');
@@ -102,7 +102,10 @@ describe.skipIf(!databaseUrl)('Раскрой in the order card (PostgreSQL)', (
 
   it('keeps HDF placements and basket membership separate even when ordinary detail numbers overlap', async () => {
     const { hdfPlacements } = await cuts.listOrderCutDistribution({ currentUser, orderId: 7 });
-    expect(hdfPlacements).toEqual([
+    expect(hdfPlacements?.map((row) => row.createdAtMs)).toEqual([
+      Date.parse('2026-01-01T04:00:00.123Z'), Date.parse('2026-01-01T04:00:00.234Z'), Date.parse('2026-01-01T04:00:00.123Z'),
+    ]);
+    expect(hdfPlacements?.map(({ createdAtMs, ...placement }) => placement)).toEqual([
       { orderHdfDetailId: 1, cutJobId: 11, resultNo: 1, cutNumber: '03', name: 'Тест один', quantity: 1, inBasket: false },
       { orderHdfDetailId: 1, cutJobId: 9, resultNo: 1, cutNumber: null, name: 'Тест два', quantity: 2, inBasket: true },
       { orderHdfDetailId: 2, cutJobId: 11, resultNo: 1, cutNumber: '03', name: 'Тест один', quantity: 1, inBasket: true },

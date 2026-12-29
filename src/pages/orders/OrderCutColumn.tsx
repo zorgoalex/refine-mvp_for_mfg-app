@@ -64,16 +64,19 @@ export function OrderCutCell({ detailId, nameFontSize, draftQuantity }: {
   return <OrderCutBreakdown row={row} />;
 }
 
-export function OrderCutBreakdown({ row, missingLabel = 'Без раскроя' }: { row: CutRow; missingLabel?: string }) {
+export function OrderCutBreakdown({ row, missingLabel = 'Без раскроя', combined = false }: {
+  row: CutRow; missingLabel?: string; combined?: boolean;
+}) {
   const missing = row.target == null ? 0 : row.target - row.assigned;
   return (
     <div className="order-cut-breakdown">
-      {row.target != null && row.jobs.length > 0 && (row.jobs.length > 1 || missing !== 0) && (
-        <div className="order-cut-total">{row.assigned} из {row.target}</div>
+      {row.target != null && row.jobs.length > 0 && (row.jobs.length > 1 || (!combined && missing !== 0)) && (
+        <div className="order-cut-total">{combined ? `ЧПУ · ${row.assigned} шт.` : `${row.assigned} из ${row.target}`}</div>
       )}
       {row.jobs.map((job) => (
         <div className="order-cut-entry" key={job.cutJobId}>
-          <Link className="order-cut-pair" to={cutJobDeepLink(job)} title={job.name}>
+          <Link className="order-cut-pair" data-hdf-document={'orderHdfDetailId' in job ? `job-${job.cutJobId}` : undefined}
+            to={cutJobDeepLink(job)} title={job.name}>
             <span>
               {job.cutNumber?.trim() || '—'}{' '}
               <span className={job.excess ? 'order-cut-excess' : 'order-cut-name'}>{job.name.trim() || '—'}</span>
@@ -86,7 +89,7 @@ export function OrderCutBreakdown({ row, missingLabel = 'Без раскроя' 
           )}
         </div>
       ))}
-      {missing > 0 && <div className="order-cut-pair order-cut-missing">{missingLabel} <span>{missing} шт.</span></div>}
+      {!combined && missing > 0 && <div className="order-cut-pair order-cut-missing">{missingLabel} <span>{missing} шт.</span></div>}
       {!row.jobs.length && !missing && '—'}
     </div>
   );

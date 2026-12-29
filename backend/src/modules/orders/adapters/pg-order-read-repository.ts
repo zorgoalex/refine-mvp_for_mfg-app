@@ -1071,7 +1071,9 @@ export class PgOrderReadRepository
              (SELECT jsonb_agg(jsonb_build_object(
                 'bazisCutSetId', s.bazis_cut_set_id,
                 'name', s.name,
-                'quantity', d.quantity
+                'quantity', d.quantity,
+                'cutEnabled', d.cut_enabled,
+                'createdAtMs', floor(extract(epoch FROM s.created_at) * 1000)::bigint
               ) ORDER BY s.bazis_cut_set_id)
               FROM bazis_cut_set_details d
               JOIN bazis_cut_sets s ON s.bazis_cut_set_id = d.bazis_cut_set_id
@@ -2017,7 +2019,7 @@ function mapHdfCutJob(row: OrderHdfDetailRow) {
   };
 }
 
-function mapBazisCutSetRefs(value: unknown, includeQuantity = false): Array<{ bazisCutSetId: number; name: string; quantity?: number }> {
+function mapBazisCutSetRefs(value: unknown, includeCutData = false) {
   if (!Array.isArray(value)) return [];
   return value
     .flatMap((entry) => {
@@ -2028,7 +2030,9 @@ function mapBazisCutSetRefs(value: unknown, includeQuantity = false): Array<{ ba
       return [{
         bazisCutSetId,
         name: typeof candidate.name === 'string' ? candidate.name : '',
-        ...(includeQuantity && typeof candidate.quantity === 'number' && candidate.quantity > 0 ? { quantity: candidate.quantity } : {}),
+        ...(includeCutData && typeof candidate.quantity === 'number' && candidate.quantity > 0 ? { quantity: candidate.quantity } : {}),
+        ...(includeCutData && typeof candidate.cutEnabled === 'boolean' ? { cutEnabled: candidate.cutEnabled } : {}),
+        ...(includeCutData && typeof candidate.createdAtMs === 'number' ? { createdAtMs: candidate.createdAtMs } : {}),
       }];
     })
     .sort((left, right) => left.bazisCutSetId - right.bazisCutSetId);

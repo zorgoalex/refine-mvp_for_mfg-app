@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cutApi } from '../../api/cutApi';
 import { ordersApi } from '../../api/ordersApi';
+import type { OrderDetailBazisCutSetRefDto } from '../../api/types/orderApi.types';
 import type { OrderHdfDetail } from '../../types/orders';
 import type { CutDetailLastReadyJobRef, CutOrderHdfPlacement, CutOrderPlacement } from '../../api/types/cutApi.types';
 import { isWorkspaceOrdinaryReadActive, useKeepAlive } from '../../components/workspace/KeepAliveContext';
@@ -64,7 +65,8 @@ export function useEditorHdfLinks(
   useEffect(() => {
     if (!read || loaded?.snapshot === snapshot || !orderId || !Number.isSafeInteger(orderId) || orderId < 1) return;
     const recover = restoreHdf && !parts.length;
-    if (!recover && !parts.some((part) => part.bazis_cut_sets?.some((set) => set.quantity == null))) return;
+    if (!recover && !parts.some((part) => part.bazis_cut_sets?.some((set) =>
+      set.quantity == null || set.cutEnabled == null || set.createdAtMs == null))) return;
     const controller = new AbortController();
     const { signal } = controller;
     void ordersApi.getById(orderId, { signal }).then((order) => {
@@ -73,21 +75,26 @@ export function useEditorHdfLinks(
         setLoaded({ snapshot, parts: resolveOrderShowHdfDetails(order) });
         return;
       }
-      const quantities = new Map<number, Map<number, number>>();
+      const setsByPart = new Map<number, Map<number, OrderDetailBazisCutSetRefDto>>();
       for (const part of order.hdfDetails ?? []) {
-        const sets = new Map<number, number>();
+        const sets = new Map<number, OrderDetailBazisCutSetRefDto>();
         for (const set of part.bazisCutSets ?? []) {
-          if (set.quantity != null) sets.set(set.bazisCutSetId, set.quantity);
+          sets.set(set.bazisCutSetId, set);
         }
-        quantities.set(part.id, sets);
+        setsByPart.set(part.id, sets);
       }
       // Only enrich existing pairs. A supplemental read cannot restore
       // removed links, replace a job or overwrite editable draft fields.
       const enriched = parts.map((part) => ({
         ...part,
-        bazis_cut_sets: part.bazis_cut_sets?.map((set) => ({
-          ...set, quantity: set.quantity ?? quantities.get(part.order_hdf_detail_id)?.get(set.bazisCutSetId),
-        })),
+        bazis_cut_sets: part.bazis_cut_sets?.map((set) => {
+          const doc = setsByPart.get(part.order_hdf_detail_id)?.get(set.bazisCutSetId);
+          if (!doc) return set;
+          return {
+            ...set, quantity: set.quantity ?? doc.quantity, cutEnabled: set.cutEnabled ?? doc.cutEnabled,
+            createdAtMs: set.createdAtMs ?? doc.createdAtMs,
+          };
+        }),
       }));
       setLoaded({ snapshot, parts: enriched });
     }).catch(() => { /* Keep the saved membership links if quantities are unavailable. */ });
@@ -185,7 +192,7 @@ export function useOrderCutColumn({ enabled, hdfOnly = false, active: panelActiv
   const rows = useMemo(() => placements && orderCutBalances(details, placements), [details, placements]);
   return useMemo(() => ({
     available, expanded: available && expanded, toggle, latest, rows, hdfJobs, isError,
-    awaitingDistribution: available && !data && !isError,
+    awaitingDistribution: available && detailIds.length > 0 && !data && !isError,
     visiblePlacements: expanded && rows ? placements?.filter((p) => rows.has(p.orderDetailId)) : undefined,
-  }), [available, expanded, toggle, latest, rows, hdfJobs, isError, placements, data]);
+  }), [available, expanded, toggle, latest, rows, hdfJobs, isError, placements, data, detailIds.length]);
 }

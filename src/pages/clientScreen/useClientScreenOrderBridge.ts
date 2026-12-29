@@ -267,6 +267,7 @@ export function useClientScreenOrderBridge(input: ClientScreenOrderBridgeInput):
         // The manager's own columns, sorting and grouping, once the detail table has been on screen.
         detailColumnOrder: mirror?.columnKeys ?? DEFAULT_DETAIL_COLUMNS,
         detailRowOrder: mirror?.rowKeys ?? null,
+        detailRowsFiltered: mirror?.filtered,
         grouping: mirror?.grouping ?? null,
         // Its live values travel with the interface state; here the row only has to exist.
         editingRow: mirror?.editing ? { rowKey: mirror.editing.rowKey, values: {} } : null,

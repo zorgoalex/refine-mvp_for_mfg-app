@@ -981,6 +981,8 @@ export interface OrderDetailBazisCutSetRefDto {
   bazisCutSetId: number;
   name: string;
   quantity?: number;
+  cutEnabled?: boolean;
+  createdAtMs?: number;
 }
 
 export interface OrderDetailBazisProjectRefDto {

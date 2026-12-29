@@ -64,6 +64,8 @@ export interface OrderEditSourceInput {
    * list does not name follow in the order of their numbers; without a list all rows do.
    */
   detailRowOrder?: readonly (string | number)[] | null;
+  /** When filtering, row order also defines membership in the table, never the order summary. */
+  detailRowsFiltered?: boolean;
   /**
    * The detail row whose editor is open, with editor values to show in place of the saved ones
    * (table column keys). An empty grid row being filled is shown as well: the customer sees a
@@ -334,6 +336,7 @@ export function buildOrderEditSource(input: OrderEditSourceInput): ClientScreenO
   const columnOrder = input.detailColumnOrder.map((key) => DETAIL_COLUMN_FIELDS[key]).filter((field): field is DetailField => Boolean(field));
   const groupingField = input.grouping ? GROUPING_FIELDS[input.grouping.field] ?? null : null;
 
+  const visible = input.detailRowsFiltered ? new Set(input.detailRowOrder?.map(String)) : null;
   const detailRows = business.map((detail) => {
     const key = detailRowKey(detail);
     return { key, values: orderDetailDisplayValues(detail, names, input.tableCellsOf?.(key)) };
@@ -409,7 +412,7 @@ export function buildOrderEditSource(input: OrderEditSourceInput): ClientScreenO
     })),
     details: {
       columnOrder,
-      rows: detailRows,
+      rows: visible ? detailRows.filter((row) => visible.has(row.key)) : detailRows,
       grouping: input.grouping
         ? {
           field: groupingField,

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { createWorkflowMockDb, setupWorkflowMockApi } from './helpers/mockWorkflowApi';
 
-async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', distribution = false) {
+async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', distribution = false, grouped = false) {
   const db = createWorkflowMockDb();
   db.milling_types[0].hdf_enabled = false;
   db.milling_types.push({ ...db.milling_types[0], milling_type_id: 2, milling_type_name: 'Тест рамка', hdf_enabled: true });
@@ -18,8 +18,11 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', 
     const orderId = Number(route.request().url().split('/').pop());
     const ids = Array.from({ length: orderId === 20 ? 10 : orderId === 18 ? 12 : 4 }, (_, i) => i + 1);
     const details = ids.map((id) => ({
-      id, orderId, detailNumber: id, detailName: `Тест позиция ${id}`, height: 600, width: 400, quantity: 2,
-      area: 0.48, sheetMaterialTypeId: 1, materialName: 'МДФ', millingTypeId: orderId === 16 || (id === 3 && orderId !== 20) ? 1 : orderId === 19 && id === 4 ? 3 : 2,
+      id, orderId, detailNumber: id, detailName: `Тест позиция ${id}`, height: distribution && orderId === 19 && id === 4 ? 550 : 600, width: 400, quantity: 2,
+      area: distribution && orderId === 19 && id === 4 ? 0.44 : 0.48, sheetMaterialTypeId: 1, materialName: 'МДФ', millingTypeId: orderId === 16 || (id === 3 && orderId !== 20) ? 1 : orderId === 19 && id === 4 ? 3 : 2,
+      ...(grouped ? {
+        note: id === 2 ? 'Б' : 'А', edgeTypeId: 1, millingCostPerSqm: 1000, detailCost: id === 4 ? 440 : 480,
+      } : {}),
       hdfParameterOverrideMm: id === 3 ? 55 : null, productionStatusId: 1, version: 1,
       cutJob: { cutJobId: 11, cutNumber: '71', resultNo: 1, name: 'Тест основное задание' },
     }));
@@ -29,9 +32,11 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', 
       hdfSheetMaterialName: 'ХДФ 3 мм', status: 'ok', version: 1,
       cutJob: id === 1 ? { cutJobId: 567, cutNumber: '31', name: 'Тест ЧПУ', resultNo: 4 } : null,
       bazisCutSets: id === 1 && distribution ? [
-        { bazisCutSetId: 989, name: 'Тест лист', quantity: 2 },
-        { bazisCutSetId: 990, name: 'Тест добор', quantity: 1 },
-      ] : id === 2 ? [{ bazisCutSetId: 988, name: 'Тест набор' }] : [],
+        { bazisCutSetId: 989, name: 'Тест лист', quantity: 2, cutEnabled: true, createdAtMs: 20 },
+        { bazisCutSetId: 990, name: 'Тест добор', quantity: 1, cutEnabled: true, createdAtMs: 40 },
+      ] : id === 2 ? (distribution
+        ? [{ bazisCutSetId: 989, name: 'Тест лист', quantity: 2, cutEnabled: false, createdAtMs: 20 }]
+        : [{ bazisCutSetId: 988, name: 'Тест набор' }]) : [],
     }));
     await route.fulfill({ json: { order: {
       header: {
@@ -45,9 +50,9 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', 
   await page.route('**/api/v1/cut-jobs/order-distribution?*', (r) => r.fulfill({ json: {
     placements: [{ orderDetailId: 1, cutJobId: 11, cutNumber: '71', resultNo: 1, name: 'Тест основное задание', quantity: 2, inBasket: true }],
     hdfPlacements: distribution ? [
-      { orderHdfDetailId: 101, cutJobId: 562, cutNumber: '25', name: 'Тест карта', resultNo: 3, quantity: 1, inBasket: true },
-      { orderHdfDetailId: 101, cutJobId: 567, cutNumber: '31', name: 'Тест ЧПУ', resultNo: 4, quantity: 1, inBasket: true },
-      { orderHdfDetailId: 102, cutJobId: 572, cutNumber: '36', name: 'Тест остаток', resultNo: 2, quantity: 1, inBasket: false },
+      { orderHdfDetailId: 101, cutJobId: 562, createdAtMs: 10, cutNumber: '25', name: 'Тест карта', resultNo: 3, quantity: 1, inBasket: true },
+      { orderHdfDetailId: 101, cutJobId: 567, createdAtMs: 30, cutNumber: '31', name: 'Тест ЧПУ', resultNo: 4, quantity: 1, inBasket: true },
+      { orderHdfDetailId: 102, cutJobId: 572, createdAtMs: 10, cutNumber: '36', name: 'Тест остаток', resultNo: 2, quantity: 1, inBasket: false },
     ] : undefined,
   } }));
 }
@@ -184,7 +189,16 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(child).toHaveCount(2);
     const jobs = child.first().locator('[data-hdf-column="cut_job"]');
     const sets = child.first().locator('[data-hdf-column="bazis_cut_sets"]');
-    await expect(jobs).toContainText('2 из 2');
+    await expect(jobs).toContainText('ЧПУ · 2 шт.');
+    await expect(child.first().locator('.order-hdf-balance')).toContainText('5 из 2');
+    await expect(child.first().locator('.order-hdf-balance')).toContainText('Сверх 3 шт.');
+    await expect(toggle.locator('.order-hdf-mark')).toHaveAttribute('title', /переделке, браке или возврате/);
+    await expect(jobs.getByText('Тест ЧПУ')).toHaveCSS('color', 'rgb(188, 36, 43)');
+    await expect(sets.getByText('Тест лист')).toHaveCSS('color', 'rgb(188, 36, 43)');
+    await expect(sets.getByText('Сверх 1 шт.')).toHaveCount(2);
+    await expect(child.nth(1).locator('.order-hdf-balance')).toContainText('Не хватает 1 шт.');
+    await expect(table.locator('.order-hdf-counter')).toContainText('0 из 3');
+    await expect(table.locator('.order-hdf-counter')).toContainText('+3');
     await expect(jobs.getByRole('link', { name: /25.*Тест карта.*1 шт/ })).toHaveAttribute('href', '/cut?job=562&result=3');
     await expect(jobs.getByRole('link', { name: /31.*Тест ЧПУ.*1 шт/ })).toHaveAttribute('href', '/cut?job=567&result=4');
     await expect(jobs.getByText('Тест карта')).toHaveCSS('color', hdfInk);
@@ -194,10 +208,34 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(child.nth(1)).toContainText('Убрано из корзины');
     await expect(child.first()).not.toContainText('Тест основное задание');
     await expect(table.locator('tr[data-row-key="1"]')).not.toContainText('Тест карта');
-    await expect(child.nth(1).locator('[data-hdf-column="bazis_cut_sets"] a')).toHaveText('Тест набор');
+    await expect(child.nth(1).locator('[data-hdf-column="bazis_cut_sets"]')).toContainText('Не кроить');
+    await sets.getByText('Тест лист').hover();
+    await expect(table.locator('tr[data-hdf-related]')).toHaveCount(2);
+    await expect(table.locator('tr.order-hdf-child[data-related]')).toHaveCount(2);
+    const bg = (index: number) => child.nth(index).locator('[data-hdf-column="height"]').evaluate((td) => getComputedStyle(td).backgroundColor);
+    await expect.poll(async () => (await bg(0)) === (await bg(1))).toBe(true);
+    await jobs.getByRole('link', { name: /Тест карта/ }).focus();
+    await expect(table.locator('tr[data-hdf-related]')).toHaveCount(1);
     await expect(child.first().locator('[data-hdf-column="detail_cost"]')).toHaveText('—');
     await page.mouse.move(50, 90);
     await table.screenshot({ path: test.info().outputPath('hdf-cut.png') });
+    const menu = table.getByRole('button', { name: 'Раскрыть ХДФ по состоянию' });
+    await menu.click();
+    await page.getByRole('menuitem', { name: /С превышением/ }).click();
+    await expect(child).toHaveCount(1);
+    await expect(child.first()).toContainText('5 из 2');
+    const only = page.getByRole('button', { name: /Только ХДФ/ }).first();
+    await only.click();
+    await expect(table.locator('tbody tr[data-row-key]')).toHaveCount(3);
+    await expect(child).toHaveCount(3);
+    await menu.click();
+    await page.getByRole('menuitem', { name: /С недостачей/ }).click();
+    await expect(child).toHaveCount(1);
+    await expect(child.first()).toContainText('Не хватает 1 шт.');
+    await only.click();
+    await expect(table.locator('tbody tr[data-row-key]')).toHaveCount(4);
+    await expect(child).toHaveCount(1);
+    await expect(child.first()).toContainText('5 из 2');
     await table.getByRole('button', { name: /распределение по раскроям/i }).click();
     await expect(jobs.getByRole('link')).toHaveCount(2);
     await toggle.click();
@@ -210,6 +248,42 @@ test.describe('ХДФ в деталях заказа', () => {
     const expanded = editor.locator('tr.order-hdf-child').first();
     await expect(expanded.locator('[data-hdf-column="cut_job"] a')).toHaveCount(2);
     await expect(expanded.locator('[data-hdf-column="bazis_cut_sets"] a')).toHaveCount(2);
+    await only.click();
+    await expect(editor.locator('tbody tr[data-row-key]')).toHaveCount(3);
+    await expect(editor.locator('tr.order-hdf-child')).toHaveCount(3);
+    const selectRange = async (lastIndex = 2) => {
+      const cells = editor.locator('tbody tr[data-row-key] td.ant-table-selection-column');
+      await cells.first().scrollIntoViewIfNeeded();
+      const start = (await cells.first().boundingBox())!;
+      const end = (await cells.nth(lastIndex).boundingBox())!;
+      await page.mouse.move(start.x + 2, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(end.x + 2, end.y + end.height / 2, { steps: 8 });
+      const confirmation = page.locator('.drag-selection-confirm-bar');
+      await expect(editor.locator('tbody tr.drag-selection-pending, tbody tr.dg-pending')).toHaveCount(lastIndex + 1);
+      await expect(confirmation).toHaveCount(0);
+      await page.mouse.up();
+      await expect(confirmation).toContainText(`Выделено строк: ${lastIndex + 1}`);
+      await expect(only).toBeDisabled();
+    };
+    const heightSorter = editor.locator('thead th').filter({ hasText: 'Высота' }).first();
+    await heightSorter.click();
+    const heights = editor.locator('td[data-order-detail-column-key="height"]');
+    await expect(heights.first()).toHaveText('550');
+    await selectRange(1);
+    await page.getByRole('button', { name: 'Отменить выделение', exact: true }).click();
+    await heightSorter.click();
+    await heightSorter.click();
+    await expect(heights.nth(2)).toHaveText('550');
+    await only.click();
+    await expect(editor.locator('tr.order-hdf-child')).toHaveCount(1);
+    await selectRange();
+    await page.getByRole('button', { name: 'Отменить выделение', exact: true }).click();
+    await expect(only).toBeEnabled();
+    await selectRange();
+    await page.getByRole('button', { name: 'Подтвердить выделение', exact: true }).click();
+    await expect(only).toBeDisabled();
+    await expect(editor.locator('tbody tr.ant-table-row-selected')).toHaveCount(3);
     const archived = editor.locator('td[data-order-detail-column-key="milling_type_id"]').nth(3);
     await expect(archived).toHaveText('Тест архив');
     await archived.dblclick();
@@ -227,6 +301,30 @@ test.describe('ХДФ в деталях заказа', () => {
     await body.evaluate((node) => { node.scrollLeft = node.scrollWidth; });
     const left = (selector: string) => editor.locator(selector).first().evaluate((el) => el.getBoundingClientRect().left);
     expect(Math.abs(await left('[data-hdf-column="detail_number"]') - await left('[data-order-detail-column-key="detail_number"]'))).toBeLessThan(2);
+  });
+
+  test('copies only HDF dimensions and moves down across filtered groups', async ({ page }) => {
+    await setup(page, 'workbench', true, true);
+    await page.goto('/orders/edit/19', { waitUntil: 'domcontentloaded' });
+    const grid = page.locator('.order-details-table');
+    const hdf = grid.locator('td[data-order-detail-column-key="hdf_parameter_override_mm"]').first();
+    await expect(hdf.locator('.order-hdf-mark')).toContainText('+3', { timeout: 90000 });
+    expect(await hdf.evaluate((cell) => {
+      const clipboardData = new DataTransfer();
+      cell.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData }));
+      return clipboardData.getData('text/plain');
+    })).toBe('479×279');
+    await page.getByRole('button', { name: /Только ХДФ/ }).first().click();
+    await page.getByRole('button', { name: /Группировать/ }).first().click();
+    await page.getByRole('menuitem', { name: 'по примечанию' }).click();
+    const heights = grid.locator('td[role="gridcell"][data-order-detail-column-key="height"]');
+    await expect(heights).toHaveCount(3);
+    await expect(heights.nth(1)).toHaveText('550');
+    await heights.nth(1).press('ArrowDown');
+    await expect(heights.nth(2)).toBeFocused();
+    await heights.nth(1).dblclick();
+    await heights.nth(1).locator('input').press('ArrowDown');
+    await expect(heights.nth(2)).toBeFocused();
   });
 
   test('keeps sorted keyboard navigation across pages and double-click editing', async ({ page }) => {
@@ -285,6 +383,7 @@ test.describe('ХДФ в деталях заказа', () => {
     await button.click({ timeout: 90000 });
     const child = page.locator('.order-hdf-mobile');
     await expect(child).toContainText('479 × 279 мм');
+    await expect(child.locator('.order-hdf-balance')).toContainText('Сверх 3 шт.');
     await expect(child).toHaveCSS('color', hdfInk);
     await expect(child.locator('a')).toHaveCount(4);
     await expect(child.locator('a').first()).toHaveCSS('color', hdfInk);

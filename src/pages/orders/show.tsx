@@ -160,7 +160,7 @@ import {
 } from "./orderDetailStatusRefresh";
 import { BasisProjectLink } from "./components/BasisProjectLink";
 import { buildOrderHdfRows, hdfCellText } from './hdfDetailRows';
-import { HdfBodyRow, HdfCell, HdfHeader, OrderHdfRows } from './OrderHdfRows';
+import { HdfBodyRow, HdfCell, HdfHeader, OrderHdfRows, useHdfOnly } from './OrderHdfRows';
 import { formatOrderRefreshSuccessMessage } from './orderRefresh';
 import { useAuthCacheNamespace } from "../../query/authCacheNamespace";
 import {
@@ -259,7 +259,7 @@ const ORDER_DETAIL_SHOW_NOTE_COLUMN_WIDTH = 96;
 const ORDER_DETAIL_SHOW_DETAIL_COST_COLUMN_WIDTH = 81.25;
 const ORDER_DETAIL_SHOW_BASIS_PROJECT_COLUMN_WIDTH = 96;
 const ORDER_DETAIL_SHOW_BAZIS_CUT_COLUMN_WIDTH = 104;
-const ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH = 116;
+const ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH = 136;
 const ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT = 40;
 const ORDER_SHOW_COMPACT_HEADER_TALL_HEIGHT = 60;
 const ORDER_DETAIL_STATUS_REFRESH_MS = 15_000;
@@ -1863,8 +1863,9 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     orderDetailShowColumnDefinitions,
   );
   const cutColumn = useOrderCutColumn({
-    enabled: cutColumnEnabled && (isMobile ? hdfRows.size > 0 : !showColumnSettings.hidden.includes('cut_job')),
-    hdfOnly: isMobile,
+    enabled: cutColumnEnabled && (isMobile ? hdfRows.size > 0
+      : !showColumnSettings.hidden.includes('cut_job') || (bazisCutLinkEnabled && hdfRows.size > 0)),
+    hdfOnly: isMobile || showColumnSettings.hidden.includes('cut_job'),
     active: !(isWorkbench && activeInfoPanel)
       && (orderRealtimeEnabled || fetchedCutJobMaps.loaded || !!fetchedCutJobMaps.initialReadFailed),
     orderId: record?.order_id,
@@ -2219,8 +2220,13 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     resolvedNameByDetailId,
   ]);
 
+  const hdfFilter = useHdfOnly(record?.order_id, hdfRows.size > 0,
+    cutSelectedDetailIds.some((id) => !hdfRows.has(String(id))));
+  const shownDetails = useMemo(() => hdfFilter.only
+    ? details.filter((detail: any) => hdfRows.has(String(detail.detail_id)))
+    : details, [details, hdfFilter.only, hdfRows]);
   const sortedDetails = useMemo(() => {
-    if (!orderShowActiveSorter) return details;
+    if (!orderShowActiveSorter) return shownDetails;
     const direction = orderShowActiveSorter.order === 'descend' ? -1 : 1;
     const compare = (left: any, right: any): number => {
       switch (orderShowActiveSorter.key) {
@@ -2293,7 +2299,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
           return 0;
       }
     };
-    return [...details].sort((left, right) => {
+    return [...shownDetails].sort((left, right) => {
       const primary = compare(left, right);
       const fallback = primary === 0 ? compareOrderShowNumbers(left?.detail_number, right?.detail_number) : primary;
       return fallback * direction;
@@ -2302,7 +2308,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
     bathCutJobByDetailId,
     currentDetailProductionStatusById,
     cutJobByDetailId,
-    details,
+    shownDetails,
     edgeTypesMap,
     filmsMap,
     materialsMap,
@@ -3161,6 +3167,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
         Детали заказа
       </div>
       <Space size="small" wrap>
+        {hdfFilter.button()}
         {!isMobile && <>
           {isWorkbench && (
             <WorkbenchGroupingSwitch field={grouping.state.field} onFieldChange={grouping.setField} />
@@ -3184,13 +3191,13 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                     size="small"
                     onClick={() =>
                       setCutSelectedDetailIds(
-                        cutSelectedDetailIds.length === details.length
+                        cutSelectedDetailIds.length === shownDetails.length
                           ? []
-                          : details.map((d: any) => d.detail_id),
+                          : shownDetails.map((d: any) => d.detail_id),
                       )
                     }
                   >
-                    {cutSelectedDetailIds.length === details.length ? 'Снять все' : 'Выделить все'}
+                    {cutSelectedDetailIds.length === shownDetails.length ? 'Снять все' : 'Выделить все'}
                   </Button>
                   {cutEnabled && <Button size="small" type="primary" disabled={cutSelectedDetailIds.length === 0}
                     onClick={() => setCutModalOpen(true)}>Добавить выбранные в раскрой ({cutSelectedDetailIds.length})</Button>}
@@ -3421,6 +3428,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       record={record as unknown as Record<string, unknown>}
       clientName={resolvedClientName}
       details={sortedDetails as any[]}
+      summaryDetails={hdfFilter.only ? details as any[] : undefined}
       liveProductionStatusByDetailId={currentDetailProductionStatusById}
       groupedRows={clientScreenGroupField ? groupedDataSource as any[] : null}
       groupField={clientScreenGroupField}
@@ -4696,14 +4704,14 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
           </Card>}
           <div ref={orderShowDetailsBlockRef} className="order-show-details-section">
             {cutColumnEnabled && <OrderColumnCutIssuesAlert jobs={cutOrderIssues} columnCutJobIds={columnCutJobIds} />}
-            <OrderHdfRows
+            <OrderCutColumn.Provider value={cutColumn}>
+            <OrderHdfRows only={hdfFilter.only}
               rows={hdfRows} orderId={record?.order_id} columns={stableRenderedDetailColumns}
               selectionWidth={cutSelectionShown ? 32 : 0} canLinkBazis={bazisCutLinkEnabled}
               mobile={isMobile} canViewCut={cutColumnEnabled}
             >
-            <OrderCutColumn.Provider value={cutColumn}>
             {isMobile ? (
-              <DetailCardList rows={details} lookups={detailCardLookups} highlightDetailId={highlightDetail}
+              <DetailCardList rows={shownDetails} lookups={detailCardLookups} highlightDetailId={highlightDetail}
                 selectionEnabled={cutSelectMode} selectedIds={cutSelectedDetailIds}
                 onSelectionChange={setCutSelectedDetailIds}
                 bazisCutLinkEnabled={bazisCutLinkEnabled}
@@ -4789,10 +4797,10 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
               components={ORDER_SHOW_DETAIL_TABLE_COMPONENTS}
               columns={stableRenderedDetailColumns}
               summary={() => {
-                const totalCount = details.length;
-                const totalQuantity = details.reduce((sum, d) => sum + (d.quantity || 0), 0);
-                const totalArea = calculateOrderTotalArea(details);
-                const totalCost = details.reduce((sum, d) => sum + (d.detail_cost || 0), 0);
+                const totalCount = shownDetails.length;
+                const totalQuantity = shownDetails.reduce((sum, d) => sum + (d.quantity || 0), 0);
+                const totalArea = calculateOrderTotalArea(shownDetails);
+                const totalCost = shownDetails.reduce((sum, d) => sum + (d.detail_cost || 0), 0);
 
                 const base = cutSelectionShown ? 1 : 0;
                 return (
@@ -4841,8 +4849,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
             </CadFocus.Provider>
             </TableTopScroll>
             )}
-            </OrderCutColumn.Provider>
             </OrderHdfRows>
+            </OrderCutColumn.Provider>
           </div>
 
           {/* Скрытый компонент для печати */}

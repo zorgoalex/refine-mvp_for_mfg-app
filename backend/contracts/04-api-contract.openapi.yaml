@@ -20871,6 +20871,7 @@ paths:
                       type: object
                       required: [orderHdfDetailId, cutJobId, resultNo, cutNumber, name, quantity, inBasket]
                       properties:
+                        createdAtMs: { type: integer, format: int64, description: Job creation time in Unix milliseconds. }
                         orderHdfDetailId: { type: integer, minimum: 1 }
                         cutJobId: { type: integer, minimum: 1 }
                         resultNo: { type: integer, minimum: 1 }
@@ -31631,6 +31632,8 @@ components:
                 type: integer
                 minimum: 1
                 description: Количество ХДФ в наборе, доступно только с cut.view
+              cutEnabled: { type: boolean, description: Кроить ХДФ (только с cut.view) }
+              createdAtMs: { type: integer, format: int64, description: Дата создания набора в миллисекундах Unix (только с cut.view) }
 
     OrderDto:
       type: object

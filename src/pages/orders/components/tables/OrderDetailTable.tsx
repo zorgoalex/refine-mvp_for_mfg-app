@@ -29,7 +29,7 @@ import {
 import { OrderLifecycleReadSurface, useList, useSelect } from '../../../../query/orderLifecycleQueries';
 import type { OrderDetail } from '../../../../types/orders';
 import { buildOrderHdfRows, hdfCellText } from '../../hdfDetailRows';
-import { HdfBodyRow, HdfCell, HdfHeader, OrderHdfRows } from '../../OrderHdfRows';
+import { HdfBodyRow, HdfCell, HdfHeader, OrderHdfRows, useHdfOnly } from '../../OrderHdfRows';
 import { TableTopScroll } from '../../../../components/TableTopScroll';
 import { PAGE_SIZE_OPTIONS, usePageSizePreference } from '../../../../hooks/usePageSizePreference';
 import { formatNumber } from '../../../../utils/numberFormat';
@@ -360,7 +360,7 @@ const ORDER_DETAIL_COLUMN_WIDTHS = {
   quantity: 54,
   area: 90,
   millingType: 119,
-  hdfParameter: 116,
+  hdfParameter: 136,
   edgeType: 73,
   sheetMaterial: 126,
   millingCostPerSqm: 78,
@@ -804,17 +804,13 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     }
   }, []);
 
-  const sortedDetails = useMemo(
+  const allSortedDetails = useMemo(
     () => [...details].sort((a, b) => (a.detail_number || 0) - (b.detail_number || 0)),
     [details]
   );
-  const realSortedDetails = useMemo(
-    () => sortedDetails.filter((detail) => !isOrderDetailPlaceholder(detail)),
-    [sortedDetails],
-  );
-  const placeholderDetails = useMemo(
-    () => sortedDetails.filter(isOrderDetailPlaceholder),
-    [sortedDetails],
+  const allRealDetails = useMemo(
+    () => allSortedDetails.filter((detail) => !isOrderDetailPlaceholder(detail)),
+    [allSortedDetails],
   );
   // Drag selection hook
   const getRowKey = useCallback((detail: OrderDetail) => detail.temp_id || detail.detail_id || 0, []);
@@ -822,16 +818,6 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const handleDragSelectionChange = useCallback((keys: React.Key[]) => {
     onSelectChange?.(keys);
   }, [onSelectChange]);
-
-  const dragSelection = useDragSelection({
-    items: realSortedDetails,
-    getRowKey,
-    selectedKeys: selectedRowKeys,
-    onSelectionChange: handleDragSelectionChange,
-    scrollContainerRef: scrollContainerRef,
-    autoScrollZone: 120,
-    autoScrollSpeed: 32,
-  });
 
   const groupingActive = !!groupField && showSeparation;
 
@@ -843,29 +829,6 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
           ? null
           : row,
     [],
-  );
-
-  // Notify parent when pending selections change
-  useEffect(() => {
-    if (onDragSelectionPending) {
-      onDragSelectionPending(
-        dragSelection.pendingKeys,
-        dragSelection.confirmSelection,
-        dragSelection.cancelSelection
-      );
-    }
-  }, [dragSelection.pendingKeys, dragSelection.confirmSelection, dragSelection.cancelSelection, onDragSelectionPending]);
-
-  // Calculate totals for summary row (updates in real-time)
-  const totals = useMemo(() => {
-    return {
-      quantity: details.reduce((sum, d) => sum + (d.quantity || 0), 0),
-      area: calculateOrderTotalArea(details),
-    };
-  }, [details]);
-  const filledDetailRowsCount = useMemo(
-    () => countOrderDetailsWithRequiredEntryValues(details),
-    [details],
   );
 
   const [form] = Form.useForm();
@@ -899,7 +862,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       : null,
   );
   const { pageSize, setPageSize } = usePageSizePreference('orders:details-edit', 50);
-  const [currentPage, setCurrentPage] = useState(
+  const [orderPage, setOrderPage] = useState(
     () => readPositiveCheckpointInteger(restored?.currentPage) ?? 1,
   );
   const [activeSorter, setActiveSorter] = useState<DetailSorterState>(() => (
@@ -933,7 +896,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       currentFilmId,
       isSumEditable,
       dimensionValidationError,
-      currentPage,
+      currentPage: orderPage,
       activeSorter,
       filmQuickCreateOpen,
       activeCell: activeSpreadsheetCellRef.current,
@@ -1125,9 +1088,9 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const missingMillings = useMemo(() => {
     if (!millings) return [];
     const known = new Set(millings.map((row) => Number('milling_type_id' in row ? row.milling_type_id : row.id)));
-    return [...new Set(realSortedDetails.map((d) => Number(d.milling_type_id))
+    return [...new Set(allRealDetails.map((d) => Number(d.milling_type_id))
       .filter((id) => id > 0 && !known.has(id)))];
-  }, [millings, realSortedDetails]);
+  }, [millings, allRealDetails]);
   const { data: archivedMillings } = useList<{ milling_type_id: number; milling_type_name: string; hdf_enabled: boolean; hdf_edge_mm?: number | null }>({
     resource: 'milling_types',
     filters: [
@@ -1144,17 +1107,17 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   // Session drafts omit both originalHeader and saved HDF. Recover only the
   // display data, leaving the unsaved detail fields and dirty flags alone.
   const restoreHdf = useMemo(() => isDirty && !originalHeader.order_id && !savedHdfDetails.length
-    && buildOrderHdfRows(realSortedDetails, [], millingReferences, true).size > 0,
-  [isDirty, originalHeader.order_id, savedHdfDetails.length, realSortedDetails, millingReferences]);
+    && buildOrderHdfRows(allRealDetails, [], millingReferences, true).size > 0,
+  [isDirty, originalHeader.order_id, savedHdfDetails.length, allRealDetails, millingReferences]);
   const hdfDetails = useEditorHdfLinks(
     savedHdfDetails, header?.order_id, version,
-    columnsReady && ((bazisCutLinkEnabled && !columnSettings.hidden.includes('bazis_cut_sets'))
+    columnsReady && ((bazisCutLinkEnabled && (!!cutJobByDetailId || !columnSettings.hidden.includes('bazis_cut_sets')))
       || (restoreHdf && !!cutJobByDetailId && !columnSettings.hidden.includes('cut_job'))),
     restoreHdf,
   );
   const savedHdfRows = useMemo(
-    () => buildOrderHdfRows(realSortedDetails, hdfDetails, millingReferences, true),
-    [realSortedDetails, hdfDetails, millingReferences],
+    () => buildOrderHdfRows(allRealDetails, hdfDetails, millingReferences, true),
+    [allRealDetails, hdfDetails, millingReferences],
   );
   const watchedQuantity = Form.useWatch('quantity', form);
   const watchedHdfParameter = Form.useWatch('hdf_parameter_override_mm', form);
@@ -1162,7 +1125,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   // keeps the preview, Escape restores the saved part and typing never sorts.
   const hdfRows = useMemo(() => {
     if (editingKey == null) return savedHdfRows;
-    const source = sortedDetails.find((d) => String(getRowKey(d)) === String(editingKey));
+    const source = allSortedDetails.find((d) => String(getRowKey(d)) === String(editingKey));
     if (!source) return savedHdfRows;
     // Quick add keeps the placeholder flag until confirmation. Preview only
     // the active, changed row without turning it into a saved position.
@@ -1183,9 +1146,39 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     else rows.delete(key);
     return rows;
   }, [
-    savedHdfRows, form, sortedDetails, getRowKey, hdfDetails, millingReferences, editingKey, editingField,
+    savedHdfRows, form, allSortedDetails, getRowKey, hdfDetails, millingReferences, editingKey, editingField,
     watchedHeight, watchedWidth, watchedQuantity, watchedMillingTypeId, watchedHdfParameter,
   ]);
+  const hdfFilter = useHdfOnly(header?.order_id, savedHdfRows.size > 0,
+    (editingKey != null && !savedHdfRows.has(String(editingKey)))
+    || selectedRowKeys.some((key) => !savedHdfRows.has(String(key)))
+    || (saveValidation != null && allRealDetails.some((row) =>
+      isValidationInvalid(row) && !savedHdfRows.has(String(getRowKey(row))))));
+  const [hdfPage, setHdfPage] = useState(1);
+  useEffect(() => { if (!hdfFilter.only) setHdfPage(1); }, [hdfFilter.only]);
+  const currentPage = hdfFilter.only ? hdfPage : orderPage;
+  const setCurrentPage = hdfFilter.only ? setHdfPage : setOrderPage;
+  const realSortedDetails = useMemo(() => hdfFilter.only
+    ? allRealDetails.filter((row) => savedHdfRows.has(String(getRowKey(row))))
+    : allRealDetails, [hdfFilter.only, allRealDetails, savedHdfRows, getRowKey]);
+  const sortedDetails = hdfFilter.only ? realSortedDetails : allSortedDetails;
+  const summaryDetails = hdfFilter.only ? realSortedDetails : details;
+  const placeholderDetails = useMemo(
+    () => sortedDetails.filter(isOrderDetailPlaceholder),
+    [sortedDetails],
+  );
+  // Calculate totals for summary row (updates in real-time)
+  const totals = useMemo(() => {
+    return {
+      quantity: summaryDetails.reduce((sum, d) => sum + (d.quantity || 0), 0),
+      area: calculateOrderTotalArea(summaryDetails),
+    };
+  }, [summaryDetails]);
+  const filledDetailRowsCount = useMemo(
+    () => countOrderDetailsWithRequiredEntryValues(summaryDetails),
+    [summaryDetails],
+  );
+
   const fieldApplies = (field: React.Key, rowKey: React.Key | null) =>
     field !== 'hdf_parameter_override_mm' || hdfRows.has(String(rowKey));
   const compareHdf = useCallback((a: OrderDetail, b: OrderDetail) =>
@@ -1272,14 +1265,14 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   ]);
 
   const editingDetailForOptions = useMemo(
-    () => sortedDetails.find((detail) => orderDetailRowKey(detail) === editingKey),
-    [editingKey, sortedDetails],
+    () => allSortedDetails.find((detail) => orderDetailRowKey(detail) === editingKey),
+    [editingKey, allSortedDetails],
   );
   useEffect(() => {
     if (editingKey == null) return;
     if (defaultMaterialAppliedKeyRef.current === editingKey) return;
 
-    const record = sortedDetails.find((detail) => orderDetailRowKey(detail) === editingKey);
+    const record = allSortedDetails.find((detail) => orderDetailRowKey(detail) === editingKey);
     if (!record || record.detail_id != null) {
       defaultMaterialAppliedKeyRef.current = editingKey;
       return;
@@ -1290,7 +1283,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     }
 
     const materialDefault = newDetailMaterialDefault(
-      sortedDetails,
+      allSortedDetails,
       defaultSheetMaterialTypeId,
       record.detail_number ?? Number.POSITIVE_INFINITY,
     );
@@ -1303,19 +1296,19 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     if (applied && String(applied.key) === String(editingKey)) noteOpenRowRuleMaterial(applied, materialDefault);
     const opened = openedRowValuesRef.current;
     if (opened && String(opened.key) === String(editingKey)) opened.values.sheet_material_type_id = materialDefault;
-  }, [defaultSheetMaterialTypeId, editingKey, form, sortedDetails]);
+  }, [defaultSheetMaterialTypeId, editingKey, form, allSortedDetails]);
   const localRecentIds = useMemo(() => {
     if (!editingDetailForOptions) {
       return { milling: [], edge: [], material: [], film: [], status: [] };
     }
     return {
-      milling: recentOrderDetailReferenceIds(sortedDetails, editingDetailForOptions, 'milling_type_id'),
-      edge: recentOrderDetailReferenceIds(sortedDetails, editingDetailForOptions, 'edge_type_id'),
-      material: recentOrderDetailReferenceIds(sortedDetails, editingDetailForOptions, 'sheet_material_type_id'),
-      film: recentOrderDetailReferenceIds(sortedDetails, editingDetailForOptions, 'film_id'),
-      status: recentOrderDetailReferenceIds(sortedDetails, editingDetailForOptions, 'production_status_id'),
+      milling: recentOrderDetailReferenceIds(allSortedDetails, editingDetailForOptions, 'milling_type_id'),
+      edge: recentOrderDetailReferenceIds(allSortedDetails, editingDetailForOptions, 'edge_type_id'),
+      material: recentOrderDetailReferenceIds(allSortedDetails, editingDetailForOptions, 'sheet_material_type_id'),
+      film: recentOrderDetailReferenceIds(allSortedDetails, editingDetailForOptions, 'film_id'),
+      status: recentOrderDetailReferenceIds(allSortedDetails, editingDetailForOptions, 'production_status_id'),
     };
-  }, [editingDetailForOptions, sortedDetails]);
+  }, [editingDetailForOptions, allSortedDetails]);
   const orderedMillingOptions = useMemo(() => {
     const active = promoteOrderDetailOptions((resolvedMillingTypeSelectProps.options ?? []) as any[], localRecentIds.milling);
     const value = editingDetailForOptions?.milling_type_id;
@@ -1527,7 +1520,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         record.sheet_material_type_id ??
         (record.detail_id == null
           ? newDetailMaterialDefault(
-              sortedDetails,
+              allSortedDetails,
               defaultSheetMaterialTypeId,
               record.detail_number ?? Number.POSITIVE_INFINITY,
             )
@@ -1689,7 +1682,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const finishInlineEditOnTab = async (record: OrderDetail) => {
     return await finishOrderDetailInlineTab({
       saveCurrentRow: leaveCurrentRow,
-      isLastRow: isLastOrderDetailRow(sortedDetails, record),
+      isLastRow: !hdfFilter.only && isLastOrderDetailRow(sortedDetails, record),
       onQuickAdd,
     });
   };
@@ -1698,7 +1691,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     record: OrderDetail,
     columnKey: React.Key,
   ): Promise<boolean> => {
-    if (!onQuickAdd || !isLastOrderDetailRow(sortedDetails, record)) return false;
+    if (hdfFilter.only || !onQuickAdd || !isLastOrderDetailRow(sortedDetails, record)) return false;
     if (arrowDownQuickAddInFlightRef.current) return true;
     arrowDownQuickAddInFlightRef.current = true;
     pendingQuickAddFocusFieldRef.current = columnKey;
@@ -1750,6 +1743,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         return;
       }
 
+      if (hdfFilter.only) { pendingFocusFieldRef.current = null; return; }
       const added = await onQuickAdd?.(true);
       if (added === false) {
         pendingFocusFieldRef.current = null;
@@ -1757,7 +1751,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     } finally {
       arrowDownQuickAddInFlightRef.current = false;
     }
-  }, [onQuickAdd, sortedDetails]);
+  }, [onQuickAdd, sortedDetails, hdfFilter.only]);
 
   // Expose methods via ref for external calls (e.g., quick add)
   useImperativeHandle(ref, () => ({
@@ -1914,7 +1908,8 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   }, [form, recalcSum]);
 
   const cutColumn = useOrderCutColumn({
-    enabled: !!cutJobByDetailId && !columnSettings.hidden.includes('cut_job'),
+    enabled: !!cutJobByDetailId && (!columnSettings.hidden.includes('cut_job') || (bazisCutLinkEnabled && hdfRows.size > 0)),
+    hdfOnly: columnSettings.hidden.includes('cut_job'),
     active: !cutRefsPending,
     orderId: header?.order_id,
     details,
@@ -2146,9 +2141,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     {
       title: (
         <div style={{ lineHeight: '1.1', textAlign: 'center' }}>
-          <span style={{ fontSize: '75%' }}><HdfHeader /></span>
-          <br />
-          <span style={{ fontSize: '70%', fontWeight: 'normal' }}>мм</span>
+          <HdfHeader />
         </div>
       ),
       dataIndex: 'hdf_parameter_override_mm',
@@ -2787,6 +2780,9 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   const getSpreadsheetNavigationRowKeys = () => groupingActive
     ? getVisibleSpreadsheetRowKeys()
     : spreadsheetNavigationDetails.map((detail) => String(getRowKey(detail)));
+  const isLastSpreadsheetRow = (detail: OrderDetail) => groupingActive
+    ? getSpreadsheetNavigationRowKeys().at(-1) === String(getRowKey(detail))
+    : isLastOrderDetailRow(spreadsheetNavigationDetails, detail);
   const focusSpreadsheetCoordinate = (cell: OrderDetailSpreadsheetCell) => {
     if (!groupingActive) {
       const targetIndex = getSpreadsheetNavigationRowKeys().indexOf(cell.rowKey);
@@ -2863,7 +2859,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     const direction = directionByKey[event.key];
     if (direction) {
       event.preventDefault();
-      if (direction === 'down' && isLastOrderDetailRow(spreadsheetNavigationDetails, record)) {
+      if (direction === 'down' && isLastSpreadsheetRow(record)) {
         void requestQuickAddFromLastRow(record, columnKey);
         return;
       }
@@ -2905,7 +2901,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     }
 
     const target = event.target;
-    if (!(target instanceof HTMLElement) || target.closest('.order-hdf-toggle')) return;
+    if (!(target instanceof HTMLElement) || target.closest('.order-hdf-toggle, .order-hdf-menu, .order-hdf-only, .ant-dropdown')) return;
     const editingRow = target.closest<HTMLTableRowElement>('tr[data-row-key]');
     if (!editingRow || editingRow.dataset.rowKey !== String(editingKey)) return;
 
@@ -2939,7 +2935,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         const currentRecord = details.find((detail) =>
           (detail.temp_id || detail.detail_id) === editingKey,
         );
-        if (currentRecord && isLastOrderDetailRow(spreadsheetNavigationDetails, currentRecord)) {
+        if (currentRecord && isLastSpreadsheetRow(currentRecord)) {
           void requestQuickAddFromLastRow(currentRecord, currentField);
           return;
         }
@@ -3172,7 +3168,11 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
           onCopy: (event: React.ClipboardEvent<HTMLElement>) => {
             cellProps.onCopy?.(event);
             if (event.defaultPrevented || event.target !== event.currentTarget) return;
-            event.clipboardData.setData('text/plain', event.currentTarget.textContent?.trim() ?? '');
+            // Status markers (e.g. +3) are not part of the HDF dimensions.
+            const value = key === 'hdf_parameter_override_mm'
+              ? event.currentTarget.querySelector('.order-detail-hdf-cell') ?? event.currentTarget
+              : event.currentTarget;
+            event.clipboardData.setData('text/plain', value.textContent?.trim() ?? '');
             event.preventDefault();
           },
           onPaste: (event: React.ClipboardEvent<HTMLElement>) => {
@@ -3535,6 +3535,38 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     [groupingActive, realSortedDetails, spreadsheetNavigationDetails, groupField, cutSelectable, groupValueOf, groupLabelOf],
   );
 
+  // A range follows the displayed order, excluding group separators and blank grid rows.
+  const dragRows = useMemo(() => {
+    if (!groupingActive) return paginatedDetails;
+    const rows: OrderDetail[] = [];
+    for (const row of tableRows) {
+      const detail = asDetail(row);
+      if (detail && !isOrderDetailPlaceholder(detail)) rows.push(detail);
+    }
+    return rows;
+  }, [asDetail, groupingActive, paginatedDetails, tableRows]);
+  const dragSelection = useDragSelection({
+    items: dragRows,
+    getRowKey,
+    selectedKeys: selectedRowKeys,
+    onSelectionChange: handleDragSelectionChange,
+    scrollContainerRef: scrollContainerRef,
+    autoScrollZone: 120,
+    autoScrollSpeed: 32,
+  });
+
+  // Showing the confirmation bar shifts the rows under the pointer. Keep
+  // highlighting the range locally and publish it only on mouse release.
+  useEffect(() => {
+    if (!dragSelection.isDragging && onDragSelectionPending) {
+      onDragSelectionPending(
+        dragSelection.pendingKeys,
+        dragSelection.confirmSelection,
+        dragSelection.cancelSelection
+      );
+    }
+  }, [dragSelection.isDragging, dragSelection.pendingKeys, dragSelection.confirmSelection, dragSelection.cancelSelection, onDragSelectionPending]);
+
   // Customer screen: what this table shows right now. Write-only for the table (see
   // orderDetailTableMirror.ts); nothing here changes the table or the order.
   const draftStoreApi = useOrderDraftStoreApi();
@@ -3556,6 +3588,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
     // One lookup per publish, so that asking for a row's cells costs nothing per row.
     const mirrorDetailByKey = new Map<string, OrderDetail>((details as OrderDetail[]).map((item) => [String(item.temp_id ?? item.detail_id), item]));
     publishOrderDetailTableMirror(draftStoreApi, {
+      filtered: hdfFilter.only,
       columnKeys,
       ...orderDetailMirrorRows<OrderDetail>(rowsOnScreen, {
         groupField: groupingActive ? groupField : null,
@@ -3597,7 +3630,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
   }, [
     bathCutJobByDetailId, cellRuntime, currentPage, cutJobByDetailId, details, draftStoreApi, editingField, editingKey, form, groupField,
     groupingActive, groupLabelOf,
-    getRowKey, hdfRows, mirrorColumnKeys, mirrorSortKey, mirrorSortOrder, pageSize, sheetMaterials.byId, tableRows,
+    getRowKey, hdfRows, hdfFilter.only, mirrorColumnKeys, mirrorSortKey, mirrorSortOrder, pageSize, sheetMaterials.byId, tableRows,
   ]);
   useEffect(() => () => clearOrderDetailTableMirror(draftStoreApi), [draftStoreApi]);
 
@@ -4054,6 +4087,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
       <OrderDetailsToolbar>
         {toolbarActions}
         {groupingControls}
+        {hdfFilter.button(dragSelection.isDragging || dragSelection.pendingKeys.length > 0)}
         <OrderDetailColumnSettingsButton
           loadSettings={loadColumnSettings}
           definitions={ORDER_DETAIL_EDIT_COLUMN_DEFINITIONS}
@@ -4067,9 +4101,9 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
         horizontalEdgeScrollButton
         className={tableRowsReady ? undefined : 'order-details-table-scroll-shell--initializing'}
       >
-      <OrderHdfRows rows={hdfRows} orderId={header?.order_id} columns={stableRenderedColumns}
-        selectionWidth={rowSelection?.columnWidth ?? 0} canLinkBazis={bazisCutLinkEnabled}>
       <OrderCutColumn.Provider value={cutColumn}>
+      <OrderHdfRows only={hdfFilter.only} canViewCut={!!cutJobByDetailId} rows={hdfRows} orderId={header?.order_id} columns={stableRenderedColumns}
+        selectionWidth={rowSelection?.columnWidth ?? 0} canLinkBazis={bazisCutLinkEnabled}>
       <OrderDetailCellRuntimeContext.Provider value={cellRuntime}>
       <MemoizedOrderDetailTable
         renderVersion={tableRenderVersion}
@@ -4174,7 +4208,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
                   return (
                     <Table.Summary.Cell key={key} index={base + index} align="right">
                       <LiveOrderDetailCostSummary
-                        details={details}
+                        details={summaryDetails}
                         editingKey={editingKey}
                         form={form}
                       />
@@ -4228,8 +4262,8 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
           }}
         />
       </OrderDetailCellRuntimeContext.Provider>
-      </OrderCutColumn.Provider>
       </OrderHdfRows>
+      </OrderCutColumn.Provider>
       </TableTopScroll>
 
         <Dropdown

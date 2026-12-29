@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OrderDetail, OrderHdfDetail } from '../../types/orders';
 import {
   formatOrderRefreshSuccessMessage,
+  mapOrderRefreshRows,
   mergeHdfDocumentLinks,
   mergeOrderRefreshDetails,
   noteRequiresDoweling,
@@ -71,6 +72,18 @@ describe('order refresh draft merge', () => {
     expect(next[0]).toMatchObject({ production_status_id: 3, quantity: 2, version: 5, bazis_cut_sets: [{ quantity: 4 }] });
     expect(next[1].bazis_cut_sets).toEqual([]);
     expect(first.bazis_cut_sets[0].quantity).toBe(2);
+  });
+
+  it('distinguishes an omitted HDF snapshot from an empty one on manual refresh', () => {
+    const current: OrderHdfDetail[] = [{
+      order_hdf_detail_id: 7, source_order_detail_id_snapshot: 2, production_status_id: 3, version: 5,
+      quantity: 10, status: 'ok', area_m2: 1, bazis_cut_sets: [{ bazisCutSetId: 55, name: 'Тест', quantity: 5 }],
+    }];
+    const order = { header: { orderId: 1 }, version: 5 } as Parameters<typeof mapOrderRefreshRows>[0];
+    const missing = mergeHdfDocumentLinks(current, mapOrderRefreshRows(order).hdfDetails);
+    expect(missing[0]).toEqual({ ...current[0], bazis_cut_sets: undefined });
+    const empty = mergeHdfDocumentLinks(current, mapOrderRefreshRows({ ...order, hdfDetails: [] }).hdfDetails);
+    expect(empty[0].bazis_cut_sets).toEqual([]);
   });
 
   it('forces doweling from the current draft note without clearing manual true', () => {

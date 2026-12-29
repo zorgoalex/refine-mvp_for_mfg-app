@@ -68,7 +68,7 @@ import { OrderDetailTransferModal } from '../OrderDetailTransferModal';
 import { mapOrderDtoToFormValues } from '../../../../api/mappers/orderMapper';
 import type { TransferOrderDetailsResponse } from '../../../../api/types/orderApi.types';
 import { ordersApi } from '../../../../api/ordersApi';
-import { formatOrderRefreshSuccessMessage, mergeHdfDocumentLinks, mergeOrderRefreshDetails } from '../../orderRefresh';
+import { formatOrderRefreshSuccessMessage, mapOrderRefreshRows, mergeHdfDocumentLinks, mergeOrderRefreshDetails } from '../../orderRefresh';
 import {
   OrderLifecycleReadSurface,
   useOrderAsyncReadGuard,
@@ -826,7 +826,7 @@ export const OrderDetailsTab = forwardRef<
         message.error('Заказ изменён другим пользователем. Перезагрузите карточку перед сохранением.');
         return;
       }
-      const { details: serverDetails, hdfDetails: serverHdf } = mapOrderDtoToFormValues(response.order);
+      const { details: serverDetails, hdfDetails: serverHdf } = mapOrderRefreshRows(response.order);
       const currentDetails = storeApi.getState().details;
       applyOrderRefresh(
         mergeOrderRefreshDetails(currentDetails, serverDetails),

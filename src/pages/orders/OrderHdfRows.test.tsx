@@ -74,6 +74,26 @@ describe('remembered ХДФ rows', () => {
     expect(stored.size).toBe(0);
   });
 
+  it('keeps unsaved expansion in memory across the temporary filter even with storage disabled', async () => {
+    vi.stubGlobal('localStorage', undefined);
+    const draft = { ...detail, detail_id: undefined, temp_id: 51 };
+    const rows = buildOrderHdfRows([draft], [], [{ id: 1, hdfEnabled: true }], true);
+    const view = (only: boolean) => (
+      <OrderHdfRows rows={rows} orderId={1} only={only} columns={[]} selectionWidth={0} canLinkBazis={false}>
+        <HdfCell rowKey={51} />
+      </OrderHdfRows>
+    );
+    await act(async () => { renderer = create(view(false)); });
+    await click();
+    expect(states()).toEqual([true]);
+    await act(async () => renderer.update(view(true)));
+    expect(states()).toEqual([true]);
+    await click();
+    expect(states()).toEqual([false]);
+    await act(async () => renderer.update(view(false)));
+    expect(states()).toEqual([true]);
+  });
+
   it('waits for placements and only falls back to the basket link on an old server or failed read', async () => {
     const tree = (state: 'pending' | 'empty' | 'legacy' | 'failed') => (
       <OrderCutColumn.Provider value={{
