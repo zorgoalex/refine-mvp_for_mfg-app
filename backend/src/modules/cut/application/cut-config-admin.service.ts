@@ -15,6 +15,7 @@ import { cutPdfFieldCatalog, validateCutPdfTemplateLayout } from './cut-pdf-temp
 
 export interface CutConfigAdminServicePorts {
   config: CutConfigAdminPort;
+  engineVersion?: { getVersion(): Promise<string | null> };
   permissions?: PermissionsService;
 }
 
@@ -33,6 +34,15 @@ export class CutConfigAdminService {
   async getConfig(context: CutConfigContext) {
     this.require(context.currentUser, 'cut.view', context.requestId);
     return this.ports.config.getConfig(context);
+  }
+
+  async getEngineVersion(context: CutConfigContext) {
+    this.require(context.currentUser, 'cut.view', context.requestId);
+    const version = await this.ports.engineVersion?.getVersion();
+    if (!version) {
+      throw new ApiError(503, 'FREECUT_VERSION_UNAVAILABLE', 'Не удалось получить версию движка раскроя');
+    }
+    return { version };
   }
 
   async listPdfTemplateFields(context: CutConfigContext) {

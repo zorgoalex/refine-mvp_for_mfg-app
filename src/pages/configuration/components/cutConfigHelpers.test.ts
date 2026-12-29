@@ -168,6 +168,20 @@ describe('cutConfigHelpers', () => {
     expect(roundTripped.vacuum?.direction).toBe('height');
   });
 
+  it.each(['standard', 'min_film'])('preserves the stored vacuum algorithm %s across a kerf edit', (algorithm) => {
+    const vacuum = { direction: 'width', algorithm };
+    const form = paramsToForm({ layout_mode: 'vacuum_table', vacuum });
+    expect(formToParams({ ...form, kerf_mm: 6 })).toMatchObject({ kerf_mm: 6, vacuum });
+    expect(formToParams({ ...form, layout_mode: 'nested' })).not.toHaveProperty('vacuum');
+  });
+
+  it('does not add an algorithm to an old or unsupported vacuum profile', () => {
+    for (const vacuum of [{ direction: 'optimal' }, { direction: 'optimal', algorithm: 'fastest' }]) {
+      const form = paramsToForm({ layout_mode: 'vacuum_table', vacuum });
+      expect(formToParams(form).vacuum).toEqual({ direction: 'optimal' });
+    }
+  });
+
   it('formToParams OMITS vacuum key when layout_mode is NOT vacuum_table', () => {
     const form = { ...DEFAULT_PARAM_FORM, layout_mode: 'guillotine' as const, vacuum: { direction: 'width' as const } };
     const params = formToParams(form);
