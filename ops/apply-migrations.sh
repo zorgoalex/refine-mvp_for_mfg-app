@@ -3268,6 +3268,12 @@ probe_file() {
       "$(q_tbl bazis_saw_order_source_files)" \
       "$(q_col bazis_saw_order_sources files_revision_no)" \
       "$(q_tbl bazis_saw_order_cutting_files)" ;;
+    # 328: snapshots of the order folders of the saw centre (one table, three indexes).
+    328_label_print_xbir_reads*) probe_all \
+      "$(q_tbl label_print_xbir_reads)" \
+      "$(q_idx idx_label_print_xbir_reads_folder)" \
+      "$(q_idx idx_label_print_events_labels)" \
+      "$(q_idx idx_label_print_events_label_time)" ;;
     # 307: label print events found by the hash of their cutting file (one partial index).
     307_label_print_events_xbir_index*) probe_all \
       "$(q_idx idx_label_print_events_xbir)" ;;
@@ -3790,6 +3796,9 @@ verify_applied_effect() {
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     313_auth_handoff_codes*)
+      probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
+      ;;
+    328_label_print_xbir_reads*)
       probe_file "$f" || die "migration '$f' executed but its end-state probe is still PENDING; not recorded in schema_migrations."
       ;;
     312_label_print_events_supersedes_index*)

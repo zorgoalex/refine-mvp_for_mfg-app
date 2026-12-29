@@ -190,6 +190,94 @@ export interface SawOrderPrints extends SawOrderPrintMark {
   prints: SawOrderPrint[];
 }
 
+export type LabelPrintOrderState = 'not_printed' | 'no_xbir' | 'done' | 'active' | 'incomplete' | 'short' | 'idle';
+
+/** One order folder of the saw centre. The numbers are of its whole history, not of the period asked for. */
+export interface LabelPrintOrder {
+  stationId: number;
+  stationTitle: string;
+  orderFolder: string;
+  state: LabelPrintOrderState;
+  /** The machine has two folders of this name: nothing is known about the sheets. */
+  ambiguous: boolean;
+  /** Labels of the maps whose sheet is known, and how many of them are printed. */
+  labels: number;
+  printed: number;
+  /** Null when some map is not known. */
+  percent: number | null;
+  /** Different labels printed, the maps that are not known included. */
+  labelsPrinted: number;
+  mapsTotal: number;
+  mapsDone: number;
+  mapsStarted: number;
+  mapsNotStarted: number;
+  mapsWithoutFile: number;
+  mapsWithoutSummary: number;
+  reprints: number;
+  openedNotPrinted: number;
+  snapshotAt: string | null;
+  firstPrintAt: string | null;
+  lastPrintAt: string | null;
+  sawOrderId: number | null;
+  cutSet: { cutSetId: number; name: string } | null;
+}
+
+export interface LabelPrintOrdersPage {
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<'all' | LabelPrintOrderState, number>;
+  items: LabelPrintOrder[];
+}
+
+export interface LabelPrintOrdersQuery {
+  page: number;
+  pageSize: number;
+  dateFrom?: string;
+  dateTo?: string;
+  tzOffset?: number;
+  stationId?: number;
+  q?: string;
+  state?: LabelPrintOrderState;
+  unfinished?: boolean;
+}
+
+export interface LabelPrintOrderMap {
+  mapFolder: string;
+  kind: 'current' | 'finished_removed' | 'no_file' | 'no_summary';
+  /** Labels of the sheet; null — not known. */
+  labels: number | null;
+  printed: number;
+  fileName: string | null;
+  reprints: number;
+  lastPrintAt: string | null;
+  missingLabels: number[];
+  /** Printed numbers the sheet does not have. */
+  extraLabels: number[];
+  /** Labels of parts by the saw orders, for a map no snapshot has told about. */
+  bazis: { labels: number; printed: number } | null;
+}
+
+export interface LabelPrintOrderLabel {
+  mapFolder: string;
+  labelNo: number;
+  prints: number;
+  firstPrintAt: string;
+  lastPrintAt: string;
+  partName: string | null;
+  position: string | null;
+  length: unknown;
+  width: unknown;
+  thickness: unknown;
+}
+
+export interface LabelPrintOrderMaps {
+  snapshotAt: string | null;
+  truncated: boolean;
+  maps: LabelPrintOrderMap[];
+  labels: LabelPrintOrderLabel[];
+}
+
 /** The query string of the journal and the daily totals; empty filters are left out. */
 export function labelPrintSearch(query: Partial<LabelPrintEventsQuery>): string {
   const params = new URLSearchParams();
@@ -204,7 +292,17 @@ export function labelPrintSearch(query: Partial<LabelPrintEventsQuery>): string 
   return params.toString();
 }
 
+export function labelPrintOrdersSearch({ state, unfinished, ...query }: LabelPrintOrdersQuery): string {
+  const params = new URLSearchParams(labelPrintSearch(query));
+  if (state) params.set('state', state);
+  if (unfinished) params.set('unfinished', 'true');
+  return params.toString();
+}
+
 export const labelPrintApi = {
+  orders: (query: LabelPrintOrdersQuery) => httpClient.get<LabelPrintOrdersPage>(`${apiRoutes.labelPrint.orders}?${labelPrintOrdersSearch(query)}`),
+  orderMaps: (stationId: number, orderFolder: string) =>
+    httpClient.get<LabelPrintOrderMaps>(`${apiRoutes.labelPrint.orderMaps}?${new URLSearchParams({ stationId: String(stationId), orderFolder }).toString()}`),
   events: (query: LabelPrintEventsQuery) => httpClient.get<LabelPrintEventsPage>(`${apiRoutes.labelPrint.events}?${labelPrintSearch(query)}`),
   daily: (query: Pick<LabelPrintEventsQuery, 'dateFrom' | 'dateTo' | 'tzOffset' | 'stationId'>) =>
     httpClient.get<{ days: LabelPrintDay[] }>(`${apiRoutes.labelPrint.daily}?${labelPrintSearch(query)}`),

@@ -23,6 +23,8 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake of events, journal and administration (PostgreSQL, isolated schema)', () => {
   const schema = `e2e_label_print_${randomUUID().replaceAll('-', '')}`;
   let pool: Pool;
+  /** The level of a transaction that asks for none, as a server or a pool may set it. */
+  let defaultIsolation = 'read committed';
   let client: PoolClient;
   let agents: PgLabelPrintAgentsRepository;
   let reads: PgLabelPrintReadRepository;
@@ -102,16 +104,21 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     await q(`SET search_path="${schema}",public`);
     await q(migration312); // rerun-safe
     await q(`SET search_path="${schema}",public`);
+    const migration328 = (await readFile(new URL('../../../db/migrations/328_label_print_xbir_reads.sql', import.meta.url), 'utf8')).replaceAll('public.', '');
+    await q(migration328);
+    await q(`SET search_path="${schema}",public`);
+    await q(migration328); // rerun-safe
+    await q(`SET search_path="${schema}",public`);
 
     database = {
       isConfigured: true,
       query: <T extends QueryResultRow = QueryResultRow>(text: string, params: readonly unknown[] = []) => pool.query<T>(text, [...params]),
-      transaction: async <T>(handler: (tx: unknown) => Promise<T>) => {
+      transaction: async <T>(handler: (tx: unknown) => Promise<T>, options: { isolation?: string } = {}) => {
         const connection = await pool.connect();
         try {
           await connection.query(`SET search_path="${schema}",public`);
           await connection.query(`SET TIME ZONE 'Asia/Almaty'`);
-          await connection.query('BEGIN');
+          await connection.query(`BEGIN ISOLATION LEVEL ${options.isolation ?? defaultIsolation}`);
           try {
             const value = await handler({ query: <R extends QueryResultRow = QueryResultRow>(text: string, params: readonly unknown[] = []) => connection.query<R>(text, [...params]) });
             await connection.query('COMMIT');
@@ -318,16 +325,98 @@ describe.skipIf(!databaseUrl)('«Печать бирок»: registration, intake
     expect(await eventRows(stationId)).toBe(20);
   });
 
+  const snapshot = (eventId: string, extra: Record<string, unknown> = {}) => ({
+    type: 'xbir_read', eventId, occurredAt: '2026-12-29T01:00:00.000Z', orderFolder: '1811',
+    maps: [{ mapFolder: 'A', xbir: { sha256: 'a'.repeat(64), labelNos: [2, 1] } }, { mapFolder: 'B', xbir: null }], ...extra,
+  });
+  const readRows = (stationId: number) => scalar(`SELECT count(*) AS n FROM label_print_xbir_reads WHERE station_id = $1`, [stationId]);
+
+  it('snapshots of folders: stored apart from the journal, repeated, refused one by one', async () => {
+    const { stationId, agent } = await station('SNAP-1');
+    const [first, print, bad, long] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const batch = [snapshot(first), printed(print), snapshot(bad, { maps: [{ mapFolder: 'A\u0000' }] }), snapshot(long, { orderFolder: 'x'.repeat(401) })];
+    const answer = await send(agent, batch);
+    expect(answer.accepted).toEqual([first, print]);
+    expect(answer.rejected.map((item) => [item.eventId, item.code])).toEqual([[bad, 'EVENT_INVALID'], [long, 'EVENT_INVALID']]);
+    const [two, wrong] = [randomUUID(), randomUUID()];
+    expect(await send(agent, [snapshot(two, { orderFolder: '1900', ambiguous: true, maps: [] }), snapshot(wrong, { ambiguous: true })]))
+      .toMatchObject({ accepted: [two], rejected: [{ eventId: wrong, code: 'EVENT_INVALID', field: 'maps' }] });
+    expect(await scalar(`SELECT count(*) AS n FROM label_print_xbir_reads WHERE station_id = $1 AND ambiguous`, [stationId])).toBe(1);
+    expect(await send(agent, [snapshot(first)])).toEqual({ accepted: [first], rejected: [] });
+    expect(await send(agent, [snapshot(first, { orderFolder: '1812' })])).toMatchObject({ accepted: [], rejected: [{ eventId: first, code: 'EVENT_ID_CONFLICT' }] });
+    // An id is one event of the station, whatever the table: neither kind may take the id of the other.
+    expect(await send(agent, [printed(first)])).toMatchObject({ accepted: [], rejected: [{ eventId: first, code: 'EVENT_ID_CONFLICT' }] });
+    expect(await send(agent, [snapshot(print)])).toMatchObject({ accepted: [], rejected: [{ eventId: print, code: 'EVENT_ID_CONFLICT' }] });
+    expect(await scalar(`SELECT count(*) AS n FROM audit_log a JOIN label_print_audit_links l USING (audit_id)
+                          WHERE a.event = 'label_print.event_id_conflict' AND l.agent_id = $1 AND l.event_id = $2`, [agent.agentId, first])).toBe(1);
+    expect(await readRows(stationId)).toBe(2);
+    expect(await eventRows(stationId)).toBe(1);
+    expect((await q(`SELECT maps FROM label_print_xbir_reads WHERE event_id = $1`, [first])).rows[0]).toEqual({ maps: [
+      { mapFolder: 'A', xbir: { fileName: null, sha256: 'a'.repeat(64), modifiedAt: null, labelNos: [1, 2] } }, { mapFolder: 'B', xbir: null }] });
+    // The journal, the totals and the last event of the station know nothing of snapshots.
+    expect((await screen.events({ stationId: String(stationId) }, admin())).total).toBe(1);
+    const seen = (await screen.stations()).stations.find((row) => row.stationId === stationId)!;
+    expect(new Date(seen.lastEventAt as string).toISOString()).toBe('2026-12-05T13:31:26.994Z');
+  });
+
+  it('one id sent at the same moment as a print and as a snapshot is stored once', async () => {
+    const { stationId, agent } = await station('SNAP-RACE');
+    for (let round = 0; round < 10; round += 1) {
+      const id = randomUUID();
+      const answers = await Promise.all([send(agent, [printed(id)]), send(agent, [snapshot(id)])]);
+      expect(answers.flatMap((answer) => answer.accepted)).toEqual([id]);
+      expect(answers.flatMap((answer) => answer.rejected.map((item) => item.code))).toEqual(['EVENT_ID_CONFLICT']);
+    }
+    expect(await eventRows(stationId) + await readRows(stationId)).toBe(10);
+  });
+
+  it('a batch that waits for the station sees the pause that commits meanwhile; another station does not wait', async () => {
+    const held = await station('SNAP-HELD');
+    const other = await station('SNAP-FREE');
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM label_print_stations WHERE station_id = $1 FOR UPDATE', [held.stationId]);
+      defaultIsolation = 'repeatable read'; // the intake must ask for its level itself
+      const waiting = failure(send(held.agent, [printed(randomUUID())]));
+      expect((await send(other.agent, [printed(randomUUID())])).accepted).toHaveLength(1);
+      let waits = 0;
+      for (const until = Date.now() + 10_000; waits === 0 && Date.now() < until;) {
+        waits = (await holder.query(`SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`)).rows.length;
+      }
+      expect(waits).toBe(1);
+      await holder.query(`UPDATE label_print_agents SET mode = 'disabled' WHERE agent_id = $1`, [held.agent.agentId]);
+      await holder.query('COMMIT');
+      expect(await waiting).toBe('AGENT_DISABLED');
+      expect(await eventRows(held.stationId)).toBe(0);
+    } finally { defaultIsolation = 'read committed'; await holder.query('ROLLBACK'); holder.release(); }
+  });
+
+  it('a batch the guard let in before a pause or a new registration stores nothing', async () => {
+    const paused = await station('SNAP-PAUSE');
+    await screen.updateAgent(paused.agent.agentId, { mode: 'disabled' }, admin());
+    // `paused.agent` is what the guard read before the pause.
+    expect(await failure(send(paused.agent, [printed(randomUUID()), snapshot(randomUUID())]))).toBe('AGENT_DISABLED');
+    expect(await eventRows(paused.stationId) + await readRows(paused.stationId)).toBe(0);
+    const replaced = await station('SNAP-REPLACED');
+    const next = await replaced.register();
+    expect(await failure(send(replaced.agent, [printed(randomUUID())]))).toBe('UNAUTHORIZED');
+    expect((await send(next, [printed(randomUUID())])).accepted).toHaveLength(1);
+  });
+
   it('heartbeat and configuration: the agent learns its settings and its mode; a change is a new version', async () => {
     const { stationId, agent } = await station('CONFIG-1');
+    const sentHeaders: string[] = [];
     const poll = async (currentVersion?: string) => {
       const out: { status?: number; body?: unknown } = {};
-      const response = { status(code: number) { out.status = code; return response; }, json(body: unknown) { out.body = body; }, end() { /* 304 */ } };
+      const response = { setHeader(name: string, value: string) { sentHeaders.push(`${name}: ${value}`); }, status(code: number) { out.status = code; return response; }, json(body: unknown) { out.body = body; }, end() { /* 304 */ } };
       await agentApi.configuration(currentVersion, asAgent(agent), response);
       return out;
     };
     expect(await poll()).toEqual({ status: 200, body: { version: 1, mode: 'enabled', stationId: 'CONFIG-1' } });
     expect((await poll('1')).status).toBe(304);
+    // The permission to send snapshots goes with every answer, a 304 included.
+    expect(sentHeaders).toEqual(['X-Accepted-Events: xbir_read', 'X-Accepted-Events: xbir_read']);
 
     const settings = { watch: { orderFolders: ['U:\\УП\\PC.KDT'] }, dailyExport: { enabled: true, interval: '01:00:00' }, shift: { idleCloseMinutes: 90 } };
     const updated = await screen.updateStation(String(stationId), { version: 1, config: settings }, admin());

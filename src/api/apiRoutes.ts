@@ -521,6 +521,8 @@ export const apiRoutes = {
   labelPrint: {
     events: backendApiPath('/label-print/events'),
     daily: backendApiPath('/label-print/daily'),
+    orders: backendApiPath('/label-print/orders'),
+    orderMaps: backendApiPath('/label-print/orders/maps'),
     stations: backendApiPath('/label-print/stations'),
     station: (stationId: number) => backendApiPath(`/label-print/stations/${stationId}`),
     registrationCodes: (stationId: number) => backendApiPath(`/label-print/stations/${stationId}/registration-codes`),

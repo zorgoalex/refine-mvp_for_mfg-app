@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Alert, Button, DatePicker, Empty, Input, Select, Space, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
@@ -7,15 +6,16 @@ import {
   labelPrintApi, type LabelPrintDay, type LabelPrintEvent, type LabelPrintEventType, type LabelPrintEventsPage,
   type LabelPrintEventsQuery, type LabelPrintStation,
 } from '../../api/labelPrintApi';
-import { featureFlags } from '../../config/featureFlags';
 import { Table, Tooltip } from '../../ui/tooltipDelay';
 import { formatDate, formatDateTime, formatDateTimeFull } from '../../utils/dateFormat';
 import { formatNumber } from '../../utils/numberFormat';
 import { can } from '../../utils/permissions';
+import { FolderLinks } from './FolderLinks';
+import { LabelPrintOrders } from './LabelPrintOrders';
 import { LabelPrintStations } from './LabelPrintStations';
 import {
   EVENT_TYPE_COLORS, EVENT_TYPE_LABELS, LABEL_PRINT_DISABLED_TEXT, LABEL_PRINT_EMPTY_TEXT, LABEL_PRINT_PAGE_SIZE,
-  STATION_STATE_COLORS, STATION_STATE_LABELS, batchPosition, classifyLabelPrintFailure, eventDetails, folderLinks, requestGate, stationState, xbirCheckView,
+  STATION_STATE_COLORS, STATION_STATE_LABELS, batchPosition, classifyLabelPrintFailure, eventDetails, requestGate, stationState, xbirCheckView,
 } from './labelPrintModel';
 
 const TYPE_OPTIONS = (Object.keys(EVENT_TYPE_LABELS) as LabelPrintEventType[]).map((type) => ({ value: type, label: EVENT_TYPE_LABELS[type] }));
@@ -90,6 +90,7 @@ export function LabelPrintPage() {
           {stationsError ? <Alert type="error" showIcon message={stationsError} /> : null}
           <Tabs activeKey={tab} onChange={setTab} destroyInactiveTabPane items={[
             { key: 'journal', label: 'Журнал', children: <Journal period={period} filters={filters} /> },
+            { key: 'orders', label: 'Заказы', children: <LabelPrintOrders stations={stations} /> },
             { key: 'daily', label: 'Итоги за день', children: <Daily period={period} filters={filters} stations={stations} /> },
             { key: 'stations', label: 'Станки', children: <LabelPrintStations stations={stations} canManage={canManage} onChanged={loadStations} /> },
           ]} />
@@ -248,22 +249,5 @@ function Daily({ period, filters, stations }: { period: Period; filters: React.R
         locale={{ emptyText: <Empty description="За выбранный период печати не было" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
       />
     </Space>
-  );
-}
-
-/** The folder of a journal row: a link to its saw order, and to its «Базис-раскрой» set when the folder is of the «БР» series. */
-function FolderLinks({ folder, event }: { folder: string | null; event: LabelPrintEvent }) {
-  if (!folder) return <>—</>;
-  const { sawOrderId, cutSet } = folderLinks(event, { sawOrders: can('bazis_saw_orders.view'), cutSets: featureFlags.bazisCut && can('cut.view') });
-  const name = <Typography.Text strong style={{ color: 'inherit' }}>{folder}</Typography.Text>;
-  if (sawOrderId === null && cutSet === null) return <Typography.Text strong>{folder}</Typography.Text>;
-  if (sawOrderId === null) return <Link to={`/bazis-cut/${cutSet!.cutSetId}`} title="Открыть набор «Базис-раскрой»">{name}</Link>;
-  return (
-    <span>
-      <Link to={`/bazis-saw-orders/show/${sawOrderId}`} title="Открыть заказ Базис-распила">{name}</Link>
-      {cutSet ? <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-        <Link to={`/bazis-cut/${cutSet.cutSetId}`} title="Открыть набор «Базис-раскрой»">{cutSet.name}</Link>
-      </Typography.Text> : null}
-    </span>
   );
 }

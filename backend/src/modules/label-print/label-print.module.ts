@@ -4,11 +4,13 @@ import { PermissionsGuard } from '../../permissions/permissions.guard';
 import { PermissionsModule } from '../../permissions/permissions.module';
 import { RateLimitModule } from '../../rate-limit/rate-limit.module';
 import { PgLabelPrintAgentsRepository } from './adapters/pg-label-print-agents-repository';
+import { PgLabelPrintOrdersRepository } from './adapters/pg-label-print-orders-repository';
 import { PgLabelPrintReadRepository } from './adapters/pg-label-print-read-repository';
 import { PgLabelPrintSawOrdersRepository } from './adapters/pg-label-print-saw-orders-repository';
 import { LabelPrintAgentAuthGuard } from './http/label-print-agent-auth.guard';
 import { LabelPrintAgentController } from './http/label-print-agent.controller';
 import { LabelPrintController } from './http/label-print.controller';
+import { LabelPrintOrdersController } from './http/label-print-orders.controller';
 import { LabelPrintSawOrdersController } from './http/label-print-saw-orders.controller';
 import { LabelPrintRuntimeConfigService } from './label-print-runtime-config.service';
 
@@ -18,8 +20,8 @@ import { LabelPrintRuntimeConfigService } from './label-print-runtime-config.ser
  */
 @Module({
   imports: [DatabaseModule, RateLimitModule, PermissionsModule],
-  controllers: [LabelPrintAgentController, LabelPrintController, LabelPrintSawOrdersController],
+  controllers: [LabelPrintAgentController, LabelPrintController, LabelPrintOrdersController, LabelPrintSawOrdersController],
   providers: [LabelPrintRuntimeConfigService, PgLabelPrintAgentsRepository, PgLabelPrintReadRepository, PgLabelPrintSawOrdersRepository,
-    LabelPrintAgentAuthGuard, PermissionsGuard],
+    PgLabelPrintOrdersRepository, LabelPrintAgentAuthGuard, PermissionsGuard],
 })
 export class LabelPrintModule {}

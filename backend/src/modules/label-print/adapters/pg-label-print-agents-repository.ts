@@ -4,6 +4,7 @@ import { auditService } from '../../../common/audit/audit.service';
 import { DatabaseService } from '../../../database/database.service';
 import type { DatabaseClient, TransactionClient } from '../../../database/database.types';
 import type { ParsedLabelPrintEvent } from '../domain/label-print-event';
+import type { ParsedXbirRead } from '../domain/label-print-xbir-read';
 
 export const LABEL_PRINT_AGENT_AUDIT_SOURCE = 'label_print_agent';
 export const LABEL_PRINT_SCREEN_SOURCE = 'label_print_screen';
@@ -62,7 +63,8 @@ export class PgLabelPrintAgentsRepository {
   constructor(@Inject(DatabaseService) readonly db: DatabaseService) {}
 
   transaction<T>(handler: (tx: TransactionClient) => Promise<T>): Promise<T> {
-    return this.db.transaction(handler);
+    // What a batch reads after it waited for the station must be what the others have committed meanwhile.
+    return this.db.transaction(handler, { isolation: 'read committed' });
   }
 
   /** No cache: a revoked key stops working on the next request in every process. */
@@ -131,11 +133,47 @@ export class PgLabelPrintAgentsRepository {
   }
 
   /**
-   * Stores one event of the station. `stored`: a new row; `repeat`: the station already has this id with the same
-   * content; `conflict`: the same id with another content — nothing is changed. Two concurrent batches with the
-   * same event queue on the primary key: the second one sees the row of the first and reports a repeat.
+   * The first statement of the transaction of a batch: batches of one station go one after another (an event id is
+   * unique across two tables, which no constraint can hold), other stations are not held up. The lock order — the
+   * station, then the agent — is that of a registration and of a pause. The agent is read again under the lock: it may
+   * have been paused or superseded after the guard let the request in.
+   */
+  async lockForIntake(tx: DatabaseClient, agent: LabelPrintAgentContext): Promise<'open' | 'paused' | 'revoked'> {
+    await tx.query(`SELECT 1 FROM label_print_stations WHERE station_id = $1 FOR NO KEY UPDATE`, [agent.stationId]);
+    const result = await tx.query<{ mode: string; revoked: boolean }>(
+      `SELECT mode, revoked_at IS NOT NULL AS revoked FROM label_print_agents WHERE agent_id = $1`, [agent.agentId]);
+    const row = result.rows[0];
+    return !row || row.revoked ? 'revoked' : row.mode === 'disabled' ? 'paused' : 'open';
+  }
+
+  /** The hash an event id of the station is already stored with, in either table. Only under `lockForIntake`. */
+  private async storedHash(tx: DatabaseClient, stationId: number, eventId: string, table: 'label_print_events' | 'label_print_xbir_reads'): Promise<string | null> {
+    const result = await tx.query<{ hash: string }>(
+      `SELECT payload_sha256 AS hash FROM ${table} WHERE station_id = $1 AND event_id = $2`, [stationId, eventId]);
+    return result.rows[0]?.hash ?? null;
+  }
+
+  /** Stores one snapshot of an order folder; the outcomes are those of `storeEvent`. Only under `lockForIntake`. */
+  async storeXbirRead(tx: DatabaseClient, agent: LabelPrintAgentContext, read: ParsedXbirRead): Promise<StoreOutcome> {
+    if (await this.storedHash(tx, agent.stationId, read.eventId, 'label_print_events') !== null) return 'conflict';
+    const inserted = await tx.query(
+      `INSERT INTO label_print_xbir_reads (station_id, event_id, agent_id, payload_sha256, occurred_at, request_id, order_folder, maps, ambiguous)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+       ON CONFLICT (station_id, event_id) DO NOTHING RETURNING 1`,
+      [agent.stationId, read.eventId, agent.agentId, read.payloadSha256, read.occurredAt, agent.requestId, read.orderFolder,
+        JSON.stringify(read.maps), read.ambiguous]);
+    if (inserted.rows.length > 0) return 'stored';
+    return await this.storedHash(tx, agent.stationId, read.eventId, 'label_print_xbir_reads') === read.payloadSha256 ? 'repeat' : 'conflict';
+  }
+
+  /**
+   * Stores one event of the station. Only under `lockForIntake`. `stored`: a new row; `repeat`: the station already has this id with the same
+   * content; `conflict`: the same id with another content or as a snapshot of a folder — nothing is
+   * changed. Two concurrent batches with the same event queue on the station: the second one sees the row of the first
+   * and reports a repeat.
    */
   async storeEvent(tx: DatabaseClient, agent: LabelPrintAgentContext, event: ParsedLabelPrintEvent): Promise<StoreOutcome> {
+    if (await this.storedHash(tx, agent.stationId, event.eventId, 'label_print_xbir_reads') !== null) return 'conflict';
     const inserted = await tx.query(
       `INSERT INTO label_print_events (station_id, event_id, agent_id, payload_sha256, event_type, occurred_at, request_id,
                                        payload, print_job_id, printer, order_folder, map_folder, label_no, part_guid,
@@ -146,10 +184,7 @@ export class PgLabelPrintAgentsRepository {
         JSON.stringify(event.payload), event.printJobId, event.printer, event.orderFolder, event.mapFolder, event.labelNo,
         event.partGuid, event.reprintNo, event.xbirFileName, event.xbirSha256]);
     if (inserted.rows.length > 0) return 'stored';
-    const existing = await tx.query<{ payloadSha256: string }>(
-      `SELECT payload_sha256 AS "payloadSha256" FROM label_print_events WHERE station_id = $1 AND event_id = $2`,
-      [agent.stationId, event.eventId]);
-    return existing.rows[0]?.payloadSha256 === event.payloadSha256 ? 'repeat' : 'conflict';
+    return await this.storedHash(tx, agent.stationId, event.eventId, 'label_print_events') === event.payloadSha256 ? 'repeat' : 'conflict';
   }
 
   /** The audit row and its normalized dimensions, in the transaction of the change. Keys and codes never get here. */

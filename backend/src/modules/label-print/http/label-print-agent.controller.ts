@@ -6,6 +6,7 @@ import {
   LABEL_PRINT_AGENT_AUDIT_SOURCE, PgLabelPrintAgentsRepository, type LabelPrintAgentContext,
 } from '../adapters/pg-label-print-agents-repository';
 import { LABEL_PRINT_BATCH_MAX, parseLabelPrintEvent, type ParsedLabelPrintEvent } from '../domain/label-print-event';
+import { ACCEPTED_EVENTS_HEADER, isXbirRead, parseXbirRead, XBIR_READ_TYPE, type ParsedXbirRead } from '../domain/label-print-xbir-read';
 import {
   LabelPrintAgentAuthGuard, LabelPrintAllowDisabledAgent, LabelPrintNoAgentKey, type LabelPrintAgentRequest,
 } from './label-print-agent-auth.guard';
@@ -35,7 +36,7 @@ const heartbeatSchema = z.object({
 
 const eventsSchema = z.object({ events: z.array(z.unknown()).min(1).max(LABEL_PRINT_BATCH_MAX) }).passthrough();
 
-type AgentResponse = { status(code: number): AgentResponse; json(body: unknown): void; end(): void };
+type AgentResponse = { setHeader(name: string, value: string): unknown; status(code: number): AgentResponse; json(body: unknown): void; end(): void };
 
 /** At most one audit row per agent per hour about event ids that came back with another content. */
 const CONFLICT_AUDIT_WINDOW_MS = 3_600_000;
@@ -125,6 +126,8 @@ export class LabelPrintAgentController {
     const agent = agentOf(request);
     await this.agents.touch(agent.agentId, headerVersion(request));
     const config = await this.agents.configuration(agent.agentId);
+    // On a 304 too: a backend that does not know the snapshots sends no such header, and the utility keeps them.
+    response.setHeader(ACCEPTED_EVENTS_HEADER, XBIR_READ_TYPE);
     if (Number(currentVersion) >= config.version) {
       response.status(304).end();
       return;
@@ -146,18 +149,29 @@ export class LabelPrintAgentController {
     const input = parse(eventsSchema, body);
     const accepted: string[] = [];
     const rejected: { eventId: string | null; code: string; message: string; field?: string }[] = [];
-    const valid: ParsedLabelPrintEvent[] = [];
+    const valid: ({ event: ParsedLabelPrintEvent } | { read: ParsedXbirRead })[] = [];
     for (const raw of input.events) {
+      if (isXbirRead(raw)) {
+        const parsed = parseXbirRead(raw);
+        if (parsed.ok) valid.push({ read: parsed.read });
+        else rejected.push({ eventId: parsed.eventId, code: 'EVENT_INVALID', message: parsed.message, field: parsed.field });
+        continue;
+      }
       const parsed = parseLabelPrintEvent(raw);
-      if (parsed.ok) valid.push(parsed.event);
+      if (parsed.ok) valid.push({ event: parsed.event });
       else rejected.push({ eventId: parsed.eventId, code: 'EVENT_INVALID', message: parsed.message, field: parsed.field });
     }
     const conflicts: string[] = [];
     await this.agents.transaction(async (tx) => {
-      for (const event of valid) {
-        const outcome = await this.agents.storeEvent(tx, agent, event);
-        if (outcome === 'conflict') conflicts.push(event.eventId);
-        else accepted.push(event.eventId);
+      const intake = await this.agents.lockForIntake(tx, agent);
+      // The answers of the guard to a request that comes a moment later: nothing of the batch is stored.
+      if (intake === 'paused') throw new ApiError(503, 'AGENT_DISABLED', 'Приём событий этого станка приостановлен');
+      if (intake === 'revoked') throw new ApiError(401, 'UNAUTHORIZED', 'Agent key is revoked');
+      for (const item of valid) {
+        const outcome = 'read' in item ? await this.agents.storeXbirRead(tx, agent, item.read) : await this.agents.storeEvent(tx, agent, item.event);
+        const { eventId } = 'read' in item ? item.read : item.event;
+        if (outcome === 'conflict') conflicts.push(eventId);
+        else accepted.push(eventId);
       }
     });
     for (const eventId of conflicts) {

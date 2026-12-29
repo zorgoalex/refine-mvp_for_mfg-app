@@ -11,10 +11,10 @@ export type LabelPrintEventType = (typeof LABEL_PRINT_EVENT_TYPES)[number];
 
 export const LABEL_PRINT_BATCH_MAX = 100;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SHA256 = /^[0-9a-f]{64}$/i;
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 /** ISO 8601 with a zone: the agent's clock zone must never be guessed. */
-const instant = z.string().max(64).refine(
+export const instant = z.string().max(64).refine(
   (value) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/.test(value) && !Number.isNaN(Date.parse(value)),
   'ISO 8601 date-time with a zone');
 const text = (max: number) => z.string().max(max);
@@ -22,7 +22,7 @@ const int = z.number().int();
 /** Windows print job ids are small; the cap keeps any value inside a bigint column and a safe JS integer. */
 const jobId = int.nonnegative().max(1_000_000_000_000);
 
-const common = { eventId: z.string().regex(UUID), occurredAt: instant };
+const common = { eventId: z.string().regex(UUID_PATTERN), occurredAt: instant };
 
 const labelPrinted = z.object({
   ...common,
@@ -35,7 +35,7 @@ const labelPrinted = z.object({
   printer: text(200).nullish(),
   reprintNo: int.nonnegative().max(100_000).nullish(),
   xbirFileName: text(400).nullish(),
-  xbirSha256: z.string().regex(SHA256).nullish(),
+  xbirSha256: z.string().regex(SHA256_PATTERN).nullish(),
   part: z.object({ partGuid: text(100).nullish() }).passthrough().nullish(),
 }).passthrough();
 
@@ -106,7 +106,7 @@ const storableText = (value: string): boolean => !NUL.test(value) && !LONE_SURRO
  * Why PostgreSQL would refuse the value as jsonb, or null. jsonb holds neither U+0000 nor an unpaired surrogate
  * (valid JSON can carry both as escapes), in a string or in a key; text columns refuse the same.
  */
-function unstorableReason(value: unknown, depth: number): string | null {
+export function unstorableReason(value: unknown, depth: number): string | null {
   if (typeof value === 'string') return storableText(value) ? null : 'Строка содержит нулевой символ или непарный суррогат';
   if (value === null || typeof value !== 'object') return null;
   if (depth >= MAX_EVENT_DEPTH) return 'Слишком глубокая вложенность';
@@ -134,7 +134,7 @@ const numberOrNull = (value: unknown): number | null => (typeof value === 'numbe
  */
 export function parseLabelPrintEvent(raw: unknown): LabelPrintEventResult {
   const rawId = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>).eventId : undefined;
-  const eventId = typeof rawId === 'string' && UUID.test(rawId) ? rawId.toLowerCase() : null;
+  const eventId = typeof rawId === 'string' && UUID_PATTERN.test(rawId) ? rawId.toLowerCase() : null;
   // The event is stored whole in a jsonb column. What jsonb cannot hold must refuse this one event here: a
   // failed INSERT would roll the whole batch back, and the agent would send the same batch again for ever.
   const unstorable = unstorableReason(raw, 0);
@@ -160,7 +160,7 @@ export function parseLabelPrintEvent(raw: unknown): LabelPrintEventResult {
       printJobId: numberOrNull(data.printJobId), printer: stringOrNull(data.printer),
       orderFolder: data.orderFolder, mapFolder: data.mapFolder, labelNo: data.labelNo,
       // A GUID the agent could not read is not a reason to lose the print: the label is kept without it.
-      partGuid: partGuid !== null && UUID.test(partGuid) ? partGuid.toLowerCase() : null,
+      partGuid: partGuid !== null && UUID_PATTERN.test(partGuid) ? partGuid.toLowerCase() : null,
       reprintNo: numberOrNull(data.reprintNo), xbirFileName: stringOrNull(data.xbirFileName),
       xbirSha256: xbirSha256 !== null ? xbirSha256.toLowerCase() : null,
     });
