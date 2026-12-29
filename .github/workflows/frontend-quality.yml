@@ -47,7 +47,8 @@ jobs:
   frontend-quality:
     name: Typecheck, unit, build, browser smoke
     if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/backend-erp-stage1'
-    runs-on: ubuntu-latest
+    # Playwright 1.56 does not install its browsers on ubuntu-latest (26.04); lift together with a newer Playwright
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

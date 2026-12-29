@@ -100,6 +100,8 @@ test.describe('Frontend pages smoke', () => {
 
                 await page.goto(route.path, { waitUntil: 'domcontentloaded' });
                 await assertPageReady(page, route);
+                // the side panels ask the server after the page is drawn; their errors count too
+                await page.waitForLoadState('networkidle');
                 expect(serverErrors, `${route.label} server errors`).toEqual([]);
                 expect(graphQLErrors, `${route.label} GraphQL errors`).toEqual([]);
                 expect(pageErrors, `${route.label} page errors`).toEqual([]);
@@ -191,6 +193,33 @@ async function setupFrontendPageApiMocks(page: Page) {
             contentType: 'application/json',
             body: JSON.stringify(claim ? { items: [] } : { acknowledged: 0 }),
         });
+    });
+
+    // «Переделка» is turned off on the server.
+    await page.route(/\/api\/v1\/order-rework\/availability$/, async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ availability: 'disabled_flag' }),
+        });
+    });
+
+    await page.route(/\/api\/v1\/orders\/\d+\/rework\/rounds$/, async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+                order: {
+                    orderStatusCode: 'new', version: 1, canRework: false, productionRound: 1, lastRoundNo: 1, openRoundNo: null, action: null,
+                },
+                data: [],
+            }),
+        });
+    });
+
+    // 204 — the server has the notification stream turned off.
+    await page.route(/\/api\/v1\/notifications\/stream$/, async (route) => {
+        await route.fulfill({ status: 204 });
     });
 
     await page.route(/\/api\/v1\/notifications(?:\?.*)?$/, async (route) => {
