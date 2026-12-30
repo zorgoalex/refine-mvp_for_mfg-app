@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orderBarNeedsTwoRows, shortOrderMaterialName, shortOrderMaterials } from './orderBarModel';
+import { orderBarNeedsTwoRows, orderBarQuickFits, shortOrderMaterialName, shortOrderMaterials } from './orderBarModel';
 
 describe('order bar: short material names', () => {
   it('shortens a plain board to its kind and thickness', () => {
@@ -24,5 +24,21 @@ describe('order bar: rows', () => {
     expect(orderBarNeedsTwoRows([100, 200, 300], 10, 620)).toBe(false);
     expect(orderBarNeedsTwoRows([100, 200, 300], 10, 619)).toBe(true);
     expect(orderBarNeedsTwoRows([100, 0, 300], 10, 410)).toBe(false);
+  });
+});
+
+describe('orderBarQuickFits', () => {
+  it('shows the quick buttons only in the room left by one row', () => {
+    expect(orderBarQuickFits([[100, 200], [300]], 10, 920, 300, false)).toBe(true);
+    expect(orderBarQuickFits([[100, 200], [300]], 10, 919, 300, false)).toBe(false);
+  });
+
+  it('with two rows, the longer row decides', () => {
+    expect(orderBarQuickFits([[100, 200], [400]], 10, 700, 300, true)).toBe(true);
+    expect(orderBarQuickFits([[100, 200], [400]], 10, 699, 300, true)).toBe(false);
+  });
+
+  it('has nothing to show without the buttons', () => {
+    expect(orderBarQuickFits([[100]], 10, 900, 0, false)).toBe(false);
   });
 });

@@ -9,9 +9,10 @@ export type LabelPrintOrderState = (typeof LABEL_PRINT_ORDER_STATES)[number];
  * - `current`: the latest snapshot has the sheet of the map;
  * - `finished_removed`: the sheet is gone, but every label of it had been printed before that and nothing since;
  * - `no_file`: printed, and the utility looked into the folder and found no sheet;
- * - `no_summary`: printed, and no snapshot has told about the sheet yet, or about the one it was replaced with.
+ * - `no_summary`: printed, and no snapshot has told about the sheet yet, or about the one it was replaced with;
+ * - `two_folders`: printed in a folder whose name two folders of the machine once had: whose labels these are is not known.
  */
-export type LabelPrintMapKind = 'current' | 'finished_removed' | 'no_file' | 'no_summary';
+export type LabelPrintMapKind = 'current' | 'finished_removed' | 'no_file' | 'no_summary' | 'two_folders';
 
 const ACTIVE_WITHIN_MS = 24 * 3_600_000;
 /** An order that stopped at this share of its labels or above is short of a few, below it stands still. */
@@ -24,10 +25,7 @@ export interface MapFacts {
   inSnapshot: boolean;
   /** Labels of the sheet in the latest snapshot and how many of them are printed; null — no sheet there. */
   sheet: { labels: number; printed: number } | null;
-  /**
-   * Some print after the latest snapshot came from another file: what that file has is not known. Or some label was
-   * printed while the machine had two folders of the name: it may be a label of the other one.
-   */
+  /** Some print after the latest snapshot came from another file: what that file has is not known. */
   sheetReplaced: boolean;
   /**
    * The last sheet the map had in an earlier snapshot, the labels of it printed, and the first snapshot without it. Null
@@ -47,7 +45,10 @@ export interface MapFacts {
 export interface FolderFacts {
   /** Time of the latest snapshot; null — the utility has sent none. */
   snapshotAt: Date | null;
-  /** The latest snapshot says that the machine has two folders of this name. */
+  /**
+   * Some snapshot, whichever, said that the machine had two folders of this name. It is never lifted: the prints do not
+   * tell the folders apart, before that snapshot or after, so such an order is never finished by itself.
+   */
   ambiguous: boolean;
   openedNotPrinted: number;
   maps: MapFacts[];
@@ -63,7 +64,7 @@ export interface MapProgress {
 
 export interface OrderProgress {
   state: LabelPrintOrderState;
-  /** Two folders of the machine have this name: nothing is known about the sheets. */
+  /** The machine has or once had two folders of this name: the printed maps are not known and the order is never `done`. */
   ambiguous: boolean;
   labels: number;
   printed: number;
@@ -86,7 +87,7 @@ export interface OrderProgress {
 
 /** Null: the map is not shown — it has no sheet now and nothing of it was printed. */
 export function mapKind(map: MapFacts, snapshotAt: Date | null): LabelPrintMapKind | null {
-  // The utility sends no snapshot while two folders have one name: a map must not look finished by the sheet of the other.
+  // A print from another file since the snapshot: the sheet is old, and the map must not look finished by it.
   if (map.sheet) return map.sheetReplaced ? 'no_summary' : 'current';
   if (map.lastPrintAt === null) return null;
   if (map.removed && !map.sheetReplaced && map.removed.printed >= map.removed.labels && map.lastPrintAt < map.removed.goneAt) return 'finished_removed';
@@ -99,7 +100,7 @@ export function mapKind(map: MapFacts, snapshotAt: Date | null): LabelPrintMapKi
 }
 
 function mapProgress(map: MapFacts, { snapshotAt, ambiguous }: FolderFacts): MapProgress | null {
-  const kind = ambiguous && map.lastPrintAt !== null ? 'no_summary' : mapKind(map, snapshotAt);
+  const kind = ambiguous && map.lastPrintAt !== null ? 'two_folders' : mapKind(map, snapshotAt);
   if (kind === null) return null;
   const known = kind === 'current' ? map.sheet : kind === 'finished_removed' ? map.removed : null;
   return { mapFolder: map.mapFolder, kind, labels: known?.labels ?? null, printed: known?.printed ?? map.labelsPrinted };
@@ -117,12 +118,13 @@ export function orderProgress(folder: FolderFacts, now: Date): OrderProgress {
   const printed = known.reduce((sum, map) => sum + map.printed, 0);
   const mapsWithoutFile = maps.filter((map) => map.kind === 'no_file').length;
   const mapsWithoutSummary = maps.filter((map) => map.kind === 'no_summary').length;
-  const partial = mapsWithoutFile + mapsWithoutSummary > 0;
+  const mixed = maps.some((map) => map.kind === 'two_folders');
+  const partial = mixed || mapsWithoutFile + mapsWithoutSummary > 0;
   const lastPrintAt = latest(folder.maps.map((map) => map.lastPrintAt));
 
   let state: LabelPrintOrderState;
   if (lastPrintAt === null) state = 'not_printed';
-  else if (folder.snapshotAt !== null && labels === 0 && mapsWithoutSummary === 0) state = 'no_xbir';
+  else if (folder.snapshotAt !== null && labels === 0 && mapsWithoutSummary === 0 && !mixed) state = 'no_xbir';
   else if (labels > 0 && printed === labels && !partial) state = 'done';
   else if (now.getTime() - lastPrintAt.getTime() < ACTIVE_WITHIN_MS) state = 'active';
   else if (partial || labels === 0) state = 'incomplete';

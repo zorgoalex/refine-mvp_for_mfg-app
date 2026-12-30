@@ -139,7 +139,7 @@ test.describe('Workbench orders polish', () => {
         await expect(actions.getByRole('button', { name: 'Изменить' })).toBeVisible();
         await actions.getByRole('button', { name: /Печать/ }).click();
         for (const item of ['Печать', 'Экспорт в Excel', 'PDF для производства', 'Excel для производства', 'JSON snapshot']) {
-            await expect(page.getByRole('menuitem', { name: item })).toBeVisible();
+            await expect(page.locator('.ant-dropdown').getByRole('menuitem', { name: item })).toBeVisible();
         }
         await page.keyboard.press('Escape');
         await actions.getByRole('button', { name: 'Ещё действия' }).click();
@@ -220,7 +220,7 @@ test.describe('Workbench orders polish', () => {
         expect(layout.materialsTop).toBeLessThan(layout.firstBlockTop);
         // каждая строка блоков занимает всю ширину вкладки
         layout.gaps.forEach((gap) => expect(gap).toBeLessThanOrEqual(2));
-        for (const title of ['Материалы заказа', 'Даты', 'Производство', 'Присадки', 'Файлы', 'Служебная информация']) {
+        for (const title of ['Материалы заказа', 'Даты', 'Производство', 'Базис-проекты', 'Файлы', 'Служебная информация']) {
             await expect(additional.getByText(title, { exact: true }).first()).toBeVisible();
         }
         // материалы: одна шапка на плёнку и листовые, колонка «Ванны», строки одной высоты
@@ -349,6 +349,9 @@ test.describe('Workbench orders polish', () => {
             await page.goto('/orders/show/15', { waitUntil: 'domcontentloaded' });
             await expect(page.getByRole('tablist', { name: 'Секции заказа' })).toBeVisible({ timeout: 60000 });
             await expect(page.locator('.order-show-details-table tbody tr[data-row-key]').nth(20)).toBeAttached({ timeout: 30000 });
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await shot(page, `order-toolbar-${variant}`);
+            await page.setViewportSize({ width: 2200, height: 700 });
             await page.mouse.move(900, 500);
             await page.mouse.wheel(0, 1100);
 
@@ -390,6 +393,9 @@ test.describe('Workbench orders polish', () => {
                     const cut = await bar.locator('.order-show-header__compact-text, .wb-order-bar__fact').evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 1).length);
                     expect(cut).toBe(0);
                 }
+                // quick split buttons: in the bar only while they fit; the classic view has them in its sticky toolbar
+                const quick = bar.getByRole('button', { name: /^(Фрезеровки|Материалы|Плёнки)$/ });
+                await expect(quick).toHaveCount(variant === 'workbench' && rows === 1 ? 3 : 0);
                 await shot(page, `order-bar-${variant}-${width}`);
             }
             await bar.getByRole('button', { name: 'Ещё действия' }).click();
@@ -399,9 +405,24 @@ test.describe('Workbench orders polish', () => {
             // the classic view keeps its grouping toolbar right under the bar, so the bar does not repeat it
             if (variant !== 'workbench') {
                 await expect(bar.getByRole('button', { name: /Группировка деталей/ })).toHaveCount(0);
+                const quickMaterial = page.locator('.order-show-details-toolbar').getByRole('button', { name: 'Материалы', exact: true });
+                await quickMaterial.click();
+                await expect(quickMaterial).toHaveAttribute('aria-pressed', 'true');
+                await expect(page.locator('.order-show-details-toolbar').getByRole('button', { name: 'Группировка: по материалам' })).toBeVisible();
+                await shot(page, `order-bar-${variant}-quick`);
+                await quickMaterial.click();
+                await expect(quickMaterial).toHaveAttribute('aria-pressed', 'false');
                 expect(pageErrors).toEqual([]);
                 return;
             }
+
+            // one click splits the details and the button stays in place, a second click returns the list
+            const quickMilling = bar.getByRole('button', { name: 'Фрезеровки', exact: true });
+            await quickMilling.click();
+            await expect(quickMilling).toHaveAttribute('aria-pressed', 'true');
+            await expect(bar.getByRole('button', { name: 'Группировка деталей: по фрезеровке' })).toBeVisible();
+            await quickMilling.click();
+            await expect(quickMilling).toHaveAttribute('aria-pressed', 'false');
 
             // the grouping of the details is switched right from the bar
             await bar.getByRole('button', { name: 'Группировка деталей', exact: true }).click();

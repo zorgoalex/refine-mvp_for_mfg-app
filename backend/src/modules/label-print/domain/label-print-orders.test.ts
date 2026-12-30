@@ -55,6 +55,17 @@ describe('state of an order', () => {
     expect(orderProgress(folder([current('A', 5, 5), printed]), NOW)).toMatchObject({ state: 'incomplete', labels: 5, printed: 5, percent: null, mapsDone: 1, mapsTotal: 2, mapsWithoutFile: 1 });
   });
 
+  it('is never finished after the machine had two folders of the name, whatever the sheets say', () => {
+    const cleaned = map('C', { inSnapshot: false, labelsPrinted: 4, prints: 4, lastPrintAt: at(30), removed: { labels: 4, printed: 4, goneAt: at(20) } });
+    const facts = folder([current('A', 5, 5), cleaned, current('B', 3, 0)], { ambiguous: true });
+    expect(orderProgress(facts, NOW)).toMatchObject({ state: 'incomplete', ambiguous: true, labels: 3, printed: 0, percent: null, labelsPrinted: 9,
+      mapsTotal: 3, mapsDone: 0, mapsNotStarted: 1, mapsWithoutSummary: 0, mapsWithoutFile: 0 });
+    expect(orderProgress(facts, NOW).maps.map((item) => item.kind)).toEqual(['two_folders', 'two_folders', 'current']);
+    // Nothing but such maps: a sheet may be there, so not «no files».
+    expect(stateOf(folder([current('A', 5, 5)], { ambiguous: true }))).toBe('incomplete');
+    expect(stateOf(folder([current('A', 5, 5, 1)], { ambiguous: true }))).toBe('active');
+  });
+
   it('counts a map that was not started and one finished before its folder was cleaned', () => {
     const cleaned = map('C', { inSnapshot: false, labelsPrinted: 4, prints: 5, reprints: 1, lastPrintAt: at(30), firstPrintAt: at(31), removed: { labels: 4, printed: 4, goneAt: at(20) } });
     expect(orderProgress(folder([current('A', 10, 3, 40), current('B', 20, 0), cleaned, map('D')], { openedNotPrinted: 2 }), NOW)).toMatchObject({

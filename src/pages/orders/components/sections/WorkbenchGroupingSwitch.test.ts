@@ -3,13 +3,15 @@ import { groupFieldForWorkbenchKey, workbenchGroupingKey } from './WorkbenchGrou
 
 describe('WorkbenchGroupingSwitch', () => {
   it('maps the grouping field to a segment', () => {
+    expect(workbenchGroupingKey('milling')).toBe('milling');
+    expect(workbenchGroupingKey('material')).toBe('material');
     expect(workbenchGroupingKey('film')).toBe('film');
     expect(workbenchGroupingKey('production_status')).toBe('production_status');
     expect(workbenchGroupingKey(null)).toBe('none');
   });
 
   it('leaves no segment for a grouping chosen in the full menu', () => {
-    expect(workbenchGroupingKey('material')).toBeUndefined();
+    expect(workbenchGroupingKey('edge')).toBeUndefined();
   });
 
   it('maps a segment back to the grouping field', () => {

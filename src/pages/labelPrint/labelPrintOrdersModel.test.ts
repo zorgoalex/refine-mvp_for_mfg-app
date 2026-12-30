@@ -21,7 +21,7 @@ describe('«Заказы» of «Печать бирок»', () => {
     expect(missingText({ labels: 30, printed: 30, mapsStarted: 0, mapsNotStarted: 0 })).toBe('—');
     expect(incompleteReason({ ambiguous: false, mapsWithoutFile: 0, mapsWithoutSummary: 0 })).toBeNull();
     expect(incompleteReason({ ambiguous: false, mapsWithoutFile: 2, mapsWithoutSummary: 1 })).toBe('по 1 карте сводка со станка ещё не пришла; по 2 картам нет файла .xbir');
-    expect(incompleteReason({ ambiguous: true, mapsWithoutFile: 0, mapsWithoutSummary: 2 })).toContain('две папки');
+    expect(incompleteReason({ ambiguous: true, mapsWithoutFile: 0, mapsWithoutSummary: 0 })).toBe('на станке были две папки с таким именем, проверьте заказ вручную');
     expect([1, 3, 5, 11, 21, 112].map(mapsText)).toEqual(['1 карта', '3 карты', '5 карт', '11 карт', '21 карта', '112 карт']);
   });
 

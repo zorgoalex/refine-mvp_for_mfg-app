@@ -192,28 +192,34 @@ describe.skipIf(!databaseUrl)('«Печать бирок → Заказы» (Pos
     expect(await row('1811')).toMatchObject({ state: 'active', percent: null, mapsTotal: 2, mapsDone: 1, mapsWithoutFile: 1 });
   });
 
-  it('two folders of one name on the machine: not finished until a snapshot of the only one, whatever was before', async () => {
-    await snapshot('1811', 10, { A: [1], B: [1] });
-    await print('1811', 'A', 1, 11); await print('1811', 'B', 1, 11);
+  it('two folders of one name on the machine: never finished by itself, whatever snapshots come later', async () => {
+    await snapshot('1811', 10, { A: [1], B: [1], N: [1, 2] });
+    await print('1811', 'A', 1, 11); await print('1811', 'B', 1, 11); await print('1811', 'N', 1, 11); await print('1811', 'N', 2, 11);
     expect(await row('1811')).toMatchObject({ state: 'done', ambiguous: false });
     await snapshot('1811', 9, {}, { ambiguous: true });
-    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: true, percent: null, mapsDone: 0, mapsWithoutSummary: 2 });
-    await snapshot('1811', 12, { A: [1], B: [1] }); // delivered late: does not lift it
-    expect(await row('1811')).toMatchObject({ ambiguous: true, mapsDone: 0 });
-    await snapshot('1811', 8, { A: [1] }); // B is gone, and which folder its sheet was of is not known
-    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: false, mapsDone: 1, mapsWithoutFile: 1 });
+    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: true, percent: null, mapsTotal: 3, mapsDone: 0, mapsWithoutSummary: 0 });
+    await snapshot('1811', 8, { A: [1], C: [1, 2] }); // the only folder again; B is gone, C is new
+    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: true, labels: 2, printed: 0, percent: null, mapsTotal: 4, mapsDone: 0, mapsNotStarted: 1 });
+    await print('1811', 'C', 1, 7); await print('1811', 'C', 2, 7);
+    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: true, mapsDone: 0 });
+    const opened = await api.maps({ stationId: '1', orderFolder: '1811' });
+    expect(opened.maps.map((map) => map.kind)).toEqual(['two_folders', 'two_folders', 'two_folders', 'two_folders']);
+    expect(opened.maps.every((map) => map.labels === null && map.missingLabels.length === 0 && map.extraLabels.length === 0 && map.bazis === null)).toBe(true);
+    // The same name on another machine is another order.
+    await snapshot('1811', 10, { A: [1] }, { station: 2 }); await print('1811', 'A', 1, 11, { station: 2 });
+    expect((await api.list({ q: '1811', stationId: '2' }, reader())).items[0]).toMatchObject({ state: 'done', ambiguous: false });
   });
 
-  it('a label printed while there were two folders never finishes the one that is left', async () => {
-    await snapshot('1811', 10, { A: [1], B: [1] });
-    await print('1811', 'B', 1, 11);
-    await print('1811', 'A', 1, 8); // of the other folder: the same file even
-    await snapshot('1811', 7, { A: [1], B: [1] });
+  it('the labels of a folder that is gone do not finish the other one of its name', async () => {
+    await snapshot('1811', 10, { A: [1, 3] }, { hash: sha('b') });
+    await print('1811', 'A', 1, 9.5, { hash: sha('b') });
+    await snapshot('1811', 8, { A: [1, 2] }, { hash: sha('c') }); // the first folder is gone
+    await print('1811', 'A', 2, 7, { hash: sha('c') });
     expect(await row('1811')).toMatchObject({ state: 'done' }); // nothing tells of the second folder yet
     await snapshot('1811', 9, {}, { ambiguous: true }); // delivered late
-    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: false, percent: null, mapsDone: 1, mapsWithoutSummary: 1 });
-    await snapshot('1811', 6, { B: [1] }); // A is cleaned: still not finished
-    expect(await row('1811')).toMatchObject({ mapsDone: 1, mapsWithoutFile: 1 });
+    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: true, percent: null, mapsDone: 0 });
+    await snapshot('1811', 6, {}); // the map is cleaned
+    expect(await row('1811')).toMatchObject({ state: 'active', ambiguous: true, mapsDone: 0 });
   });
 
   it('cuts only the list of labels at 5000: the numbers are of all of them', async () => {

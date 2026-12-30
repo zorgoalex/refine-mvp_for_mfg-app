@@ -47,17 +47,16 @@ const LABEL_EVENTS = `e.event_type IN ('label_printed', 'label_opened_not_printe
 
 /** The latest snapshot of every folder of `f(station_id, order_folder)`: by the utility's time, never by the delivery. */
 const SNAPSHOTS = `s AS MATERIALIZED (
-  SELECT f.station_id, f.order_folder, r.occurred_at, r.event_id, r.maps, r.ambiguous
+  SELECT f.station_id, f.order_folder, r.occurred_at, r.event_id, r.maps
     FROM f JOIN LATERAL (
-      SELECT x.occurred_at, x.event_id, x.maps, x.ambiguous FROM label_print_xbir_reads x
+      SELECT x.occurred_at, x.event_id, x.maps FROM label_print_xbir_reads x
        WHERE x.station_id = f.station_id AND x.order_folder = f.order_folder
        ORDER BY x.occurred_at DESC, x.event_id DESC LIMIT 1) r ON true
 )`;
 
 /**
  * The last sheet of a map that is gone from the latest snapshot, and the first snapshot without it. Older snapshots
- * are opened only for the maps of `g(station_id, order_folder, map_folder)`. Nothing from before the machine had two
- * folders of the name: which of them the sheet was of is not known.
+ * are opened only for the maps of `g(station_id, order_folder, map_folder)`.
  */
 const REMOVED_SHEETS = `h AS MATERIALIZED (
   SELECT g.station_id, g.order_folder, g.map_folder, had.sheet, had.occurred_at AS had_at, gone.occurred_at AS gone_at
@@ -73,9 +72,6 @@ const REMOVED_SHEETS = `h AS MATERIALIZED (
        WHERE x.station_id = g.station_id AND x.order_folder = g.order_folder
          AND (x.occurred_at, x.event_id) > (had.occurred_at, had.event_id)
        ORDER BY x.occurred_at, x.event_id LIMIT 1) gone ON true
-   WHERE NOT EXISTS (SELECT 1 FROM label_print_xbir_reads x
-                      WHERE x.station_id = g.station_id AND x.order_folder = g.order_folder AND x.ambiguous
-                        AND (x.occurred_at, x.event_id) > (had.occurred_at, had.event_id))
 )`;
 
 /** What the tab «Заказы» is counted from. Reads only the tables of this module and the contract view of the saw orders. */
@@ -151,22 +147,6 @@ export class PgLabelPrintOrdersRepository {
       const { byMap } = folders[index]!;
       byMap.set(mapFolder, { ...byMap.get(mapFolder)!, sheetReplaced: true });
     }
-    // Printed while the machine had two folders of the name: whose labels these are will never be known.
-    const doubtful = await tx.query(
-      `SELECT DISTINCT f.n::int AS "folder", e.map_folder AS "mapFolder"
-         FROM unnest($1::bigint[], $2::text[]) WITH ORDINALITY AS f(station_id, order_folder, n)
-         JOIN label_print_xbir_reads a ON a.station_id = f.station_id AND a.order_folder = f.order_folder AND a.ambiguous
-        CROSS JOIN LATERAL (
-          SELECT min(x.occurred_at) AS until FROM label_print_xbir_reads x
-           WHERE x.station_id = a.station_id AND x.order_folder = a.order_folder AND x.occurred_at > a.occurred_at) next
-         JOIN label_print_events e ON e.station_id = a.station_id AND e.order_folder = a.order_folder AND e.event_type = 'label_printed'
-                                  AND e.occurred_at >= a.occurred_at AND (next.until IS NULL OR e.occurred_at <= next.until)`,
-      [stationIds, orderFolders]);
-    for (const row of doubtful.rows) {
-      const { byMap } = folders[Number(row.folder) - 1]!;
-      const mapFolder = String(row.mapFolder);
-      byMap.set(mapFolder, { ...byMap.get(mapFolder)!, sheetReplaced: true });
-    }
     if (unknown.length > 0) {
       const rows = await tx.query(
         `WITH g AS MATERIALIZED (
@@ -217,7 +197,9 @@ export class PgLabelPrintOrdersRepository {
     const result = await tx.query(
       `WITH ${source}, ${SNAPSHOTS}
        SELECT f.station_id AS "stationId", st.title AS "stationTitle", f.order_folder AS "orderFolder",
-              s.occurred_at AS "snapshotAt", s.maps AS "maps", COALESCE(s.ambiguous, false) AS "ambiguous"
+              s.occurred_at AS "snapshotAt", s.maps AS "maps",
+              EXISTS (SELECT 1 FROM label_print_xbir_reads x
+                       WHERE x.station_id = f.station_id AND x.order_folder = f.order_folder AND x.ambiguous) AS "ambiguous"
          FROM f JOIN label_print_stations st USING (station_id) LEFT JOIN s USING (station_id, order_folder)
         ORDER BY f.station_id, f.order_folder`, params);
     return result.rows.map((row) => ({

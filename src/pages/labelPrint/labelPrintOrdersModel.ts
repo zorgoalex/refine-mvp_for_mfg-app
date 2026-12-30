@@ -25,7 +25,7 @@ const byMaps = (count: number): string => (count % 10 === 1 && count % 100 !== 1
 
 /** Why the order has no percent; null — every map is known. */
 export function incompleteReason(order: Pick<LabelPrintOrder, 'ambiguous' | 'mapsWithoutFile' | 'mapsWithoutSummary'>): string | null {
-  if (order.ambiguous) return 'на станке две папки с таким именем: сколько бирок в заказе, неизвестно';
+  if (order.ambiguous) return 'на станке были две папки с таким именем, проверьте заказ вручную';
   const parts = [
     order.mapsWithoutSummary > 0 ? `по ${byMaps(order.mapsWithoutSummary)} сводка со станка ещё не пришла` : null,
     order.mapsWithoutFile > 0 ? `по ${byMaps(order.mapsWithoutFile)} нет файла .xbir` : null,
@@ -56,6 +56,7 @@ export const MAP_KIND_HINTS: Record<LabelPrintOrderMap['kind'], string | null> =
   finished_removed: 'Все бирки напечатаны, папку карты потом убрали со станка',
   no_file: 'В папке карты нет файла .xbir: сколько в ней бирок, неизвестно',
   no_summary: 'Сводка со станка ещё не пришла: сколько в карте бирок, неизвестно',
+  two_folders: 'На станке были две папки с таким именем: из какой напечатаны бирки, неизвестно',
 };
 
 export function mapLabelsText(map: Pick<LabelPrintOrderMap, 'labels' | 'printed'>): string {
