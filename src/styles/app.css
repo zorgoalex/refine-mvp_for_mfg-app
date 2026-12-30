@@ -1208,6 +1208,11 @@ body .ant-notification .ant-notification-notice.app-balloon.app-balloon--critica
   white-space: nowrap;
 }
 
+/* tighter in the bar, so that the three fit beside the texts on a 1920 px screen */
+.order-bar__quick .order-quick-grouping {
+  gap: 2px;
+}
+
 .order-bar__slot {
   display: contents;
 }
