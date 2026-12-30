@@ -59,7 +59,7 @@ OUR_DIRS=(/etc/erp-prod /etc/erp-prod/docker /etc/erp-prod/slots /usr/local/lib/
           "$DEPLOY_HOME" "$DEPLOY_HOME/.ssh")
 OUR_FILES=(/usr/local/lib/erp-prod/erp_prod_gate.py "$GATE" /usr/local/sbin/erp-prod-approve
            /usr/local/sbin/erp-prod-boot /usr/local/sbin/erp-prod-revoke-access
-           /usr/local/sbin/erp-prod-sessions
+           /usr/local/sbin/erp-prod-sessions /usr/local/sbin/erp-prod-hold /etc/erp-prod/hold
            /usr/local/bin/erp-prod-gate-entry /etc/erp-prod/gate.conf /etc/erp-prod/prod.env
            /etc/erp-prod/approved-releases /etc/sudoers.d/erp-prod-gate "$UNIT" "$TIMER" "$LOCK"
            "$LOAD_LOCK" "$ACCESS_LOCK" "$CLOSED"
@@ -120,7 +120,7 @@ sudo_rules() {
   || fail "ENTRY_SLOTS должно быть числом от 2 до 16"
 [[ "$AGENT_TASKS_MAX" =~ ^[0-9]{2,4}$ ]] && (( AGENT_TASKS_MAX >= 64 && AGENT_TASKS_MAX <= 4096 )) \
   || fail "AGENT_TASKS_MAX должно быть числом от 64 до 4096"
-for f in erp_prod_gate.py gate approve boot revoke-access sessions gate-entry.sh deploy_key.pub; do
+for f in erp_prod_gate.py gate approve boot hold revoke-access sessions gate-entry.sh deploy_key.pub; do
   [[ -f "$SRC/$f" ]] || fail "рядом со скриптом нет файла $f"
 done
 for c in docker python3 sudo visudo sshd getent useradd systemctl stat mountpoint findmnt unshare flock ss ps pgrep pkill chattr lsattr; do
@@ -428,6 +428,7 @@ put_file "$SRC/erp_prod_gate.py" /usr/local/lib/erp-prod/erp_prod_gate.py 0644 r
 put_file "$SRC/gate" "$GATE" 0755 root
 put_file "$SRC/approve" /usr/local/sbin/erp-prod-approve 0755 root
 put_file "$SRC/boot" /usr/local/sbin/erp-prod-boot 0755 root
+put_file "$SRC/hold" /usr/local/sbin/erp-prod-hold 0755 root
 put_file "$SRC/revoke-access" /usr/local/sbin/erp-prod-revoke-access 0755 root
 put_file "$SRC/sessions" /usr/local/sbin/erp-prod-sessions 0755 root
 put_file "$SRC/gate-entry.sh" /usr/local/bin/erp-prod-gate-entry 0755 root
@@ -482,6 +483,7 @@ as_deploy 'sudo -n /usr/bin/id' >/dev/null 2>&1 && fail "$DEPLOY_USER может
 as_deploy "sudo -n $GATE status" >/dev/null 2>&1 && fail "ограничитель запускается с аргументами; ключ не установлен"
 as_deploy 'sudo -n /usr/local/sbin/erp-prod-approve' >/dev/null 2>&1 && fail "$DEPLOY_USER может запускать одобрение; ключ не установлен"
 as_deploy 'sudo -n /usr/local/sbin/erp-prod-boot' >/dev/null 2>&1 && fail "$DEPLOY_USER может запускать erp-prod-boot; ключ не установлен"
+as_deploy 'sudo -n /usr/local/sbin/erp-prod-hold' >/dev/null 2>&1 && fail "$DEPLOY_USER может запускать erp-prod-hold; ключ не установлен"
 if as_deploy "touch '$DEPLOY_HOME/.ssh/x' || touch '$DEPLOY_HOME/x'" >/dev/null 2>&1; then
   rm -f "$DEPLOY_HOME/.ssh/x" "$DEPLOY_HOME/x"
   fail "$DEPLOY_USER может писать в свой домашний каталог; ключ не установлен"
@@ -539,4 +541,5 @@ echo "  журнал команд агента:      sudo tail /var/lib/erp-prod
 echo "  вывод выкладок:            sudo less /var/lib/erp-prod/log/operations.log"
 echo "  отозвать доступ агента:    sudo erp-prod-revoke-access"
 echo "  соединения агента сейчас:  sudo erp-prod-sessions"
+echo "  пауза служб на время работ: sudo erp-prod-hold on <причина>   (снять: off)"
 echo "  приостановить автозапуск:  sudo systemctl stop erp-prod-boot.timer   (вернуть: start)"

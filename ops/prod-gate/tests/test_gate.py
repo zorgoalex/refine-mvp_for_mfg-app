@@ -649,6 +649,25 @@ class Deploy(GateCase):
         self.assertIn("возвращена рабочая версия 1.0", str(ctx.exception))
         self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
 
+    def test_дано_выкладка_не_удалась_и_рабочая_возвращена_тогда_status_не_называет_её_успешной(self) -> None:
+        self.deployed("1.0", self.compose("1.0", volumes=[self.bind(target="/d")]))
+        self.approve("2.0", self.load("2.0", self.compose("2.0", volumes=[{"type": "tmpfs", "target": "/d"}])))
+        self.docker.inherit_mounts = True
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch("deploy 2.0")
+        self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
+        self.out.seek(0); self.out.truncate()
+        self.gate.dispatch("status")
+        text = self.out.getvalue()
+        self.assertIn("последняя выкладка: 2.0 не удалась, возвращена 1.0", text)
+        self.assertNotIn("последняя выкладка: ok", text)
+        # Следующая успешная выкладка снимает запись о неудаче.
+        self.docker.inherit_mounts = False
+        self.deployed("3.0", self.compose("3.0", volumes=[self.bind(target="/d")]))
+        self.out.seek(0); self.out.truncate()
+        self.gate.dispatch("status")
+        self.assertIn("последняя выкладка: ok", self.out.getvalue())
+
     def test_дано_контейнер_с_корнем_на_запись_или_чужой_политикой_тогда_состояние_не_подтверждено(self) -> None:
         self.deployed("1.0")
         rel = self.gate.snapshot("1.0")
@@ -1018,6 +1037,362 @@ class Deploy(GateCase):
         self.assertEqual(env["DOCKER_CONFIG"], str(self.paths.docker_config))
 
 
+class OwnerHold(GateCase):
+    """Пауза владельца: службы остановлены и не запускаются ни одним путём, пока файл паузы на месте."""
+
+    def hold(self, *args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = g.main_hold(list(args), self.paths, euid=lambda: 0, gate_factory=lambda _p: self.gate)
+        return code, buf.getvalue()
+
+    def test_дано_рабочая_версия_тогда_пауза_останавливает_службы_и_записана_в_журнал(self) -> None:
+        self.deployed("1.0")
+        code, text = self.hold("on", "восстановление", "базы")
+        self.assertEqual(code, 0, text)
+        self.assertIn("службы продукта остановлены", text)
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+        self.assertIn("восстановление базы", self.paths.hold.read_text(encoding="utf-8"))
+        self.assertIn("(hold) on", (self.paths.log_dir / "gate.log").read_text(encoding="utf-8"))
+        code, text = self.hold()
+        self.assertEqual(code, 0)
+        self.assertIn("пауза ВКЛЮЧЕНА", text)
+        self.assertIn("восстановление базы", text)
+
+    def test_дано_пауза_тогда_ни_deploy_ни_rollback_ни_restart_ни_таймер_службы_не_запускают(self) -> None:
+        self.deployed("1.0")
+        self.deployed("2.0")
+        self.approve("3.0", self.load("3.0"))
+        self.assertEqual(self.hold("on")[0], 0)
+        before = self.st()
+        self.docker.calls.clear()
+        for command in ("deploy 3.0", "rollback", "restart core"):
+            with self.subTest(command=command):
+                with self.assertRaises(g.GateError) as ctx:
+                    self.gate.dispatch(command)
+                self.assertIn("приостановлены владельцем", str(ctx.exception))
+        for wait in (False, True):
+            with self.subTest(boot_wait=wait):
+                with self.assertRaises(g.GateError) as ctx:
+                    self.gate.boot(wait=wait)
+                self.assertIn("приостановлены владельцем", str(ctx.exception))
+        self.assertEqual(self.st(), before, "запись о состоянии под паузой не меняется")
+        self.assertFalse(self.docker.ran("up") or self.docker.ran("start") or self.docker.ran("pull"))
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+
+    def test_дано_служба_запущена_в_обход_тогда_проход_таймера_под_паузой_её_останавливает(self) -> None:
+        self.deployed("1.0")
+        self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.hold.write_text("x\n", encoding="utf-8")   # пауза появилась, а остановки ещё не было
+        self.assertEqual(self.docker.containers["core"].get("state", "running"), "running")
+        with self.assertRaises(g.GateError) as ctx:
+            self.gate.boot(wait=False)
+        self.assertIn("приостановлены владельцем", str(ctx.exception))
+        self.assertIn("остановлены", str(ctx.exception))
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+
+    def test_дано_пауза_включена_посреди_выкладки_тогда_запущенное_остановлено_и_выкладка_неудачна(self) -> None:
+        self.deployed("1.0")
+        self.approve("2.0", self.load("2.0"))
+        real = self.gate._wait_healthy
+
+        def healthy_then_hold(*args, **kwargs):
+            bad = real(*args, **kwargs)
+            self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+            self.paths.hold.write_text("x\n", encoding="utf-8")
+            return bad
+
+        with mock.patch.object(self.gate, "_wait_healthy", healthy_then_hold):
+            with self.assertRaises(g.GateError) as ctx:
+                self.gate.dispatch("deploy 2.0")
+        self.assertIn("пауза включена во время запуска; службы остановлены", str(ctx.exception))
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+        self.assertNotEqual(self.st()[1], "2.0", "версия, остановленная паузой, рабочей не стала")
+
+    def test_дано_пауза_снята_тогда_таймер_поднимает_рабочую_версию(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on", "работы")[0], 0)
+        code, text = self.hold("off")
+        self.assertEqual(code, 0, text)
+        self.assertIn("пауза снята (была:", text)
+        self.assertFalse(os.path.lexists(self.paths.hold))
+        self.assertTrue(self.gate.boot(wait=False))
+        self.assertEqual(self.docker.containers["core"].get("state", "running"), "running")
+        self.assertEqual(self.hold("off"), (0, "паузы нет\n"))
+
+    def test_дано_идёт_выкладка_тогда_пауза_записана_а_остановка_не_подтверждена(self) -> None:
+        self.deployed("1.0")
+        with self.gate._lock():
+            code, text = self.hold("on")
+        self.assertEqual(code, 3, text)
+        self.assertTrue(os.path.lexists(self.paths.hold), "признак пишется до ожидания блокировки")
+        self.assertIn("Повторите команду", text)
+
+    def test_дано_остановить_службы_не_удалось_тогда_пауза_сообщает_об_этом(self) -> None:
+        self.deployed("1.0")
+        self.docker.stop_works = False
+        code, text = self.hold("on")
+        self.assertEqual(code, 2, text)
+        self.assertIn("ОСТАНОВИТЬ СЛУЖБЫ НЕ УДАЛОСЬ", text)
+        self.assertTrue(os.path.lexists(self.paths.hold))
+
+    def test_дано_предыдущая_операция_Docker_не_подтверждена_тогда_пауза_возвращает_3(self) -> None:
+        self.deployed("1.0")
+        self.gate._write_unsettled("up 1.0", int(time.time()) + 600, strict=False)
+        code, text = self.hold("on")
+        self.assertEqual(code, 3, text)
+        self.assertIn("предыдущая операция Docker не подтверждена", text)
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+
+    def test_дано_на_месте_файла_паузы_ссылка_тогда_пауза_всё_равно_действует(self) -> None:
+        self.deployed("1.0")
+        self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink("/nonexistent", self.paths.hold)
+        self.assertTrue(self.gate.on_hold())
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch("restart core")
+
+    def test_дано_пауза_тогда_status_её_показывает(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on")[0], 0)
+        self.gate.dispatch("status")
+        self.assertIn("пауза владельца: ВКЛЮЧЕНА", self.out.getvalue())
+
+    def test_дано_остановка_подтверждена_тогда_файл_паузы_несёт_подтверждение(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on", "confirmed", "причина")[0], 0)
+        lines = self.paths.hold.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[1].startswith("confirmed "))
+        self.assertTrue(self.gate.hold_confirmed())
+        code, text = self.hold()
+        self.assertIn("службы продукта остановлены и не запускаются", text)
+        self.assertIn("confirmed причина", text)
+        self.assertNotIn("\n".join(lines[1:]), text, "строка подтверждения в причину не попадает")
+
+    def test_дано_остановка_не_подтверждена_тогда_подтверждения_в_файле_нет_и_статусы_это_говорят(self) -> None:
+        cases = {"занято": 3, "сбой остановки": 2, "операция Docker": 3}
+        for name, expected in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.deployed("1.0")
+                if name == "занято":
+                    with self.gate._lock():
+                        code, _ = self.hold("on", "confirmed")   # слово в причине подтверждением не считается
+                elif name == "сбой остановки":
+                    self.docker.stop_works = False
+                    code, _ = self.hold("on")
+                else:
+                    self.gate._write_unsettled("up 1.0", int(time.time()) + 600, strict=False)
+                    code, _ = self.hold("on")
+                self.assertEqual(code, expected)
+                self.assertTrue(self.gate.on_hold())
+                self.assertFalse(self.gate.hold_confirmed())
+                _, text = self.hold()
+                self.assertNotIn("остановлены и не запускаются", text)
+                self.assertIn("РАБОТАЮТ" if name != "операция Docker" else "НЕ подтверждена", text)
+                self.gate.dispatch("status")
+                shown = [line for line in self.out.getvalue().splitlines() if "пауза владельца" in line][-1]
+                self.assertNotIn("остановлены и не запускаются", shown)
+                self.tearDown()
+
+    def test_дано_повторная_команда_при_занятой_блокировке_тогда_прежнее_подтверждение_снято(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on")[0], 0)
+        self.assertTrue(self.gate.hold_confirmed())
+        with self.gate._lock():
+            self.assertEqual(self.hold("on")[0], 3)
+        self.assertFalse(self.gate.hold_confirmed())
+        self.assertEqual(self.hold("on")[0], 0)
+        self.assertTrue(self.gate.hold_confirmed())
+
+    def test_дано_запись_паузы_не_подтверждена_на_диске_тогда_успеха_нет_но_службы_остановлены(self) -> None:
+        self.deployed("1.0")
+        real = g.sync_dir
+
+        def failing(path):
+            if Path(path) == self.paths.hold.parent:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path)
+
+        with mock.patch.object(g, "sync_dir", failing):
+            code, text = self.hold("on")
+        self.assertEqual(code, 4, text)
+        self.assertIn("не подтверждена на диске", text)
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+        self.assertTrue(self.gate.on_hold())
+        self.assertFalse(self.gate.hold_confirmed(), "неподтверждённая на диске пауза восстановление не разрешает")
+        self.assertEqual(self.hold("on")[0], 0)
+        self.assertTrue(self.gate.hold_confirmed())
+
+    def test_дано_не_подтверждена_на_диске_запись_подтверждения_тогда_подтверждения_в_файле_нет(self) -> None:
+        self.deployed("1.0")
+        real, calls = g.sync_dir, []
+
+        def second_fails(path):
+            if Path(path) == self.paths.hold.parent:
+                calls.append(1)
+                if len(calls) == 2:      # первая запись паузы прошла, сбой — на записи подтверждения
+                    raise OSError(errno.EIO, "Input/output error")
+            return real(path)
+
+        with mock.patch.object(g, "sync_dir", second_fails):
+            code, text = self.hold("on")
+        self.assertEqual(code, 4, text)
+        self.assertGreaterEqual(len(calls), 3, "после сбоя файл возвращён к виду без подтверждения")
+        self.assertTrue(self.gate.on_hold())
+        self.assertFalse(self.gate.hold_confirmed())
+        self.assertEqual(len(self.paths.hold.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertIn("НЕ подтверждена", self.hold()[1])
+
+    def test_дано_пауза_включена_во_время_остановки_при_restart_тогда_start_не_выдаётся(self) -> None:
+        self.deployed("1.0")
+        real = self.gate._run_quiet
+
+        def hold_during_stop(title, argv, *args, **kwargs):
+            result = real(title, argv, *args, **kwargs)
+            if title == "stop core":
+                self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+                self.paths.hold.write_text("x\n", encoding="utf-8")
+            return result
+
+        self.docker.calls.clear()
+        with mock.patch.object(self.gate, "_run_quiet", hold_during_stop):
+            with self.assertRaises(g.GateError) as ctx:
+                self.gate.dispatch("restart core")
+        self.assertIn("пауза включена во время запуска", str(ctx.exception))
+        self.assertFalse(self.docker.ran("start"))
+        self.assertEqual(self.docker.containers["core"]["state"], "exited")
+
+    def test_дано_пауза_включена_во_время_пересоздания_тогда_второй_запуск_не_выдаётся(self) -> None:
+        self.deployed("1.0")
+        rel = self.gate._working()
+        real, titles = self.gate._run_quiet, []
+
+        def hold_during_recreate(title, argv, *args, **kwargs):
+            titles.append(title)
+            result = real(title, argv, *args, **kwargs)
+            if title.endswith("(пересоздание)"):
+                self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+                self.paths.hold.write_text("x\n", encoding="utf-8")
+            return result
+
+        with mock.patch.object(self.gate, "_run_quiet", hold_during_recreate):
+            with self.assertRaises(g.GateError) as ctx:
+                self.gate._up(rel, "up 1.0", recreate=["core"], wait=False)
+        self.assertIn("приостановлены владельцем", str(ctx.exception))
+        self.assertEqual([t for t in titles if t.startswith("up")], ["up 1.0 (пересоздание)"])
+        self.assertEqual(self.docker.containers["core"]["state"], "exited", "пересозданное остановлено сверкой")
+
+    def test_дано_Docker_не_отвечает_тогда_status_всё_равно_сообщает_о_паузе(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on")[0], 0)
+
+        def no_answer(*args, **kwargs):
+            raise subprocess.TimeoutExpired(["docker"], 60)
+
+        shown = len(self.out.getvalue())
+        with mock.patch.object(self.gate, "service_issues", no_answer), \
+                mock.patch.object(self.gate, "running_containers", no_answer):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.gate.dispatch("status")
+        text = self.out.getvalue()[shown:]
+        self.assertIn("пауза владельца: ВКЛЮЧЕНА", text)
+        self.assertIn("состояние служб Docker не сообщил", text)
+
+    def test_дано_файл_паузы_проверить_не_удалось_тогда_пауза_считается_действующей(self) -> None:
+        self.deployed("1.0")
+        self.assertFalse(self.gate.on_hold())
+        real = os.lstat
+
+        def broken(path, *args, **kwargs):
+            if str(path) == str(self.paths.hold):
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(g.os, "lstat", broken):
+            self.assertTrue(self.gate.on_hold())
+            with self.assertRaises(g.GateError) as ctx:
+                self.gate.dispatch("restart core")
+        self.assertIn("приостановлены владельцем", str(ctx.exception))
+
+    def test_дано_первая_выкладка_остановлена_паузой_тогда_она_записана_неудачной(self) -> None:
+        self.approve("1.0", self.load("1.0"))
+        real = self.gate._up
+
+        def hold_then_up(*args, **kwargs):
+            self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+            self.paths.hold.write_text("x\n", encoding="utf-8")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(self.gate, "_up", hold_then_up):
+            with self.assertRaises(g.GateError):
+                self.gate.dispatch("deploy 1.0")
+        self.assertEqual(self.st()[3], "failed")
+        self.assertEqual(self.gate.state()["last_failed"], "1.0")
+        self.assertFalse(self.docker.ran("up"))
+
+    def test_дано_первая_выкладка_упала_на_записи_файлов_запуска_тогда_она_записана_неудачной(self) -> None:
+        self.approve("1.0", self.load("1.0"))
+
+        def broken(*args, **kwargs):
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        with mock.patch.object(self.gate, "_write_run", broken):
+            with self.assertRaises(OSError):
+                self.gate.dispatch("deploy 1.0")
+        self.assertEqual(self.st()[3], "failed")
+        self.assertEqual(self.gate.state()["last_failed"], "1.0")
+
+    def test_дано_пауза_прервала_выкладку_при_рабочей_версии_тогда_статус_не_обещает_возврат(self) -> None:
+        self.deployed("1.0")
+        self.gate._set_state(current="2.0", phase="failed", last_failed="2.0")
+        self.paths.hold.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.hold.write_text("x\n", encoding="utf-8")
+        shown = len(self.out.getvalue())
+        self.gate.dispatch("status")
+        text = self.out.getvalue()[shown:]
+        self.assertIn("вернёт после снятия паузы", text)
+        self.assertNotIn("возвращает рабочую версию", text)
+
+    def test_дано_пауза_остановила_службы_тогда_отметка_об_операции_Docker_не_остаётся(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on")[0], 0)
+        self.assertFalse(os.path.lexists(self.paths.unsettled), "успешный stop отметку за собой не оставляет")
+
+    def test_дано_отметка_с_истёкшим_сроком_под_паузой_тогда_проход_таймера_её_снимает(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on")[0], 0)
+        self.gate._write_unsettled("up 1.0", int(time.time()) - 1, strict=False)
+        with self.assertRaises(g.GateError):
+            self.gate.boot(wait=False)
+        self.assertFalse(os.path.lexists(self.paths.unsettled))
+
+    def test_дано_не_удалась_первая_выкладка_и_пауза_тогда_rollback_службы_не_трогает(self) -> None:
+        self.approve("1.0", self.load("1.0"))
+        self.docker.fail_up_for = {"1.0"}
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch("deploy 1.0")
+        # неудавшийся запуск оставил отметку о неподтверждённой операции Docker: пауза действует, код 3
+        self.assertEqual(self.hold("on")[0], 3)
+        self.assertTrue(self.gate.on_hold())
+        before = self.st()
+        self.docker.calls.clear()
+        with self.assertRaises(g.GateError) as ctx:
+            self.gate.dispatch("rollback")
+        self.assertIn("приостановлены владельцем", str(ctx.exception))
+        self.assertFalse(self.docker.ran("down"))
+        self.assertEqual(self.st(), before)
+
+    def test_дано_не_root_или_неизвестный_аргумент_тогда_пауза_не_меняется(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = g.main_hold(["on"], self.paths, euid=lambda: 1000, gate_factory=lambda _p: self.gate)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.hold("of")[0], 1)
+        self.assertFalse(os.path.lexists(self.paths.hold))
+
+
 class Runner(unittest.TestCase):
     def test_дано_вывод_держит_посторонний_процесс_тогда_ожидание_после_тайм_аута_ограничено(self) -> None:
         with tempfile.TemporaryDirectory() as d, mock.patch.object(g, "KILL_WAIT_SECONDS", 1):
@@ -1269,6 +1644,29 @@ class Boot(GateCase):
         self.assertTrue(self.docker.ran("up", "--renew-anon-volumes"), "при возврате версии контейнеры создаются заново")
         self.assertIn("возвращена рабочая версия 1.0",
                       (self.paths.log_dir / "operations.log").read_text(encoding="utf-8"))
+        # Оборванная выкладка не удалась: status не должен показывать её как «ok».
+        self.gate.dispatch("status")
+        self.assertIn("последняя выкладка: 2.0 не удалась, возвращена 1.0", self.out.getvalue())
+
+    def test_дано_повторная_выкладка_рабочей_версии_оборвана_тогда_status_сообщает_об_этом(self) -> None:
+        self.deployed("1.0")
+        for earlier in ("", "0.9"):   # прежняя запись о неудаче не должна ни прятать обрыв, ни оставаться
+            with self.subTest(earlier=earlier):
+                self.gate._set_state(current="1.0", phase="deploying", last_failed=earlier)
+                self.gate.boot()
+                self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
+                self.out.seek(0); self.out.truncate()
+                self.gate.dispatch("status")
+                self.assertIn("последняя выкладка: повторная выкладка 1.0 не завершилась", self.out.getvalue())
+                self.assertNotIn("последняя выкладка: ok", self.out.getvalue())
+
+    def test_дано_запись_о_неудаче_тогда_status_говорит_о_возврате_а_не_о_работе_служб(self) -> None:
+        self.deployed("1.0")
+        self.gate._set_state(last_failed="2.0")
+        self.gate.dispatch("status")
+        first = self.out.getvalue()
+        self.assertIn("последняя выкладка: 2.0 не удалась, возвращена 1.0", first)
+        self.assertNotIn("работает 1.0", first)
 
     def test_дано_идёт_выкладка_тогда_boot_сообщает_занято_а_следующий_запуск_проходит(self) -> None:
         self.deployed("1.0")

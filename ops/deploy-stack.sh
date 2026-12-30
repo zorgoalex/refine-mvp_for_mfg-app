@@ -252,7 +252,11 @@ REPO_DIR="$(cd "$REPO_DIR" && pwd)"
 [[ "$COMPOSE_FILE" = /* ]] || COMPOSE_FILE="$PROJECT_DIR/$COMPOSE_FILE"
 [[ -f "$ENV_FILE" ]] || fail "Env file not found: $ENV_FILE"
 load_compose_profiles
-BACKEND_OWNER="$(env_file_value ERP_BACKEND_OWNER)"
+# Read as the restore script reads it (ops/lib/env-file.sh: `export `, spaces around `=`, quotes): a spelling the
+# other scripts understand must not turn the gate's ownership off here.
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/env-file.sh"
+BACKEND_OWNER="$(env_file_get "$ENV_FILE" ERP_BACKEND_OWNER)" \
+  || fail "cannot read ERP_BACKEND_OWNER from $ENV_FILE"
 case "$BACKEND_OWNER" in
   ""|gate) ;;
   *) fail "ERP_BACKEND_OWNER must be empty or 'gate'" ;;

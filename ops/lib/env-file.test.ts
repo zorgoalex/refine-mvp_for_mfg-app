@@ -154,3 +154,45 @@ describe('ops/lib/env-file.sh load_env_file', () => {
     }
   });
 });
+
+describe('ops/lib/env-file.sh env_file_get', () => {
+  const get = (lines: string[], key = 'ERP_BACKEND_OWNER') => {
+    const res = spawnSync('bash', ['-c', 'set -euo pipefail\nsource "$1"\nenv_file_get "$2" "$3"', 'bash', libPath, envFile(lines), key], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    });
+    return `${res.status}:${res.stdout}`;
+  };
+
+  it('reads one key exactly as load_env_file would export it', () => {
+    expect(get(['ERP_BACKEND_OWNER=gate'])).toBe('0:gate');
+    expect(get(['export ERP_BACKEND_OWNER=gate'])).toBe('0:gate');
+    expect(get(['  export   ERP_BACKEND_OWNER = "gate"  # owner'])).toBe('0:gate');
+    expect(get(["ERP_BACKEND_OWNER='gate'\r"])).toBe('0:gate');
+    expect(get(['ERP_BACKEND_OWNER=gate # comment'])).toBe('0:gate');
+    expect(get(['# ERP_BACKEND_OWNER=gate', 'OTHER=1'])).toBe('0:');
+    expect(get(['ERP_BACKEND_OWNERX=gate', 'XERP_BACKEND_OWNER=gate'])).toBe('0:');
+  });
+
+  it('the last value wins, as with load_env_file', () => {
+    expect(get(['ERP_BACKEND_OWNER=', 'ERP_BACKEND_OWNER=gate'])).toBe('0:gate');
+    expect(get(['ERP_BACKEND_OWNER=gate', 'export ERP_BACKEND_OWNER='])).toBe('0:');
+  });
+
+  it('fails instead of answering «not set» when the key line is malformed or the file is unreadable', () => {
+    expect(get(['ERP_BACKEND_OWNER="gate'])).toMatch(/^1:/);
+    expect(get(['export ERP_BACKEND_OWNER \'gate'])).toMatch(/^1:/);
+    // an unrelated malformed line is load_env_file's business
+    expect(get(['some broken line', 'ERP_BACKEND_OWNER=gate'])).toBe('0:gate');
+    const missing = spawnSync('bash', ['-c', 'source "$1"\nenv_file_get /nonexistent/.env ERP_BACKEND_OWNER', 'bash', libPath], { encoding: 'utf8' });
+    expect(missing.status).toBe(1);
+  });
+
+  it('every script that decides who owns the backend reads the key through it', () => {
+    for (const name of ['deploy-stack.sh', 'cnc-telegram-worker.sh']) {
+      const text = readFileSync(new URL(`../${name}`, import.meta.url).pathname, 'utf8');
+      expect(text, name).toContain('env_file_get "$ENV_FILE" ERP_BACKEND_OWNER');
+      expect(text, name).not.toMatch(/env_(file_)?value ERP_BACKEND_OWNER/);
+    }
+  });
+});

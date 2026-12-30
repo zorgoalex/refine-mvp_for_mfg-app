@@ -76,3 +76,29 @@ _env_file_next() {
   fi
   return "$rc"
 }
+
+# Print the value of KEY in FILE as load_env_file would export it (the last one wins; `export `, spaces around `=`,
+# quotes and comments are understood the same way), without exporting anything. An absent key prints nothing.
+# Returns 1 when the file is unreadable or a line that names KEY is malformed: the caller must not take that for
+# "not set". Other malformed lines are skipped here — they are load_env_file's business.
+env_file_get() {
+  local file="$1" key="$2" line rc value=""
+  if [[ ! -f "$file" || ! -r "$file" ]]; then
+    printf 'ERROR: env file is not a readable file: %s\n' "$file" >&2
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    rc=0; _env_file_parse_line "$line" || rc=$?
+    if [[ "$rc" == "2" ]]; then
+      if [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?"$key"([^A-Za-z0-9_]|$) ]]; then
+        printf 'ERROR: malformed %s line in %s (value not shown)\n' "$key" "$file" >&2
+        return 1
+      fi
+      continue
+    fi
+    if [[ "$rc" == "0" && "$_env_file_key" == "$key" ]]; then
+      value="$_env_file_val"
+    fi
+  done < "$file" || return 1
+  printf '%s' "$value"
+}

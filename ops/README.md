@@ -798,6 +798,18 @@ needs to run (`docker compose up -d postgresdb`), then `ops/restore-prod-backup.
 repeated run does not dump the partly restored database: it keeps the last known-good pre-restore backup named in the
 file (`pre_restore=`) as the recovery source.
 
+With `ERP_BACKEND_OWNER=gate` the backend runs in the production gate's own Compose project (`ops/prod-gate`): this
+script neither stops nor starts it, and the gate's timer would start it again. Pause the gate first —
+`sudo erp-prod-hold on 'database restore'` (repeat until it answers with code 0): the gate stops its services and
+starts none until the pause is lifted. Without a pause confirmed by code 0, or while a gate container still runs,
+the restore stops before it touches anything and checks again right before the database is dropped;
+`--no-stop-writers` is refused. The services of the stack that the restore stopped are started without their
+dependencies, and a backend of the stack itself is never started: the only backend is the gate's. `ops/cnc-telegram-worker.sh`
+applies the same ownership overlay as `deploy-stack.sh` and starts nothing (`up`, `up-glm`, `login`) while
+`RESTORE_INCOMPLETE` exists.
+Lift the pause (`sudo erp-prod-hold off`) only after the restore finished and was checked — never while
+`RESTORE_INCOMPLETE` exists.
+
 Right after the data section `restore-prod-backup.sh` revokes every key of the DB reader agents in the restored
 database (reason `restore`, one audit row each) and pauses the connector (`db_reader.state.operator_paused`); the
 failure trap does the same on a partly restored database (only once the original database was dropped). With

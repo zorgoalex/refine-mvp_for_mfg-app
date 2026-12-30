@@ -64,7 +64,7 @@ echo "команд агента не выполняется; доступ ото
 UNSETTLED="$STATE/docker-unsettled"
 if [[ -e "$UNSETTLED" || -L "$UNSETTLED" ]]; then
   WHAT=""
-  if [[ -f "$UNSETTLED" && ! -L "$UNSETTLED" ]]; then WHAT="$(head -c 200 "$UNSETTLED" | tr -cd '[:print:]')"; fi
+  if [[ -f "$UNSETTLED" && ! -L "$UNSETTLED" ]]; then WHAT="$(head -c 200 "$UNSETTLED" | tr '\n' ' ' | tr -d '[:cntrl:]')"; WHAT="${WHAT% }"; fi
   echo "ВНИМАНИЕ: операция Docker не завершилась вовремя (${WHAT:-подробностей нет}); движок мог довести её до конца" >&2
   echo "уже после отзыва. Состояние служб не подтверждено: его сверит erp-prod-boot, посмотреть сейчас — sudo docker ps -a" >&2
   exit 3

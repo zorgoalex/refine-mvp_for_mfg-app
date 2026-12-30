@@ -112,6 +112,11 @@ class GateError(Exception):
     """Отказ с понятным сообщением; код возврата 2."""
 
 
+HOLD_CONFIRMED_PREFIX = "confirmed "   # вторая строка файла паузы: остановка служб подтверждена
+HOLD_TEXT = ("службы приостановлены владельцем сервера: запуск невозможен, пока действует пауза "
+             "(снять: sudo erp-prod-hold off)")
+
+
 class GateBusy(GateError):
     """Блокировка занята другой командой."""
 
@@ -257,6 +262,11 @@ class Paths:
     def closed(self) -> Path:
         """Есть этот файл — доступ агента закрыт владельцем: ограничитель не принимает команд."""
         return self._p("etc/erp-prod/access-closed")
+
+    @property
+    def hold(self) -> Path:
+        """Есть этот файл — владелец приостановил службы продукта: они остановлены и не запускаются."""
+        return self._p("etc/erp-prod/hold")
 
     @property
     def releases(self) -> Path:
@@ -816,6 +826,9 @@ class Gate:
         clean["op"] = op if isinstance(op, str) and OP_RE.match(op) else ""
         kind = data.get("op_kind", "") if isinstance(data, dict) else ""
         clean["op_kind"] = kind if kind in ("deploy", "redeploy") else ""
+        # Версия, выкладка которой не удалась или оборвалась последней; пусто после успешной выкладки.
+        failed = data.get("last_failed", "") if isinstance(data, dict) else ""
+        clean["last_failed"] = failed if isinstance(failed, str) and VERSION_RE.match(failed) else ""
         return clean
 
     def _set_state(self, **changes: str) -> None:
@@ -985,7 +998,14 @@ class Gate:
 
     # ── диск данных ────────────────────────────────────────────────────────
     def check_data_disk(self, compose: dict) -> None:
-        """Состояние живёт только на смонтированном диске данных; без него службы не запускаются."""
+        """Состояние живёт только на смонтированном диске данных; без него службы не запускаются.
+
+        Пауза владельца проверяется здесь же: эта проверка стоит перед каждым запуском служб и
+        повторяется после него, поэтому пауза закрывает deploy, rollback, restart и таймер, а
+        включённая посреди запуска — останавливает уже запущенное.
+        """
+        if self.on_hold():
+            raise GateError(HOLD_TEXT)
         mount, data_dir = self.cfg.data_mount, self.cfg.data_dir
         if not mount or not data_dir:
             raise GateError("в gate.conf не заданы DATA_MOUNT и DATA_DIR")
@@ -1015,6 +1035,45 @@ class Gate:
                     raise GateError(f"каталог {src} ведёт за пределы каталога данных")
                 if any(p.startswith(real + "/") for p in points):
                     raise GateError(f"внутри каталога {src} смонтирована другая файловая система")
+
+    def hold_confirmed(self) -> bool:
+        """Пауза включена, и остановка служб была подтверждена командой erp-prod-hold on (код 0)."""
+        try:
+            text = read_nofollow(self.paths.hold, 4096).decode("utf-8", errors="replace")
+        except OSError:
+            return False
+        return any(line.startswith(HOLD_CONFIRMED_PREFIX) for line in text.splitlines()[1:])
+
+    def hold_status_text(self) -> str:
+        """Пауза и подтверждение остановки сообщаются раздельно: признак паузы сам ничего не останавливает."""
+        try:
+            running = bool(self.running_containers())
+        except (GateError, OSError, subprocess.TimeoutExpired):
+            running = None
+        if running:
+            return ("пауза ВКЛЮЧЕНА, но службы продукта ещё РАБОТАЮТ: повторите sudo erp-prod-hold on "
+                    "и дождитесь кода 0")
+        if running is None:
+            return ("пауза ВКЛЮЧЕНА, запуск служб запрещён; состояние служб Docker не сообщил: "
+                    "повторите sudo erp-prod-hold on и дождитесь кода 0")
+        if not self.hold_confirmed():
+            return ("пауза ВКЛЮЧЕНА, запуск служб запрещён, но их остановка НЕ подтверждена: "
+                    "повторите sudo erp-prod-hold on и дождитесь кода 0")
+        return "пауза ВКЛЮЧЕНА: службы продукта остановлены и не запускаются"
+
+    def on_hold(self) -> bool:
+        """Пауза действует, пока на месте файла есть что угодно, включая ссылку или каталог.
+
+        Паузы нет, только если файла точно нет: при любой другой ошибке проверки (сбой диска,
+        нет доступа) она считается действующей — запуск служб вслепую опаснее отказа.
+        """
+        try:
+            os.lstat(self.paths.hold)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            return True
+        return True
 
     @contextlib.contextmanager
     def data_disk_held(self, compose: dict):
@@ -1060,8 +1119,8 @@ class Gate:
                     stopped = False
                 if stopped:
                     break
-        return [f"диск данных пропал во время запуска ({lost}); "
-                + ("службы остановлены" if stopped else "ОСТАНОВИТЬ СЛУЖБЫ НЕ УДАЛОСЬ")]
+        what = "пауза включена во время запуска" if self.on_hold() else f"диск данных пропал во время запуска ({lost})"
+        return [what + "; " + ("службы остановлены" if stopped else "ОСТАНОВИТЬ СЛУЖБЫ НЕ УДАЛОСЬ")]
 
     @contextlib.contextmanager
     def _emergency(self):
@@ -1447,8 +1506,19 @@ class Gate:
     def _status(self) -> None:
         state = self.state()
         current = state["current"]
+        last = state["phase"] or "—"
+        if state["phase"] == "ok" and state["last_failed"]:
+            # Запись о состоянии сверена, но последняя попытка выкладки не удалась: «ok» читалось бы
+            # как её успех. Это история, а не состояние служб — о нём следующая строка.
+            failed = state["last_failed"]
+            last = (f"повторная выкладка {failed} не завершилась" if failed == state["good"]
+                    else f"{failed} не удалась, возвращена {state['good'] or '—'}")
         self.say(f"текущая версия: {current or '—'}; последняя рабочая: {state['good'] or '—'}; "
-                 f"предыдущая рабочая: {state['prev_good'] or '—'}; последняя выкладка: {state['phase'] or '—'}")
+                 f"предыдущая рабочая: {state['prev_good'] or '—'}; последняя выкладка: {last}")
+        # Пауза сообщается до опроса служб: он может не дождаться Docker, а о паузе агент знать должен.
+        if self.on_hold():
+            self.say("пауза владельца: " + self.hold_status_text().replace("пауза ВКЛЮЧЕНА", "ВКЛЮЧЕНА", 1)
+                     + " (снять: sudo erp-prod-hold off)")
         if current and state["phase"] == "ok" and current == state["good"]:
             try:
                 issues = self.service_issues(self._working())
@@ -1463,8 +1533,10 @@ class Gate:
                 self.say(f"службы: ВНИМАНИЕ — {exc}")
         elif current:
             self.say("службы: состояние не подтверждено — последняя выкладка не завершилась успешно"
-                     + (f"; erp-prod-boot возвращает рабочую версию {state['good']}" if state["good"]
-                        else "; рабочей версии нет, нужен deploy"))
+                     + ("; рабочей версии нет, нужен deploy" if not state["good"]
+                        else f"; рабочую версию {state['good']} erp-prod-boot вернёт после снятия паузы"
+                        if self.on_hold()
+                        else f"; erp-prod-boot возвращает рабочую версию {state['good']}"))
         uid = os.environ.get("SUDO_UID", "")
         if uid:
             self.say(session_limit(uid))
@@ -1518,6 +1590,9 @@ class Gate:
                 self.check_switch_window()
                 code, _ = self._run_quiet(f"stop {service}", self._compose(rel) + ["stop", service], 300)
                 if code == 0:
+                    # Пауза, включённая за время остановки: служба остаётся остановленной, start не выдаётся.
+                    if self.on_hold():
+                        raise GateError(HOLD_TEXT)
                     code, _ = self._run_quiet(f"start {service}", self._compose(rel) + ["start", service], 300)
                 if code == 0 and not self._disk_lost(rel.compose):
                     bad = self._wait_healthy(rel, service)
@@ -1573,6 +1648,9 @@ class Gate:
         # Обычно — возврат к версии, работавшей до текущей. Если последняя выкладка не завершена
         # и вернуть рабочую версию ещё не удалось — к последней рабочей.
         target = state["prev_good"] if state["phase"] == "ok" else state["good"]
+        if self.on_hold():
+            # И возврат версии, и остановка неудавшейся первой выкладки меняют службы: под паузой — отказ.
+            raise GateError(HOLD_TEXT)
         if target:
             self._deploy(target)
             self.say(f"возвращена версия {target}, службы здоровы")
@@ -1584,7 +1662,7 @@ class Gate:
                                   + ["down", "--remove-orphans"], 600)
         if code != 0:
             raise GateError("остановить версию не удалось; подробности в журнале на сервере")
-        self._set_state(current="", phase="")
+        self._set_state(current="", phase="", last_failed="")
         if not self.project_containers(everything=True):
             self.clear_unsettled()
         self.say(f"рабочей версии не было: версия {current} остановлена")
@@ -1607,10 +1685,18 @@ class Gate:
         # limit — предел одного вызова; в проходе таймера он дополнительно ограничен остатком бюджета прохода
         code = 0
         try:
+            if self.on_hold():
+                # Проверка стоит прямо перед каждой командой запуска: пауза могла появиться после
+                # сверки диска, пока шла подготовка (загрузка образов, ожидание окна).
+                raise GateError(HOLD_TEXT)
             if recreate:
                 code, _ = self._run_quiet(title + " (пересоздание)", self._compose(rel)
                                           + ["up", "-d", "--force-recreate", "--no-deps", "--renew-anon-volumes",
                                              *base, *recreate], limit)
+            if code == 0 and recreate and self.on_hold():
+                # Пауза, включённая за время пересоздания: второй запуск не выдаётся, а уже запущенное
+                # останавливает сверка в обработчике ниже.
+                raise GateError(HOLD_TEXT)
             if code == 0:
                 # Compose 5 с --renew-anon-volumes пересоздаёт каждый контейнер, поэтому флаг ставится
                 # только там, где пересоздание и нужно.
@@ -1663,17 +1749,28 @@ class Gate:
                             op_kind="redeploy" if self.state()["good"] == version else "deploy")
             try:
                 bad = self._up(rel, f"up {version}", limit=self._switch_limit())
+            except GateError:
+                # Отказ запуска (пауза владельца, пропавший диск) — тоже неудавшаяся выкладка: без этой
+                # записи первая выкладка навсегда осталась бы «deploying». Рабочую версию вернёт таймер.
+                self._set_state(phase="failed", last_failed=version)
+                raise
+            except OSError:
+                # Отказ файловой системы при подготовке запуска — то же самое. Если не пишется и запись
+                # о состоянии, наружу уходит исходная ошибка, а не ошибка этой записи.
+                with contextlib.suppress(Exception):
+                    self._set_state(phase="failed", last_failed=version)
+                raise
             finally:
                 self._switch_until = None   # возврат рабочей версии ниже сроком переключения не ограничен
         state = self.state()
         if not bad:
             if state["good"] != version:
-                self._set_state(prev_good=state["good"], good=version, phase="ok")
+                self._set_state(prev_good=state["good"], good=version, phase="ok", last_failed="")
             else:
-                self._set_state(phase="ok")
+                self._set_state(phase="ok", last_failed="")
             self.clear_unsettled()
             return
-        self._set_state(phase="failed")
+        self._set_state(phase="failed", last_failed=version)
         good = state["good"]
         if not good:
             outcome = "рабочей версии нет; rollback остановит службы"
@@ -1719,7 +1816,7 @@ class Gate:
         Так доводится до конца остановка при пропаже диска, если её не удалось подтвердить
         сразу или Docker завершил принятый ранее запуск уже после неё.
         """
-        if not self.cfg.data_mount or not self.cfg.data_dir:
+        if not self.on_hold() and (not self.cfg.data_mount or not self.cfg.data_dir):
             return
         try:
             self.check_data_disk({"services": {}})
@@ -1728,11 +1825,19 @@ class Gate:
             # Ошибка доступа к диску — тот же случай, что и его отсутствие: службы останавливаются.
             reason = str(exc) if isinstance(exc, GateError) else \
                 f"диск данных {self.cfg.data_mount} недоступен ({exc.strerror or type(exc).__name__})"
+        held = self.on_hold()
         ids = self.running_containers()
         if not ids:
+            if held:
+                # Под паузой «ничего не работает» и есть сверенное состояние: отметка о незавершённой
+                # операции Docker снимается (не раньше её срока), иначе она пережила бы всю паузу.
+                self.clear_unsettled()
             return
-        self._run_quiet("stop: нет диска данных", ["docker", "stop", *ids], 300)
+        self._run_quiet("stop: пауза владельца" if held else "stop: нет диска данных",
+                        ["docker", "stop", *ids], 300)
         left = self.running_containers()
+        if held and not left:
+            self.clear_unsettled()
         raise GateError(reason + ("; работавшие службы остановлены" if not left
                                   else "; ОСТАНОВИТЬ СЛУЖБЫ НЕ УДАЛОСЬ"))
 
@@ -1815,7 +1920,9 @@ class Gate:
             self.say(f"версия {good}: службы запущены, состояние сверит следующая проверка")
             return True
         if not settled:
-            self._set_state(current=good, phase="ok")
+            # Оборванная выкладка (перезагрузка сервера, гибель процесса) тоже не удалась — в том
+            # числе повторная выкладка рабочей версии: её новые настройки могли не примениться.
+            self._set_state(current=good, phase="ok", last_failed=state["current"] or state["last_failed"])
             self._oplog("boot", f"после незавершённой выкладки {state['current']} возвращена рабочая версия {good}")
         self.clear_unsettled()
         self.say(f"версия {good} запущена")
@@ -1991,6 +2098,128 @@ def main_boot(paths: Paths | None = None, euid: Callable[[], int] = os.geteuid,
         except OSError:
             pass
     return code
+
+
+# ── пауза служб владельцем сервера ─────────────────────────────────────────
+def main_hold(argv: Sequence[str], paths: Paths | None = None, euid: Callable[[], int] = os.geteuid,
+              gate_factory: Callable[[Paths], Gate] = Gate) -> int:
+    """sudo erp-prod-hold [on [<причина>] | off]
+
+    Пауза — для работ, при которых службы продукта работать не должны (восстановление базы
+    из резервной копии). Признак — файл: он переживает перезагрузку сервера и не зависит от
+    одобрений. Коды: 0 — выполнено и подтверждено; 2 — службы остановить не удалось;
+    3 — пауза записана, но остановка не подтверждена (идёт команда или не сверена прежняя
+    операция Docker): её доведёт до конца идущая команда или ближайшая проверка таймера.
+    """
+    paths = paths or Paths()
+    if euid() != 0:
+        print("Запустите через sudo: sudo erp-prod-hold [on [<причина>] | off]")
+        return 1
+    args = list(argv)
+    started = time.monotonic()
+
+    def note() -> str:
+        try:
+            text = read_nofollow(paths.hold, 4096).decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+        text = text.split("\n", 1)[0]
+        return "".join(ch for ch in text if ch.isprintable() or ch == " ").strip()[:300]
+
+    try:
+        gate = gate_factory(paths)
+        if not args:
+            if gate.on_hold():
+                print(gate.hold_status_text() + (f" ({note()})" if note() else ""))
+            else:
+                print("паузы нет: рабочую версию поддерживает erp-prod-boot")
+            print("\nВключить: sudo erp-prod-hold on [<причина>]   Снять: sudo erp-prod-hold off")
+            return 0
+        if args == ["off"]:
+            if not gate.on_hold():
+                print("паузы нет")
+                return 0
+            was = note()
+            os.unlink(paths.hold)
+            sync_dir(paths.hold.parent)
+            audit(paths, "(hold) off", 0, time.monotonic() - started)
+            print("пауза снята" + (f" (была: {was})" if was else "")
+                  + f"; рабочую версию поднимет erp-prod-boot в пределах {gate.cfg.boot_pass_seconds} с "
+                  "после ближайшего срабатывания таймера")
+            return 0
+        if args[:1] == ["on"]:
+            reason = " ".join(args[1:])
+            reason = "".join(ch for ch in reason if ch.isprintable())[:300]
+            stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            # Сначала признак, потом остановка: с этого момента ни одна команда и ни один проход
+            # таймера службы не запустит, а идущий запуск остановит запущенное при своей сверке.
+            paths.hold.parent.mkdir(parents=True, exist_ok=True)
+            head = f"{stamp} {reason}".strip() + "\n"
+            unsynced = False
+            try:
+                # Повторная команда тоже начинает с неподтверждённой паузы: подтверждение — только её итог.
+                write_atomic(paths.hold, head.encode("utf-8"), 0o644)
+            except UnsyncedError:
+                unsynced = True
+            code, text = 0, "пауза включена: работающих служб продукта нет"
+            try:
+                with gate._lock(wait_seconds=gate.cfg.command_lock_wait_seconds):
+                    ids = gate.running_containers()
+                    if ids:
+                        gate._run_quiet("stop: пауза владельца", ["docker", "stop", *ids], 300)
+                        if gate.running_containers():
+                            code, text = 2, ("пауза включена, но ОСТАНОВИТЬ СЛУЖБЫ НЕ УДАЛОСЬ: "
+                                             "sudo docker ps; остановку повторит erp-prod-boot")
+                        else:
+                            text = "пауза включена: службы продукта остановлены"
+                    # Службы стоят — это и есть сверенное под паузой состояние: отметка о незавершённой
+                    # операции Docker снимается. Не снялась (её срок не истёк) — остановка не подтверждена.
+                    if code == 0 and not gate.clear_unsettled():
+                        code, text = 3, (text + ". ВНИМАНИЕ: предыдущая операция Docker не подтверждена — "
+                                         "контейнер может появиться позже; его остановит ближайшая проверка "
+                                         "erp-prod-boot. Повторите команду позже; перед работами: sudo docker ps")
+                    if code == 0 and not unsynced:
+                        # Подтверждение пишется под той же блокировкой: между проверкой и записью
+                        # ни одна команда ограничителя служб не тронет.
+                        confirmed = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                        try:
+                            write_atomic(paths.hold, (head + f"{HOLD_CONFIRMED_PREFIX}{confirmed}\n").encode("utf-8"),
+                                         0o644)
+                        except UnsyncedError:
+                            # Подтверждение уже в файле, но может не пережить аварию, и команда успехом не
+                            # закончится: возвращается файл без подтверждения (сама пауза на диске закреплена
+                            # первой записью). Не удалось вернуть — файл убирает следующая команда on.
+                            unsynced = True
+                            with contextlib.suppress(OSError):
+                                write_atomic(paths.hold, head.encode("utf-8"), 0o644)
+                            if gate.hold_confirmed():
+                                text += (". Подтверждение в файле паузы снять не удалось: до повторной "
+                                         "команды с кодом 0 работы не начинайте")
+            except GateBusy:
+                code, text = 3, ("пауза включена, но сейчас идёт выкладка или другая команда; остановка служб "
+                                 "не подтверждена. Повторите команду после её окончания — до кода 0")
+            except (GateError, subprocess.TimeoutExpired) as exc:
+                code, text = 2, ("пауза включена, но остановка служб не подтверждена ("
+                                 + (str(exc) if isinstance(exc, GateError) else "Docker не ответил вовремя")
+                                 + "): sudo docker ps; остановку повторит erp-prod-boot")
+            if unsynced:
+                # Запись не подтверждена на диске: после аварийной перезагрузки пауза может пропасть,
+                # поэтому успехом команда не заканчивается, даже если службы остановлены.
+                text += (". ВНИМАНИЕ: запись паузы не подтверждена на диске — после аварийной перезагрузки "
+                         "она может пропасть; проверьте диск и повторите команду")
+                if code == 0:
+                    code = 4
+            audit(paths, "(hold) on", code, time.monotonic() - started)
+            print(text)
+            return code
+        print("Запуск: sudo erp-prod-hold [on [<причина>] | off]")
+        return 1
+    except GateError as exc:
+        print(f"ОТКАЗ: {exc}")
+        return 2
+    except OSError as exc:
+        print(f"СБОЙ: {exc.strerror or type(exc).__name__}; состояние паузы проверьте: sudo erp-prod-hold")
+        return 4
 
 
 # ── одобрение версии владельцем сервера ───────────────────────────────────
