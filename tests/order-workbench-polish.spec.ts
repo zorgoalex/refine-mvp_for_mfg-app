@@ -220,7 +220,7 @@ test.describe('Workbench orders polish', () => {
         expect(layout.materialsTop).toBeLessThan(layout.firstBlockTop);
         // каждая строка блоков занимает всю ширину вкладки
         layout.gaps.forEach((gap) => expect(gap).toBeLessThanOrEqual(2));
-        for (const title of ['Материалы заказа', 'Даты', 'Производство', 'Присадки', 'Файлы', 'Служебная информация']) {
+        for (const title of ['Материалы заказа', 'Даты', 'Производство', 'Базис-проекты', 'Файлы', 'Служебная информация']) {
             await expect(additional.getByText(title, { exact: true }).first()).toBeVisible();
         }
         // материалы: одна шапка на плёнку и листовые, колонка «Ванны», строки одной высоты
