@@ -97,6 +97,34 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/env-file.sh"
 # override one inherited from the caller, or compose would target another stack.
 load_env_file "$ENV_FILE" || fail "Cannot parse env file: $ENV_FILE"
 
+# Backend owned by the production gate (ERP_BACKEND_OWNER=gate, ops/prod-gate) runs in the gate's own Compose project:
+# this script neither sees nor stops it, and the gate's timer would start it again — on a database that is being
+# replaced. The server owner pauses the gate first (sudo erp-prod-hold on <reason>): under the pause the gate stops
+# its services and starts none — by timer, deploy, rollback or restart — until the owner lifts it. Checked before
+# anything is touched and once more right before the database is dropped.
+# The pause file alone is not enough: `erp-prod-hold on` writes it first and adds the line `confirmed <time>` only
+# when it has seen the services stopped with no Docker operation outstanding (its exit code 0).
+case "${ERP_BACKEND_OWNER:-}" in
+  ""|gate) ;;
+  *) fail "ERP_BACKEND_OWNER must be empty or 'gate'" ;;
+esac
+assert_gate_paused() {
+  [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]] || return 0
+  # The path is the gate's own and fixed (ops/prod-gate, Paths.hold): a file anywhere else would prove nothing.
+  local hold="/etc/erp-prod/hold" project="${ERP_PROD_GATE_PROJECT:-erp-prod}" running
+  [[ "$STOP_WRITERS" == "1" ]] \
+    || fail "ERP_BACKEND_OWNER=gate: --no-stop-writers is not supported — the gate's backend must be stopped for the restore (sudo erp-prod-hold on <reason>)."
+  [[ -f "$hold" && ! -L "$hold" ]] \
+    || fail "ERP_BACKEND_OWNER=gate: the gate is not paused ($hold is missing or is not a regular file). Run: sudo erp-prod-hold on 'database restore' — it stops the gate's backend and keeps it stopped; then repeat the restore."
+  tail -n +2 -- "$hold" | grep -q '^confirmed ' \
+    || fail "ERP_BACKEND_OWNER=gate: the gate is paused, but the stop of its services is not confirmed. Repeat: sudo erp-prod-hold on 'database restore' until it answers with code 0; then repeat the restore."
+  running="$(docker ps --quiet --filter "label=com.docker.compose.project=$project")" \
+    || fail "ERP_BACKEND_OWNER=gate: cannot list the gate's containers (project $project); the restore cannot continue safely."
+  [[ -z "$running" ]] \
+    || fail "ERP_BACKEND_OWNER=gate: the gate is paused, but its containers still run (project $project). Repeat: sudo erp-prod-hold on 'database restore' and check its answer; then repeat the restore."
+}
+assert_gate_paused
+
 [[ -n "${PG_DB:-}" ]] || fail "PG_DB is required in .env"
 [[ -n "${PG_USER:-}" ]] || fail "PG_USER is required in .env"
 [[ -n "${PG_PASSWORD:-}" ]] || fail "PG_PASSWORD is required in .env"
@@ -472,6 +500,7 @@ log "Ensuring the DB reader role exists (NOLOGIN) for the grants in the dump"
 
 # A marker that survives even a SIGKILL of this script: the database is being replaced; it goes away (renamed) only
 # when the restore completes. While it exists, writers must not be started (see ops/README.md).
+assert_gate_paused
 printf 'restore of %s started %s (%s)\npre_restore=%s\n' "$PG_DB" "$(date -u +%FT%TZ)" "$MAIN_DUMP" "$pre_dump" > "$PROJECT_DIR/RESTORE_INCOMPLETE"
 log "Dropping and recreating database $PG_DB"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
@@ -593,9 +622,21 @@ mv -f "$PROJECT_DIR/RESTORE_INCOMPLETE" "$PROJECT_DIR/RESTORE_INCOMPLETE.done-$(
   || fail "cannot rename $PROJECT_DIR/RESTORE_INCOMPLETE — the database is restored, but writers are not started"
 DB_RESTORED=1
 log "Database restored; starting the stopped services"
+if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
+  log "The backend belongs to the production gate and stays stopped under the owner's pause: after the checks of this restore, lift it — sudo erp-prod-hold off"
+fi
 services_to_restart=()
+up_options=()
+if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
+  # The stack's compose file still lists the backend as a dependency of the worker (deploy-stack.sh removes it with
+  # an overlay this script does not use): without --no-deps starting the worker would start a second backend, outside
+  # the gate and under the owner's pause.
+  up_options=(--no-deps)
+fi
 for service in "${stopped_services[@]}"; do
-  if [[ "$service" == "hasura" && "$START_HASURA" == "1" ]]; then
+  if [[ "$service" == "backend" && "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
+    log "A backend of this stack was running besides the gate's one and was stopped: it is NOT started again (the backend belongs to the gate)"
+  elif [[ "$service" == "hasura" && "$START_HASURA" == "1" ]]; then
     services_to_restart+=("$service")
   elif [[ "$service" != "hasura" && "$START_WRITERS" == "1" ]]; then
     services_to_restart+=("$service")
@@ -604,7 +645,14 @@ done
 
 if [[ "${#services_to_restart[@]}" -gt 0 ]]; then
   log "Restarting services: ${services_to_restart[*]}"
-  "${compose[@]}" up -d "${services_to_restart[@]}"
+  "${compose[@]}" up -d "${up_options[@]}" "${services_to_restart[@]}"
+fi
+if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
+  stack_running="$("${compose[@]}" ps --services --status running --status restarting)" \
+    || fail "the database is restored, but the services of this stack cannot be listed: check that no backend runs in it (the backend belongs to the gate)"
+  if grep -qx backend <<<"$stack_running"; then
+    fail "the database is restored, but a backend runs in this stack besides the gate's one: stop it (docker compose stop backend) before lifting the pause"
+  fi
 fi
 
 RESTORE_COMPLETED=1

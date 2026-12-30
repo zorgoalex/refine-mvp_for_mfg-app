@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(
@@ -193,5 +196,109 @@ describe('restore-prod-backup safety contract', () => {
     const fn = source.slice(source.indexOf('db_reader_http_on() {'), source.indexOf('\n}\n', source.indexOf('db_reader_http_on() {')));
     expect(fn).toContain('local value="${1,,}"');
     for (const spelling of ['"1"', '"true"', '"yes"', '"on"']) expect(fn).toContain(`"$value" == ${spelling}`);
+  });
+
+  describe('backend owned by the production gate (ERP_BACKEND_OWNER=gate)', () => {
+    const start = source.indexOf('assert_gate_paused() {');
+    const fn = source.slice(start, source.indexOf('\n}\n', start) + 3);
+
+    it('checks the gate pause before anything is touched and once more right before the database is dropped', () => {
+      expect(start).toBeGreaterThan(source.indexOf('load_env_file "$ENV_FILE"'));
+      const calls = [...source.matchAll(/^assert_gate_paused$/gm)].map((m) => m.index!);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toBeLessThan(source.indexOf('mkdir -p "$PROJECT_DIR/backups/pre_restore"'));
+      const marker = source.indexOf('> "$PROJECT_DIR/RESTORE_INCOMPLETE"');
+      expect(calls[1]).toBeLessThan(marker);
+      expect(marker - calls[1]).toBeLessThan(300);
+      expect(marker).toBeLessThan(source.indexOf('dropdb -U'));
+      expect(source).toContain('lift it — sudo erp-prod-hold off');
+    });
+
+    // The function alone, with `fail` and `docker` replaced: no database and no Docker are involved.
+    const run = (env: Record<string, string>, running: string, stopWriters = '1') => {
+      const dir = mkdtempSync(join(tmpdir(), 'restore-gate-'));
+      const hold = join(dir, 'hold');
+      if (env.HOLD === 'yes') writeFileSync(hold, '2026-01-01T00:00:00+00:00 restore\nconfirmed 2026-01-01T00:00:05+00:00\n');
+      // a pause whose stop was not confirmed; the reason itself may say «confirmed» — only the second line counts
+      if (env.HOLD === 'pending') writeFileSync(hold, 'confirmed by the owner\n');
+      if (env.HOLD === 'link') {
+        writeFileSync(join(dir, 'real'), 'x\nconfirmed 2026-01-01T00:00:05+00:00\n');
+        symlinkSync(join(dir, 'real'), hold);
+      }
+      const script = [
+        'set -euo pipefail',
+        'fail() { echo "FAIL: $*"; exit 1; }',
+        `docker() { [[ "$*" == "ps --quiet --filter label=com.docker.compose.project=${env.PROJECT ?? 'erp-prod'}" ]] || { echo "unexpected docker $*"; exit 9; }; ${running === 'error' ? 'return 1' : `printf '%s' '${running}'`}; }`,
+        `STOP_WRITERS=${stopWriters}`,
+        // the gate's path is fixed in the script; only this test points the function at a temporary file
+        fn.replace('local hold="/etc/erp-prod/hold"', `local hold="${hold}"`),
+        'assert_gate_paused',
+        'echo PASSED',
+      ].join('\n');
+      const res = spawnSync('bash', ['-c', script], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH ?? '',
+          ...(env.OWNER ? { ERP_BACKEND_OWNER: env.OWNER } : {}),
+          ...(env.PROJECT ? { ERP_PROD_GATE_PROJECT: env.PROJECT } : {}),
+        },
+      });
+      return `${res.status}:${res.stdout.trim()}`;
+    };
+
+    it('does nothing when the backend is not owned by the gate', () => {
+      expect(run({}, 'abc123')).toBe('0:PASSED');
+      expect(run({}, 'abc123', '0')).toBe('0:PASSED');
+    });
+
+    it('refuses without the pause, with running gate containers, when they cannot be listed, and with --no-stop-writers', () => {
+      expect(run({ OWNER: 'gate' }, '')).toMatch(/^1:FAIL: .*the gate is not paused/);
+      expect(run({ OWNER: 'gate', HOLD: 'link' }, '')).toMatch(/^1:FAIL: .*the gate is not paused/);
+      expect(run({ OWNER: 'gate', HOLD: 'pending' }, '')).toMatch(/^1:FAIL: .*stop of its services is not confirmed/);
+      expect(run({ OWNER: 'gate', HOLD: 'yes' }, 'abc123')).toMatch(/^1:FAIL: .*its containers still run/);
+      expect(run({ OWNER: 'gate', HOLD: 'yes' }, 'error')).toMatch(/^1:FAIL: .*cannot list the gate's containers/);
+      expect(run({ OWNER: 'gate', HOLD: 'yes' }, '', '0')).toMatch(/^1:FAIL: .*--no-stop-writers is not supported/);
+    });
+
+    it('reads the pause only from the path the gate itself enforces', () => {
+      expect(fn).toContain('local hold="/etc/erp-prod/hold"');
+      expect(source).not.toContain('ERP_PROD_GATE_HOLD_FILE');
+    });
+
+    it('accepts only an empty owner or «gate»: a misspelt value does not silently skip the pause check', () => {
+      const check = source.slice(source.indexOf('case "${ERP_BACKEND_OWNER:-}" in'), start);
+      expect(check).toContain('""|gate) ;;');
+      expect(check).toContain(`*) fail "ERP_BACKEND_OWNER must be empty or 'gate'" ;;`);
+    });
+
+    it('starts the stopped services without their dependencies and never the backend of the stack', () => {
+      const tail = source.slice(source.indexOf('services_to_restart=()'));
+      expect(tail).toContain('up_options=(--no-deps)');
+      expect(tail).toContain('"${compose[@]}" up -d "${up_options[@]}" "${services_to_restart[@]}"');
+      const skip = tail.indexOf('if [[ "$service" == "backend" && "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then');
+      expect(skip).toBeGreaterThan(-1);
+      expect(skip).toBeLessThan(tail.indexOf('services_to_restart+=("$service")'));
+      // and checks afterwards that no backend runs in the stack
+      const after = tail.slice(tail.indexOf('up -d "${up_options[@]}"'));
+      expect(after).toContain('ps --services --status running --status restarting');
+      expect(after).toContain('grep -qx backend');
+
+      // the loop itself, with the surrounding script replaced
+      const loop = tail.slice(0, tail.indexOf('if [[ "${#services_to_restart[@]}" -gt 0 ]]'));
+      const pick = (owner: string) =>
+        spawnSync(
+          'bash',
+          ['-c', ['set -euo pipefail', 'log() { :; }', 'stopped_services=(backend cnc-telegram-worker hasura)',
+            'START_HASURA=1', 'START_WRITERS=1', loop, 'echo "${up_options[*]-}|${services_to_restart[*]}"'].join('\n')],
+          { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...(owner ? { ERP_BACKEND_OWNER: owner } : {}) } },
+        ).stdout.trim();
+      expect(pick('gate')).toBe('--no-deps|cnc-telegram-worker hasura');
+      expect(pick('')).toBe('|backend cnc-telegram-worker hasura');
+    });
+
+    it('passes under the pause with no gate container running, for the configured gate project', () => {
+      expect(run({ OWNER: 'gate', HOLD: 'yes' }, '')).toBe('0:PASSED');
+      expect(run({ OWNER: 'gate', HOLD: 'yes', PROJECT: 'erp-other' }, '')).toBe('0:PASSED');
+    });
   });
 });

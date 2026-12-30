@@ -1,0 +1,22 @@
+{
+ "services": {
+  "hello": {
+   "image": "docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+   "command": [
+    "sh",
+    "-c",
+    "trap 'exit 0' TERM; echo hello that never gets healthy; while true; do sleep 1; done"
+   ],
+   "read_only": true,
+   "healthcheck": {
+    "test": [
+     "CMD",
+     "false"
+    ],
+    "interval": "5s",
+    "timeout": "3s",
+    "retries": 2
+   }
+  }
+ }
+}

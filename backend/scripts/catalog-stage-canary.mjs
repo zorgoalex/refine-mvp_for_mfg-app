@@ -11,7 +11,12 @@ assert.match(expectedSha ?? '', /^[a-f0-9]{40}$/);
 const api = 'https://backend-test.mebelkz.app/api/v1';
 const prefix = `E2E-catalog-stage-${randomUUID()}`;
 const url = new URL(execFileSync('docker', ['exec', 'erp_test-backend-1', 'printenv', 'DATABASE_URL'], { encoding: 'utf8' }).trim());
-url.hostname = '100.99.106.72';
+// The stage DB host (Tailscale) is private: it comes from .env, never from the repository.
+const stageDbHost = (process.env.ERP_STAGE_DB_HOST ?? '').trim();
+if (!stageDbHost) throw new Error('ERP_STAGE_DB_HOST is required (stage DB host from .env)');
+url.hostname = stageDbHost;
+// URL silently keeps the old host on an invalid value (a port, a space): refuse instead.
+if (url.hostname !== stageDbHost.toLowerCase()) throw new Error('ERP_STAGE_DB_HOST must be a bare host name or address');
 const db = new pg.Client({ connectionString: url.href, statement_timeout: 10000 });
 await db.connect();
 let actorId;

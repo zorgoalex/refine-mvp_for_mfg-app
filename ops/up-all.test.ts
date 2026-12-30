@@ -22,6 +22,8 @@ function runCncWorker(
   args = ['up'],
   hasGlmContainer = false,
   renderedCommand = 'serve',
+  extraEnvLines: string[] = [],
+  restoreIncomplete = false,
 ) {
   const tempDir = mkdtempSync(resolve(tmpdir(), 'cnc-worker-test-'));
   const fakeBinDir = resolve(tempDir, 'bin');
@@ -35,8 +37,10 @@ function runCncWorker(
       `CNC_TELEGRAM_WORKER_ROLE=${role}`,
       `CNC_TELEGRAM_ALLOW_NON_PROD_WRITER=${allowNonProdWriter}`,
       'COMPOSE_PROJECT_NAME=erp_test',
+      ...extraEnvLines,
     ].join('\n'),
   );
+  if (restoreIncomplete) writeFileSync(resolve(tempDir, 'RESTORE_INCOMPLETE'), 'restore started\n');
   writeFileSync(
     fakeDocker,
     [
@@ -345,6 +349,38 @@ describe('up-all.sh provision', () => {
 
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/cnc-telegram-worker/);
+  });
+
+  it('with the backend owned by the production gate starts the worker with the overlay that drops its backend dependency', () => {
+    const gate = runCncWorker('writer', 'prod', 'false', ['up'], false, 'serve', ['ERP_BACKEND_OWNER=gate']);
+    expect(gate.status).toBe(0);
+    expect(gate.stdout).toMatch(/-f \S*docker-compose\.backend-owner-gate\.yml .*up -d --build cnc-telegram-worker/);
+    // every spelling the shared .env loader accepts gives the same ownership
+    for (const line of ['export ERP_BACKEND_OWNER=gate', 'ERP_BACKEND_OWNER = "gate" # owner', 'ERP_BACKEND_OWNER=\nERP_BACKEND_OWNER=gate']) {
+      const spelt = runCncWorker('writer', 'prod', 'false', ['up'], false, 'serve', [line]);
+      expect(spelt.stdout, line).toMatch(/-f \S*docker-compose\.backend-owner-gate\.yml .*up -d --build cnc-telegram-worker/);
+    }
+    const broken = runCncWorker('writer', 'prod', 'false', ['up'], false, 'serve', ['ERP_BACKEND_OWNER="gate']);
+    expect(broken.status).toBe(1);
+    expect(broken.stdout).not.toMatch(/ up -d /);
+    const plain = runCncWorker('writer', 'prod');
+    expect(plain.stdout).not.toContain('docker-compose.backend-owner-gate.yml');
+    const typo = runCncWorker('writer', 'prod', 'false', ['up'], false, 'serve', ['ERP_BACKEND_OWNER=Gate']);
+    expect(typo.status).toBe(1);
+    expect(typo.stderr).toMatch(/ERP_BACKEND_OWNER must be empty or 'gate'/);
+  });
+
+  it('starts nothing while a database restore is incomplete, but still shows state', () => {
+    for (const command of ['up', 'up-glm', 'login']) {
+      const result = runCncWorker('writer', 'prod', 'false', [command], false, 'serve', [], true);
+      expect(result.status, command).toBe(1);
+      expect(result.stderr, command).toMatch(/RESTORE_INCOMPLETE exists: a database restore did not finish/);
+      expect(result.stdout, command).not.toMatch(/docker .*(up|run) /);
+    }
+    expect(runCncWorker('writer', 'prod', 'false', ['ps'], false, 'serve', [], true).status).toBe(0);
+    // the project directory of the launcher itself is checked too, and once more after the wait for the GLM model
+    expect(cncWorkerSource).toContain('for dir in "$ROOT" "$(dirname "$ENV_FILE")" "$SCRIPT_PATH/.."; do');
+    expect(cncWorkerSource).toMatch(/--wait-timeout 1800 glm-ocr-runner\n(\s*#.*\n)*\s*assert_no_incomplete_restore\n\s*compose up -d --build cnc-telegram-worker/);
   });
 
   it('refuses a daemon worker command in the deploy helper source', () => {

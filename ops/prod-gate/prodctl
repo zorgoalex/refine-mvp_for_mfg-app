@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Клиент ограничителя сервера продукта. Запускается на сервере разработки.
+#   ops/prod-gate/prodctl status
+#   ops/prod-gate/prodctl load <версия> < dist/<версия>.json
+# Других способов входа на сервер продукта у агента нет и быть не должно.
+set -euo pipefail
+HOST="${ERP_PROD_HOST:?задайте ERP_PROD_HOST: адрес сервера продукта в закрытой сети}"
+KEY="${ERP_PROD_KEY:-$HOME/.ssh/erp_prod_deploy_ed25519}"
+KNOWN="${ERP_PROD_KNOWN_HOSTS:-$HOME/.ssh/erp_prod_known_hosts}"
+[[ $# -ge 1 ]] || { echo "usage: prodctl <команда> [аргументы]" >&2; exit 64; }
+[[ -f "$KNOWN" ]] || { echo "prodctl: нет файла $KNOWN с ключом сервера продукта — сначала сверьте отпечаток с владельцем" >&2; exit 78; }
+exec ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile="$KNOWN" -o ConnectTimeout=10 -o ServerAliveInterval=30 \
+  "erp-prod-deploy@$HOST" "$*"

@@ -9,6 +9,9 @@ VPS_FILE="${VPS_FILE:-$ROOT/repo_erp/ops/templates/docker-compose.vps.yml}"
 PROJECT="${COMPOSE_PROJECT_NAME_OVERRIDE:-}"
 COMPOSE_FILE_ARGS=()
 
+# shellcheck source=lib/env-file.sh
+source "$SCRIPT_PATH/lib/env-file.sh"
+
 err() { printf 'cnc-telegram-worker: %s\n' "$*" >&2; }
 die() { err "$*"; exit 1; }
 
@@ -110,6 +113,33 @@ prepare_compose_file_args() {
   if [[ -f "$overlay" ]]; then
     COMPOSE_FILE_ARGS+=(-f "$overlay")
   fi
+  # Backend owned by the production gate (ops/prod-gate): the template still lists the backend of this stack as the
+  # worker's dependency, so without the overlay starting the worker would start a second backend outside the gate.
+  # Read as deploy-stack.sh and restore-prod-backup.sh read it (ops/lib/env-file.sh), not by the simpler env_value.
+  local owner
+  owner="$(env_file_get "$ENV_FILE" ERP_BACKEND_OWNER)" || die "cannot read ERP_BACKEND_OWNER from $ENV_FILE"
+  case "$owner" in
+    "") ;;
+    gate)
+      overlay="$ROOT/repo_erp/ops/templates/docker-compose.backend-owner-gate.yml"
+      [[ -f "$overlay" ]] || overlay="$SCRIPT_PATH/templates/docker-compose.backend-owner-gate.yml"
+      [[ -f "$overlay" ]] || die "ERP_BACKEND_OWNER=gate, but docker-compose.backend-owner-gate.yml is missing"
+      COMPOSE_FILE_ARGS+=(-f "$overlay")
+      ;;
+    *) die "ERP_BACKEND_OWNER must be empty or 'gate'" ;;
+  esac
+}
+
+# An interrupted ops/restore-prod-backup.sh leaves RESTORE_INCOMPLETE: the database is partly restored and nothing
+# that writes to it may start until the restore is repeated and finishes (see ops/README.md).
+assert_no_incomplete_restore() {
+  local dir
+  # the project directory of this launcher, the directory of the env file and the repository (the default project
+  # directory of the restore script)
+  for dir in "$ROOT" "$(dirname "$ENV_FILE")" "$SCRIPT_PATH/.."; do
+    [[ ! -e "$dir/RESTORE_INCOMPLETE" ]] \
+      || die "$dir/RESTORE_INCOMPLETE exists: a database restore did not finish — the worker is not started; repeat the restore with ops/restore-prod-backup.sh"
+  done
 }
 
 assert_serve_command_source() {
@@ -192,10 +222,15 @@ start_glm() {
   # Do not let the worker persist a warning-only GLM fingerprint during model
   # startup. The runner healthcheck also verifies that llama is reachable.
   compose up -d --build --wait --wait-timeout 1800 glm-ocr-runner
+  # the model may take up to half an hour: a restore could have started meanwhile
+  assert_no_incomplete_restore
   compose up -d --build cnc-telegram-worker
 }
 
 [[ -f "$ENV_FILE" ]] || die ".env not found at $ENV_FILE"
+# One absolute path for every check here and for Compose, which runs from $ROOT: a relative ENV_FILE would
+# otherwise name one file for the checks and another for Compose.
+ENV_FILE="$(cd "$(dirname "$ENV_FILE")" && pwd)/$(basename "$ENV_FILE")"
 [[ -f "$VPS_FILE" ]] || die "compose template not found at $VPS_FILE"
 PROJECT="${PROJECT:-$(env_value COMPOSE_PROJECT_NAME)}"
 PROJECT="${PROJECT:-erp_test}"
@@ -209,6 +244,7 @@ shift || true
 
 case "$cmd" in
   up)
+    assert_no_incomplete_restore
     ensure_worker_image_revision
     assert_rendered_serve_command
     if ! profile_enabled cnc-telegram-glm; then
@@ -218,16 +254,20 @@ case "$cmd" in
     if profile_enabled cnc-telegram-glm; then
       start_glm
     else
+      # stopping the GLM containers above takes time: a restore could have started meanwhile
+      assert_no_incomplete_restore
       compose up -d --build cnc-telegram-worker
     fi
     ;;
   up-glm)
+    assert_no_incomplete_restore
     ensure_worker_image_revision
     assert_rendered_serve_command
     preflight_worker_role || exit 0
     start_glm
     ;;
   login)
+    assert_no_incomplete_restore
     compose run --rm cnc-telegram-worker login
     ;;
   backfill)

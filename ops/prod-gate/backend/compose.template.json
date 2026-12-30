@@ -1,0 +1,32 @@
+{
+  "networks": {
+    "back": {"external": true, "name": "@BACK_NETWORK@"},
+    "edge": {"external": true, "name": "@EDGE_NETWORK@"}
+  },
+  "services": {
+    "backend": {
+      "image": "@IMAGE@",
+      "read_only": true,
+      "init": true,
+      "security_opt": ["no-new-privileges:true"],
+      "env_file": ["/etc/erp-prod/prod.env"],
+      "environment": {"BACKEND_BUILD_SHA": "@COMMIT@"},
+      "networks": ["back", "edge"],
+      "expose": ["3000"],
+      "stop_grace_period": "30s",
+      "volumes": [
+        {"type": "tmpfs", "target": "/tmp"},
+        {"type": "bind", "source": "@DATA_DIR@/cnc-telegram-media", "target": "/data/cnc-telegram-media", "bind": {"create_host_path": false}},
+        {"type": "bind", "source": "@DATA_DIR@/whatsapp-daily-digest", "target": "/data/whatsapp-daily-digest", "bind": {"create_host_path": false}},
+        {"type": "bind", "source": "@DATA_DIR@/onec-etl-spool", "target": "/data/onec-etl-spool", "bind": {"create_host_path": false}}
+      ],
+      "healthcheck": {
+        "test": ["CMD-SHELL", "if test -f /tmp/erp-ready-once; then wget -qO- http://127.0.0.1:3000/health/live >/dev/null; else wget -qO- http://127.0.0.1:3000/health/ready | grep -q '\"status\":\"ready\"' && touch /tmp/erp-ready-once; fi"],
+        "interval": "10s",
+        "timeout": "5s",
+        "retries": 3,
+        "start_period": "15s"
+      }
+    }
+  }
+}

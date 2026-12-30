@@ -29,7 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-30", title: "Доска МДФ: подготовка нового учёта",
+    version: APP_VERSION, date: "2026-12-30", title: "Служебное обновление: защита выкладки на сервер",
+    services: ["ERP"], repositories: ["repo_erp"],
+    changed: [
+      "Добавлены служебные инструменты для безопасной выкладки новых версий на сервер. В работе приложения ничего не меняется.",
+    ],
+  },
+  {
+    version: "0.6.14", date: "2026-12-30", title: "Доска МДФ: подготовка нового учёта",
     services: ["ERP"], repositories: ["repo_erp"],
     changed: [
       "Доска МДФ: внутренняя подготовка нового учёта распила и закатки. Экраны, числа на карточках, права и статусы не меняются.",
