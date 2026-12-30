@@ -119,7 +119,7 @@ require_compose_override_support() {
   raw="$(docker compose version --short 2>/dev/null)" \
     || fail "docker compose is required for the CNC Telegram overlay"
   version="${raw#v}"
-  version="${version%%-*}"
+  version="${version%%[-+]*}"   # 2.40.3+ds1-0ubuntu1 (Ubuntu package) -> 2.40.3
   IFS='.' read -r major minor patch <<< "$version"
   if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ || ! "$patch" =~ ^[0-9]+$ ]]; then
     fail "cannot parse docker compose version '$raw'; CNC Telegram overlay requires >= 2.24.4"
