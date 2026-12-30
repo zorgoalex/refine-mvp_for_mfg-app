@@ -5,7 +5,6 @@ import type {
   CncTelegramRepositoryPort,
   ConfigureCncAutoCutStatusCommand,
   CreateManualSvgCommentPresetCommand,
-  IngestCncTelegramPacketCommand,
   ListManualSvgCommentPresetsCommand,
   ListCncTelegramOrderCuttingSequencesCommand,
   ListCncTelegramOriginalBoardCommand,
@@ -15,7 +14,6 @@ import type {
 } from '../application/cnc-telegram.types';
 import type {
   CncAutoCutStatusConfigureResponseDto,
-  CncTelegramIngestResponseDto,
   CncTelegramManualSvgCommentPresetDto,
   CncTelegramManualSvgUploadResponseDto,
   CncTelegramOrderCuttingSequencesResponseDto,
@@ -39,10 +37,6 @@ export class UnavailableCncTelegramRepository
   async listOrderCuttingSequences(
     _command: ListCncTelegramOrderCuttingSequencesCommand,
   ): Promise<CncTelegramOrderCuttingSequencesResponseDto> {
-    throw unavailable();
-  }
-
-  async ingest(_command: IngestCncTelegramPacketCommand): Promise<CncTelegramIngestResponseDto> {
     throw unavailable();
   }
 
@@ -72,19 +66,7 @@ export class UnavailableCncTelegramRepository
     throw unavailable();
   }
 
-  async recordIngestDenied(_command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
-    // No database, no denied-audit sink.
-  }
-
-  async recordAutoCutStatusConfigureDenied(
-    _command: RecordCncTelegramDeniedAuditCommand,
-  ): Promise<void> {
-    // No database, no denied-audit sink.
-  }
-
-  async recordWorkerAuditWriteDenied(
-    _command: RecordCncTelegramDeniedAuditCommand,
-  ): Promise<void> {
+  async recordDenied(_command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
     // No database, no denied-audit sink.
   }
 }

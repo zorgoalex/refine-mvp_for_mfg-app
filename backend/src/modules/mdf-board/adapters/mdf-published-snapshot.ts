@@ -2,9 +2,11 @@ import type { DatabaseClient } from '../../../database/database.types';
 import { ApiError } from '../../../common/errors/api-error';
 import type { CurrentUser } from '../../../permissions/current-user';
 import { policyScopeSetsForUser } from '../../../permissions/policies/scope';
-import type { MdfJobDatabase } from '../application/mdf-job-runner';
 import { mdfSourceCommandToken } from '../domain/mdf-manual-proof';
 
+export interface MdfSnapshotDatabase {
+  transaction<T>(handler: (client: DatabaseClient) => Promise<T>): Promise<T>;
+}
 export interface MdfPublishedQuery {
   dateTo?: string;
   focus?: { kind: 'packet'|'bazisCutSet'|'bath'; id: string };
@@ -30,7 +32,7 @@ export interface PublishedMember { kind: string; id: string; orderId: number; de
  * Scope is resolved from current server policy, never client-supplied owner ids.
  * The two-month window limits cards only; position totals are already accounted
  * against all accepted history. No legacy/source JSON readiness fallback. */
-export async function readMdfPublishedSnapshot(database: MdfJobDatabase, user: CurrentUser, query: MdfPublishedQuery = {}) {
+export async function readMdfPublishedSnapshot(database: MdfSnapshotDatabase, user: CurrentUser, query: MdfPublishedQuery = {}) {
   return database.transaction(async tx => {
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const state = (await tx.query<{ mode: string; revision: string; generatedAt: string; dateFrom: string; dateTo: string }>(`SELECT

@@ -59,7 +59,7 @@ describe('order status board OpenAPI contract', () => {
     expect(writeRoute.match(/parameters\/MdfSourceToken/g)).toHaveLength(2);
     expect(writeRoute.match(/parameters\/MdfCommandIdempotencyKey/g)).toHaveLength(2);
     expect(writeRoute.match(/'409':/g)).toHaveLength(2);
-    expect(writeRoute).toContain('jobId не означает завершение пересчёта');
+    expect(writeRoute).toContain('503 MDF_WRITER_NOT_CONNECTED');
 
     const schemas = sectionBetween(
       contract,

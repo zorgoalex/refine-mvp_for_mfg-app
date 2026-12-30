@@ -43,8 +43,12 @@ describe('migration 315: MDF ledger foundation', () => {
   });
 
   it('has an end-state probe and a post-apply check in the migration runner', () => {
-    expect(runner).toMatch(/315_mdf_ledger_foundation\*\) probe_all \\\n\s+"\$\(q_tbl mdf_ledger_mode\)"/);
+    // After 324 the 315 tables are gone: its end state answers first, the own shape of 315 second.
+    expect(runner).toMatch(
+      /315_mdf_ledger_foundation\*\)\n\s+if probe_324_endstate; then return 0; fi\n\s+probe_all \\\n\s+"\$\(q_tbl mdf_ledger_mode\)"/);
     expect(runner.match(/315_mdf_ledger_foundation\*\)/g)).toHaveLength(2);
-    for (const table of LEDGER_TABLES) expect(runner).toContain(`"$(q_tbl ${table})"`);
+    const start = runner.indexOf('315_mdf_ledger_foundation*)');
+    const ownShape = runner.slice(start, runner.indexOf(';;', runner.indexOf('probe_all', start)));
+    for (const table of LEDGER_TABLES) expect(ownShape).toContain(`"$(q_tbl ${table})"`);
   });
 });

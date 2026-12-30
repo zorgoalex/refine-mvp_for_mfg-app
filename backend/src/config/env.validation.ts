@@ -264,17 +264,10 @@ export const envSchema = z
     BACKEND_DEADLINE_NOTIFICATIONS_ENABLED: booleanFromEnv.default(false),
     BACKEND_ENABLE_CUT_JOBS: booleanFromEnv.default(false),
     BACKEND_ENABLE_CNC_TELEGRAM: booleanFromEnv.default(false),
-    BACKEND_MDF_SHADOW_INTAKE: booleanFromEnv.default(false),
-    BACKEND_MDF_SHADOW_COMPARE: booleanFromEnv.default(false),
     BACKEND_MDF_PINNED_DISPATCH: booleanFromEnv.default(false),
-    BACKEND_MDF_JOB_WORKER: booleanFromEnv.default(false),
     BACKEND_MDF_PUBLISHED_READS: booleanFromEnv.default(false),
-    /** МДФ-учёт, этап 3: реконструктор сравнения (миграции 315, 316). Пишет учёт только при режиме `shadow`. */
+    /** МДФ-учёт: реконструктор сравнения (миграции 315, 316, 324). Пишет учёт только при режиме `shadow`. */
     BACKEND_MDF_LEDGER_SHADOW: booleanFromEnv.default(false),
-    /** Системный пользователь реконструктора (`resolved_by` карантина); без него задание не стартует. */
-    BACKEND_MDF_LEDGER_SHADOW_ACTOR_USER_ID: z
-      .union([emptyTrimmedStringFromEnv, z.coerce.number().int().positive()])
-      .optional(),
     BACKEND_MDF_LEDGER_SHADOW_INTERVAL_MS: z.coerce.number().int().min(60000).default(900000),
     // Phase A safety gate: legacy background Telegram ingest is fail-closed.
     // The break-glass path remains unavailable until Phase B persists an
@@ -988,14 +981,6 @@ export const envSchema = z
         message:
           'BACKEND_WHATSAPP_CLEANUP_OWNER must not be none when WhatsApp is enabled in staging/production',
         path: ['BACKEND_WHATSAPP_CLEANUP_OWNER'],
-      });
-    }
-
-    if (env.BACKEND_MDF_LEDGER_SHADOW && !env.BACKEND_MDF_LEDGER_SHADOW_ACTOR_USER_ID) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['BACKEND_MDF_LEDGER_SHADOW_ACTOR_USER_ID'],
-        message: 'required when BACKEND_MDF_LEDGER_SHADOW=true',
       });
     }
 

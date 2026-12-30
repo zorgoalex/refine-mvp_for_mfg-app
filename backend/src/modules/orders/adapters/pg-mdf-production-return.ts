@@ -3,7 +3,6 @@ import { ApiError } from "../../../common/errors/api-error";
 import { auditService } from "../../../common/audit/audit.service";
 import type { DatabaseService } from "../../../database/database.service";
 import type { TransactionClient } from "../../../database/database.types";
-import { observeMdfShadowCommand } from "../../mdf-board/application/mdf-shadow";
 import type { CurrentUser } from "../../../permissions/current-user";
 import { OrderAccessPolicy } from "../../../permissions/policies/order-access.policy";
 import {
@@ -13,7 +12,9 @@ import {
 } from "../../../permissions/policies/scope";
 import {
   correctionDetailIds,
+  isBackwardMove,
   returnStageOptions,
+  returnStageRule,
   type MdfReturnKind,
   type MdfReturnStage,
 } from "../domain/mdf-production-return";
@@ -54,15 +55,21 @@ export class PgMdfProductionReturn {
       source,
       request.boardWindow,
       async (tx, before, owners) => {
-        const prepared = await this.prepare(
-          tx,
-          user,
-          source,
-          request,
-          before,
-          owners
-        );
-        return prepared.preview;
+        await tx.query("SAVEPOINT mdf_return_preview");
+        try {
+          const { preview } = await this.evaluate(
+            tx,
+            user,
+            source,
+            request,
+            before,
+            owners
+          );
+          return preview;
+        } finally {
+          await tx.query("ROLLBACK TO SAVEPOINT mdf_return_preview");
+          await tx.query("RELEASE SAVEPOINT mdf_return_preview");
+        }
       }
     );
   }
@@ -115,7 +122,7 @@ export class PgMdfProductionReturn {
             );
           return r.response_json;
         }
-        const prepared = await this.prepare(
+        const { preview: p, after } = await this.evaluate(
           tx,
           user,
           source,
@@ -123,32 +130,13 @@ export class PgMdfProductionReturn {
           before,
           owners
         );
-        if (prepared.preview.digest !== request.expectedDigest)
+        // The facts are already applied: a mismatch rolls back the whole transaction.
+        if (p.digest !== request.expectedDigest)
           fail(
             "MDF_RETURN_STALE",
             "Данные изменились. Обновите предпросмотр возврата.",
             409
           );
-        await applyReturnFacts(
-          tx,
-          user,
-          source,
-          prepared.preview,
-          prepared.reopenStatusId
-        );
-        const after = await loadReturnSnapshot(
-          tx,
-          source,
-          owners,
-          request.boardWindow
-        );
-        if (hash(after.cards) !== prepared.cardsDigest)
-          fail(
-            "MDF_RETURN_STALE",
-            "Последствия возврата изменились. Обновите предпросмотр.",
-            409
-          );
-        const p = prepared.preview;
         const auditId = await auditService.record(tx, {
           event: "mdf_board.production_returned",
           entityType: "mdf_board_card",
@@ -202,12 +190,7 @@ export class PgMdfProductionReturn {
             completionBarrier: p.resetsCompletion,
           },
         });
-        // Observe the explicit correction, never dispatch forward automation here.
-        await observeMdfShadowCommand(tx, {
-          source, actor: user, requestId,
-          sourceIdempotencyKey: `mdf-board:return:${source.kind}:${source.id}:${request.idempotencyKey}`,
-        }, { kind: 'production_return', targetColumn: p.targetColumn, auditId,
-          targetStageId: p.targetStage.id, targetStageCode: p.targetStage.code, previewDigest: p.digest });
+        // Never dispatch forward automation here.
         const result: MdfReturnResult = { preview: p, auditId, requestId };
         await tx.query(
           `INSERT INTO outbox_events(event_type,aggregate_type,aggregate_id,payload_json,idempotency_key)
@@ -263,6 +246,11 @@ export class PgMdfProductionReturn {
         await tx.query("SET LOCAL jit=off");
         await tx.query("SELECT set_session_user($1)", [user.id]);
         const owners = await returnSourceOwners(tx, source.kind, source.id);
+        if (!owners.length)
+          fail(
+            "MDF_RETURN_UNRESOLVED",
+            "Не удалось однозначно определить состав карточки"
+          );
         await tx.query(
           "SELECT order_id FROM orders WHERE order_id=ANY($1::bigint[]) ORDER BY order_id FOR UPDATE",
           [owners]
@@ -285,12 +273,7 @@ export class PgMdfProductionReturn {
           hash(owners)
         )
           fail("MDF_RETURN_STALE", "Состав карточки изменился", 409);
-        const before = await loadReturnSnapshot(
-          tx,
-          source,
-          owners,
-          boardWindow
-        );
+        const before = await loadSnapshot(tx, source, owners, boardWindow);
         assertAccess(user, before.orders, owners);
         return run(tx, before, owners);
       });
@@ -311,7 +294,8 @@ export class PgMdfProductionReturn {
     }
   }
 
-  private async prepare(
+  /** Applies the return in the current transaction; the caller keeps or rolls back the result. */
+  private async evaluate(
     tx: TransactionClient,
     user: CurrentUser,
     source: Source,
@@ -327,13 +311,10 @@ export class PgMdfProductionReturn {
         "MDF_RETURN_SOURCE_UNAVAILABLE",
         "Карточка не найдена среди действующих производственных данных"
       );
-    const sequence =
-      source.kind === "bath"
-        ? ["baths", "baths_ready", "baths_laminated", "completed_baths"]
-        : ["parsed", "completed", "completed_laminated"];
+    const rule = returnStageRule(source.kind, request.targetColumn);
     if (
-      sequence.indexOf(request.targetColumn) < 0 ||
-      sequence.indexOf(request.targetColumn) >= sequence.indexOf(card.column)
+      !rule ||
+      !isBackwardMove(source.kind, card.column, request.targetColumn)
     ) {
       fail(
         "MDF_RETURN_NOT_BACKWARD",
@@ -366,17 +347,9 @@ export class PgMdfProductionReturn {
       request.targetColumn,
       stagesResult.rows
     );
-    const defaultCode =
-      request.targetColumn === "parsed"
-        ? "drawn"
-        : request.targetColumn === "baths_ready"
-        ? "sanded"
-        : request.targetColumn === "baths_laminated"
-        ? "laminated"
-        : "cut";
     const target = request.productionStatusId
       ? stages.find((s) => s.id === request.productionStatusId)
-      : stages.find((s) => s.code === defaultCode) ?? stages[0];
+      : stages.find((s) => s.code === rule.standard) ?? stages[0];
     if (!target)
       fail(
         "MDF_RETURN_STAGE_UNAVAILABLE",
@@ -507,15 +480,8 @@ export class PgMdfProductionReturn {
       stages: stagesResult.rows,
       reopenStatusId,
     });
-    await tx.query("SAVEPOINT mdf_return_preview");
-    let after: ReturnSnapshot;
-    try {
-      await applyReturnFacts(tx, user, source, preview, reopenStatusId);
-      after = await loadReturnSnapshot(tx, source, owners, request.boardWindow);
-    } finally {
-      await tx.query("ROLLBACK TO SAVEPOINT mdf_return_preview");
-      await tx.query("RELEASE SAVEPOINT mdf_return_preview");
-    }
+    await applyReturnFacts(tx, user, source, preview, reopenStatusId);
+    const after = await loadSnapshot(tx, source, owners, request.boardWindow);
     const afterCard = after.cards.find(
       (c) => c.kind === source.kind && c.id === source.id
     );
@@ -538,10 +504,21 @@ export class PgMdfProductionReturn {
           ]
         : [];
     });
-    return { preview, reopenStatusId, cardsDigest: hash(after.cards) };
+    return { preview, after };
   }
 }
 
+async function loadSnapshot(
+  ...args: Parameters<typeof loadReturnSnapshot>
+): Promise<ReturnSnapshot> {
+  return (
+    (await loadReturnSnapshot(...args)) ??
+    fail(
+      "MDF_RETURN_UNRESOLVED",
+      "Не удалось сопоставить отметку «весь заказ» в файле"
+    )
+  );
+}
 function subject(o: ReturnOrder) {
   return {
     orderId: o.id,

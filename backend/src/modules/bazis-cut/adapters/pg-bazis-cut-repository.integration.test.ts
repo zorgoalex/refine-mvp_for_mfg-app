@@ -46,13 +46,17 @@ integration('PgBazisCutRepository real PostgreSQL transaction harness', () => {
       [`E2E-Тест ${keyPrefix}`, Number(user.id)],
     );
     const setId = Number(header.rows[0].bazis_cut_set_id); ownedSetIds.push(setId);
-    const inserted = await pool.query<{ bazis_cut_set_detail_id: string }>(
-      `INSERT INTO bazis_cut_set_details
-       (bazis_cut_set_id,sort_order,material_name,thickness_mm,position,part_name,
-        finished_length_mm,finished_width_mm,cut_length_mm,cut_width_mm,quantity,created_by,updated_by)
-       VALUES($1,0,'МДФ 16 мм',16,'001','Фасад',1000,500,1000,500,2,$2,$2)
-       RETURNING bazis_cut_set_detail_id::text`, [setId, Number(user.id)],
-    );
+    // Set details are written only in a transaction that keeps the «Базис» status in step (migration 284).
+    const inserted = await database.transaction(async (tx) => {
+      await tx.query("SELECT set_config('erp.bazis_cut_saw_sync', 'on', true)");
+      return tx.query<{ bazis_cut_set_detail_id: string }>(
+        `INSERT INTO bazis_cut_set_details
+         (bazis_cut_set_id,sort_order,material_name,thickness_mm,position,part_name,
+          finished_length_mm,finished_width_mm,cut_length_mm,cut_width_mm,quantity,created_by,updated_by)
+         VALUES($1,0,'МДФ 16 мм',16,'001','Фасад',1000,500,1000,500,2,$2,$2)
+         RETURNING bazis_cut_set_detail_id::text`, [setId, Number(user.id)],
+      );
+    });
     const detailId = Number(inserted.rows[0].bazis_cut_set_detail_id);
     const repository = new PgBazisCutRepository(database);
 

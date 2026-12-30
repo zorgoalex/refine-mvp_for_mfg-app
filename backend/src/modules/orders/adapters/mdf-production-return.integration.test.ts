@@ -10,11 +10,6 @@ import { mdfCompletionUpdateSql } from "../../cnc-telegram/adapters/pg-cnc-teleg
 import { PgMdfBoardManualMoveRepository } from "./pg-mdf-board-manual-move-repository";
 import type { DatabaseTransactionOptions } from '../../../database/database.service';
 import { enterMdfCommand,discardMdfCommandBoundary } from '../../mdf-board/application/mdf-command-boundary';
-import { beginTransactionHooks, flushTransactionHooks, discardTransactionHooks } from '../../../database/transaction-hooks';
-import { loadMdfShadowProofs } from '../../mdf-board/adapters/mdf-shadow-proof-loader';
-import { loadMdfShadowSource } from '../../mdf-board/adapters/mdf-shadow-source';
-import { mdfShadowCompositionDigest, prepareMdfShadow } from '../../mdf-board/application/mdf-shadow';
-import { projectMdfShadowProof } from '../../mdf-board/domain/mdf-shadow-proof';
 
 const enabled = process.env.MDF_RETURN_INTEGRATION === "1";
 const tables = [
@@ -84,26 +79,22 @@ describe.skipIf(!enabled)(
         handler: (tx: TransactionClient) => Promise<T>,options: DatabaseTransactionOptions = {}
       ) => {
         await client.query("BEGIN");
-        beginTransactionHooks(tx);
         try {
           if (options.mdf) await enterMdfCommand(tx,options.mdf);
           const result = await handler(tx);
-          await flushTransactionHooks(tx);
           await client.query("COMMIT");
           return result;
         } catch (e) {
           await client.query("ROLLBACK");
           throw e;
         } finally {
-          discardTransactionHooks(tx);
           discardMdfCommandBoundary(tx);
         }
       },
     };
     const repository = new PgMdfProductionReturn(database);
     beforeAll(async () => {
-      vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE', 'true');
-      vi.stubEnv('BACKEND_ENABLE_STATUS_AUTOMATION', 'false');
+      vi.stubEnv('BACKEND_STATUS_AUTOMATION', 'false');
       await client.connect();
       await client.query(
         `CREATE SCHEMA ${schema}; SET search_path=${schema},public`
@@ -132,7 +123,7 @@ describe.skipIf(!enabled)(
         .replace(/^BEGIN;$/m, "")
         .replace(/^COMMIT;$/m, "");
       await client.query(migration);
-      for (const file of ['165_mdf_engine_foundation.sql', '166_mdf_engine_fences.sql', '167_mdf_shadow_observations.sql', '171_mdf_shadow_commands.sql']) {
+      for (const file of ['165_mdf_engine_foundation.sql', '166_mdf_engine_fences.sql']) {
         await client.query(readFileSync(new URL(`../../../../db/migrations/${file}`, import.meta.url), 'utf8'));
       }
     }, 30000);
@@ -154,7 +145,6 @@ describe.skipIf(!enabled)(
       }
     });
     beforeEach(async () => {
-      await client.query(`TRUNCATE ${schema}.mdf_evidence_revisions CASCADE`);
       await client.query(`TRUNCATE ${tables
         .map((t) => `${schema}.${t}`)
         .join(",")};
@@ -199,6 +189,13 @@ describe.skipIf(!enabled)(
         },
         "E2E-return"
       );
+    const facts = async () => {
+      const result: Record<string, unknown> = {};
+      for (const table of tables) {
+        result[table] = (await client.query(`SELECT to_jsonb(t) row FROM ${table} t ORDER BY to_jsonb(t)::text`)).rows;
+      }
+      return result;
+    };
     it("preview rolls back all facts; confirm changes only source position and explicitly reopens issued order", async () => {
       const before = await production();
       const p = await repository.preview(user, source, {
@@ -227,7 +224,6 @@ describe.skipIf(!enabled)(
         })
       );
       expect(await production()).toEqual(before);
-      expect((await client.query('SELECT count(*) n FROM mdf_shadow_commands')).rows[0].n).toBe('0');
       expect(
         (
           await client.query(
@@ -269,20 +265,26 @@ describe.skipIf(!enabled)(
         mdf_completion_returned: true,
       });
       expect(await confirm(p, key)).toEqual(result);
-      expect((await client.query(`SELECT c.command_kind,c.target_column,c.target_stage_id,c.target_stage_code,
-        c.preview_digest,c.audit_event_id,r.actor_user_id,r.request_id,h.accepted_revision_key
-        FROM mdf_shadow_commands c JOIN mdf_evidence_revisions r USING(source_kind,source_id,revision_key)
-        JOIN mdf_source_heads h USING(source_kind,source_id)`)).rows).toEqual([{
-          command_kind: 'production_return', target_column: 'parsed', target_stage_id: '1', target_stage_code: 'drawn',
-          preview_digest: p.digest, audit_event_id: result.auditId, actor_user_id: '1', request_id: 'E2E-return', accepted_revision_key: null,
-        }]);
+      // The ledger withdraws the cut of a returned file by entity, target column and stage of this record.
       expect(
         (
           await client.query(
-            "SELECT count(*)::integer AS n FROM audit_log WHERE event='mdf_board.production_returned'"
+            `SELECT audit_id::text,entity_type,entity_id,user_id::text,status_code,status_id::text,
+              metadata_json->>'previewDigest' AS digest
+             FROM audit_log WHERE event='mdf_board.production_returned'`
           )
-        ).rows[0].n
-      ).toBe(1);
+        ).rows
+      ).toEqual([
+        {
+          audit_id: result.auditId,
+          entity_type: "mdf_board_card",
+          entity_id: `packet:${packetId}`,
+          user_id: user.id,
+          status_code: "parsed",
+          status_id: String(p.targetStage.id),
+          digest: p.digest,
+        },
+      ]);
       expect(
         (
           await client.query(
@@ -298,11 +300,40 @@ describe.skipIf(!enabled)(
       await client.query(
         "UPDATE order_details SET quantity=12 WHERE detail_id=11"
       );
-      const before = await production();
+      const before = await facts();
       await expect(confirm(p)).rejects.toMatchObject({
         code: "MDF_RETURN_STALE",
       });
-      expect(await production()).toEqual(before);
+      expect(await facts()).toEqual(before);
+    });
+    it("confirm applies the facts exactly once", async () => {
+      const p = await repository.preview(user, source, {
+        targetColumn: "parsed",
+      });
+      const query = vi.spyOn(client, "query");
+      let texts: string[];
+      try {
+        await confirm(p);
+        texts = query.mock.calls.map((call) => String(call[0]).trim());
+      } finally {
+        query.mockRestore();
+      }
+      for (const write of [
+        "UPDATE order_details SET production_status_id",
+        "UPDATE orders SET order_status_id",
+        "SELECT recalc_order_production_status",
+        "UPDATE cnc_telegram_packets SET completion_status",
+        "INSERT INTO mdf_board_manual_moves",
+      ])
+        expect(texts.filter((t) => t.startsWith(write)), write).toHaveLength(1);
+      expect(
+        (
+          await client.query(
+            `SELECT o.version::integer AS order_version,m.version::integer AS move_version
+            FROM orders o CROSS JOIN mdf_board_manual_moves m WHERE o.order_id=1`
+          )
+        ).rows
+      ).toEqual([{ order_version: 2, move_version: 1 }]);
     });
     it("completed order blocks; missing reopen permission blocks; unresolved source blocks", async () => {
       await client.query(
@@ -435,9 +466,6 @@ describe.skipIf(!enabled)(
     });
 
     it("legacy backward PUT blocks; explicit forward move clears return barrier", async () => {
-      // The older return-only fixture omits the immutable ingest line key.
-      // Proof consumption intentionally refuses anonymous lines.
-      await client.query("UPDATE cnc_telegram_packet_items SET source_item_key='E2E-proof-line' WHERE packet_id=$1", [packetId]);
       const manual = new PgMdfBoardManualMoveRepository(
         database as ConstructorParameters<
           typeof PgMdfBoardManualMoveRepository
@@ -449,36 +477,26 @@ describe.skipIf(!enabled)(
         cardId: packetId,
         requestId: "E2E-manual",
       };
-      const proof = () => database.transaction(async tx => {
-        await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-        const rows = await loadMdfShadowSource(tx, source), prepared = prepareMdfShadow(rows);
-        return projectMdfShadowProof({ kind: 'packet', rawCut: false, rework: false,
-          compositionDigest: mdfShadowCompositionDigest(rows),
-          members: prepared.lines.filter(l => l.stageCode === 'membership').map(l => ({
-            line: l.lineKey, orderId: l.orderId, detailId: l.detailId, quantity: l.quantity })),
-          issues: prepared.issues.filter(i => i !== 'SHADOW_ONLY' && i !== 'INCOMPLETE_PRODUCER_COVERAGE'),
-          commands: (await loadMdfShadowProofs(tx, [source])).get(`packet:${packetId}`) ?? [] });
-      });
       await expect(
         manual.upsert({ ...command, targetColumn: "parsed" })
       ).rejects.toMatchObject({ code: "MDF_RETURN_CONFIRMATION_REQUIRED" });
       await confirm(
         await repository.preview(user, source, { targetColumn: "parsed" })
       );
-      expect(await proof()).toMatchObject({ cut: false, issues: [], commandCount: 1 });
       await manual.upsert({ ...command, targetColumn: "completed" });
       await manual.upsert({ ...command, targetColumn: "completed" });
       await manual.delete(command);
-      const beforeProjection = await production();
-      expect(await proof()).toMatchObject({ cut: true, issues: [], commandCount: 3 });
-      expect(await production()).toEqual(beforeProjection);
-      expect((await client.query(`SELECT c.command_kind,c.audit_event_id,a.audit_id,r.request_id,a.request_id AS audit_request
-        FROM mdf_shadow_commands c JOIN audit_log a ON a.audit_id=c.audit_event_id
-        JOIN mdf_evidence_revisions r USING(source_kind,source_id,revision_key) ORDER BY observation_id`)).rows)
-        .toEqual(['production_return', 'manual_move', 'manual_clear'].map(kind => expect.objectContaining({ command_kind: kind,
-          audit_event_id: expect.any(String), audit_id: expect.any(String),
-          request_id: kind === 'production_return' ? 'E2E-return' : 'E2E-manual',
-          audit_request: kind === 'production_return' ? 'E2E-return' : 'E2E-manual' })));
+      expect(
+        (
+          await client.query(
+            "SELECT event,request_id,entity_id,status_code FROM audit_log WHERE event LIKE 'mdf_board.%' ORDER BY event"
+          )
+        ).rows
+      ).toEqual([
+        { event: "mdf_board.manual_move.deleted", request_id: "E2E-manual", entity_id: `packet:${packetId}`, status_code: null },
+        { event: "mdf_board.manual_move.updated", request_id: "E2E-manual", entity_id: `packet:${packetId}`, status_code: "completed" },
+        { event: "mdf_board.production_returned", request_id: "E2E-return", entity_id: `packet:${packetId}`, status_code: "parsed" },
+      ]);
       expect(
         (
           await client.query(
@@ -624,8 +642,23 @@ describe.skipIf(!enabled)(
       expect(p.cards).toContainEqual(expect.objectContaining({kind:'bath',before:'completed_baths',after:'baths_ready'}));
     });
 
-    it('preserves forward visual movement for an unresolved packet',async()=>{
-      await client.query('DELETE FROM cnc_telegram_packet_items');
+    it('reports a blocked destination before a stale digest and leaves no changes',async()=>{
+      await addProductionSources();
+      await client.query(`INSERT INTO app_settings(setting_key,value_json,is_active)
+        VALUES('status_automation.mdf_board_hidden_production_statuses','{"cardRules":[{"cardKind":"bath","orderStatusIds":[1,3]}]}',true)`);
+      const before=await facts();
+      await expect(repository.confirm(user,{kind:'bath',id:'cut-result:101'},
+        {targetColumn:'baths_ready',expectedDigest:'0'.repeat(64),idempotencyKey:randomUUID()},'E2E'))
+        .rejects.toMatchObject({code:'MDF_RETURN_DESTINATION_BLOCKED'});
+      expect(await facts()).toEqual(before);
+    });
+
+    it.each([
+      ['a packet without orders','DELETE FROM cnc_telegram_packet_items'],
+      ['an unmatched whole-order mark',
+        `INSERT INTO cnc_telegram_packet_whole_order_keys(packet_id,order_key) VALUES('${packetId}','e2e-тест нет такого')`],
+    ])('preserves forward visual movement for %s',async(_name,setup)=>{
+      await client.query(setup);
       await client.query("UPDATE cnc_telegram_packets SET completion_status='pending',thumbs_up=false");
       const manual=new PgMdfBoardManualMoveRepository(database as ConstructorParameters<typeof PgMdfBoardManualMoveRepository>[0]);
       await expect(manual.upsert({currentUser:user,cardKind:'packet',cardId:packetId,targetColumn:'completed',requestId:'E2E'}))

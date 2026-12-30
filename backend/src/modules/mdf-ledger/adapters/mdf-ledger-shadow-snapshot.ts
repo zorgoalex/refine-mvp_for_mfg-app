@@ -1,43 +1,46 @@
-// Shadow reconstructor: the read phase (stage 3, plan rev 4: R2.4, R2.6, R3.1, R4.1, R4.2, R4.5).
+// Shadow reconstructor: the read phase.
 // Runs inside ONE `REPEATABLE READ READ ONLY` transaction opened by the caller: every query below sees the same moment,
 // and the legacy board inputs are read in the same transaction (comparison by one snapshot). Plain SELECTs only.
 import type { DatabaseClient } from '../../../database/database.types';
 import { mdfCutReadinessCtes } from '../../../shared/cnc-material/cut-readiness-sql';
 import { mdfBazisRowSql, mdfDetailSql, mdfPacketSql } from '../domain/mdf-ledger-classification';
-import { selectMdfBath, type MdfCutResultCandidate } from '../domain/mdf-ledger-bath-selection';
+import { selectMdfBath, type MdfBathPlacement } from '../domain/mdf-ledger-bath-selection';
 import type {
-  ShadowBath, ShadowBazisSet, ShadowDetail, ShadowFact, ShadowManualMove, ShadowPacket, ShadowSnapshot,
+  ShadowBath, ShadowBazisSet, ShadowCardItem, ShadowDetail, ShadowFact, ShadowManualMove, ShadowPacket, ShadowSnapshot,
 } from '../domain/mdf-ledger-shadow-types';
 
-/** Cards with no link to an open order are taken for this many days (user decision on seed, plan §3). */
+/** Cards with no link to an open order are taken for this many days (user decision). */
 export const SHADOW_UNLINKED_WINDOW_DAYS = 60;
-/** Query budget of one read query (the DatabaseService default is 10 s). */
-export const SHADOW_READ_TIMEOUT_MS = 30_000;
 
 export interface ShadowReadScope {
   /** Facts are read after this server moment; null on the first run (full history of the cards in scope). */
   cursor: string | null;
-  /** Cards and details already in the ledger: always in scope (a closing order must not drop out, R2.6). */
-  ledgerPacketIds: readonly string[];
-  ledgerSetIds: readonly string[];
-  ledgerBathIds: readonly string[];
+  /** Cards the reconstructor has a source state for, keys `packet:<id>`, `bazisCutSet:<id>`, `bath:<id>`: always in scope
+   * (a closing order must not drop out). A card not among them gets its full journal history, not only the facts after
+   * the cursor. */
+  knownCards: ReadonlySet<string>;
+  /** Those of them the last run did not find (a Bazis set without positions, a hidden file): their facts since then were
+   * never read, so they get the full history too. */
+  absentCards: ReadonlySet<string>;
+  /** Details with ledger rows: always in scope. */
   ledgerDetailIds: readonly number[];
-  /** Cards the reconstructor already has a source state for: a card first seen gets its full journal history, not only
-   * the facts after the cursor (agy r1-10). Keys `packet:<id>`, `bazisCutSet:<id>`, `bath:<id>`. */
-  knownCards?: ReadonlySet<string>;
 }
 
 const OPEN_ORDER = `o.delete_flag = false AND o.order_kind = 'production_order'
   AND COALESCE(os.sort_order < (SELECT MIN(sort_order) FROM order_statuses WHERE lower(trim(order_status_name)) = 'выдан'), true)
   AND lower(trim(COALESCE(os.order_status_name, ''))) NOT IN ('выдан', 'завершен', 'завершён')`;
 
+/** The snapshot types are read-only for the core; here the lists are being filled. */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] extends ReadonlyArray<infer E> ? E[] : T[K] };
+
 const num = (v: unknown) => Number(v);
 const iso = (v: unknown) => new Date(v as string).toISOString();
 
 export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadScope): Promise<ShadowSnapshot> {
   const q = <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) =>
-    db.query<T>(sql, params, { timeoutMs: SHADOW_READ_TIMEOUT_MS }).then((r) => r.rows);
+    db.query<T>(sql, params).then((r) => r.rows);
   const windowDays = `${SHADOW_UNLINKED_WINDOW_DAYS} days`;
+  const knownIds = (kind: string) => [...scope.knownCards].filter((key) => key.startsWith(`${kind}:`)).map((key) => key.slice(kind.length + 1));
 
   const [meta] = await q<{ now: string; packed: number | null; laminated: number | null; issued: number | null }>(`
     WITH ${mdfCutReadinessCtes()}
@@ -81,11 +84,11 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
     LEFT JOIN sheet_material_types smt ON smt.sheet_material_type_id = d.sheet_material_type_id
     LEFT JOIN materials m ON m.material_id = d.material_id
     GROUP BY p.packet_id, i.detail_id, i.order_id
-    ORDER BY p.packet_id, i.detail_id`, [scope.ledgerPacketIds]);
+    ORDER BY p.packet_id, i.detail_id`, [knownIds('packet')]);
 
   const packetIds = [...new Set(packetRows.map((r) => r.packet_id))];
   // Every evidence version (header), its matched items if any: a version without matched items is an empty version,
-  // never replaced by an older one (codex r2-9).
+  // never replaced by an older one.
   const versionRows = packetIds.length ? await q<{ packet_id: string; source_version: string; at: string; detail_id: string | null; quantity: string | null }>(`
     SELECT s.packet_id::text, s.source_version::text, s.created_at::text AS at, e.match_detail_id::text AS detail_id,
       SUM(e.quantity)::text AS quantity
@@ -94,12 +97,23 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
       ON e.packet_id = s.packet_id AND e.source_version = s.source_version AND e.match_detail_id IS NOT NULL
     WHERE s.packet_id::text = ANY($1::text[])
     GROUP BY s.packet_id, s.source_version, s.created_at, e.match_detail_id`, [packetIds]) : [];
+  // Manual uploads have no evidence version. Item rows are only deleted and inserted, never changed in place (a detail
+  // transfer changes the order link alone), so their write time is the time of the current composition. Only a match to
+  // a live detail counts: an inferred one, also in place of a deleted detail, proves nothing about the past.
+  const itemTimeRows = packetIds.length ? await q<{ packet_id: string; at: string }>(`
+    SELECT i.packet_id::text, MAX(i.created_at)::text AS at
+    FROM cnc_telegram_packet_items i JOIN cnc_telegram_packets p ON p.packet_id = i.packet_id
+    LEFT JOIN order_details d ON d.detail_id = i.match_detail_id AND d.delete_flag = false
+    LEFT JOIN orders o ON o.order_id = d.order_id AND o.order_id = i.match_order_id AND o.delete_flag = false
+    WHERE p.packet_id::text = ANY($1::text[]) AND NOT EXISTS (SELECT 1 FROM cnc_telegram_packet_evidence_set s
+      WHERE s.packet_id = p.packet_id AND s.source_version = p.source_version)
+    GROUP BY i.packet_id HAVING BOOL_AND(o.order_id IS NOT NULL)`, [packetIds]) : [];
   const wholeOrderRows = packetIds.length ? await q<{ packet_id: string; order_id: string }>(`
     WITH ${mdfCutReadinessCtes()}
     SELECT w.packet_id::text, k.order_id::text FROM cnc_telegram_packet_whole_order_keys w
     JOIN mdf_unique_order_keys k ON k.order_key = w.order_key WHERE w.packet_id::text = ANY($1::text[])`, [packetIds]) : [];
 
-  const packets = new Map<string, ShadowPacket>();
+  const packets = new Map<string, Mutable<ShadowPacket>>();
   for (const r of packetRows) {
     let p = packets.get(r.packet_id);
     if (!p) {
@@ -107,30 +121,34 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
         items: [], unresolvedCount: 0, wholeOrderIds: [], completed: r.completed, returned: r.returned, versions: [] };
       packets.set(r.packet_id, p);
     }
-    (p as { unresolvedCount: number }).unresolvedCount += num(r.unresolved);
-    if (r.detail_id !== null && r.item_mdf !== false && num(r.quantity) > 0) {
-      (p.items as Array<{ detailId: number; quantity: number }>).push({ detailId: num(r.detail_id), quantity: num(r.quantity) });
-    }
+    p.unresolvedCount += num(r.unresolved);
+    if (r.detail_id !== null && r.item_mdf !== false && num(r.quantity) > 0) p.items.push({ detailId: num(r.detail_id), quantity: num(r.quantity) });
   }
+  const versionItems = new Map<string, ShadowCardItem[]>();
   for (const r of versionRows) {
-    const p = packets.get(r.packet_id);
-    if (!p) continue;
-    const versions = p.versions as Array<{ sourceVersion: number; at: string; items: Array<{ detailId: number; quantity: number }> }>;
-    let v = versions.find((x) => x.sourceVersion === num(r.source_version));
-    if (!v) { v = { sourceVersion: num(r.source_version), at: iso(r.at), items: [] }; versions.push(v); }
-    if (r.detail_id !== null) v.items.push({ detailId: num(r.detail_id), quantity: num(r.quantity) });
+    const key = `${r.packet_id}:${r.source_version}`;
+    let items = versionItems.get(key);
+    if (!items) {
+      versionItems.set(key, items = []);
+      packets.get(r.packet_id)!.versions.push({ sourceVersion: num(r.source_version), at: iso(r.at), items });
+    }
+    if (r.detail_id !== null) items.push({ detailId: num(r.detail_id), quantity: num(r.quantity) });
   }
-  for (const r of wholeOrderRows) (packets.get(r.packet_id)?.wholeOrderIds as number[] | undefined)?.push(num(r.order_id));
+  for (const r of itemTimeRows) {
+    const p = packets.get(r.packet_id)!;
+    p.versions.push({ sourceVersion: p.sourceVersion, at: iso(r.at), items: [...p.items] });
+  }
+  for (const r of wholeOrderRows) packets.get(r.packet_id)!.wholeOrderIds.push(num(r.order_id));
 
   // Bazis sets: MDF rows (own material text, not typed HDF), cut_enabled, order detail rows, live owner.
-  // Rows switched off («не кроить») are read too: their position stays and their work is revoked (R3.2).
-  const setRows = await q<{ set_id: string; created_at: string; detail_id: string | null; quantity: string; resolved: boolean; enabled: boolean }>(`
+  // Rows switched off («не кроить») keep the set itself, also with every position off, and explain a difference with the
+  // legacy board.
+  const setRows = await q<{ set_id: string; created_at: string; detail_id: string | null; quantity: string; enabled: boolean }>(`
     SELECT s.bazis_cut_set_id::text AS set_id, s.created_at::text, d.detail_id::text,
-      COALESCE(SUM(i.quantity), 0)::text AS quantity, d.detail_id IS NOT NULL AS resolved, i.cut_enabled AS enabled
+      COALESCE(SUM(i.quantity), 0)::text AS quantity, i.cut_enabled AS enabled
     FROM bazis_cut_sets s
     JOIN bazis_cut_set_details i ON i.bazis_cut_set_id = s.bazis_cut_set_id
     LEFT JOIN order_details d ON d.detail_id = i.source_order_detail_id AND d.delete_flag = false
-    LEFT JOIN orders o ON o.order_id = d.order_id AND o.delete_flag = false AND o.order_kind = 'production_order'
     -- Sets made before source_type existed have it NULL; the legacy board reads them by source_order_detail_id.
     WHERE COALESCE(i.source_type, 'order_detail') = 'order_detail'
       AND ${mdfBazisRowSql('i.material_name', 'i.source_order_hdf_detail_id IS NOT NULL')}
@@ -139,25 +157,24 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
           JOIN orders o ON o.order_id = sd.order_id LEFT JOIN order_statuses os ON os.order_status_id = o.order_status_id
           WHERE si.bazis_cut_set_id = s.bazis_cut_set_id AND ${OPEN_ORDER}))
     GROUP BY s.bazis_cut_set_id, s.created_at, d.detail_id, i.cut_enabled
-    ORDER BY s.bazis_cut_set_id, d.detail_id`, [scope.ledgerSetIds]);
-  const sets = new Map<string, ShadowBazisSet>();
+    ORDER BY s.bazis_cut_set_id, d.detail_id`, [knownIds('bazisCutSet')]);
+  const sets = new Map<string, Mutable<ShadowBazisSet>>();
   for (const r of setRows) {
     let s = sets.get(r.set_id);
-    if (!s) { s = { setId: r.set_id, createdAt: iso(r.created_at), items: [], unresolvedCount: 0, disabledDetailIds: [] }; sets.set(r.set_id, s); }
-    if (!r.enabled) { if (r.resolved && r.detail_id !== null) (s.disabledDetailIds as number[]).push(num(r.detail_id)); continue; }
-    if (r.resolved && r.detail_id !== null) (s.items as Array<{ detailId: number; quantity: number }>).push({ detailId: num(r.detail_id), quantity: num(r.quantity) });
-    else (s as { unresolvedCount: number }).unresolvedCount += 1;
-  }
-  for (const s of sets.values()) {
-    const enabled = new Set(s.items.map((i) => i.detailId));
-    (s as unknown as { disabledDetailIds: number[] }).disabledDetailIds = (s.disabledDetailIds ?? []).filter((d) => !enabled.has(d));
+    if (!s) { s = { setId: r.set_id, createdAt: iso(r.created_at), items: [], disabledDetailIds: [], unresolvedCount: 0 }; sets.set(r.set_id, s); }
+    if (!r.enabled) {
+      if (r.detail_id !== null) s.disabledDetailIds.push(num(r.detail_id));
+      continue;
+    }
+    if (r.detail_id !== null) s.items.push({ detailId: num(r.detail_id), quantity: num(r.quantity) });
+    else s.unresolvedCount += 1;
   }
 
-  // Baths: the current result of a non-archived cut job (R3.4 / R2.4), selected by the core (`selectMdfBath`).
+  // Baths: the current result of a non-archived cut job, with a fresh vacuum projection and not hidden from the board; the
+  // core (`selectMdfBath`) reads its composition.
   const bathRows = await q<{
-    cut_job_id: string; cut_result_id: string; created_at: string; current: boolean; archived: boolean; is_vacuum: boolean | null;
-    fresh: boolean; hidden: boolean; order_id: string | null; detail_id: string | null; quantity: string | null;
-    effective: boolean | null; hdf: boolean | null; mdf: boolean | null;
+    cut_result_id: string; created_at: string; order_id: string | null; detail_id: string | null; quantity: string;
+    effective: boolean; hdf: boolean; mdf: boolean | null; deleted: boolean;
   }>(`
     WITH jobs AS (
       SELECT j.cut_job_id FROM cut_job j
@@ -170,56 +187,48 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
           OR EXISTS (SELECT 1 FROM cut_result r WHERE r.cut_result_id = j.current_cut_result_id
             AND r.created_at >= now() - interval '${windowDays}'))
     ), results AS MATERIALIZED (
-      SELECT j.cut_job_id, r.cut_result_id, r.created_at, archive.archived_at IS NOT NULL AS archived, b.is_vacuum,
-        COALESCE(b.snapshot_digest = r.snapshot_digest, false) AS fresh,
-        EXISTS (SELECT 1 FROM cnc_telegram_packets seed WHERE seed.svg_cut_result_id = r.cut_result_id
-          AND seed.mdf_board_card_kind = 'bath_seed' AND seed.mdf_board_hidden_at IS NOT NULL) AS hidden
+      -- The date of the job: a recalculated bath keeps its place in the queue.
+      SELECT r.cut_result_id, j.created_at AT TIME ZONE 'UTC' AS created_at
       FROM jobs JOIN cut_job j USING (cut_job_id)
       JOIN cut_result r ON r.cut_result_id = j.current_cut_result_id
-      LEFT JOIN cut_result_board_projection b ON b.cut_result_id = r.cut_result_id
+      JOIN cut_result_board_projection b ON b.cut_result_id = r.cut_result_id AND b.is_vacuum AND b.snapshot_digest = r.snapshot_digest
       LEFT JOIN cut_result_archive_state archive ON archive.cut_job_id = r.cut_job_id AND archive.result_no = r.result_no
+      WHERE archive.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM cnc_telegram_packets seed WHERE seed.svg_cut_result_id = r.cut_result_id
+        AND seed.mdf_board_card_kind = 'bath_seed' AND seed.mdf_board_hidden_at IS NOT NULL)
     )
-    SELECT res.cut_job_id::text, res.cut_result_id::text, res.created_at::text, true AS current, res.archived, res.is_vacuum,
-      res.fresh, res.hidden,
-      d.order_id::text, d.detail_id::text AS detail_id, COUNT(pl.*)::text AS quantity, COALESCE(sheet.is_effective, false) AS effective,
-      (pl.order_hdf_detail_id IS NOT NULL) AS hdf, BOOL_AND(${mdfDetailSql('smt.name', 'm.material_name')}) AS mdf
+    SELECT res.cut_result_id::text, res.created_at::text, d.order_id::text, d.detail_id::text AS detail_id, COUNT(pl.*)::text AS quantity,
+      COALESCE(sheet.is_effective, false) AS effective, (pl.order_hdf_detail_id IS NOT NULL) AS hdf,
+      BOOL_AND(${mdfDetailSql('smt.name', 'm.material_name')}) AS mdf,
+      COALESCE(d.delete_flag, false) AS deleted
     FROM results res
     LEFT JOIN cut_result_placement pl ON pl.cut_result_id = res.cut_result_id
     LEFT JOIN cut_result_sheet_map sheet ON sheet.cut_result_sheet_map_id = pl.cut_result_sheet_map_id
-    -- The owner is the live detail's order (a transfer moves the detail; the placement keeps its historical order, codex r1-7).
-    LEFT JOIN order_details d ON d.detail_id = pl.order_detail_id AND d.delete_flag = false
+    -- The owner is the live detail's order (a transfer moves the detail; the placement keeps its historical order).
+    LEFT JOIN order_details d ON d.detail_id = pl.order_detail_id
     LEFT JOIN sheet_material_types smt ON smt.sheet_material_type_id = d.sheet_material_type_id
     LEFT JOIN materials m ON m.material_id = d.material_id
-    WHERE res.archived = false AND COALESCE(res.is_vacuum, false) AND res.fresh AND NOT res.hidden
-    GROUP BY res.cut_job_id, res.cut_result_id, res.created_at, res.archived, res.is_vacuum, res.fresh, res.hidden,
-      d.order_id, d.detail_id, sheet.is_effective, (pl.order_hdf_detail_id IS NOT NULL)`, [scope.ledgerBathIds]);
-  const candidates = new Map<string, MdfCutResultCandidate & { createdAt: string }>();
+    GROUP BY res.cut_result_id, res.created_at, d.order_id, d.detail_id, d.delete_flag, sheet.is_effective, (pl.order_hdf_detail_id IS NOT NULL)`,
+  [knownIds('bath')]);
+  const results = new Map<string, { createdAt: string; placements: MdfBathPlacement[] }>();
   for (const r of bathRows) {
-    let c = candidates.get(r.cut_result_id);
-    if (!c) {
-      c = { cutResultId: num(r.cut_result_id), current: r.current, archived: r.archived, isVacuum: r.is_vacuum === true,
-        projectionFresh: r.fresh === true, hiddenBySeed: r.hidden, placements: [], createdAt: iso(r.created_at) };
-      candidates.set(r.cut_result_id, c);
-    }
     if (r.quantity === '0') continue; // a result without placements
-    (c.placements as MdfCutResultCandidate['placements'][number][]).push({
-      orderId: r.order_id === null ? null : num(r.order_id), detailId: r.detail_id === null ? null : num(r.detail_id),
-      quantity: num(r.quantity ?? 0), effectiveSheet: r.effective === true, hdf: r.hdf === true, technical: false, mdf: r.mdf !== false,
-    });
+    let result = results.get(r.cut_result_id);
+    if (!result) { result = { createdAt: iso(r.created_at), placements: [] }; results.set(r.cut_result_id, result); }
+    result.placements.push({ orderId: r.order_id === null ? null : num(r.order_id), detailId: r.detail_id === null ? null : num(r.detail_id),
+      quantity: num(r.quantity), effectiveSheet: r.effective, hdf: r.hdf, mdf: r.mdf !== false, deleted: r.deleted });
   }
   const baths: ShadowBath[] = [];
-  for (const c of candidates.values()) {
-    const selection = selectMdfBath([c]);
-    if (selection.bathId === null) continue;
-    baths.push({ bathId: selection.bathId, createdAt: c.createdAt, complete: selection.complete, items: selection.items });
+  for (const [bathId, { createdAt, placements }] of results) {
+    const composition = selectMdfBath(placements);
+    if (composition) baths.push({ bathId, createdAt, ...composition });
   }
 
   // Details of every card in scope and of the ledger, plus every live detail of the open orders they belong to and of the
-  // orders named by «весь заказ» (agy r1-3 / codex r1-14): an order's demand includes positions not on any card yet.
+  // orders named by «весь заказ»: an order's demand includes positions not on any card yet.
   const detailIds = new Set<number>(scope.ledgerDetailIds);
-  for (const p of packets.values()) for (const i of p.items) detailIds.add(i.detailId);
-  for (const s of sets.values()) for (const i of [...s.items, ...(s.disabledDetailIds ?? []).map((detailId) => ({ detailId }))]) detailIds.add(i.detailId);
-  for (const b of baths) for (const i of b.items) detailIds.add(i.detailId);
+  for (const card of [...packets.values(), ...sets.values(), ...baths]) for (const i of card.items) detailIds.add(i.detailId);
+  // The legacy board credits a switched off position, so its order is compared too.
+  for (const s of sets.values()) for (const detailId of s.disabledDetailIds) detailIds.add(detailId);
   const orderIds = new Set<number>();
   for (const p of packets.values()) for (const o of p.wholeOrderIds) orderIds.add(o);
   if (detailIds.size) {
@@ -232,7 +241,7 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
     SELECT d.detail_id::text, d.order_id::text, (${OPEN_ORDER}) AS open, COALESCE(d.quantity, 0)::text AS quantity,
       ps.sort_order AS stage, ${mdfDetailSql('smt.name', 'm.material_name')} AS mdf,
       md5(jsonb_build_array(d.width, d.height, d.sheet_material_type_id, smt.thickness_mm,
-        ${mdfDetailSql('smt.name', 'm.material_name')}, d.film_id, d.milling_type_id)::text) AS fingerprint
+        ${mdfDetailSql('smt.name', 'm.material_name')}, d.milling_type_id)::text) AS fingerprint
     FROM order_details d JOIN orders o ON o.order_id = d.order_id
     LEFT JOIN order_statuses os ON os.order_status_id = o.order_status_id
     LEFT JOIN production_statuses ps ON ps.production_status_id = d.production_status_id
@@ -241,12 +250,12 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
     WHERE d.delete_flag = false AND (d.detail_id = ANY($1::bigint[]) OR (d.order_id = ANY($2::bigint[]) AND ${OPEN_ORDER}))`,
   [[...detailIds], [...orderIds]]) : [];
   const allDetailIds = detailRows.map((r) => num(r.detail_id));
-  // R4.5: the latest transition of each detail INTO «Закатан» (codex r1-10 / agy r1-2): a single or batch change
+  // The latest transition of each detail INTO «Закатан»: a single or batch change
   // (the batch writer links details through `changedDetailIds`, not related entities) or a database auto change.
   // An automation caused by an order status change, or an auto change, is a cascade; no transition found — unknown.
-  const laminatedIds = meta.laminated === null ? [] : detailRows.filter((r) => r.stage !== null && num(r.stage) >= meta.laminated!)
-    .map((r) => num(r.detail_id));
-  const laminatedOrders = [...new Set(detailRows.filter((r) => laminatedIds.includes(num(r.detail_id))).map((r) => num(r.order_id)))];
+  const laminatedRows = detailRows.filter((r) => meta.laminated !== null && r.stage !== null && r.stage >= meta.laminated);
+  const laminatedIds = laminatedRows.map((r) => num(r.detail_id));
+  const laminatedOrders = [...new Set(laminatedRows.map((r) => num(r.order_id)))];
   const provenance = new Map((laminatedIds.length ? await q<{ detail_id: string; kind: string }>(`
     WITH transitions AS (
       SELECT re.entity_id AS detail_id, a.created_at, a.audit_id,
@@ -275,35 +284,30 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
       r.closed_at::text, r.close_reason
     FROM order_production_round_details rd JOIN order_production_rounds r USING (order_production_round_id)
     WHERE rd.detail_id = ANY($1::bigint[])`, [allDetailIds]) : [];
-  const details = new Map<number, ShadowDetail>();
+  const details = new Map<number, Mutable<ShadowDetail>>();
   for (const r of detailRows) {
-    const stage = r.stage === null ? null : num(r.stage);
-    details.set(num(r.detail_id), {
-      detailId: num(r.detail_id), orderId: num(r.order_id), orderOpen: r.open, quantity: num(r.quantity), stageRank: stage,
-      laminatedBy: meta.laminated !== null && stage !== null && stage >= meta.laminated ? provenance.get(num(r.detail_id)) ?? 'unknown' : null,
-      fingerprint: r.fingerprint, mdf: r.mdf,
-      rounds: roundRows.filter((x) => x.detail_id === r.detail_id).map((x) => ({ roundId: num(x.round_id), addedAt: iso(x.added_at),
-        closedAt: x.closed_at === null ? null : iso(x.closed_at), closeReason: x.close_reason })),
-    });
+    details.set(num(r.detail_id), { detailId: num(r.detail_id), orderId: num(r.order_id), orderOpen: r.open, quantity: num(r.quantity),
+      stageRank: r.stage, laminatedBy: null, fingerprint: r.fingerprint, mdf: r.mdf, rounds: [] });
+  }
+  for (const id of laminatedIds) details.get(id)!.laminatedBy = provenance.get(id) ?? 'unknown';
+  for (const r of roundRows) {
+    details.get(num(r.detail_id))!.rounds.push({ roundId: num(r.round_id), addedAt: iso(r.added_at),
+      closedAt: r.closed_at === null ? null : iso(r.closed_at), closeReason: r.close_reason });
   }
 
-  const moveRows = await q<{ card_kind: string; card_id: string; target_column: string; audit_id: string | null; at: string }>(`
-    SELECT m.card_kind, m.card_id, m.target_column,
-      (SELECT a.audit_id::text FROM audit_log a WHERE a.entity_type = 'mdf_board_manual_move'
-        AND a.entity_id = m.card_kind || ':' || m.card_id AND a.event IN ('mdf_board.manual_move.created', 'mdf_board.manual_move.updated')
-        ORDER BY a.created_at DESC LIMIT 1) AS audit_id,
-      m.updated_at::text AS at
+  const moveRows = await q<{ card_kind: string; card_id: string; target_column: string; at: string }>(`
+    SELECT m.card_kind, m.card_id, m.target_column, m.updated_at::text AS at
     FROM mdf_board_manual_moves m WHERE m.card_kind IN ('packet', 'bazisCutSet', 'bath')`);
   const manualMoves: ShadowManualMove[] = moveRows.map((r) => ({
     cardKind: r.card_kind as ShadowManualMove['cardKind'], cardId: r.card_kind === 'bath' ? r.card_id.replace(/^cut-result:/, '') : r.card_id,
-    target: r.target_column as ShadowManualMove['target'], auditId: r.audit_id ?? `move:${r.card_kind}:${r.card_id}:${r.at}`, at: iso(r.at),
+    target: r.target_column as ShadowManualMove['target'], at: iso(r.at),
   }));
 
-  const known = scope.knownCards ?? new Set<string>();
+  const withoutFacts = (key: string) => !scope.knownCards.has(key) || scope.absentCards.has(key);
   const facts = await loadShadowFacts(q, scope.cursor, packetIds, [...sets.keys()], {
-    packets: packetIds.filter((id) => !known.has(`packet:${id}`)),
-    sets: [...sets.keys()].filter((id) => !known.has(`bazisCutSet:${id}`)),
-    baths: baths.map((b) => b.bathId).filter((id) => !known.has(`bath:${id}`)),
+    packets: packetIds.filter((id) => withoutFacts(`packet:${id}`)),
+    sets: [...sets.keys()].filter((id) => withoutFacts(`bazisCutSet:${id}`)),
+    baths: baths.map((b) => b.bathId).filter((id) => withoutFacts(`bath:${id}`)),
   });
   return {
     snapshotAt: iso(meta.now), details, packets: [...packets.values()], bazisSets: [...sets.values()], baths, manualMoves, facts,
@@ -312,7 +316,7 @@ export async function loadShadowSnapshot(db: DatabaseClient, scope: ShadowReadSc
 }
 
 const INCOMPATIBLE_BAZIS_FIELDS = ['cutEnabled', 'materialType', 'materialName', 'thicknessMm', 'cutLengthMm', 'cutWidthMm',
-  'finishedLengthMm', 'finishedWidthMm', 'film', 'milling'];
+  'finishedLengthMm', 'finishedWidthMm', 'milling'];
 
 async function loadShadowFacts(
   q: <T extends Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>,
@@ -365,17 +369,20 @@ async function loadShadowFacts(
       WHERE a.event IN ('bazis_cut_set.detail_updated', 'bazis_cut_set.details_added', 'bazis_cut_set.detail_removed')
         AND a.entity_type = 'bazis_cut_set' AND a.entity_id = ANY($2::text[])
         AND (a.created_at > $1::timestamptz OR a.entity_id = ANY($3::text[]))`, [since, setIds, fresh.sets])) {
-      if (r.event !== 'bazis_cut_set.detail_updated') {
-        // A removed row names its order details (the audit's `orderDetailIds` dimension of the removed row, codex r2-6).
+      const differs = (key: string) => !!r.after && key in r.after && JSON.stringify(r.after[key]) !== JSON.stringify(r.before?.[key]);
+      const incompatible = INCOMPATIBLE_BAZIS_FIELDS.some(differs);
+      const quantityChanged = differs('quantity');
+      // A position without an order detail (HDF): an edit of its film or comment changes nothing the set holds.
+      if (r.event === 'bazis_cut_set.detail_updated' && r.detail_id === null && !incompatible && !quantityChanged) continue;
+      if (r.event !== 'bazis_cut_set.detail_updated' || r.detail_id === null) {
+        // A removed row names its order details (the audit's `orderDetailIds` dimension of the removed row).
         facts.push({ kind: 'bazis_composition_changed', factId: `audit:${r.id}`, setId: r.entity_id, at: iso(r.created_at),
           removedDetailIds: r.event === 'bazis_cut_set.detail_removed'
             ? (r.order_detail_ids ?? []).map((d) => Number(d)).filter((d) => Number.isSafeInteger(d) && d > 0) : [] });
         continue;
       }
-      if (r.detail_id === null) continue;
-      const changed = INCOMPATIBLE_BAZIS_FIELDS.some((key) => r.after && key in r.after
-        && JSON.stringify(r.after[key]) !== JSON.stringify(r.before?.[key]));
-      facts.push({ kind: 'bazis_detail_updated', factId: `audit:${r.id}`, setId: r.entity_id, detailId: num(r.detail_id), incompatible: changed, at: iso(r.created_at) });
+      facts.push({ kind: 'bazis_detail_updated', factId: `audit:${r.id}`, setId: r.entity_id, detailId: num(r.detail_id),
+        incompatible, quantityChanged, at: iso(r.created_at) });
     }
   }
   return facts;

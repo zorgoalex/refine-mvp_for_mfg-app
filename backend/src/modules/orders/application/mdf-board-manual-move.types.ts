@@ -4,6 +4,7 @@ import type {
   MdfBoardManualMoveDeleteResponseDto,
   MdfBoardManualMovesResponseDto,
   MdfBoardManualMoveUpsertResponseDto,
+  MdfBoardManualSourceKind,
   MdfBoardManualTargetColumn,
 } from '../dto/mdf-board-manual-move.dto';
 
@@ -16,7 +17,7 @@ export interface UpsertMdfBoardManualMoveCommand {
   sourceToken?: string;
   idempotencyKey?: string;
   currentUser: CurrentUser;
-  cardKind: MdfBoardManualCardKind;
+  cardKind: MdfBoardManualSourceKind;
   cardId: string;
   targetColumn: MdfBoardManualTargetColumn;
   requestId?: string;

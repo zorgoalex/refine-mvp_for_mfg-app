@@ -4,28 +4,50 @@ import type { DatabaseClient, TransactionClient } from '../../../database/databa
 import { PgMdfBoardManualMoveRepository } from './pg-mdf-board-manual-move-repository';
 
 const runtimeMocks = vi.hoisted(() => ({
-  evaluateMdfBoardColumnAutomation: vi.fn(async () => undefined),
-  snapshot: vi.fn(async () => ({cards:[{kind:'packet',id:'packet-1',column:'parsed'}]})),
-  observe: vi.fn(async () => undefined),
-}));
-vi.mock('../../mdf-board/application/mdf-shadow', () => ({ observeMdfShadowCommand: runtimeMocks.observe }));
-vi.mock('../../mdf-board/application/mdf-command-boundary', () => ({
-  requireMdfCommandBoundary: vi.fn(async () => ({ mode: 'legacy',queued: false })),
+  dispatchMdfBoardEvent: vi.fn(async () => undefined),
+  currentColumn: vi.fn(async () => 'parsed'),
 }));
 vi.mock('./mdf-return-snapshot', () => ({
-  returnSourceOwners: vi.fn(async () => [1001]),
-  loadReturnSnapshot: runtimeMocks.snapshot,
+  loadCurrentCardColumn: runtimeMocks.currentColumn,
 }));
 
 vi.mock('../../status-automation/application/status-automation-runtime', () => ({
-  dispatchMdfBoardEvent: runtimeMocks.evaluateMdfBoardColumnAutomation,
+  dispatchMdfBoardEvent: runtimeMocks.dispatchMdfBoardEvent,
 }));
 
 describe('PgMdfBoardManualMoveRepository', () => {
   beforeEach(() => {
-    runtimeMocks.evaluateMdfBoardColumnAutomation.mockClear();
-    runtimeMocks.observe.mockClear();
-    runtimeMocks.snapshot.mockResolvedValue({cards:[{kind:'packet',id:'packet-1',column:'parsed'}]});
+    runtimeMocks.dispatchMdfBoardEvent.mockClear();
+    runtimeMocks.currentColumn.mockResolvedValue('parsed');
+  });
+
+  it('enters the mode fence as a legacy-only writer', async () => {
+    const transaction = vi.fn(async (_handler: unknown, _options?: unknown) => undefined);
+    const repo = new PgMdfBoardManualMoveRepository({ transaction } as unknown as
+      ConstructorParameters<typeof PgMdfBoardManualMoveRepository>[0]);
+    const card = { currentUser: user(), cardId: '1', requestId: 'req-1' };
+    await repo.upsert({ ...card, cardKind: 'packet', targetColumn: 'completed' });
+    await repo.delete({ ...card, cardKind: 'packet' });
+    await repo.delete({ ...card, cardKind: 'order' });
+    expect(transaction.mock.calls.map(call => call[1])).toEqual([
+      { mdf: { writer: 'mdf.manual.upsert', capability: 'legacy-only' } },
+      { mdf: { writer: 'mdf.manual.clear', capability: 'legacy-only' } },
+      { mdf: { writer: 'mdf.manual.clear', capability: 'legacy-only' } },
+    ]);
+  });
+
+  it('deletes an old order row with its audit and without board automation', async () => {
+    const tx = fakeTx([rows(), rows([row({ card_kind: 'order', card_id: '1001' })]), rows(), rows([{ audit_id: 'audit-order' }])]);
+    const query = vi.spyOn(tx, 'query');
+    const result = await new PgMdfBoardManualMoveRepository(fakeDatabase(tx)).delete({
+      currentUser: user(), cardKind: 'order', cardId: '1001', requestId: 'clear',
+    });
+    expect(result).toMatchObject({ deleted: true, auditId: 'audit-order' });
+    expect(tx.texts.some(text => text.includes('DELETE FROM mdf_board_manual_moves'))).toBe(true);
+    const audit = query.mock.calls.find(call => call[0].includes('INSERT INTO audit_log'))?.[1];
+    expect(audit?.[0]).toBe('mdf_board.manual_move.deleted');
+    expect(audit?.[8]).toBe(1001);
+    expect(runtimeMocks.dispatchMdfBoardEvent).not.toHaveBeenCalled();
   });
 
   it('creates a shared move, writes audit, and emits MDF board automation per related order', async () => {
@@ -49,11 +71,7 @@ describe('PgMdfBoardManualMoveRepository', () => {
     expect(result).toMatchObject({ changed: true, auditId: 'audit-1', move: { targetColumn: 'completed' } });
     expect(tx.texts.some((text) => text.includes('INSERT INTO mdf_board_manual_moves'))).toBe(true);
     expect(tx.texts.some((text) => text.includes('INSERT INTO audit_log'))).toBe(true);
-    expect(runtimeMocks.observe).toHaveBeenCalledWith(tx, expect.objectContaining({
-      source: { kind: 'packet', id: 'packet-1' }, actor: user(), requestId: 'req-1',
-    }), { kind: 'manual_move', targetColumn: 'completed', auditId: 'audit-1' });
-    expect(runtimeMocks.observe.mock.invocationCallOrder[0]).toBeLessThan(runtimeMocks.evaluateMdfBoardColumnAutomation.mock.invocationCallOrder[0]);
-    expect(runtimeMocks.evaluateMdfBoardColumnAutomation).toHaveBeenCalledWith(expect.anything(), {
+    expect(runtimeMocks.dispatchMdfBoardEvent).toHaveBeenCalledWith(expect.anything(), {
       source: { kind: 'packet', id: 'packet-1' },
       actor: user(),
       requestId: 'req-1',
@@ -68,7 +86,7 @@ describe('PgMdfBoardManualMoveRepository', () => {
       await new PgMdfBoardManualMoveRepository(fakeDatabase(tx)).upsert({
         currentUser: user(), cardKind: 'packet', cardId: 'packet-1', targetColumn: 'completed', requestId: auditId,
       });
-      const call = runtimeMocks.evaluateMdfBoardColumnAutomation.mock.calls.at(-1) as unknown as [unknown, { sourceIdempotencyKey: string }];
+      const call = runtimeMocks.dispatchMdfBoardEvent.mock.calls.at(-1) as unknown as [unknown, { sourceIdempotencyKey: string }];
       causes.push(call[1].sourceIdempotencyKey);
     }
     expect(causes[0]).not.toBe(causes[1]);
@@ -92,7 +110,7 @@ describe('PgMdfBoardManualMoveRepository', () => {
 
     expect(result).toMatchObject({ changed: false, move: { targetColumn: 'completed' } });
     expect(tx.texts.some((text) => text.includes('INSERT INTO audit_log'))).toBe(false);
-    expect(runtimeMocks.observe).not.toHaveBeenCalled();
+    expect(runtimeMocks.dispatchMdfBoardEvent).not.toHaveBeenCalled();
   });
 
   it('treats missing DELETE as no-op without audit', async () => {
@@ -112,21 +130,24 @@ describe('PgMdfBoardManualMoveRepository', () => {
     expect(result).toMatchObject({ deleted: false });
     expect(tx.texts.some((text) => text.includes('DELETE FROM mdf_board_manual_moves'))).toBe(false);
     expect(tx.texts.some((text) => text.includes('INSERT INTO audit_log'))).toBe(false);
-    expect(runtimeMocks.observe).not.toHaveBeenCalled();
+    expect(runtimeMocks.dispatchMdfBoardEvent).not.toHaveBeenCalled();
   });
 
-  it('observes deletion as visual clear before dispatch, not production return', async () => {
+  it('dispatches deletion once with its own cause', async () => {
     const tx = fakeTx([rows(), rows([row()]), rows(), rows([{ audit_id: 'audit-clear' }])]);
     await new PgMdfBoardManualMoveRepository(fakeDatabase(tx)).delete({
       currentUser: user(), cardKind: 'packet', cardId: 'packet-1', requestId: 'clear',
     });
-    expect(runtimeMocks.observe).toHaveBeenCalledWith(tx, expect.objectContaining({ requestId: 'clear' }),
-      { kind: 'manual_clear', targetColumn: null, auditId: 'audit-clear' });
-    expect(runtimeMocks.observe.mock.invocationCallOrder[0]).toBeLessThan(runtimeMocks.evaluateMdfBoardColumnAutomation.mock.invocationCallOrder[0]);
+    expect(runtimeMocks.dispatchMdfBoardEvent).toHaveBeenCalledExactlyOnceWith(tx, {
+      source: { kind: 'packet', id: 'packet-1' },
+      actor: user(),
+      requestId: 'clear',
+      sourceIdempotencyKey: 'mdf-board:manual-delete:packet:packet-1:audit-clear',
+    });
   });
 
   it('rejects legacy PUT that would cosmetically reopen a completed source', async () => {
-    runtimeMocks.snapshot.mockResolvedValue({cards:[{kind:'packet',id:'packet-1',column:'completed_laminated'}]});
+    runtimeMocks.currentColumn.mockResolvedValue('completed_laminated');
     const tx=fakeTx([rows()]);
     await expect(new PgMdfBoardManualMoveRepository(fakeDatabase(tx)).upsert({
       currentUser:user(),cardKind:'packet',cardId:'packet-1',targetColumn:'parsed',requestId:'return',

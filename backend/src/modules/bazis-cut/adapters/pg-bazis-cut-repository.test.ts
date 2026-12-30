@@ -17,12 +17,6 @@ import {
 } from './pg-bazis-cut-picker';
 import type { BazisCutPickerCriteria } from '../dto/bazis-cut.dto';
 
-// This suite exercises the legacy repository contract. Active ownership and
-// boundary ordering are covered with the real DatabaseService/PG queue suite.
-vi.mock('../../mdf-board/application/mdf-command-boundary', () => ({
-  requireMdfCommandBoundary: vi.fn().mockResolvedValue({ mode: 'legacy',queued: false }),
-}));
-
 const user: CurrentUser = {
   id: '7', username: 'manager', role: 'manager', roleId: 3,
   permissions: ['cut.view', 'cut.manage', 'orders.view'],
@@ -32,12 +26,10 @@ afterEach(() => vi.restoreAllMocks());
 const repositorySource = readFileSync(new URL('./pg-bazis-cut-repository.ts', import.meta.url), 'utf8');
 
 describe('PgBazisCutRepository security and event contract', () => {
-  it('classifies every mutation at transaction entry; unresolved editors cannot bypass active queue ownership', () => {
-    for (const writer of ['create','create-picker']) expect(repositorySource)
-      .toContain(`{ mdf: { writer: 'bazis.${writer}',capability: 'queued' } }`);
-    for (const writer of ['rename','add-details','update-detail','delete-detail','delete-empty']) expect(repositorySource)
+  it('classifies every mutation at transaction entry as a legacy-only writer', () => {
+    for (const writer of ['create','create-picker','rename','add-details','update-detail','delete-detail','delete-empty']) expect(repositorySource)
       .toContain(`{ mdf: { writer: 'bazis.${writer}',capability: 'legacy-only' } }`);
-    expect(repositorySource).toContain('if (!boundary.queued) await evaluateBazisCutSetMachineFilesPresentAutomation');
+    expect(repositorySource).not.toContain("capability: 'queued'");
   });
   it('builds the backend-owned set name from its generated id', () => {
     expect(buildBazisCutSetName(42)).toBe('БР-42');
@@ -58,8 +50,8 @@ describe('PgBazisCutRepository security and event contract', () => {
   });
 
   it('emits the MDF machine-files automation event from visible Basis-cut cards', () => {
-    expect(repositorySource).toContain('evaluateMdfOrderMachineFilesPresentAutomation');
-    expect(repositorySource).toContain('orderIds: set.details.map((detail) => detail.sourceOrderId)');
+    expect(repositorySource).toContain('dispatchMdfBoardEvent(tx, {');
+    expect(repositorySource).toContain("source: { kind: 'bazisCutSet', id: String(set.bazisCutSetId) }");
     expect(repositorySource).toContain('bazis-cut-set:${set.bazisCutSetId}:version-${set.version}:${eventSource}:machine-files');
     expect(repositorySource).toContain("evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'created')");
     expect(repositorySource).toContain("evaluateBazisCutSetMachineFilesPresentAutomation(tx, command.currentUser, command.requestId, set, 'details-added')");

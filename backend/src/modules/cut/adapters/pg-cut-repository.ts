@@ -192,7 +192,7 @@ import {
   CutStaleVersionError,
 } from '../errors/cut.errors';
 import type { LabelCustomExpressionScalar } from '../../labels/application/label-custom-field-expression';
-import { dispatchMdfBoardEvent, evaluateMdfOrderMachineFilesPresentAutomation } from '../../status-automation/application/status-automation-runtime';
+import { dispatchMdfBoardEvent } from '../../status-automation/application/status-automation-runtime';
 
 const AUDIT_SOURCE = 'backend-cut-command';
 const MANUAL_SVG_CHAT_ID = 'erp-manual-svg-upload';
@@ -1814,9 +1814,8 @@ export class PgCutRepository implements CutRepositoryPort {
         requestId,
       });
 
-      await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
+      await dispatchMdfBoardEvent(tx, {
         source: { kind: 'packet', id: packet.packet_id },
-        orderIds,
         actor: command.currentUser,
         requestId,
         sourceIdempotencyKey: `cnc-manual-svg:${packet.packet_id}:source-${packet.source_version}:machine-files`,
@@ -7396,9 +7395,8 @@ async function createForcedMdfBoardPacket(
     ],
   );
   if (input.cardKind === 'machine_file') {
-    await evaluateMdfOrderMachineFilesPresentAutomation(tx, {
+    await dispatchMdfBoardEvent(tx, {
       source: { kind: 'packet', id: existing.packet_id },
-      orderIds,
       actor: input.currentUser,
       requestId: input.requestId,
       sourceIdempotencyKey: eventKey,

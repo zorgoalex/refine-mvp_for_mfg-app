@@ -633,50 +633,10 @@ export class CncTelegramController {
   }
 }
 
-export function parseStructuredIngest(
-  body: unknown,
-  idempotencyKey: string,
-): CncTelegramStructuredIngestDto {
-  const parsed = ingestSchema.safeParse(body);
+function parseBody<S extends z.ZodTypeAny>(schema: S, body: unknown, message: string): z.output<S> {
+  const parsed = schema.safeParse(body);
   if (!parsed.success) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Invalid CNC Telegram packet payload', {
-      issues: parsed.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
-  }
-  return { ...parsed.data, idempotencyKey };
-}
-
-export function parseManualSvgUpload(
-  body: unknown,
-  idempotencyKey: string,
-): CncTelegramManualSvgUploadDto {
-  const parsed = manualSvgUploadSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Invalid manual SVG upload payload', {
-      issues: parsed.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
-  }
-  if (parsed.data.validationMode !== 'lenient' && parsed.data.cutLayout.status !== 'valid') {
-    throw new ApiError(422, 'MANUAL_SVG_INVALID_LAYOUT', 'Manual SVG upload requires a valid parsed layout', {
-      reasons: parsed.data.cutLayout.reasons,
-    });
-  }
-  const selectedOrderIds = Array.from(new Set(parsed.data.selectedOrderIds)).sort((a, b) => a - b);
-  return { ...parsed.data, selectedOrderIds, idempotencyKey };
-}
-
-export function parseManualSvgCommentPreset(
-  body: unknown,
-): CreateCncTelegramManualSvgCommentPresetDto {
-  const parsed = commentPresetSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Invalid manual SVG comment preset payload', {
+    throw new ApiError(422, 'VALIDATION_ERROR', message, {
       issues: parsed.error.issues.map((issue) => ({
         path: issue.path.join('.'),
         message: issue.message,
@@ -686,17 +646,30 @@ export function parseManualSvgCommentPreset(
   return parsed.data;
 }
 
+export function parseStructuredIngest(
+  body: unknown,
+  idempotencyKey: string,
+): CncTelegramStructuredIngestDto {
+  return { ...parseBody(ingestSchema, body, 'Invalid CNC Telegram packet payload'), idempotencyKey };
+}
+
+export function parseManualSvgUpload(
+  body: unknown,
+  idempotencyKey: string,
+): CncTelegramManualSvgUploadDto {
+  const dto = parseBody(manualSvgUploadSchema, body, 'Invalid manual SVG upload payload');
+  const selectedOrderIds = Array.from(new Set(dto.selectedOrderIds)).sort((a, b) => a - b);
+  return { ...dto, selectedOrderIds, idempotencyKey };
+}
+
+export function parseManualSvgCommentPreset(
+  body: unknown,
+): CreateCncTelegramManualSvgCommentPresetDto {
+  return parseBody(commentPresetSchema, body, 'Invalid manual SVG comment preset payload');
+}
+
 export function parseAutoCutStatusConfigure(body: unknown): boolean {
-  const parsed = autoCutStatusConfigureSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Invalid CNC auto-cut status setting', {
-      issues: parsed.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
-  }
-  return parsed.data.enabled;
+  return parseBody(autoCutStatusConfigureSchema, body, 'Invalid CNC auto-cut status setting').enabled;
 }
 
 export function parseIdempotencyKey(value: string | string[] | undefined): string {
@@ -714,16 +687,7 @@ export function parseMdfHistoryOrderSearch(query: Record<string, unknown>): {
   query: string;
   limit: number;
 } {
-  const parsed = mdfHistoryOrderSearchSchema.safeParse(query);
-  if (!parsed.success) {
-    throw new ApiError(422, 'VALIDATION_ERROR', 'Некорректный поиск по истории МДФ-доски', {
-      issues: parsed.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
-  }
-  return parsed.data;
+  return parseBody(mdfHistoryOrderSearchSchema, query, 'Некорректный поиск по истории МДФ-доски');
 }
 
 export function parseMdfHistoryQuery(query: Record<string, unknown>): { date?: string } {

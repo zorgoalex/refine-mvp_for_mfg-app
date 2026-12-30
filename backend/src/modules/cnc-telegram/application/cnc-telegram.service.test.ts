@@ -16,7 +16,6 @@ describe('CncTelegramService', () => {
       listToday: vi.fn(),
       listOriginalBoard,
       listOrderCuttingSequences: vi.fn(),
-      ingest: vi.fn(),
       manualSvgUpload: vi.fn(),
       listManualSvgCommentPresets: vi.fn(),
       createManualSvgCommentPreset: vi.fn(),
@@ -42,9 +41,6 @@ describe('CncTelegramService', () => {
           throw new Error('unused');
         },
         async listOrderCuttingSequences() {
-          throw new Error('unused');
-        },
-        async ingest() {
           throw new Error('unused');
         },
         async manualSvgUpload() {
@@ -75,8 +71,7 @@ describe('CncTelegramService', () => {
 
   it('requires cut.manage for structured ingest and records denied audit', async () => {
     const deniedAudit = {
-      recordIngestDenied: vi.fn().mockResolvedValue(undefined),
-      recordAutoCutStatusConfigureDenied: vi.fn().mockResolvedValue(undefined),
+      recordDenied: vi.fn().mockResolvedValue(undefined),
     };
     const service = new CncTelegramService({
       packets: {
@@ -88,9 +83,6 @@ describe('CncTelegramService', () => {
         },
         async listOrderCuttingSequences() {
           throw new Error('unused');
-        },
-        async ingest() {
-          throw new Error('repository must not be called');
         },
         async manualSvgUpload() {
           throw new Error('unused');
@@ -118,7 +110,7 @@ describe('CncTelegramService', () => {
       code: 'PERMISSION_DENIED',
       statusCode: 403,
     });
-    expect(deniedAudit.recordIngestDenied).toHaveBeenCalledWith(
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(
       expect.objectContaining({
         event: 'cnc.telegram_packet.ingest_denied',
         externalPacketKey: 'packet-1',
@@ -135,17 +127,14 @@ describe('CncTelegramService', () => {
     code,
     reason,
   ) => {
-    const ingest = vi.fn();
     const deniedAudit = {
-      recordIngestDenied: vi.fn().mockResolvedValue(undefined),
-      recordAutoCutStatusConfigureDenied: vi.fn().mockResolvedValue(undefined),
+      recordDenied: vi.fn().mockResolvedValue(undefined),
     };
     const service = new CncTelegramService({
       packets: {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest,
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -160,9 +149,8 @@ describe('CncTelegramService', () => {
       dto: ingestDto(),
       requestId: 'request-background-ingest',
     })).rejects.toMatchObject({ code, statusCode: 503 });
-    expect(ingest).not.toHaveBeenCalled();
-    expect(deniedAudit.recordIngestDenied).toHaveBeenCalledWith(
-      expect.objectContaining({ reason }),
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'cnc.telegram_packet.ingest_denied', reason }),
     );
   });
 
@@ -177,9 +165,6 @@ describe('CncTelegramService', () => {
         },
         async listOrderCuttingSequences() {
           throw new Error('repository must not be called');
-        },
-        async ingest() {
-          throw new Error('unused');
         },
         async manualSvgUpload() {
           throw new Error('unused');
@@ -235,7 +220,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -250,10 +234,33 @@ describe('CncTelegramService', () => {
     expect(() => service.assertCanViewMedia(user(['cut.view']))).not.toThrow();
   });
 
+  it('requires cut.manage for a new comment preset and audits denial', async () => {
+    const deniedAudit = {
+      recordDenied: vi.fn().mockResolvedValue(undefined),
+    };
+    const createManualSvgCommentPreset = vi.fn();
+    const service = new CncTelegramService({
+      packets: { createManualSvgCommentPreset } as never,
+      deniedAudit,
+    });
+
+    await expect(service.createManualSvgCommentPreset({
+      currentUser: user(['cut.view']),
+      requestId: 'request-denied',
+    } as never)).rejects.toMatchObject({ code: 'PERMISSION_DENIED', statusCode: 403 });
+
+    expect(createManualSvgCommentPreset).not.toHaveBeenCalled();
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'cnc.manual_svg_comment_preset.create_denied',
+        requiredPermissions: ['cut.manage'],
+      }),
+    );
+  });
+
   it('requires status_automation.manage for auto-cut status and audits denial', async () => {
     const deniedAudit = {
-      recordIngestDenied: vi.fn().mockResolvedValue(undefined),
-      recordAutoCutStatusConfigureDenied: vi.fn().mockResolvedValue(undefined),
+      recordDenied: vi.fn().mockResolvedValue(undefined),
     };
     const configureAutoCutStatus = vi.fn();
     const service = new CncTelegramService({
@@ -261,7 +268,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -278,7 +284,7 @@ describe('CncTelegramService', () => {
     })).rejects.toMatchObject({ code: 'PERMISSION_DENIED', statusCode: 403 });
 
     expect(configureAutoCutStatus).not.toHaveBeenCalled();
-    expect(deniedAudit.recordAutoCutStatusConfigureDenied).toHaveBeenCalledWith(
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(
       expect.objectContaining({
         event: 'cnc.telegram_packet.auto_cut_status_configure_denied',
         requiredPermissions: ['status_automation.manage'],
@@ -303,7 +309,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload: vi.fn(),
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -323,8 +328,7 @@ describe('CncTelegramService', () => {
 
   it('requires cut.manage for manual SVG upload and records denied audit', async () => {
     const deniedAudit = {
-      recordIngestDenied: vi.fn().mockResolvedValue(undefined),
-      recordAutoCutStatusConfigureDenied: vi.fn().mockResolvedValue(undefined),
+      recordDenied: vi.fn().mockResolvedValue(undefined),
     };
     const manualSvgUpload = vi.fn();
     const service = new CncTelegramService({
@@ -332,7 +336,6 @@ describe('CncTelegramService', () => {
         listToday: vi.fn(),
         listOriginalBoard: vi.fn(),
         listOrderCuttingSequences: vi.fn(),
-        ingest: vi.fn(),
         manualSvgUpload,
         listManualSvgCommentPresets: vi.fn(),
         createManualSvgCommentPreset: vi.fn(),
@@ -352,7 +355,7 @@ describe('CncTelegramService', () => {
       statusCode: 403,
     });
     expect(manualSvgUpload).not.toHaveBeenCalled();
-    expect(deniedAudit.recordIngestDenied).toHaveBeenCalledWith(
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(
       expect.objectContaining({
         event: 'cnc.manual_svg_upload.denied',
         externalPacketKey: 'a'.repeat(64),
@@ -408,7 +411,6 @@ function packetPorts(overrides: Record<string, unknown> = {}) {
     listToday: vi.fn(),
     listOriginalBoard: vi.fn(),
     listOrderCuttingSequences: vi.fn(),
-    ingest: vi.fn(),
     manualSvgUpload: vi.fn(),
     listManualSvgCommentPresets: vi.fn(),
     createManualSvgCommentPreset: vi.fn(),

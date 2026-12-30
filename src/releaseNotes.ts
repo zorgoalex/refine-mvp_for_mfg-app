@@ -29,7 +29,15 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
-    version: APP_VERSION, date: "2026-12-29", title: "Номера позиций в файлах заказа для WhatsApp",
+    version: APP_VERSION, date: "2026-12-30", title: "Доска МДФ: подготовка нового учёта",
+    services: ["ERP"], repositories: ["repo_erp"],
+    changed: [
+      "Доска МДФ: внутренняя подготовка нового учёта распила и закатки. Экраны, числа на карточках, права и статусы не меняются.",
+      "Убраны части прежнего расчёта доски МДФ и автозагрузка файлов ЧПУ из чата, которые не использовались.",
+    ],
+  },
+  {
+    version: "0.6.13", date: "2026-12-29", title: "Номера позиций в файлах заказа для WhatsApp",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: [
       "Excel, PDF и картинка заказа, которые отправляются в WhatsApp, показывают номера позиций из заказа. Раньше строки нумеровались подряд, и после удаления позиций или группировки по плёнке номера не совпадали с карточкой заказа.",

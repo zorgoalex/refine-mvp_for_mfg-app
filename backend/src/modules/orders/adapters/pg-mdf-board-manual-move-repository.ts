@@ -1,18 +1,13 @@
 import type { QueryResultRow } from 'pg';
 import { ApiError } from '../../../common/errors/api-error';
-import { loadReturnSnapshot, returnSourceOwners } from './mdf-return-snapshot';
+import { isBackwardMove } from '../domain/mdf-production-return';
+import { loadCurrentCardColumn } from './mdf-return-snapshot';
 import { auditService } from '../../../common/audit/audit.service';
 import type { AuditRelatedEntity } from '../../../common/audit/audit-event.types';
 import { DatabaseService } from '../../../database/database.service';
 import type { TransactionClient } from '../../../database/database.types';
-import { observeMdfShadowCommand } from '../../mdf-board/application/mdf-shadow';
-import { requireMdfCommandBoundary } from '../../mdf-board/application/mdf-command-boundary';
-import { executeMdfManualCommand } from '../../mdf-board/adapters/mdf-manual-command';
-import type { MdfBoardEventInput } from '../../status-automation/application/mdf-board-event.types';
-import {
-  dispatchMdfBoardEvent,
-  type MdfBoardColumnAutomationInput,
-} from '../../status-automation/application/status-automation-runtime';
+import type { MdfBoardEventInput, MdfBoardEventType } from '../../status-automation/application/mdf-board-event.types';
+import { dispatchMdfBoardEvent } from '../../status-automation/application/status-automation-runtime';
 import type {
   DeleteMdfBoardManualMoveCommand,
   ListMdfBoardManualMovesCommand,
@@ -24,9 +19,20 @@ import type {
   MdfBoardManualMoveDto,
   MdfBoardManualMovesResponseDto,
   MdfBoardManualMoveUpsertResponseDto,
+  MdfBoardManualSourceKind,
 } from '../dto/mdf-board-manual-move.dto';
 
 const SOURCE = 'backend-mdf-board-manual-move-command';
+const MOVE_COLUMNS = `
+  card_kind,
+  card_id,
+  target_column,
+  version,
+  created_at,
+  created_by_user_id,
+  updated_at,
+  updated_by_user_id
+`;
 
 interface MdfBoardManualMoveRow extends QueryResultRow {
   card_kind: MdfBoardManualMoveDto['cardKind'];
@@ -45,15 +51,7 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
   async list(_command: ListMdfBoardManualMovesCommand): Promise<MdfBoardManualMovesResponseDto> {
     const result = await this.database.query<MdfBoardManualMoveRow>(
       `
-      SELECT
-        card_kind,
-        card_id,
-        target_column,
-        version,
-        created_at,
-        created_by_user_id,
-        updated_at,
-        updated_by_user_id
+      SELECT ${MOVE_COLUMNS}
       FROM mdf_board_manual_moves
       ORDER BY updated_at DESC, move_id DESC
       `,
@@ -65,41 +63,15 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
   }
 
   async upsert(command: UpsertMdfBoardManualMoveCommand): Promise<MdfBoardManualMoveUpsertResponseDto> {
-    const mdf = { writer: 'mdf.manual.upsert',capability: command.cardKind === 'order' ? 'legacy-only' : 'queued' } as const;
+    const mdf = { writer: 'mdf.manual.upsert',capability: 'legacy-only' } as const;
     return this.database.transaction(async (tx) => {
-      if ((await requireMdfCommandBoundary(tx,mdf)).queued) return executeMdfManualCommand(tx,command);
       await setSessionUser(tx, command.currentUser.id);
-      if (command.cardKind !== 'order') {
-        await tx.query('SET LOCAL jit=off');
-        const source = { kind: command.cardKind, id: command.cardId };
-        let card: {column:string} | undefined;
-        try {
-          const owners = await returnSourceOwners(tx, source.kind, source.id);
-          const snapshot = await loadReturnSnapshot(tx, source, owners);
-          card = snapshot.cards.find(c => c.kind === source.kind && c.id === source.id);
-        } catch (error) {
-          if (!(error instanceof ApiError) || error.code !== 'MDF_RETURN_UNRESOLVED') throw error;
-          // A completely unlinked card cannot auto-complete from ERP details. Preserve its
-          // existing forward/manual workflow without weakening the correction endpoint.
-          const unresolved=await tx.query<{column:string}>(`WITH source AS (
-            SELECT 'packet' AS kind,packet_id::text AS id,
-              CASE WHEN completion_status='completed' OR thumbs_up=true THEN 'completed' ELSE 'parsed' END AS automatic
-              FROM cnc_telegram_packets WHERE $1='packet' AND packet_id::text=$2
-            UNION ALL SELECT 'bazisCutSet',bazis_cut_set_id::text,'parsed' FROM bazis_cut_sets
-              WHERE $1='bazisCutSet' AND bazis_cut_set_id::text=$2
-            UNION ALL SELECT 'bath','cut-result:' || cut_result_id::text,'baths' FROM cut_result
-              WHERE $1='bath' AND ('cut-result:' || cut_result_id::text)=$2)
-            SELECT COALESCE(m.target_column,s.automatic) AS column FROM source s LEFT JOIN mdf_board_manual_moves m
-              ON m.card_kind=s.kind AND m.card_id=s.id`,[source.kind,source.id]);
-          card=unresolved.rows[0];
-        }
-        if (!card) throw new ApiError(422, 'MDF_RETURN_SOURCE_UNAVAILABLE', 'Карточка не найдена');
-        const sequence = source.kind === 'bath'
-          ? ['baths', 'baths_ready', 'baths_laminated', 'completed_baths']
-          : ['parsed', 'completed', 'completed_laminated'];
-        if (sequence.indexOf(command.targetColumn) < sequence.indexOf(card.column)) {
-          throw new ApiError(409, 'MDF_RETURN_CONFIRMATION_REQUIRED', 'Возврат требует предпросмотра и подтверждения изменения производственных данных');
-        }
+      await tx.query('SET LOCAL jit=off');
+      const source = { kind: command.cardKind, id: command.cardId };
+      const column = await loadCurrentCardColumn(tx, source);
+      if (!column) throw new ApiError(422, 'MDF_RETURN_SOURCE_UNAVAILABLE', 'Карточка не найдена');
+      if (isBackwardMove(source.kind, column, command.targetColumn)) {
+        throw new ApiError(409, 'MDF_RETURN_CONFIRMATION_REQUIRED', 'Возврат требует предпросмотра и подтверждения изменения производственных данных');
       }
       const current = await loadMoveForUpdate(tx, command.cardKind, command.cardId);
       if (current && current.targetColumn === command.targetColumn) {
@@ -124,7 +96,7 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
         actorRole: command.currentUser.role,
         requestId: command.requestId ?? 'mdf-board-manual-move',
         source: SOURCE,
-        relatedOrderId: relatedOrderId(command.cardKind, command.cardId),
+        relatedOrderId: null,
         statusField: 'target_column',
         statusCode: command.targetColumn,
         before: current ? auditShape(current) : null,
@@ -144,20 +116,17 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
         }),
         relatedEntities: relatedEntities(command.cardKind, command.cardId, relatedOrderIds),
       });
-      if (command.cardKind !== 'order') {
-        if (command.cardKind === 'packet' && ['completed', 'completed_laminated'].includes(command.targetColumn)) {
-          await tx.query(`UPDATE cnc_telegram_packets SET mdf_completion_returned=false
-            WHERE packet_id::text=$1 AND mdf_completion_returned=true`, [command.cardId]);
-        }
-        const event: MdfBoardEventInput = {
-          source: { kind: command.cardKind, id: command.cardId },
-          actor: command.currentUser,
-          requestId: command.requestId ?? 'mdf-board-manual-move',
-          sourceIdempotencyKey: `mdf-board:manual:${command.cardKind}:${command.cardId}:version-${saved.version}:${command.targetColumn}:audit-${auditId}`,
-        };
-        await observeMdfShadowCommand(tx, event, { kind: 'manual_move', targetColumn: command.targetColumn, auditId });
-        await dispatchMdfBoardEvent(tx, event);
+      if (command.cardKind === 'packet' && ['completed', 'completed_laminated'].includes(command.targetColumn)) {
+        await tx.query(`UPDATE cnc_telegram_packets SET mdf_completion_returned=false
+          WHERE packet_id::text=$1 AND mdf_completion_returned=true`, [command.cardId]);
       }
+      const event: MdfBoardEventInput = {
+        source: { kind: command.cardKind, id: command.cardId },
+        actor: command.currentUser,
+        requestId: command.requestId ?? 'mdf-board-manual-move',
+        sourceIdempotencyKey: `mdf-board:manual:${command.cardKind}:${command.cardId}:version-${saved.version}:${command.targetColumn}:audit-${auditId}`,
+      };
+      await dispatchMdfBoardEvent(tx, event);
       return {
         generatedAt: new Date().toISOString(),
         changed: true,
@@ -168,9 +137,8 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
   }
 
   async delete(command: DeleteMdfBoardManualMoveCommand): Promise<MdfBoardManualMoveDeleteResponseDto> {
-    const mdf = { writer: 'mdf.manual.clear',capability: command.cardKind === 'order' ? 'legacy-only' : 'queued' } as const;
+    const mdf = { writer: 'mdf.manual.clear',capability: 'legacy-only' } as const;
     return this.database.transaction(async (tx) => {
-      if ((await requireMdfCommandBoundary(tx,mdf)).queued) return executeMdfManualCommand(tx,command);
       await setSessionUser(tx, command.currentUser.id);
       const current = await loadMoveForUpdate(tx, command.cardKind, command.cardId);
       if (!current) {
@@ -223,7 +191,6 @@ export class PgMdfBoardManualMoveRepository implements MdfBoardManualMoveReposit
           requestId: command.requestId ?? 'mdf-board-manual-move',
           sourceIdempotencyKey: `mdf-board:manual-delete:${command.cardKind}:${command.cardId}:${auditId}`,
         };
-        await observeMdfShadowCommand(tx, event, { kind: 'manual_clear', targetColumn: null, auditId });
         await dispatchMdfBoardEvent(tx, event);
       }
       return {
@@ -244,15 +211,7 @@ async function loadMoveForUpdate(
 ): Promise<MdfBoardManualMoveDto | null> {
   const result = await tx.query<MdfBoardManualMoveRow>(
     `
-    SELECT
-      card_kind,
-      card_id,
-      target_column,
-      version,
-      created_at,
-      created_by_user_id,
-      updated_at,
-      updated_by_user_id
+    SELECT ${MOVE_COLUMNS}
     FROM mdf_board_manual_moves
     WHERE card_kind = $1
       AND card_id = $2
@@ -278,15 +237,7 @@ async function insertMove(
       updated_by_user_id
     )
     VALUES ($1, $2, $3, $4, $4)
-    RETURNING
-      card_kind,
-      card_id,
-      target_column,
-      version,
-      created_at,
-      created_by_user_id,
-      updated_at,
-      updated_by_user_id
+    RETURNING ${MOVE_COLUMNS}
     `,
     [command.cardKind, command.cardId, command.targetColumn, actorUserId],
   );
@@ -307,15 +258,7 @@ async function updateMove(
         updated_at = now()
     WHERE card_kind = $1
       AND card_id = $2
-    RETURNING
-      card_kind,
-      card_id,
-      target_column,
-      version,
-      created_at,
-      created_by_user_id,
-      updated_at,
-      updated_by_user_id
+    RETURNING ${MOVE_COLUMNS}
     `,
     [command.cardKind, command.cardId, command.targetColumn, actorUserId],
   );
@@ -386,7 +329,7 @@ function manualMoveEntityId(cardKind: MdfBoardManualMoveDto['cardKind'], cardId:
 
 function statusAutomationEventTypeForTargetColumn(
   targetColumn: MdfBoardManualMoveDto['targetColumn'],
-): MdfBoardColumnAutomationInput['eventType'] | null {
+): MdfBoardEventType | null {
   switch (targetColumn) {
     case 'completed':
       return 'mdf.board.completed';
@@ -403,14 +346,10 @@ function statusAutomationEventTypeForTargetColumn(
 
 async function loadRelatedOrderIds(
   tx: TransactionClient,
-  cardKind: MdfBoardManualMoveDto['cardKind'],
+  cardKind: MdfBoardManualSourceKind,
   cardId: string,
 ): Promise<number[]> {
   switch (cardKind) {
-    case 'order': {
-      const orderId = relatedOrderId(cardKind, cardId);
-      return orderId === null ? [] : [orderId];
-    }
     case 'packet':
       return loadPacketOrderIds(tx, cardId);
     case 'bazisCutSet':

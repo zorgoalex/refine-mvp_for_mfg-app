@@ -5,7 +5,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { BackendEnv } from '../config/env.validation';
 import type { PerformanceQueryTelemetryService } from '../performance/performance-query-telemetry.service';
 import { requireMdfCommandBoundary } from '../modules/mdf-board/application/mdf-command-boundary';
-import { MdfJobRunner } from '../modules/mdf-board/application/mdf-job-runner';
 import { DatabaseService } from './database.service';
 
 describe.skipIf(process.env.MDF_ENGINE_INTEGRATION !== '1')('MDF command/cutover PostgreSQL serialization', () => {
@@ -95,12 +94,12 @@ describe.skipIf(process.env.MDF_ENGINE_INTEGRATION !== '1')('MDF command/cutover
     expect((await control.query('SELECT * FROM command_effect')).rows).toEqual([]);
   });
 
-  it('queue also sees read_only after a waiting cutover, with a stricter pool default', async () => {
+  it('a waiting command also sees a later switch to read_only, with a stricter pool default', async () => {
     await control.query("UPDATE mdf_engine_state SET mode='active'; BEGIN");
     await control.query(`SELECT pg_advisory_xact_lock(${fence})`);
     await control.query("UPDATE mdf_engine_state SET mode='read_only'");
     const handler = vi.fn();
-    const outcome = new MdfJobRunner(database, handler).processOne()
+    const outcome = database.transaction(handler, { mdf: writer })
       .then(value => ({ value }), error => ({ error }));
     try {
       await vi.waitFor(async () => {
@@ -109,8 +108,7 @@ describe.skipIf(process.env.MDF_ENGINE_INTEGRATION !== '1')('MDF command/cutover
           WHERE application_name=$1 AND wait_event='advisory'`, [name])).rows).toHaveLength(1);
       }, { timeout: 2000, interval: 20 });
       await control.query('COMMIT');
-      // No job table in this fixture: any stale active read would also fail SQL.
-      expect(await outcome).toEqual({ value: { status: 'disabled' } });
+      expect(await outcome).toMatchObject({ error: { code: 'MDF_ENGINE_READ_ONLY' } });
       expect(handler).not.toHaveBeenCalled();
     } finally { await control.query('ROLLBACK'); await outcome; }
   });

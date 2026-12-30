@@ -40,8 +40,6 @@ vi.mock('../../../common/audit/audit.service', () => ({
 
 import {
   evaluateAllStatusAutomationRulesForOrder,
-  evaluateMdfBoardColumnAutomation,
-  evaluateMdfOrderMachineFilesPresentAutomation,
   evaluateStatusAutomation,
   dispatchMdfBoardEvent,
   evaluateProductionCompositionAutomation,
@@ -52,10 +50,9 @@ describe('evaluateStatusAutomation', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv('BACKEND_STATUS_AUTOMATION', 'true');
-    // These mocks cover the legacy action path. Pinned execution and shadow
-    // intake have separate integration suites; deployed env must not select them.
+    // These mocks cover the legacy action path. Pinned execution
+    // has a separate suite; deployed env must not select it.
     vi.stubEnv('BACKEND_MDF_PINNED_DISPATCH', 'false');
-    vi.stubEnv('BACKEND_MDF_SHADOW_INTAKE', 'false');
     mocks.record.mockResolvedValue('automation-audit-id');
     mocks.loadOrderAutomationState.mockResolvedValue(makeState());
     mocks.listEnabledRulesForManualRefresh.mockResolvedValue([]);
@@ -461,9 +458,8 @@ describe('evaluateStatusAutomation', () => {
       auditId: 'command-audit-id',
     });
 
-    await evaluateMdfOrderMachineFilesPresentAutomation(tx(), {
+    await dispatchMdfBoardEvent(tx(), {
       source: { kind: 'packet', id: 'card-1' },
-      orderIds: [200, null, 100, 100, 0],
       actor: currentUser(),
       requestId: 'request-2',
       sourceIdempotencyKey: 'cnc-card-1',
@@ -494,10 +490,8 @@ describe('evaluateStatusAutomation', () => {
       auditId: 'command-audit-id',
     });
 
-    await evaluateMdfBoardColumnAutomation(tx(), {
+    await dispatchMdfBoardEvent(tx(), {
       source: { kind: 'bath', id: 'cut-result:1' },
-      eventType: 'mdf.board.baths_ready',
-      orderIds: [300, 100, 300, null],
       actor: currentUser(),
       requestId: 'request-3',
       sourceIdempotencyKey: 'bath-card-1',

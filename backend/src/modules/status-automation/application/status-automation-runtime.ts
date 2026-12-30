@@ -12,7 +12,6 @@ import {
 } from '../../production-actions/adapters/pg-production-action-repository';
 import { ProductionActionStatusNotFoundError } from '../../production-actions/errors/production-action.errors';
 import { loadMdfBoardEvents } from '../adapters/pg-mdf-board-event-repository';
-import { markMdfShadowSource } from '../../mdf-board/application/mdf-shadow';
 import { isMdfBoardEvent, type MdfBoardDetailScope, type MdfBoardEventInput, type MdfBoardResolvedEvent } from './mdf-board-event.types';
 import { snapshotPinnedMdfBatch, type MdfAutomationRulePin, type PinnedMdfAutomationInput } from './mdf-pinned-batch';
 import {
@@ -30,19 +29,6 @@ import type {
   StatusAutomationEventType,
   StatusAutomationRule,
 } from './status-automation.types';
-
-export interface MdfOrderMachineFilesPresentAutomationInput extends MdfBoardEventInput {
-  /** Legacy audit hint only. Membership is always resolved from source. */
-  orderIds?: Iterable<number | null | undefined>;
-}
-
-export interface MdfBoardColumnAutomationInput extends MdfBoardEventInput {
-  eventType: Extract<
-    StatusAutomationEvent['eventType'],
-    'mdf.board.completed' | 'mdf.board.baths' | 'mdf.board.baths_ready' | 'mdf.board.baths_laminated'
-  >;
-  orderIds?: Iterable<number | null | undefined>;
-}
 
 // Only the server resolver can attach a scope. A generic event cannot opt into
 // an all-order MDF action by supplying an event name or fabricated detail IDs.
@@ -446,24 +432,9 @@ async function evaluateAllRulesForOrderInPass(
   return summary;
 }
 
-export async function evaluateMdfOrderMachineFilesPresentAutomation(
-  tx: TransactionClient,
-  input: MdfOrderMachineFilesPresentAutomationInput,
-): Promise<void> {
-  await dispatchMdfBoardEvent(tx, input);
-}
-
-export async function evaluateMdfBoardColumnAutomation(
-  tx: TransactionClient,
-  input: MdfBoardColumnAutomationInput,
-): Promise<void> {
-  await dispatchMdfBoardEvent(tx, input);
-}
-
 /** Single internal API for all five MDF events. Never called from board GET. */
 export async function dispatchMdfBoardEvent(tx: TransactionClient, input: MdfBoardEventInput): Promise<void> {
   if (pinnedRules.has(tx)) throw new Error('MDF_PINNED_LEGACY_DISPATCH_FORBIDDEN');
-  if (input.source) markMdfShadowSource(tx, input);
   if (!isStatusAutomationEnabled() || !input.source) return;
   const usePins = process.env.BACKEND_MDF_PINNED_DISPATCH === 'true';
   let pins = liveMdfPins.get(tx);

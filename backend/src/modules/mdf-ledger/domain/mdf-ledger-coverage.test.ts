@@ -1,76 +1,58 @@
 import { describe, expect, it } from 'vitest';
-import { activeWholeOrderQty, computeCoverage, wholeOrderSupplyQty } from './mdf-ledger-coverage';
-import { balance } from './mdf-ledger.test-helpers';
+import { computeCoverage } from './mdf-ledger-coverage';
+import { row } from './mdf-ledger.test-helpers';
+import { detailTotals, type MdfProgressRow } from './mdf-ledger-types';
 
-const laminated = (detailId: number, doneQty: number) => balance({ detailId, doneQty, cardKind: 'bath', cardId: 'B', stage: 'laminated' });
+const cut = (cardId: string, qty: number) => row({ cardId, detailId: 1, qty });
+const lam = (qty: number, roundId: number | null = null) => row({ cardKind: 'bath', cardId: '8', kind: 'laminated', detailId: 1, qty, roundId });
+const whole = (cardId: string, qty: number) => row({ cardId, kind: 'cut_whole_order', detailId: 1, qty });
+const coverage = (required: number, rows: MdfProgressRow[], detailStageReached = false) =>
+  computeCoverage({ required, ...(detailTotals(rows).get(1) ?? { cut: 0, laminated: 0 }), detailStageReached });
 
-describe('computeCoverage — T7 «сумма» on business examples', () => {
-  it('A.5: need 2, sawn 1, one laminated piece → rolled 1, cut 0, one remaining', () => {
-    expect(computeCoverage({ detailId: 1, required: 2, balances: [balance({ detailId: 1, doneQty: 1 }), laminated(1, 1)],
-      wholeOrder: [], quarantined: false })).toMatchObject({ creditedRolled: 1, creditedCut: 0, remaining: 1 });
+describe('detailTotals', () => {
+  it('files add up; «весь заказ» marks name the same pieces, so the largest counts, and only above the files', () => {
+    expect(detailTotals([cut('A', 1), cut('B', 1)]).get(1)).toEqual({ cut: 2, laminated: 0 });
+    expect(detailTotals([whole('A', 3), whole('B', 3)]).get(1)).toEqual({ cut: 3, laminated: 0 });
+    expect(detailTotals([whole('A', 3), whole('B', 3), cut('C', 2)]).get(1)).toEqual({ cut: 3, laminated: 0 });
+    expect(detailTotals([cut('A', 4), whole('A', 10), cut('B', 8)]).get(1)).toEqual({ cut: 12, laminated: 0 });
   });
 
-  it('A.5: need 2, sawn 2, one laminated → rolled 1, cut 1, nothing remaining', () => {
-    expect(computeCoverage({ detailId: 1, required: 2, balances: [balance({ detailId: 1, doneQty: 2 }), laminated(1, 1)],
-      wholeOrder: [], quarantined: false })).toMatchObject({ creditedRolled: 1, creditedCut: 1, remaining: 0, excessCut: 0 });
+  it('round and rework work is never supply', () => {
+    expect(detailTotals([cut('A', 10), row({ detailId: 1, qty: 2, roundId: 7 }), row({ detailId: 1, qty: 5, kind: 'cut_rework' }), lam(1, 7)]).get(1))
+      .toEqual({ cut: 10, laminated: 0 });
+    expect(detailTotals([row({ detailId: 1, qty: 5, kind: 'cut_rework' })]).size).toBe(0);
   });
 
-  it('A.2: detail ×2 sawn in two independent files A and B by one → covered 2', () => {
-    const coverage = computeCoverage({ detailId: 1, required: 2, wholeOrder: [], quarantined: false,
-      balances: [balance({ detailId: 1, doneQty: 1, cardId: 'A' }), balance({ detailId: 1, doneQty: 1, cardId: 'B' })] });
-    expect(coverage).toMatchObject({ totalCut: 2, creditedCut: 2, remaining: 0 });
+  it('rejects a quantity that is not whole pieces', () => {
+    expect(() => detailTotals([cut('A', 1.5)])).toThrow('INVALID_MDF_QUANTITY');
+    expect(() => detailTotals([cut('A', -1)])).toThrow('INVALID_MDF_QUANTITY');
+  });
+});
+
+describe('computeCoverage', () => {
+  it('one piece of two sawn and laminated: one is still missing', () => {
+    expect(coverage(2, [cut('A', 1), lam(1)])).toBe(1);
+    expect(coverage(2, [cut('A', 2), lam(1)])).toBe(0);
   });
 
-  it('excess 4/3/2: sawn 4, laminated 3, need 2 → one extra sawn and one extra laminated piece', () => {
-    expect(computeCoverage({ detailId: 1, required: 2, balances: [balance({ detailId: 1, doneQty: 4 }), laminated(1, 3)],
-      wholeOrder: [], quarantined: false })).toMatchObject({ creditedRolled: 2, creditedCut: 0, remaining: 0, excessCut: 1, excessRolled: 1 });
+  it('work above the demand covers it, never more', () => {
+    expect(coverage(8, [cut('A', 10)])).toBe(0);
+    expect(coverage(2, [cut('A', 4), lam(3)])).toBe(0);
+    expect(coverage(0, [cut('A', 3)])).toBe(0);
+    expect(coverage(10, [cut('A', 12), lam(4)])).toBe(0);
   });
 
-  it('task reduced to zero: all sawn work is excess', () => {
-    expect(computeCoverage({ detailId: 1, required: 0, balances: [balance({ detailId: 1, doneQty: 3 })], wholeOrder: [], quarantined: false }))
-      .toMatchObject({ creditedCut: 0, remaining: 0, excessCut: 3 });
+  it('lamination without a cut covers its own pieces only', () => {
+    expect(coverage(10, [lam(8)])).toBe(2);
   });
 
-  it('R2.2: 10 → 8 without allocations: covered 8, excess 2', () => {
-    expect(computeCoverage({ detailId: 1, required: 8, balances: [balance({ detailId: 1, doneQty: 10 })], wholeOrder: [], quarantined: false }))
-      .toMatchObject({ creditedCut: 8, excessCut: 2 });
+  it('one of two files with the marker returned: the other still covers the order', () => {
+    expect(coverage(3, [whole('B', 3)])).toBe(0);
+    expect(coverage(12, [whole('B', 10)])).toBe(2);
   });
 
-  it('round, rework and closed-generation work is never coverage', () => {
-    const coverage = computeCoverage({ detailId: 1, required: 10, wholeOrder: [], quarantined: false, balances: [
-      balance({ detailId: 1, doneQty: 10 }), balance({ detailId: 1, doneQty: 2, roundId: 7 }),
-      balance({ detailId: 1, doneQty: 5, cardId: 'R', isRework: true }),
-      balance({ detailId: 1, doneQty: 5, cardId: 'Old', membershipOpen: false }),
-    ] });
-    expect(coverage).toMatchObject({ totalCut: 10, roundCut: 7, excessCut: 0, closedGenerationCut: 5 });
-  });
-
-  it('A.6: «весь заказ» on two files of one order → one coverage; a positional file is not added on top', () => {
-    const declarations = [{ cardId: 'F1', detailId: 1, declaredQty: 3, open: true }, { cardId: 'F2', detailId: 1, declaredQty: 3, open: true }];
-    expect(activeWholeOrderQty(declarations, 1)).toBe(3);
-    expect(computeCoverage({ detailId: 1, required: 3, balances: [], wholeOrder: declarations, quarantined: false }).totalCut).toBe(3);
-    const withFile = computeCoverage({ detailId: 1, required: 3, balances: [balance({ detailId: 1, doneQty: 2 })], wholeOrder: declarations, quarantined: false });
-    expect(withFile.totalCut).toBe(3);
-    expect(wholeOrderSupplyQty([balance({ detailId: 1, doneQty: 2 })], declarations, 1)).toBe(1);
-  });
-
-  it('R2.5: returning one of two marked files keeps the other file\'s coverage', () => {
-    const declarations = [{ cardId: 'F1', detailId: 1, declaredQty: 3, open: false }, { cardId: 'F2', detailId: 1, declaredQty: 3, open: true }];
-    expect(computeCoverage({ detailId: 1, required: 3, balances: [], wholeOrder: declarations, quarantined: false }).remaining).toBe(0);
-  });
-
-  it('quarantined position gives no coverage', () => {
-    expect(computeCoverage({ detailId: 1, required: 2, balances: [balance({ detailId: 1, doneQty: 2 })], wholeOrder: [], quarantined: true }).remaining).toBe(2);
-  });
-
-  it('A.12: a packed detail without card work is credited on the board only', () => {
-    const coverage = computeCoverage({ detailId: 1, required: 2, balances: [], wholeOrder: [], quarantined: false, detailStageReached: true });
-    expect(coverage).toMatchObject({ remaining: 2, displayRemaining: 0, creditedCut: 0 });
-  });
-  it('xhigh 5: lamination recorded for a round is statistics, not ordinary coverage', () => {
-    const coverage = computeCoverage({ detailId: 1, required: 1, wholeOrder: [], quarantined: false, balances: [
-      balance({ detailId: 1, doneQty: 1 }),
-      balance({ detailId: 1, doneQty: 1, cardKind: 'bath', cardId: 'B', stage: 'laminated', roundId: 7 })] });
-    expect(coverage).toMatchObject({ totalRolled: 0, creditedCut: 1, remaining: 0 });
+  it('the stage of the detail closes the display', () => {
+    expect(coverage(2, [], true)).toBe(0);
+    expect(coverage(2, [])).toBe(2);
   });
 });

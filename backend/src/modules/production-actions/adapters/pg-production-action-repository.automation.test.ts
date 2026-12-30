@@ -11,19 +11,19 @@ import {
 } from './pg-production-action-repository';
 
 const statusAutomationMocks = vi.hoisted(() => ({
-  evaluateMdfBoardColumnAutomation: vi.fn(),
+  dispatchMdfBoardEvent: vi.fn(),
   evaluateStatusAutomation: vi.fn(),
   evaluateProductionCompositionAutomation: vi.fn(),
 }));
 
 vi.mock('../../status-automation/application/status-automation-runtime', () => ({
-  evaluateMdfBoardColumnAutomation: statusAutomationMocks.evaluateMdfBoardColumnAutomation,
+  dispatchMdfBoardEvent: statusAutomationMocks.dispatchMdfBoardEvent,
   evaluateStatusAutomation: statusAutomationMocks.evaluateStatusAutomation,
   evaluateProductionCompositionAutomation: statusAutomationMocks.evaluateProductionCompositionAutomation,
 }));
 
 beforeEach(() => {
-  statusAutomationMocks.evaluateMdfBoardColumnAutomation.mockReset();
+  statusAutomationMocks.dispatchMdfBoardEvent.mockReset();
   statusAutomationMocks.evaluateStatusAutomation.mockReset();
   statusAutomationMocks.evaluateProductionCompositionAutomation.mockReset();
 });
@@ -45,7 +45,7 @@ describe('production-action automation in-transaction actions', () => {
     expect(database.sql.some(sql => sql.includes('AND detail.detail_id = ANY($2::bigint[])'))).toBe(true);
     expect(database.auditCalls[0]?.metadata).toMatchObject({ changedDetailIds: [101], mdfBoardScope: context.mdfBoardScope });
     expect(database.sql.some(sql => sql.includes('DELETE FROM mdf_board_manual_moves'))).toBe(false);
-    expect(statusAutomationMocks.evaluateMdfBoardColumnAutomation).not.toHaveBeenCalled();
+    expect(statusAutomationMocks.dispatchMdfBoardEvent).not.toHaveBeenCalled();
     // «Переделка» (plan §5.5): MDF effects never load details of production round > 1.
     expect(database.sql.some(sql => sql.includes('AND detail.production_round = 1'))).toBe(true);
   });
@@ -104,13 +104,13 @@ describe('production-action automation in-transaction actions', () => {
     expect(database.outboxCalls[0]?.payload).toMatchObject({
       productionStatusFromDetailsEnabled: true,
     });
-    const call = statusAutomationMocks.evaluateMdfBoardColumnAutomation.mock.calls[0];
+    expect(statusAutomationMocks.dispatchMdfBoardEvent).toHaveBeenCalledTimes(1);
+    const call = statusAutomationMocks.dispatchMdfBoardEvent.mock.calls[0];
     expect(call?.[1]).toMatchObject({
-      eventType: 'mdf.board.baths_laminated',
+      source: { kind: 'bath', id: 'cut-result:601' },
       requestId: 'automation-request-1',
       sourceIdempotencyKey: 'source-key-1:automation:21:mdf-board:bath:cut-result-601:baths_laminated',
     });
-    expect(Array.from(call?.[1].orderIds as Iterable<number>)).toEqual([15, 22]);
   });
 
   it('writes automation metadata and preserves the supplied outbox idempotency key', async () => {
@@ -408,13 +408,13 @@ describe('production-action automation in-transaction actions', () => {
       changeDetailsProductionStatusFromAutomationInTransaction(database.tx, 15, 7, automationContext()),
     ).resolves.toMatchObject({ status: 'executed', auditId: 42 });
 
-    const call = statusAutomationMocks.evaluateMdfBoardColumnAutomation.mock.calls[0];
+    expect(statusAutomationMocks.dispatchMdfBoardEvent).toHaveBeenCalledTimes(1);
+    const call = statusAutomationMocks.dispatchMdfBoardEvent.mock.calls[0];
     expect(call?.[1]).toMatchObject({
-      eventType: 'mdf.board.baths_laminated',
+      source: { kind: 'bath', id: 'cut-result:701' },
       requestId: 'automation-request-1',
       sourceIdempotencyKey: 'source-key-1:automation:21:mdf-board:bath:cut-result-701:baths_laminated',
     });
-    expect(Array.from(call?.[1].orderIds as Iterable<number>)).toEqual([15]);
   });
 
   it('checks explicit MDF and all packet material metadata before counting laminated bath quantities', async () => {

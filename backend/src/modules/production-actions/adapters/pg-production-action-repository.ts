@@ -8,10 +8,9 @@ import type { TransactionClient } from '../../../database/database.types';
 import { markStageEventWriter } from '../../../shared/production-status/stage-event-writer';
 import { markPaymentStatusEventEmitted } from '../../../shared/payment-status/payment-status-event-context';
 import { mdfCutReadinessCtes } from '../../../shared/cnc-material/cut-readiness-sql';
-import type { MdfBoardDetailScope } from '../../status-automation/application/mdf-board-event.types';
+import type { MdfBoardDetailScope, MdfBoardEventInput } from '../../status-automation/application/mdf-board-event.types';
 import type { CurrentUser } from '../../../permissions/current-user';
 import { getPermissionsForRole, type PermissionName } from '../../../permissions/permissions';
-import type { MdfBoardColumnAutomationInput } from '../../status-automation/application/status-automation-runtime';
 import type { AutomationActor, StatusAutomationEvent } from '../../status-automation/application/status-automation.types';
 import { OrderAccessPolicy } from '../../../permissions/policies/order-access.policy';
 import { rolePolicyForUser } from '../../../permissions/policies/scope';
@@ -3735,20 +3734,11 @@ async function evaluateMdfBoardLaminatedBathAutomationForDetails(
   if (detailIds.length === 0) return;
 
   const rows = await loadMdfLaminatedBathAutomationRows(tx, detailIds);
-  const orderIdsByCutResult = new Map<number, Set<number>>();
-  for (const row of rows) {
-    const cutResultId = toNumber(row.cut_result_id);
-    const orderId = toNumber(row.order_id);
-    const orderIds = orderIdsByCutResult.get(cutResultId) ?? new Set<number>();
-    orderIds.add(orderId);
-    orderIdsByCutResult.set(cutResultId, orderIds);
-  }
+  const cutResultIds = new Set(rows.map((row) => toNumber(row.cut_result_id)));
 
-  for (const [cutResultId, orderIds] of orderIdsByCutResult) {
-    await evaluateMdfBoardColumnAutomationInTransaction(tx, {
-      eventType: 'mdf.board.baths_laminated',
+  for (const cutResultId of cutResultIds) {
+    await dispatchMdfBoardEventInTransaction(tx, {
       source: { kind: 'bath', id: `cut-result:${cutResultId}` },
-      orderIds,
       actor: input.actor,
       requestId: input.requestId,
       sourceIdempotencyKey: `${input.sourceIdempotencyKey}:mdf-board:bath:cut-result-${cutResultId}:baths_laminated`,
@@ -3913,14 +3903,14 @@ async function evaluateProductionCompositionAfterChange(
   await evaluateProductionCompositionAutomation(tx, input);
 }
 
-async function evaluateMdfBoardColumnAutomationInTransaction(
+async function dispatchMdfBoardEventInTransaction(
   tx: TransactionClient,
-  input: MdfBoardColumnAutomationInput,
+  input: MdfBoardEventInput,
 ): Promise<void> {
-  const { evaluateMdfBoardColumnAutomation } = await import(
+  const { dispatchMdfBoardEvent } = await import(
     '../../status-automation/application/status-automation-runtime'
   );
-  await evaluateMdfBoardColumnAutomation(tx, input);
+  await dispatchMdfBoardEvent(tx, input);
 }
 
 function requestIdOrFallback(requestId: string | undefined): string {

@@ -22,8 +22,8 @@ describe('CncTelegramWorkerAuditService', () => {
 
     await expect(service.writeRawBatch(user('intruder', []), { malformed: true }, 'request-malformed-spoof'))
       .rejects.toMatchObject({ code: 'PERMISSION_DENIED', statusCode: 403 });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).toHaveBeenCalledWith(expect.objectContaining({
-      requestId: 'request-malformed-spoof', reason: 'PERMISSION_DENIED',
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'cnc.telegram_worker.audit_write_denied', requestId: 'request-malformed-spoof', reason: 'PERMISSION_DENIED',
     }));
   });
 
@@ -36,8 +36,8 @@ describe('CncTelegramWorkerAuditService', () => {
       { scan: { sourceChatId: '-100999' }, messages: 'malformed' },
       'request-malformed-chat',
     )).rejects.toMatchObject({ code: 'CNC_TELEGRAM_CHAT_DENIED', statusCode: 403 });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).toHaveBeenCalledWith(expect.objectContaining({
-      requestId: 'request-malformed-chat', reason: 'CNC_TELEGRAM_CHAT_DENIED',
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'cnc.telegram_worker.audit_write_denied', requestId: 'request-malformed-chat', reason: 'CNC_TELEGRAM_CHAT_DENIED',
     }));
   });
 
@@ -53,8 +53,8 @@ describe('CncTelegramWorkerAuditService', () => {
     await expect(service.writeRawBatch(
       user('cnc-bot', ['cut.manage']), raw, 'request-malformed-numeric-chat',
     )).rejects.toMatchObject({ code: 'CNC_TELEGRAM_CHAT_DENIED', statusCode: 403 });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).toHaveBeenCalledWith(expect.objectContaining({
-      requestId: 'request-malformed-numeric-chat', reason: 'CNC_TELEGRAM_CHAT_DENIED',
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith(expect.objectContaining({
+      event: 'cnc.telegram_worker.audit_write_denied', requestId: 'request-malformed-numeric-chat', reason: 'CNC_TELEGRAM_CHAT_DENIED',
     }));
   });
 
@@ -67,7 +67,7 @@ describe('CncTelegramWorkerAuditService', () => {
       { scan: { sourceChatId: -100123 }, messages: 'malformed' },
       'request-malformed-allowed-numeric-chat',
     )).rejects.toMatchObject({ code: 'INVALID_CNC_TELEGRAM_WORKER_AUDIT', statusCode: 422 });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).not.toHaveBeenCalled();
+    expect(deniedAudit.recordDenied).not.toHaveBeenCalled();
   });
 
   it('returns bounded validation for malformed payload from the authorized chat', async () => {
@@ -79,7 +79,7 @@ describe('CncTelegramWorkerAuditService', () => {
       { scan: { sourceChatId: '-100123' }, messages: 'malformed' },
       'request-malformed-allowed',
     )).rejects.toMatchObject({ code: 'INVALID_CNC_TELEGRAM_WORKER_AUDIT', statusCode: 422 });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).not.toHaveBeenCalled();
+    expect(deniedAudit.recordDenied).not.toHaveBeenCalled();
   });
 
   it('best-effort audits a spoofed writer without attacker payload', async () => {
@@ -90,7 +90,7 @@ describe('CncTelegramWorkerAuditService', () => {
       code: 'PERMISSION_DENIED',
       statusCode: 403,
     });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).toHaveBeenCalledWith({
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith({
       currentUser: user('intruder', []),
       event: 'cnc.telegram_worker.audit_write_denied',
       requestId: 'request-spoofed',
@@ -107,7 +107,7 @@ describe('CncTelegramWorkerAuditService', () => {
       code: 'CNC_TELEGRAM_CHAT_DENIED',
       statusCode: 403,
     });
-    expect(deniedAudit.recordWorkerAuditWriteDenied).toHaveBeenCalledWith({
+    expect(deniedAudit.recordDenied).toHaveBeenCalledWith({
       currentUser: user('cnc-bot', ['cut.manage']),
       event: 'cnc.telegram_worker.audit_write_denied',
       requestId: 'request-chat',
@@ -349,9 +349,7 @@ function createService(
 
 function deniedAuditPort() {
   return {
-    recordIngestDenied: vi.fn().mockResolvedValue(undefined),
-    recordAutoCutStatusConfigureDenied: vi.fn().mockResolvedValue(undefined),
-    recordWorkerAuditWriteDenied: vi.fn().mockResolvedValue(undefined),
+    recordDenied: vi.fn().mockResolvedValue(undefined),
   };
 }
 

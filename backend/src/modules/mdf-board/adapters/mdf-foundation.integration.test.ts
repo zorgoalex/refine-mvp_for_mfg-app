@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MdfJobRunner, MdfNeedsAttention } from '../application/mdf-job-runner';
-import type { DatabaseClient } from '../../../database/database.types';
 
 const enabled = process.env.MDF_ENGINE_INTEGRATION === '1';
 describe.skipIf(!enabled)('MDF foundation real PostgreSQL', () => {
@@ -15,16 +13,6 @@ describe.skipIf(!enabled)('MDF foundation real PostgreSQL', () => {
     options: '-c statement_timeout=10000 -c lock_timeout=1000 -c max_parallel_workers_per_gather=0 -c jit=off',
   };
   const client = new Client(connection);
-  function database(c: Client) {
-    return { transaction: async <T>(handler: (tx: DatabaseClient) => Promise<T>): Promise<T> => {
-      await c.query('BEGIN');
-      try {
-        const result = await handler({ query: (sql, params) => c.query(sql, params ? [...params] : []) });
-        await c.query('COMMIT');
-        return result;
-      } catch (error) { await c.query('ROLLBACK'); throw error; }
-    } };
-  }
   const migration = readFileSync(new URL('../../../../db/migrations/165_mdf_engine_foundation.sql', import.meta.url), 'utf8');
   const digest = 'a'.repeat(64);
   beforeAll(async () => {
@@ -39,7 +27,6 @@ describe.skipIf(!enabled)('MDF foundation real PostgreSQL', () => {
     await client.query(`INSERT INTO mdf_revision_seals(source_kind,source_id,revision_key) VALUES('packet','E2E-file','1')`);
     await client.query(`INSERT INTO mdf_source_heads(source_kind,source_id,received_revision_key,accepted_revision_key)
       VALUES('packet','E2E-file','1','1')`);
-    await client.query('CREATE TABLE e2e_effects(value text)');
   });
   afterAll(async () => {
     try {
@@ -119,67 +106,6 @@ describe.skipIf(!enabled)('MDF foundation real PostgreSQL', () => {
       expect((await client.query("SELECT sum(quantity) n FROM mdf_bath_allocations WHERE state<>'released'")).rows[0].n).toBe('10');
       await client.query("UPDATE mdf_bath_allocations SET state='released'");
     } finally { await client.query('ROLLBACK'); await other.end(); }
-  });
-  const enqueue = async (event: string) => {
-    const row = await client.query(`INSERT INTO mdf_recalculation_jobs
-      (event_key,source_kind,source_id,revision_key,correction_epoch,request_id)
-      VALUES($1,'packet','E2E-file','1',0,'E2E-job-request') RETURNING job_id`, [event]);
-    return row.rows[0].job_id as string;
-  };
-  it('does not consume any jobs in legacy or read_only mode', async () => {
-    const runner = new MdfJobRunner(database(client), async () => { throw new Error('must not run'); });
-    for (const mode of ['legacy', 'shadow', 'read_only']) {
-      await client.query('UPDATE mdf_engine_state SET mode=$1', [mode]);
-      expect(await runner.processOne()).toEqual({ status: 'disabled' });
-    }
-    await client.query("UPDATE mdf_engine_state SET mode='active'");
-  });
-  it('keeps receipt but rolls back partial effects and retries without notification dependency', async () => {
-    const jobId = await enqueue('E2E-job-retry');
-    await client.query('INSERT INTO mdf_recalculation_job_rules(job_id,rule_id,rule_version) VALUES($1,17,3)', [jobId]);
-    const broken = new MdfJobRunner(database(client), async (tx, job, rules) => {
-      expect(job.request_id).toBe('E2E-job-request');
-      expect(rules).toEqual([{ rule_id: '17', rule_version: '3' }]);
-      await tx.query("INSERT INTO e2e_effects VALUES('partial')");
-      await tx.query('SELECT 1 / 0');
-      return 'done';
-    });
-    expect(await broken.processOne()).toEqual({ status: 'retry', jobId });
-    expect((await client.query('SELECT * FROM e2e_effects')).rows).toEqual([]);
-    expect((await client.query('SELECT status,attempts,error_code FROM mdf_recalculation_jobs WHERE job_id=$1', [jobId])).rows[0])
-      .toEqual({ status: 'pending', attempts: 1, error_code: 'MDF_PROCESSING_FAILED' });
-    await client.query('UPDATE mdf_recalculation_jobs SET next_attempt_at=now() WHERE job_id=$1', [jobId]);
-    const working = new MdfJobRunner(database(client), async tx => {
-      await tx.query("INSERT INTO e2e_effects VALUES('complete')"); return 'done';
-    });
-    expect(await working.processOne()).toEqual({ status: 'done', jobId });
-    expect(await working.processOne()).toEqual({ status: 'idle' });
-    expect((await client.query('SELECT * FROM e2e_effects')).rows).toEqual([{ value: 'complete' }]);
-  });
-  it('retains deterministic failures for attention instead of infinite replay', async () => {
-    const jobId = await enqueue('E2E-job-attention');
-    const runner = new MdfJobRunner(database(client), async () => { throw new MdfNeedsAttention('MDF_NONCONVERGENT'); });
-    expect(await runner.processOne()).toEqual({ status: 'needs_attention', jobId });
-    expect(await runner.processOne()).toEqual({ status: 'idle' });
-  });
-  it('two runners cannot process the same job while the first holds it', async () => {
-    const other = new Client(connection);
-    await other.connect();
-    let release: () => void = () => {};
-    const barrier = new Promise<void>(resolve => { release = resolve; });
-    let claimed: () => void = () => {};
-    const entered = new Promise<void>(resolve => { claimed = resolve; });
-    let first: Promise<unknown> | undefined;
-    try {
-      await other.query(`SET search_path=${schema},public`);
-      const jobId = await enqueue('E2E-job-race');
-      first = new MdfJobRunner(database(client), async () => { claimed(); await barrier; return 'done'; }).processOne();
-      await entered;
-      const second = new MdfJobRunner(database(other), async () => { throw new Error('duplicate execution'); });
-      expect(await second.processOne()).toEqual({ status: 'idle' });
-      release();
-      expect(await first).toEqual({ status: 'done', jobId });
-    } finally { release(); await first; await other.end(); }
   });
   it.each([
     { kind: 'physical', rework: true, stage: 'cut' },

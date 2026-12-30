@@ -15,12 +15,6 @@ vi.mock('../../../common/audit/audit.service', () => ({
 const source = readFileSync(new URL('./cnc-telegram-label-map-projector.ts', import.meta.url), 'utf8');
 
 describe('Telegram label-map projector structural guards', () => {
-  it('persists evidence before callers can aggregate it', () => {
-    expect(source).toContain('cnc_telegram_packet_item_evidence');
-    expect(source).toContain('evidence_set_digest');
-    expect(source).toContain('CNC_TELEGRAM_EVIDENCE_CONFLICT');
-  });
-
   it('renders a label-only SVG and never inserts normal cut placements', () => {
     expect(source).toContain('buildSheetSvg');
     expect(source).toContain('cnc_telegram_label_placement');
@@ -28,7 +22,6 @@ describe('Telegram label-map projector structural guards', () => {
   });
 
   it('records audit and outbox for actual availability mutations', () => {
-    expect(source).toContain('cnc_telegram.item_evidence_persisted');
     expect(source).toContain('cnc_telegram.label_map_projected');
     expect(source).toContain('ON CONFLICT (idempotency_key) DO NOTHING');
   });

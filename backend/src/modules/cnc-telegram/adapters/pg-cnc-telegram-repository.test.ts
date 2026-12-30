@@ -11,6 +11,7 @@ import { cnc2866MillingLayout } from './fixtures/cnc-2866-milling-layout';
 import {
   cncWholeOrderIds,
   cncWholeOrderKeys,
+  completeCncTelegramPacketFromSignal,
   manualSvgProgramName,
   manualSvgTelegramMessage,
   mergeCanonicalSourceFiles,
@@ -38,10 +39,10 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('emits the MDF machine-files automation event from pending board cards', () => {
-    expect(repositorySource).toContain('evaluateMdfOrderMachineFilesPresentAutomation');
+    expect(repositorySource).toContain('dispatchMdfBoardEvent(tx, {');
     expect(repositorySource).toContain("packetColumnKey(packet) === 'parsed'");
-    expect(repositorySource).toContain('orderIds: packet.items.map((item) => item.orderId)');
-    expect(repositorySource).toContain('cnc-telegram-packet:${packet.packetId}:source-${packet.sourceVersion}:machine-files');
+    expect(repositorySource).toContain("source: { kind: 'packet', id: packet.packetId }");
+    expect(repositorySource).toContain('cnc-manual-svg:${packet.packetId}:source-${packet.sourceVersion}:machine-files');
   });
 
   it('shows manual SVG packets on MDF board only after MDF-card creation marker', () => {
@@ -180,16 +181,9 @@ describe('PgCncTelegramRepository', () => {
     expect(countDarkerPixels(compressedWithMilling.data, compressedWithoutMilling.data)).toBeGreaterThan(300);
   });
 
-  it('skips Telegram SVG reverse import when source file already belongs to a cut job', () => {
-    const replayIndex = repositorySource.indexOf('const replayResponse = await reconcileIdempotency(');
-    const preflightIndex = repositorySource.indexOf('const skippedDuplicateSourceFileResponse = await skippedExistingTelegramSvgSourceFileResponse(');
-    const insertPacketIndex = repositorySource.indexOf('const packetId = existing?.packet_id ?? await insertPacket(tx, resolvedCommand, payloadHash);');
-    const resolverIndex = repositorySource.indexOf('const matchedDto = await resolveItemMatches(tx, effectiveCommand.dto);');
-    expect(repositorySource).toContain('if (replayResponse) return replayResponse;');
+  it('finds the cut job that already owns an uploaded SVG source file', () => {
     expect(repositorySource).toContain('lockSvgSourceFileIfPresent');
-    expect(repositorySource).toContain('skippedExistingTelegramSvgSourceFileResponse');
     expect(repositorySource).toContain('findExistingSvgCutJobForSourceFile');
-    expect(repositorySource).toContain('skipExistingTelegramSvgCutJobForSourceFile');
     expect(repositorySource).toContain('cnc_manual_svg_upload_files file');
     expect(repositorySource).toContain("lower(file.content_sha256)=lower($1)");
     expect(repositorySource).toContain("packet.svg_cut_import_status='imported'");
@@ -198,13 +192,7 @@ describe('PgCncTelegramRepository', () => {
     expect(repositorySource).toContain("job.selection_criteria->'sourceFiles'");
     expect(repositorySource).toContain("job.status <> 'archived'");
     expect(repositorySource).toContain('skippedDuplicateSourceFile');
-    expect(repositorySource).toContain('await completeIdempotency(tx, command.dto.idempotencyKey, skippedDuplicateSourceFileResponse);');
     expect(repositorySource).toContain('Telegram scan не создавал новое задание');
-    expect(replayIndex).toBeGreaterThan(-1);
-    expect(preflightIndex).toBeGreaterThan(-1);
-    expect(preflightIndex).toBeGreaterThan(replayIndex);
-    expect(resolverIndex).toBeGreaterThan(preflightIndex);
-    expect(insertPacketIndex).toBeGreaterThan(preflightIndex);
   });
 
   it('reuses an exact manual SVG source before inserting another packet or cut job', () => {
@@ -213,9 +201,9 @@ describe('PgCncTelegramRepository', () => {
     const failConflictIndex = repositorySource.indexOf("'MANUAL_SVG_SOURCE_CONFLICT'", conflictIndex);
     const insertIndex = repositorySource.indexOf('const packetId = await insertPacket(tx, resolvedCommand, payloadHash);', reuseIndex);
     expect(reuseIndex).toBeGreaterThan(-1);
-    expect(reuseIndex).toBeGreaterThan(conflictIndex);
-    expect(failConflictIndex).toBeGreaterThan(reuseIndex);
-    expect(insertIndex).toBeGreaterThan(reuseIndex);
+    expect(conflictIndex).toBeGreaterThan(reuseIndex);
+    expect(failConflictIndex).toBeGreaterThan(conflictIndex);
+    expect(insertIndex).toBeGreaterThan(failConflictIndex);
     expect(repositorySource).toContain('findExistingSvgCutJobForSourceFile(tx, input.dto, null, {');
     // A rework is reused only under its own SVG file name; a new name makes a new job and card.
     // An ordinary upload prefers an ordinary job, and reuse keeps the job's SVG file name.
@@ -365,6 +353,75 @@ describe('PgCncTelegramRepository', () => {
     expect(new Set(events.map(q => q.params[4])).size).toBe(2);
   });
 
+  it('reuses the job of an already uploaded SVG file and runs its follow-up only for a new card', async () => {
+    const harness = manualSvgIdempotencyHarness();
+    const first = await harness.upload('manual-svg:test:file-1');
+    const second = await harness.upload('manual-svg:test:file-2');
+
+    expect(first).toMatchObject({
+      applied: false,
+      ignoredStaleSourceVersion: false,
+      createdMdfMachineFileCard: true,
+      cutJobId: 30,
+      storedFileCount: 2,
+      skippedDuplicateSourceFile: { status: 'skipped', cutJobId: 30 },
+    });
+    expect(second).toMatchObject({ createdMdfMachineFileCard: false, cutJobId: 30 });
+    expect(harness.count(/INSERT INTO cnc_telegram_packets/i)).toBe(0);
+    expect(harness.count(/INSERT INTO cut_job\s*\(/i)).toBe(0);
+    expect(harness.count(/WITH laminated_status_threshold AS/i)).toBe(1);
+    expect([...harness.keys.values()].map((row) => row.status)).toEqual(['completed', 'completed']);
+  });
+
+  it('replays the stored manual SVG upload response for the same key without repeating the upload', async () => {
+    const harness = manualSvgIdempotencyHarness();
+    const first = await harness.upload('manual-svg:test:replay');
+    harness.queries.length = 0;
+
+    expect(await harness.upload('manual-svg:test:replay')).toEqual(first);
+    expect(harness.count(/cnc_telegram_packets/i)).toBe(0);
+    expect(harness.count(/INSERT INTO (audit_log|outbox_events|cnc_manual_svg_upload_files)/i)).toBe(0);
+    expect(harness.count(/^\s*UPDATE\b/i)).toBe(0);
+  });
+
+  it('rejects a manual SVG upload key reused with other content', async () => {
+    const harness = manualSvgIdempotencyHarness();
+    await harness.upload('manual-svg:test:reused');
+    harness.queries.length = 0;
+
+    await expect(harness.upload('manual-svg:test:reused', { comments: ['другой комментарий'] }))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED', statusCode: 409 });
+    expect(harness.count(/cnc_telegram_packets/i)).toBe(0);
+    expect(harness.keys.get('manual-svg:test:reused')?.status).toBe('completed');
+  });
+
+  it.each([
+    ['failed', null, 'IDEMPOTENCY_FAILED', 409],
+    ['processing', null, 'IDEMPOTENCY_IN_PROGRESS', 409],
+    ['completed', {}, 'IDEMPOTENCY_RESPONSE_INVALID', 500],
+  ])('does not repeat a manual SVG upload whose stored key is %s with response %j', async (status, response, code, statusCode) => {
+    const harness = manualSvgIdempotencyHarness();
+    await harness.upload('manual-svg:test:stored');
+    Object.assign(harness.keys.get('manual-svg:test:stored')!, { status, response_json: response });
+    harness.queries.length = 0;
+
+    await expect(harness.upload('manual-svg:test:stored')).rejects.toMatchObject({ code, statusCode });
+    expect(harness.count(/cnc_telegram_packets/i)).toBe(0);
+  });
+
+  it('rolls the key back with a failed manual SVG upload, so the same key can be retried', async () => {
+    const harness = manualSvgIdempotencyHarness({ existingPayloadHash: 'sha256:different', fileExists: false });
+
+    await expect(harness.upload('manual-svg:test:retry'))
+      .rejects.toMatchObject({ code: 'MANUAL_SVG_SOURCE_CONFLICT', statusCode: 409 });
+    expect(harness.keys.size).toBe(0);
+    expect(harness.count(/UPDATE command_idempotency_keys/i)).toBe(0);
+
+    harness.state.fileExists = true;
+    expect(await harness.upload('manual-svg:test:retry')).toMatchObject({ applied: false, cutJobId: 30 });
+    expect(harness.keys.get('manual-svg:test:retry')?.status).toBe('completed');
+  });
+
   it('uses database current date for today when caller omits date', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const database = {
@@ -483,73 +540,37 @@ describe('PgCncTelegramRepository', () => {
     expect(result.packets[0]).not.toHaveProperty('sheetImageStorageKey');
   });
 
-  it('ingests structured packets with idempotency, audit and outbox writes', async () => {
+  it('loads a packet for a chat signal with matched details and SVG cut sheets', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
         queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/INSERT INTO cnc_telegram_packets/i.test(text)) {
-          return { rows: [{ packet_id: '00000000-0000-0000-0000-000000000001' }] };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow()] };
-        }
-        if (/INSERT INTO audit_log/i.test(text)) {
-          return { rows: [{ audit_id: 'audit-1' }] };
-        }
+        if (/FROM cnc_telegram_packets p/i.test(text)) return { rows: [packetRow()] };
         return { rows: [] };
       }),
     };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
 
-    const result = await repo.ingest({
+    const packet = await completeCncTelegramPacketFromSignal(tx as never, {
+      packetId: '00000000-0000-0000-0000-000000000001',
       currentUser: user(),
-      dto: ingestDto(),
-      requestId: 'request-cnc-1',
+      requestId: 'request-cnc-signal',
+      auditId: 'audit-signal',
+      idempotencyKey: 'cnc:test:signal',
     });
 
     const sql = queries.map((query) => query.text).join('\n');
-    expect(result).toMatchObject({
-      applied: true,
-      ignoredStaleSourceVersion: false,
-      auditId: 'audit-1',
-      packet: {
-        cuttingSequenceNo: 12,
-        itemCount: 1,
-        itemQuantityTotal: 4,
-        items: [{ matchDetailId: 3101, matchDetailQuantity: 4 }],
-        svgCutSheets: [{ cutGroupId: 100, sheetIndex: 0, sheetNumber: 1, detailIds: [3101, 3101] }],
-        sourceCreatedAt: '2026-07-24T07:59:00.000Z',
-      },
+    expect(packet).toMatchObject({
+      cuttingSequenceNo: 12,
+      itemCount: 1,
+      itemQuantityTotal: 4,
+      items: [{ matchDetailId: 3101, matchDetailQuantity: 4 }],
+      svgCutSheets: [{ cutGroupId: 100, sheetIndex: 0, sheetNumber: 1, detailIds: [3101, 3101] }],
+      sourceCreatedAt: '2026-07-24T07:59:00.000Z',
     });
-    expect(sql).toContain('INSERT INTO command_idempotency_keys');
-    expect(sql).toContain('INSERT INTO audit_log');
-    expect(sql).toContain('INSERT INTO outbox_events');
-    expect(sql).toContain('UPDATE command_idempotency_keys');
-    expect(sql).toContain('FROM unnest($1::bigint[], $2::bigint[])');
     expect(sql).toContain('svg_cut_sheets_json');
     expect(sql).toContain('cut_result_placement placement');
     expect(sql).toContain('COALESCE(matched_detail.quantity, inferred_detail.quantity) AS match_detail_quantity');
     expect(sql).not.toMatch(/\b(raw_gcode|screenshot_path|file_path)\b/i);
-    const idempotencyInsert = queries.find((query) =>
-      /INSERT INTO command_idempotency_keys/i.test(query.text),
-    );
-    expect(idempotencyInsert?.params).not.toContain('request-cnc-1');
-    const packetInsert = queries.find((query) =>
-      /INSERT INTO cnc_telegram_packets/i.test(query.text),
-    );
-    expect(packetInsert?.params[5]).toBe('2026-07-24T08:00:00.000Z');
-    expect(packetInsert?.params[6]).toBe('2026-07-24T07:59:00.000Z');
-    expect(packetInsert?.params[18]).toBe('2026-07-24T08:00:00.000Z');
   });
 
   it('ingests manual SVG uploads with explicit command history, scope check, audit and outbox', async () => {
@@ -632,7 +653,7 @@ describe('PgCncTelegramRepository', () => {
       /INSERT INTO command_idempotency_keys/i.test(query.text),
     );
     expect(idempotencyInsert?.params[1]).toBe('cnc.manual_svg_upload');
-    expect(idempotencyInsert?.text).toContain("'cnc_manual_svg_upload'");
+    expect(idempotencyInsert?.params[3]).toBe('cnc_manual_svg_upload');
     const matchQuery = queries.find((query) => /FROM orders o\s+JOIN order_details od/i.test(query.text));
     expect(matchQuery?.text).toContain('o.order_id = ANY($2::bigint[])');
     expect(matchQuery?.params[1]).toEqual([2689]);
@@ -640,6 +661,126 @@ describe('PgCncTelegramRepository', () => {
     expect(sql).toContain('cnc_telegram_packets');
     expect(queries.some((query) => JSON.stringify(query.params).includes('cnc.manual_svg_upload.created'))).toBe(true);
     expect(queries.some((query) => JSON.stringify(query.params).includes('cnc.manual_svg_upload.mdf_card_created'))).toBe(true);
+  });
+
+  it('locks an uploaded SVG before the search for its cut job and reuses that job', async () => {
+    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
+    const packetId = '00000000-0000-0000-0000-000000000104';
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2070 2800"></svg>');
+    const sha256 = createHash('sha256').update(svg).digest('hex');
+    const screenshot = PNG.sync.write(new PNG({ width: 1, height: 1 }));
+    const tx = {
+      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
+        queries.push({ text, params });
+        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
+          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
+        }
+        if (/WITH manual_file AS/i.test(text)) {
+          return {
+            rows: [{
+              cut_job_id: 98,
+              cut_job_display_number: '104',
+              cut_result_id: 500,
+              packet_id: packetId,
+              file_name: 'manual.svg',
+              matched_by: 'manual_svg_upload_file',
+            }],
+          };
+        }
+        if (/SELECT selection_criteria\s+FROM cut_job/i.test(text)) {
+          return { rows: [{ selection_criteria: {} }] };
+        }
+        if (/INSERT INTO cnc_manual_svg_upload_files/i.test(text)) {
+          return { rows: [{ file_id: `file-${String(params[1])}`, expires_at: '2026-09-12T00:00:00.000Z' }] };
+        }
+        if (/FROM cnc_telegram_packets p/i.test(text)) {
+          return {
+            rows: [packetRow({
+              packet_id: packetId,
+              source_chat_id: 'erp-manual-svg-upload',
+              svg_cut_job_id: 98,
+              svg_cut_job_display_number: '104',
+              svg_cut_result_id: 500,
+              svg_cut_import_status: 'imported',
+            })],
+          };
+        }
+        if (/INSERT INTO audit_log/i.test(text)) return { rows: [{ audit_id: 'audit-manual-reuse' }] };
+        return { rows: [] };
+      }),
+    };
+    const repo = new PgCncTelegramRepository({ transaction: vi.fn((handler) => handler(tx)) } as never);
+
+    const result = await repo.manualSvgUpload({
+      currentUser: user(),
+      dto: {
+        ...manualSvgDto(),
+        createMdfMachineFileCard: false,
+        sourceFiles: [{
+          kind: 'svg',
+          fileName: 'manual.svg',
+          contentType: 'image/svg+xml',
+          sizeBytes: svg.length,
+          sha256,
+          base64Content: svg.toString('base64'),
+        }, {
+          kind: 'screenshot',
+          fileName: 'manual.png',
+          contentType: 'image/png',
+          sizeBytes: screenshot.length,
+          sha256: createHash('sha256').update(screenshot).digest('hex'),
+          base64Content: screenshot.toString('base64'),
+        }],
+      },
+      requestId: 'request-manual-svg-reuse',
+    });
+
+    expect(result).toMatchObject({
+      applied: false,
+      packet: { packetId, svgCutJobId: 98 },
+      skippedDuplicateSourceFile: { sha256, cutJobId: 98, packetId },
+    });
+    const lockIndex = queries.findIndex((query) => query.params[0] === `cnc-svg-source:${sha256}`);
+    const searchIndex = queries.findIndex((query) => /WITH manual_file AS/i.test(query.text));
+    expect(queries[lockIndex]?.text).toContain('pg_advisory_xact_lock');
+    expect(searchIndex).toBeGreaterThan(lockIndex);
+    expect(queries.some((query) => /INSERT INTO cnc_telegram_packets/i.test(query.text))).toBe(false);
+    expect(queries.some((query) => /INSERT INTO cut_job\s*\(/i.test(query.text))).toBe(false);
+  });
+
+  it('refuses a strict manual upload whose detail is not in the matched order', async () => {
+    const queries: string[] = [];
+    const tx = {
+      query: vi.fn(async (text: string) => {
+        queries.push(text);
+        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
+          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
+        }
+        if (/FROM orders o\s+JOIN order_details od/i.test(text)) {
+          return {
+            rows: [{ order_key: '2689', order_id: 2689, detail_id: 3101, detail_number: 31, width: 501, height: 480 }],
+          };
+        }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2689, order_name: '2689' }] };
+        }
+        if (/FROM unnest\(\$1::bigint\[\], \$2::bigint\[\]\)/i.test(text)) {
+          return { rows: [{ order_id: 2689, detail_id: 3101 }] };
+        }
+        return { rows: [] };
+      }),
+    };
+    const repo = new PgCncTelegramRepository({ transaction: vi.fn((handler) => handler(tx)) } as never);
+
+    await expect(repo.manualSvgUpload({
+      currentUser: user(),
+      dto: manualSvgDto(),
+      requestId: 'request-manual-svg-mismatch',
+    })).rejects.toMatchObject({
+      code: 'MATCH_DETAIL_ORDER_MISMATCH',
+      details: { mismatches: [{ orderId: 2689, detailId: 3101 }] },
+    });
+    expect(queries.some((text) => /INSERT INTO cnc_telegram_packets/i.test(text))).toBe(false);
   });
 
   it('creates manual SVG comment presets with command idempotency, audit and outbox', async () => {
@@ -692,249 +833,34 @@ describe('PgCncTelegramRepository', () => {
       /INSERT INTO command_idempotency_keys/i.test(query.text),
     );
     expect(idempotencyInsert?.params[1]).toBe('cnc.manual_svg_comment_preset.create');
+    expect(idempotencyInsert?.params[3]).toBe('cnc_manual_svg_comment_preset');
     expect(queries.some((query) => JSON.stringify(query.params).includes('cnc.manual_svg_comment_preset.created'))).toBe(true);
     expect(queries.some((query) => /UPDATE command_idempotency_keys/i.test(query.text))).toBe(true);
   });
 
-  it('uses source creation time when Telegram update time is absent', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
+  it('rejects a duplicate manual SVG comment preset without completing its key', async () => {
+    const queries: string[] = [];
     const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
+      query: vi.fn(async (text: string) => {
+        queries.push(text);
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/INSERT INTO cnc_telegram_packets/i.test(text)) {
-          return { rows: [{ packet_id: '00000000-0000-0000-0000-000000000001' }] };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow()] };
-        }
-        if (/INSERT INTO audit_log/i.test(text)) {
-          return { rows: [{ audit_id: 'audit-1' }] };
-        }
         return { rows: [] };
       }),
     };
-    const database = {
+    const repo = new PgCncTelegramRepository({
       transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-    const dto = ingestDto();
-    delete (dto.source as { updatedAt?: string }).updatedAt;
+    } as never);
 
-    await repo.ingest({
+    await expect(repo.createManualSvgCommentPreset({
       currentUser: user(),
-      dto,
-      requestId: 'request-cnc-1',
-    });
-
-    const packetInsert = queries.find((query) =>
-      /INSERT INTO cnc_telegram_packets/i.test(query.text),
-    );
-    expect(packetInsert?.params[5]).toBe('2026-07-24T07:59:00.000Z');
-    expect(packetInsert?.params[6]).toBe('2026-07-24T07:59:00.000Z');
-    expect(packetInsert?.params[18]).toBe('2026-07-24T07:59:00.000Z');
-  });
-
-  it('skips duplicate Telegram SVG source before packet and board side effects', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const svgSha = 'b'.repeat(64);
-    const existingPacketId = '00000000-0000-0000-0000-000000000104';
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/WITH manual_file AS/i.test(text) && /job\.selection_criteria->'sourceFiles'/i.test(text)) {
-          return {
-            rows: [{
-              cut_job_id: 98,
-              cut_job_display_number: '104',
-              cut_result_id: 500,
-              packet_id: existingPacketId,
-              file_name: 'CNC#1_1234.svg',
-              matched_by: 'cut_job_selection',
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return {
-            rows: [packetRow({
-              packet_id: existingPacketId,
-              external_packet_key: 'erp-svg-upload:existing',
-              source_chat_id: 'erp-manual-svg-upload',
-              source_message_id: null,
-              source_version: 1,
-              cutting_sequence_no: 104,
-              svg_cut_job_id: 98,
-              svg_cut_job_display_number: '104',
-              svg_cut_result_id: 500,
-              svg_cut_import_status: 'imported',
-            })],
-          };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-    const dto = {
-      ...ingestDto(),
-      idempotencyKey: 'cnc:test:repo:duplicate-svg-source-preflight',
-      externalPacketKey: 'telegram:-100123:321',
-      programName: 'CNC#1_1234.svg',
-      sourceFiles: [{
-        kind: 'svg' as const,
-        fileName: 'CNC#1_1234.svg',
-        contentType: 'image/svg+xml',
-        sizeBytes: 1234,
-        sha256: svgSha,
-      }],
-    };
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto,
-      requestId: 'request-cnc-duplicate-svg-source-preflight',
-    });
-
-    const lockIndex = queries.findIndex((query) => /pg_advisory_xact_lock\(hashtextextended/i.test(query.text));
-    const duplicateIndex = queries.findIndex((query) => /WITH manual_file AS/i.test(query.text));
-    const loadPacketIndex = queries.findIndex((query) => /FROM cnc_telegram_packets p/i.test(query.text));
-    const completeIdempotencyIndex = queries.findIndex((query) =>
-      /UPDATE command_idempotency_keys/i.test(query.text)
-      && query.params[0] === 'cnc:test:repo:duplicate-svg-source-preflight',
-    );
-
-    expect(result).toMatchObject({
-      applied: false,
-      ignoredStaleSourceVersion: false,
-      packet: {
-        packetId: existingPacketId,
-        cuttingSequenceNo: 104,
-        svgCutJobId: 98,
-        svgCutJobDisplayNumber: '104',
-        svgCutImportStatus: 'imported',
-      },
-      skippedDuplicateSourceFile: {
-        status: 'skipped',
-        sha256: svgSha,
-        fileName: 'CNC#1_1234.svg',
-        cutJobId: 98,
-        cutJobDisplayNumber: '104',
-        cutResultId: 500,
-        packetId: existingPacketId,
-      },
-    });
-    expect(lockIndex).toBeGreaterThan(-1);
-    expect(duplicateIndex).toBeGreaterThan(lockIndex);
-    expect(loadPacketIndex).toBeGreaterThan(duplicateIndex);
-    expect(completeIdempotencyIndex).toBeGreaterThan(loadPacketIndex);
-    // Telegram sources never filter by file name (only a manual rework does).
-    expect(queries[duplicateIndex]?.params).toEqual([svgSha, null, null, false]);
-    expect(queries[duplicateIndex]?.text).toContain("svg_job.status <> 'archived'");
-    expect(queries[duplicateIndex]?.text).toContain("job.status <> 'archived'");
-    expect(queries.some((query) => /INSERT INTO cnc_telegram_packets/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO cnc_telegram_packet_items/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO cut_job\s*\(/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO audit_log/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO outbox_events/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /projectTelegramLabelMap/i.test(query.text))).toBe(false);
-  });
-
-  it('replays completed duplicate SVG idempotency before archived-state rechecks', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const svgSha = 'c'.repeat(64);
-    const existingPacketId = '00000000-0000-0000-0000-000000000204';
-    const storedResponse = {
-      packet: {
-        packetId: existingPacketId,
-        externalPacketKey: 'erp-svg-upload:existing',
-        sourceVersion: 1,
-        cuttingSequenceNo: 104,
-        svgCutJobId: 98,
-        svgCutJobDisplayNumber: '104',
-        svgCutResultId: 500,
-        svgCutImportStatus: 'imported',
-      },
-      requestId: 'request-cnc-duplicate-svg-source-preflight',
-      applied: false,
-      ignoredStaleSourceVersion: false,
-      skippedDuplicateSourceFile: {
-        status: 'skipped',
-        sha256: svgSha,
-        fileName: 'CNC#1_1234.svg',
-        cutJobId: 98,
-        cutJobDisplayNumber: '104',
-        cutResultId: 500,
-        packetId: existingPacketId,
-        note: 'SVG-файл уже есть в задании на раскрой 104. Telegram scan не создавал новое задание.',
-      },
-    };
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/FROM command_idempotency_keys/i.test(text)) {
-          const inserted = queries.find((query) =>
-            /INSERT INTO command_idempotency_keys/i.test(query.text),
-          );
-          return {
-            rows: [{
-              request_hash: inserted?.params[5],
-              response_json: storedResponse,
-              status: 'completed',
-            }],
-          };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-    const dto = {
-      ...ingestDto(),
-      idempotencyKey: 'cnc:test:repo:duplicate-svg-source-replay',
-      externalPacketKey: 'telegram:-100123:321',
-      programName: 'CNC#1_1234.svg',
-      sourceFiles: [{
-        kind: 'svg' as const,
-        fileName: 'CNC#1_1234.svg',
-        contentType: 'image/svg+xml',
-        sizeBytes: 1234,
-        sha256: svgSha,
-      }],
-    };
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto,
-      requestId: 'request-cnc-duplicate-svg-source-recovery',
-    });
-
-    expect(result).toEqual(storedResponse);
-    expect(queries.some((query) => /WITH manual_file AS/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO cnc_telegram_packets/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO cnc_telegram_packet_items/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO cut_job\s*\(/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO audit_log/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /INSERT INTO outbox_events/i.test(query.text))).toBe(false);
-    expect(queries.some((query) => /UPDATE command_idempotency_keys/i.test(query.text))).toBe(false);
+      idempotencyKey: 'manual-svg-preset:duplicate',
+      dto: { label: 'Переделка', commentText: 'переделка', category: 'rework' },
+      requestId: 'request-preset-duplicate',
+    })).rejects.toMatchObject({ code: 'MANUAL_SVG_COMMENT_PRESET_DUPLICATE', statusCode: 409 });
+    expect(queries.some((text) => /UPDATE command_idempotency_keys/i.test(text))).toBe(false);
+    expect(queries.some((text) => /INSERT INTO (audit_log|outbox_events)/i.test(text))).toBe(false);
   });
 
   it('returns only posted and completed columns for the daily CNC board', async () => {
@@ -1621,166 +1547,26 @@ describe('PgCncTelegramRepository', () => {
       .toMatchObject([{ cutJobId: 30, ready: false }]);
   });
 
-  it('keeps sheet image metadata when updating a completed packet', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return {
-            rows: [{
-              packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 1,
-              payload_hash: 'sha256:old',
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow()] };
-        }
-        if (/INSERT INTO audit_log/i.test(text)) {
-          return { rows: [{ audit_id: 'audit-1' }] };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-
-    await repo.ingest({
-      currentUser: user(),
-      dto: {
-        ...ingestDto(),
-        idempotencyKey: 'cnc:test:repo:completed-image-update',
-        source: { ...ingestDto().source, version: 2 },
-        thumbsUp: true,
-        sheetImage: {
-          storageKey: 'tg_100_10.jpg',
-          contentType: 'image/jpeg',
-          sizeBytes: 12345,
-        },
-      },
-      requestId: 'request-cnc-1',
-    });
-
-    const update = queries.find((query) => /UPDATE cnc_telegram_packets/i.test(query.text));
-    expect(update?.text).toContain('sheet_image_storage_key = $13');
-    expect(update?.text).toContain('sheet_image_content_type = $14');
-    expect(update?.text).toContain('sheet_image_size_bytes = $15::bigint');
-    expect(update?.params[12]).toBe('tg_100_10.jpg');
-    expect(update?.params[13]).toBe('image/jpeg');
-    expect(update?.params[14]).toBe(12345);
-  });
-
-  it('merges a later Telegram SVG sheet image into the existing SVG cut packet', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/cnc_telegram_svg_packet_alias/i.test(text)) {
-          return {
-            rows: [{
-              packet_id: '00000000-0000-0000-0000-000000000061',
-              source_version: 1,
-              payload_hash: 'sha256:svg-only',
-              cutting_sequence_no: 61,
-              completion_status: 'completed',
-              thumbs_up: true,
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return {
-            rows: [packetRow({
-              packet_id: '00000000-0000-0000-0000-000000000061',
-              external_packet_key: 'telegram:-1001996415689:10947',
-              cutting_sequence_no: 61,
-              source_message_id: 10948,
-              source_version: 2,
-              program_name: 'CNC#2_2723-18MM.TXT',
-              material_name: 'МДФ 18мм',
-              sheet_image_storage_key: 'telegram/-1001996415689/10948.jpg',
-            })],
-          };
-        }
-        if (/INSERT INTO audit_log/i.test(text)) {
-          return { rows: [{ audit_id: 'audit-1' }] };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-    const dto = {
-      ...ingestDto(),
-      idempotencyKey: 'cnc:test:repo:svg-image-alias',
-      externalPacketKey: 'telegram:-1001996415689:10948',
-      source: {
-        ...ingestDto().source,
-        chatId: '-1001996415689',
-        messageId: 10948,
-        createdAt: '2026-08-11T10:35:14.000Z',
-        updatedAt: '2026-08-11T10:37:26.000Z',
-      },
-      workday: '2026-08-11',
-      programName: 'CNC#2_2723-18MM.TXT',
-      materialName: 'МДФ 18мм',
-      sheetImage: {
-        storageKey: 'telegram/-1001996415689/10948.jpg',
-        contentType: 'image/jpeg',
-        sizeBytes: 98765,
-      },
-      cutLayout: validCutLayout(),
-    };
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto,
-      requestId: 'request-cnc-svg-image-alias',
-    });
-
-    const sql = queries.map((query) => query.text).join('\n');
-    const packetInsert = queries.find((query) => /INSERT INTO cnc_telegram_packets/i.test(query.text));
-    const packetUpdate = queries.find((query) =>
-      /UPDATE cnc_telegram_packets/i.test(query.text) && /source_chat_id = \$2/i.test(query.text),
-    );
-    const sequenceUpdate = queries.find((query) =>
-      /UPDATE cnc_telegram_packets[\s\S]*cutting_sequence_no = \$2::integer/i.test(query.text),
-    );
-
-    expect(sql).toContain('cnc_telegram_svg_packet_alias');
-    expect(packetInsert).toBeUndefined();
-    expect(packetUpdate?.params[0]).toBe('00000000-0000-0000-0000-000000000061');
-    expect(packetUpdate?.params[2]).toBe(10948);
-    expect(packetUpdate?.params[4]).toBe(2);
-    expect(packetUpdate?.params[12]).toBe('telegram/-1001996415689/10948.jpg');
-    expect(sequenceUpdate?.params).toEqual([
-      '00000000-0000-0000-0000-000000000061',
-      61,
-      42,
-    ]);
-    expect(result.applied).toBe(true);
-    expect(result.packet.cuttingSequenceNo).toBe(61);
-  });
-
   it('assigns a cutting sequence number for pending machine packets after item replacement', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
         queries.push({ text, params });
+        if (/FROM orders o\s+JOIN order_details od/i.test(text)) {
+          return {
+            rows: [{
+              order_key: '2689',
+              order_id: 2689,
+              detail_id: 3101,
+              detail_number: 31,
+              width: 497,
+              height: 477,
+            }],
+          };
+        }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2689, order_name: '2689' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -1804,13 +1590,11 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    const result = await repo.ingest({
+    const result = await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:pending-sequence',
-        thumbsUp: false,
-        completionStatus: 'pending',
       },
       requestId: 'request-cnc-1',
     });
@@ -1820,286 +1604,6 @@ describe('PgCncTelegramRepository', () => {
     expect(sql).toContain('MAX(cutting_sequence_no)');
     expect(sql).toContain('packet.cutting_sequence_no IS NULL');
     expect(result.packet.cuttingSequenceNo).toBe(13);
-  });
-
-  it('stores explicit Telegram cutting sequence numbers under the same sequence lock', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/INSERT INTO cnc_telegram_packets/i.test(text)) {
-          return { rows: [{ packet_id: '00000000-0000-0000-0000-000000000001' }] };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow({ cutting_sequence_no: 7 })] };
-        }
-        if (/INSERT INTO audit_log/i.test(text)) {
-          return { rows: [{ audit_id: 'audit-1' }] };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto: {
-        ...ingestDto(),
-        idempotencyKey: 'cnc:test:repo:explicit-sequence',
-        cuttingSequenceNo: 7,
-      },
-      requestId: 'request-cnc-1',
-    });
-
-    const sequenceUpdate = queries.find((query) =>
-      /UPDATE cnc_telegram_packets[\s\S]*cutting_sequence_no = \$2::integer/i.test(query.text),
-    );
-    expect(queries.map((query) => query.text).join('\n')).toContain("pg_advisory_xact_lock(hashtext($1))");
-    expect(sequenceUpdate?.params).toEqual([
-      '00000000-0000-0000-0000-000000000001',
-      7,
-      42,
-    ]);
-    expect(result.packet.cuttingSequenceNo).toBe(7);
-  });
-
-  it('keeps ingesting when an explicit Telegram cutting sequence number is already taken', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/INSERT INTO cnc_telegram_packets/i.test(text)) {
-          return { rows: [{ packet_id: '00000000-0000-0000-0000-000000000001' }] };
-        }
-        if (/WHERE cutting_sequence_no = \$2::integer/i.test(text)) {
-          return { rows: [{ packet_id: '00000000-0000-0000-0000-000000000099' }] };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow({ cutting_sequence_no: null })] };
-        }
-        if (/INSERT INTO audit_log/i.test(text)) {
-          return { rows: [{ audit_id: 'audit-1' }] };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto: {
-        ...ingestDto(),
-        idempotencyKey: 'cnc:test:repo:explicit-sequence-conflict',
-        cuttingSequenceNo: 7,
-      },
-      requestId: 'request-cnc-1',
-    });
-
-    const sequenceUpdate = queries.find((query) =>
-      /UPDATE cnc_telegram_packets[\s\S]*cutting_sequence_no = \$2::integer/i.test(query.text),
-    );
-    expect(sequenceUpdate).toBeUndefined();
-    expect(result.applied).toBe(true);
-    expect(result.packet.cuttingSequenceNo).toBeNull();
-  });
-
-  it('replays completed idempotency without applying a later explicit cutting sequence number', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const dto = {
-      ...ingestDto(),
-      idempotencyKey: 'cnc:test:repo:completed-explicit-sequence',
-      cuttingSequenceNo: 17,
-    };
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/FROM command_idempotency_keys/i.test(text)) {
-          const inserted = queries.find((query) =>
-            /INSERT INTO command_idempotency_keys/i.test(query.text),
-          );
-          return {
-            rows: [{
-              request_hash: inserted?.params[5],
-              response_json: {
-                packet: { packetId: '00000000-0000-0000-0000-000000000001', cuttingSequenceNo: null },
-                requestId: 'request-cnc-1',
-                applied: false,
-                ignoredStaleSourceVersion: false,
-              },
-              status: 'completed',
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return {
-            rows: [{
-              packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 1,
-              payload_hash: payloadHashForTest(dto),
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow({ cutting_sequence_no: 17 })] };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto,
-      requestId: 'request-cnc-1',
-    });
-
-    const sequenceUpdate = queries.find((query) =>
-      /UPDATE cnc_telegram_packets[\s\S]*cutting_sequence_no = \$2::integer/i.test(query.text),
-    );
-    expect(sequenceUpdate).toBeUndefined();
-    expect(queries.some((query) => /FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(query.text))).toBe(false);
-    expect(result.applied).toBe(false);
-    expect(result.packet.cuttingSequenceNo).toBeNull();
-  });
-
-  it('replays completed idempotency without assigning a missing cutting sequence for a pending packet', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const dto = {
-      ...ingestDto(),
-      idempotencyKey: 'cnc:test:repo:completed-auto-sequence',
-      thumbsUp: false,
-      completionStatus: 'pending' as const,
-    };
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [] };
-        }
-        if (/FROM command_idempotency_keys/i.test(text)) {
-          const inserted = queries.find((query) =>
-            /INSERT INTO command_idempotency_keys/i.test(query.text),
-          );
-          return {
-            rows: [{
-              request_hash: inserted?.params[5],
-              response_json: {
-                packet: { packetId: '00000000-0000-0000-0000-000000000001', cuttingSequenceNo: null },
-                requestId: 'request-cnc-1',
-                applied: true,
-                ignoredStaleSourceVersion: false,
-              },
-              status: 'completed',
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return {
-            rows: [{
-              packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 1,
-              payload_hash: payloadHashForTest(dto),
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return {
-            rows: [packetRow({
-              cutting_sequence_no: 21,
-              completion_status: 'pending',
-              thumbs_up: false,
-            })],
-          };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto,
-      requestId: 'request-cnc-1',
-    });
-
-    const sql = queries.map((query) => query.text).join('\n');
-    expect(sql).not.toContain('MAX(cutting_sequence_no)');
-    expect(queries.some((query) => /FROM cnc_telegram_packets p/i.test(query.text))).toBe(false);
-    expect(result.applied).toBe(true);
-    expect(result.packet.cuttingSequenceNo).toBeNull();
-  });
-
-  it('can assign a missing cutting sequence on stale source-version replays', async () => {
-    const queries: Array<{ text: string; params: readonly unknown[] }> = [];
-    const tx = {
-      query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
-        queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return {
-            rows: [{
-              packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 5,
-              payload_hash: 'sha256:old',
-            }],
-          };
-        }
-        if (/FROM cnc_telegram_packets p/i.test(text)) {
-          return { rows: [packetRow({ cutting_sequence_no: 14, source_version: 5 })] };
-        }
-        return { rows: [] };
-      }),
-    };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-
-    const result = await repo.ingest({
-      currentUser: user(),
-      dto: {
-        ...ingestDto(),
-        idempotencyKey: 'cnc:test:repo:stale-sequence',
-        source: { ...ingestDto().source, version: 4 },
-        thumbsUp: false,
-        completionStatus: 'pending',
-      },
-      requestId: 'request-cnc-1',
-    });
-
-    const sql = queries.map((query) => query.text).join('\n');
-    expect(result.ignoredStaleSourceVersion).toBe(true);
-    expect(sql).toContain('MAX(cutting_sequence_no)');
-    expect(result.packet.cuttingSequenceNo).toBe(14);
   });
 
   it('fills missing item matches from unique ERP detail size', async () => {
@@ -2121,6 +1625,9 @@ describe('PgCncTelegramRepository', () => {
             ],
           };
         }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2690, order_name: '2690' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -2144,11 +1651,12 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:size-match',
+        selectedOrderIds: [2690],
         items: [
           {
             sourceItemKey: '2690:none:500x350',
@@ -2159,7 +1667,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'ocr' as const,
             confidence: 0.71,
-            matchStatus: 'unmatched' as const,
             reviewNote: 'OCR did not read detail number',
           },
         ],
@@ -2177,7 +1684,7 @@ describe('PgCncTelegramRepository', () => {
     expect(itemInsert?.params[12]).toBeNull();
   });
 
-  it('uses OCR tolerance when resolving ERP detail size', async () => {
+  it('uses size tolerance when resolving ERP detail size of a manual SVG upload', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
@@ -2195,6 +1702,9 @@ describe('PgCncTelegramRepository', () => {
               },
             ],
           };
+        }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2690, order_name: '2690' }] };
         }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
@@ -2219,11 +1729,12 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:ocr-size-tolerance',
+        selectedOrderIds: [2690],
         items: [
           {
             sourceItemKey: '2690:none:502x350',
@@ -2234,7 +1745,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'ocr' as const,
             confidence: 0.71,
-            matchStatus: 'unmatched' as const,
             reviewNote: 'OCR did not read detail number',
           },
         ],
@@ -2251,7 +1761,7 @@ describe('PgCncTelegramRepository', () => {
     expect(itemInsert?.params[11]).toBe('matched');
   });
 
-  it('does not use size tolerance for non-OCR ERP detail resolution', async () => {
+  it('does not match an ERP detail beyond the size tolerance of a manual SVG upload', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
@@ -2269,6 +1779,9 @@ describe('PgCncTelegramRepository', () => {
               },
             ],
           };
+        }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2690, order_name: '2690' }] };
         }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
@@ -2293,22 +1806,23 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
-        idempotencyKey: 'cnc:test:repo:vector-size-exact',
+        ...manualSvgDto(),
+        idempotencyKey: 'cnc:test:repo:manual-size-beyond-tolerance',
+        selectedOrderIds: [2690],
+        validationMode: 'lenient' as const,
         items: [
           {
-            sourceItemKey: '2690:none:502x350',
+            sourceItemKey: '2690:none:509x350',
             orderName: '2690',
             detailNumber: null,
-            widthMm: 502,
+            widthMm: 509,
             heightMm: 350,
             quantity: 1,
             source: 'vector' as const,
             confidence: 1,
-            matchStatus: 'unmatched' as const,
           },
         ],
       },
@@ -2343,6 +1857,9 @@ describe('PgCncTelegramRepository', () => {
             ],
           };
         }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2689, order_name: '2689' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -2366,11 +1883,12 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:aggregate-after-match',
+        selectedOrderIds: [2689],
         items: [
           {
             sourceItemKey: '2689:31:497x477',
@@ -2381,7 +1899,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 3,
             source: 'ocr' as const,
             confidence: 0.93,
-            matchStatus: 'unmatched' as const,
           },
           {
             sourceItemKey: '2689:none:497x477',
@@ -2392,7 +1909,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'ocr' as const,
             confidence: 0.64,
-            matchStatus: 'unmatched' as const,
           },
         ],
       },
@@ -2437,6 +1953,9 @@ describe('PgCncTelegramRepository', () => {
             ],
           };
         }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2677, order_name: '2677' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -2460,11 +1979,13 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:ambiguous-size',
+        selectedOrderIds: [2677],
+        validationMode: 'lenient' as const,
         items: [
           {
             sourceItemKey: '2677:none:2297x390',
@@ -2475,7 +1996,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'ocr' as const,
             confidence: 0.68,
-            matchStatus: 'unmatched' as const,
           },
         ],
       },
@@ -2518,6 +2038,9 @@ describe('PgCncTelegramRepository', () => {
             ],
           };
         }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 11409, order_name: '2665' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -2541,11 +2064,12 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:logical-duplicate-detail',
+        selectedOrderIds: [11409],
         items: [
           {
             sourceItemKey: '2665:17:1965x531',
@@ -2556,7 +2080,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 2,
             source: 'svg' as const,
             confidence: 0.99,
-            matchStatus: 'unmatched' as const,
           },
         ],
       },
@@ -2628,6 +2151,9 @@ describe('PgCncTelegramRepository', () => {
             ],
           };
         }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2689, order_name: '2689' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -2669,12 +2195,12 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await repo.ingest({
+    await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:svg-cut-ledger',
-        cuttingSequenceNo: 12,
+        selectedOrderIds: [2689],
         items: [
           {
             sourceItemKey: '2689:31:497x477',
@@ -2685,9 +2211,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'vector' as const,
             confidence: 1,
-            matchOrderId: 2689,
-            matchDetailId: 3101,
-            matchStatus: 'matched' as const,
           },
         ],
         cutLayout: {
@@ -2739,7 +2262,7 @@ describe('PgCncTelegramRepository', () => {
     expect(commandComplete?.params).toEqual([700, commandInsert?.params[1], 704]);
   });
 
-  it('does not block Telegram SVG import when chat sequence number is already a cut display number', async () => {
+  it('does not block SVG import when the packet sequence number is already a cut display number', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
@@ -2796,6 +2319,9 @@ describe('PgCncTelegramRepository', () => {
             ],
           };
         }
+        if (/SELECT\s+order_id,\s+order_name\s+FROM orders/i.test(text)) {
+          return { rows: [{ order_id: 2689, order_name: '2689' }] };
+        }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
         }
@@ -2850,12 +2376,12 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    const result = await repo.ingest({
+    const result = await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:svg-cut-conflict',
-        cuttingSequenceNo: 12,
+        selectedOrderIds: [2689],
         items: [
           {
             sourceItemKey: '2689:31:497x477',
@@ -2866,9 +2392,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'vector' as const,
             confidence: 1,
-            matchOrderId: 2689,
-            matchDetailId: 3101,
-            matchStatus: 'matched' as const,
           },
         ],
         cutLayout: {
@@ -2916,7 +2439,7 @@ describe('PgCncTelegramRepository', () => {
     expect(result.applied).toBe(true);
   });
 
-  it('imports valid Telegram SVG as an informational cut job when ERP detail match is ambiguous', async () => {
+  it('imports a valid SVG as an informational cut job when ERP detail match is ambiguous', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
@@ -3010,14 +2533,14 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    const result = await repo.ingest({
+    const result = await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:svg-informational-ambiguous-match',
-        cuttingSequenceNo: 104,
+        selectedOrderIds: [2808],
+        validationMode: 'lenient' as const,
         materialName: 'МДФ 16мм',
-        svgImportMode: { validationMode: 'lenient' as const },
         items: [
           {
             sourceItemKey: '2808:6:95x720',
@@ -3028,7 +2551,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'vector' as const,
             confidence: 1,
-            matchStatus: 'unmatched' as const,
           },
           {
             sourceItemKey: '2807:7:100x700',
@@ -3039,7 +2561,6 @@ describe('PgCncTelegramRepository', () => {
             quantity: 1,
             source: 'vector' as const,
             confidence: 1,
-            matchStatus: 'unmatched' as const,
           },
         ],
         cutLayout: {
@@ -3116,6 +2637,17 @@ describe('PgCncTelegramRepository', () => {
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
         queries.push({ text, params });
+        if (/FROM cnc_telegram_import_items i/i.test(text)) {
+          return {
+            rows: [{
+              import_item_id: 'import-item-1',
+              requested_by: '42',
+              duplicate_acknowledged: false,
+              has_duplicate_matches: false,
+              status: 'processing',
+            }],
+          };
+        }
         if (/FROM orders o\s+JOIN order_details od/i.test(text)) return { rows: [] };
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
@@ -3142,19 +2674,18 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository({ transaction: vi.fn((handler) => handler(tx)) } as never);
 
-    const result = await repo.ingest({
+    const result = await repo.manualSvgUpload({
       currentUser: user(),
       dto: {
-        ...ingestDto(),
+        ...manualSvgDto(),
         idempotencyKey: 'cnc:test:repo:telegram-copy-no-order',
-        externalPacketKey: 'telegram-import:import-item-1',
-        source: { chatId: 'erp-manual-svg-upload', version: 1 },
-        cuttingSequenceNo: 105,
-        svgImportMode: { validationMode: 'lenient' as const },
+        selectedOrderIds: [],
+        validationMode: 'lenient' as const,
+        duplicatePolicy: { kind: 'intentional_copy' as const, approvedByImportItemId: 'import-item-1' },
         items: [{
           sourceItemKey: '2808:6:95x720', orderName: '2808', detailNumber: 6,
           widthMm: 95, heightMm: 720, quantity: 1, source: 'vector' as const,
-          confidence: 1, matchStatus: 'unmatched' as const,
+          confidence: 1,
         }],
         cutLayout: {
           status: 'valid' as const,
@@ -3170,6 +2701,8 @@ describe('PgCncTelegramRepository', () => {
       requestId: 'request-telegram-copy-no-order',
     });
 
+    const packetInsert = queries.find((query) => /INSERT INTO cnc_telegram_packets/i.test(query.text));
+    expect(packetInsert?.params[0]).toBe('telegram-import:import-item-1');
     const sheetInsert = queries.find((query) => /INSERT INTO cut_group_sheet\s*\(/i.test(query.text));
     const importUpdate = queries.find((query) =>
       /UPDATE cnc_telegram_packets/i.test(query.text) && /svg_cut_import_status = \$2/i.test(query.text));
@@ -3502,13 +3035,13 @@ describe('PgCncTelegramRepository', () => {
     expect(result.packet).toMatchObject({ svgCutJobId: 720, svgCutResultId: 724, svgCutImportStatus: 'imported' });
   });
 
-  it('does not consult ERP resolver before same-version payload conflict checks', async () => {
+  it('does not consult ERP resolver before payload conflict checks', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
         queries.push({ text, params });
         if (/FROM orders o\s+JOIN order_details od/i.test(text)) {
-          throw new Error('resolver should not run before source-version conflict checks');
+          throw new Error('resolver should not run before payload conflict checks');
         }
         if (/INSERT INTO command_idempotency_keys/i.test(text)) {
           return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
@@ -3517,7 +3050,6 @@ describe('PgCncTelegramRepository', () => {
           return {
             rows: [{
               packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 1,
               payload_hash: 'sha256:different-raw-payload',
             }],
           };
@@ -3530,38 +3062,21 @@ describe('PgCncTelegramRepository', () => {
     };
     const repo = new PgCncTelegramRepository(database as never);
 
-    await expect(repo.ingest({
+    await expect(repo.manualSvgUpload({
       currentUser: user(),
-      dto: ingestDto(),
+      dto: manualSvgDto(),
       requestId: 'request-cnc-1',
-    })).rejects.toMatchObject({ code: 'SOURCE_VERSION_CONFLICT' });
+    })).rejects.toMatchObject({ code: 'MANUAL_SVG_SOURCE_CONFLICT' });
 
     expect(queries.some((query) => /FROM orders o\s+JOIN order_details od/i.test(query.text))).toBe(false);
   });
 
-  it('marks only fully cut matched details when a packet first becomes completed and automation is enabled', async () => {
+  it('marks only fully cut matched details when a chat signal completes a packet and automation is enabled', async () => {
     const queries: Array<{ text: string; params: readonly unknown[] }> = [];
     let auditIndex = 0;
     const tx = {
       query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
         queries.push({ text, params });
-        if (/INSERT INTO command_idempotency_keys/i.test(text)) {
-          return { rows: [{ request_hash: 'hash', response_json: null, status: 'processing' }] };
-        }
-        if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-          return {
-            rows: [{
-              packet_id: '00000000-0000-0000-0000-000000000001',
-              source_version: 1,
-              payload_hash: 'sha256:previous',
-              completion_status: 'pending',
-              thumbs_up: false,
-            }],
-          };
-        }
-        if (/FROM unnest\(\$1::bigint\[\], \$2::bigint\[\]\)/i.test(text)) {
-          return { rows: [] };
-        }
         if (/FROM cnc_telegram_packets p/i.test(text)) {
           return {
             rows: [packetRow({
@@ -3635,20 +3150,14 @@ describe('PgCncTelegramRepository', () => {
         return { rows: [] };
       }),
     };
-    const database = {
-      transaction: vi.fn((handler) => handler(tx)),
-    };
-    const repo = new PgCncTelegramRepository(database as never);
-    const dto = {
-      ...ingestDto(),
-      idempotencyKey: 'cnc:test:auto-cut-status',
-      source: { ...ingestDto().source, version: 2 },
-      cuttingSequenceNo: 12,
-      completionStatus: 'completed' as const,
-      comments: [],
-    };
 
-    await repo.ingest({ currentUser: user(), dto, requestId: 'request-cnc-auto-cut' });
+    await completeCncTelegramPacketFromSignal(tx as never, {
+      packetId: '00000000-0000-0000-0000-000000000001',
+      currentUser: user(),
+      requestId: 'request-cnc-auto-cut',
+      auditId: 'audit-signal',
+      idempotencyKey: 'cnc:test:auto-cut-status',
+    });
 
     const targetQuery = queries.find((query) => /SELECT DISTINCT details.order_id, details.detail_id/i.test(query.text));
     const bathStateQuery = queries.find((query) =>
@@ -3693,7 +3202,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('does not run auto-cut status changes when the setting is disabled', async () => {
-    const queries = await runAutoCutIngest({ settingRows: [] });
+    const queries = await runAutoCutCompletion({ settingRows: [] });
 
     expect(queries.some((query) => /FROM app_settings/i.test(query.text))).toBe(true);
     expect(queries.some((query) => /FROM production_statuses\s+WHERE/i.test(query.text))).toBe(false);
@@ -3705,24 +3214,22 @@ describe('PgCncTelegramRepository', () => {
     { is_active: true, value_json: { value: false } },
     { is_active: true, value_json: 'true' },
   ])('rejects inactive or malformed auto-cut setting %#', async (settingRow) => {
-    const queries = await runAutoCutIngest({ settingRows: [settingRow] });
+    const queries = await runAutoCutCompletion({ settingRows: [settingRow] });
 
     expect(queries.some((query) => /FROM production_statuses\s+WHERE/i.test(query.text))).toBe(false);
     expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(false);
   });
 
   it('accepts the legacy raw-boolean setting representation', async () => {
-    const queries = await runAutoCutIngest({
+    const queries = await runAutoCutCompletion({
       settingRows: [{ is_active: true, value_json: true }],
     });
 
     expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(true);
   });
 
-  it('reconciles an already-completed packet revision without rewriting an already-cut detail', async () => {
-    const queries = await runAutoCutIngest({
-      previousCompletionStatus: 'completed',
-      previousThumbsUp: true,
+  it('reconciles a completed packet without rewriting an already-cut detail', async () => {
+    const queries = await runAutoCutCompletion({
       detailRows: [{
         order_id: 2689,
         detail_id: 3101,
@@ -3736,36 +3243,23 @@ describe('PgCncTelegramRepository', () => {
     expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(false);
   });
 
-  it('applies auto-cut status when a new packet is initially ingested as completed', async () => {
-    const queries = await runAutoCutIngest({ previousExists: false });
+  it('does not run auto-cut status changes for a pending manual SVG upload', async () => {
+    const { tx, queries } = autoCutTransaction({ currentCompletionStatus: 'pending', currentThumbsUp: false });
+    const repo = new PgCncTelegramRepository({ transaction: vi.fn((handler) => handler(tx)) } as never);
 
-    expect(queries.some((query) => /FROM app_settings/i.test(query.text))).toBe(true);
-    expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(true);
-  });
-
-  it('does not run auto-cut status changes while the packet remains pending', async () => {
-    const queries = await runAutoCutIngest({
-      currentCompletionStatus: 'pending',
-      currentThumbsUp: false,
+    const result = await repo.manualSvgUpload({
+      currentUser: user(),
+      dto: { ...manualSvgDto(), validationMode: 'lenient' as const },
+      requestId: 'request-manual-svg-pending',
     });
 
-    // Read-only bath classification may load its own settings; auto-cut must not run.
+    expect(result.packet.completionStatus).toBe('pending');
     expect(queries.some((query) => /FROM app_settings\s+WHERE setting_key = \$1/i.test(query.text))).toBe(false);
     expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(false);
   });
 
-  it('runs auto-cut status changes for a thumbs-up-only completion transition', async () => {
-    const queries = await runAutoCutIngest({
-      currentCompletionStatus: 'pending',
-      currentThumbsUp: true,
-    });
-
-    expect(queries.some((query) => /FROM app_settings/i.test(query.text))).toBe(true);
-    expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(true);
-  });
-
   it('stops auto-cut status changes when the target production status is unavailable', async () => {
-    const queries = await runAutoCutIngest({ statusRows: [] });
+    const queries = await runAutoCutCompletion({ statusRows: [] });
 
     expect(queries.some((query) => /FROM production_statuses\s+WHERE/i.test(query.text))).toBe(true);
     expect(queries.some((query) =>
@@ -3776,7 +3270,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('resolves the target production status by stable code when its name differs', async () => {
-    const queries = await runAutoCutIngest({
+    const queries = await runAutoCutCompletion({
       statusRows: [{
         production_status_id: 4,
         production_status_name: 'Распил завершён',
@@ -3793,7 +3287,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('stops before loading a status when the completed packet has no matched details', async () => {
-    const queries = await runAutoCutIngest({ currentItemMatched: false });
+    const queries = await runAutoCutCompletion({ currentItemMatched: false });
 
     expect(queries.some((query) => /FROM app_settings/i.test(query.text))).toBe(true);
     expect(queries.some((query) => /FROM production_statuses\s+WHERE/i.test(query.text))).toBe(false);
@@ -3801,14 +3295,14 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('waits for the cumulative completed quantity before marking a detail as cut', async () => {
-    const queries = await runAutoCutIngest({ targetRows: [] });
+    const queries = await runAutoCutCompletion({ targetRows: [] });
 
     expect(queries.some((query) => /SELECT DISTINCT details.order_id, details.detail_id/i.test(query.text))).toBe(true);
     expect(queries.some((query) => /UPDATE order_details/i.test(query.text))).toBe(false);
   });
 
   it('does not downgrade a detail whose production status is later than «Распилен»', async () => {
-    const queries = await runAutoCutIngest({
+    const queries = await runAutoCutCompletion({
       detailRows: [{
         order_id: 2689,
         detail_id: 3101,
@@ -3822,7 +3316,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('does not rewrite a detail already in the target production status', async () => {
-    const queries = await runAutoCutIngest({
+    const queries = await runAutoCutCompletion({
       detailRows: [{
         order_id: 2689,
         detail_id: 3101,
@@ -3836,7 +3330,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('stops after the parent lock when all candidate orders disappeared', async () => {
-    const queries = await runAutoCutIngest({ orderRows: [] });
+    const queries = await runAutoCutCompletion({ orderRows: [] });
 
     expect(queries.some((query) => /FROM orders\s+WHERE order_id = ANY/i.test(query.text))).toBe(true);
     expect(queries.some((query) => /SELECT DISTINCT details.order_id, details.detail_id/i.test(query.text))).toBe(false);
@@ -3844,7 +3338,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('updates eligible details without recalculating an order in manual production-status mode', async () => {
-    const queries = await runAutoCutIngest({
+    const queries = await runAutoCutCompletion({
       orderRows: [{
         order_id: 2689,
         order_name: '2689',
@@ -3870,7 +3364,7 @@ describe('PgCncTelegramRepository', () => {
   });
 
   it('passes an explicitly named whole order to the all-details target branch', async () => {
-    const queries = await runAutoCutIngest({ comments: ['2689 — весь заказ'] });
+    const queries = await runAutoCutCompletion({ comments: ['2689 — весь заказ'] });
     const orderLock = queries.find((query) =>
       /FROM orders\s+WHERE order_id = ANY/i.test(query.text),
     );
@@ -4100,42 +3594,6 @@ function user(): CurrentUser {
   };
 }
 
-function ingestDto() {
-  return {
-    idempotencyKey: 'cnc:test:repo',
-    externalPacketKey: 'chat:-100:message:10',
-    source: {
-      chatId: '-100',
-      messageId: 10,
-      version: 1,
-      createdAt: '2026-07-24T07:59:00.000Z',
-      updatedAt: '2026-07-24T08:00:00.000Z',
-    },
-    workday: '2026-07-24',
-    machine: 'CNC#1',
-    programName: 'CNC#1_2689-HDF.TXT',
-    materialName: 'ХДФ',
-    thumbsUp: true,
-    comments: ['ХДФ!!!'],
-    tools: [{ toolNumber: 8, spindleRpm: 15000 }],
-    items: [
-      {
-        sourceItemKey: '2689:31:497x477',
-        orderName: '2689',
-        detailNumber: 31,
-        widthMm: 497,
-        heightMm: 477,
-        quantity: 4,
-        source: 'ocr' as const,
-        confidence: 0.94,
-        matchOrderId: 2689,
-        matchDetailId: 3101,
-        matchStatus: 'matched' as const,
-      },
-    ],
-  };
-}
-
 function manualSvgDto() {
   return {
     idempotencyKey: 'manual-svg:test:repo',
@@ -4172,35 +3630,6 @@ function manualSvgDto() {
         quantity: 1,
         source: 'vector' as const,
         confidence: 0.99,
-      },
-    ],
-  };
-}
-
-function payloadHashForTest(dto: ReturnType<typeof ingestDto> & { cuttingSequenceNo?: number }) {
-  const { idempotencyKey: _idempotencyKey, cuttingSequenceNo: _cuttingSequenceNo, ...payload } = dto;
-  return `sha256:${createHash('sha256').update(stableStringifyForTest(payload)).digest('hex')}`;
-}
-
-function validCutLayout() {
-  return {
-    status: 'valid' as const,
-    reasons: [],
-    sheet: { widthMm: 2800, heightMm: 2070 },
-    items: [
-      {
-        orderName: '2723',
-        detailNumber: 1,
-        widthMm: 500,
-        heightMm: 350,
-        quantity: 1,
-        confidence: 1,
-        sourceElementId: 'part-2723-1',
-        xMm: 10,
-        yMm: 20,
-        placedWidthMm: 500,
-        placedHeightMm: 350,
-        rotated: false,
       },
     ],
   };
@@ -4325,7 +3754,6 @@ async function runManualSvgMdfFollowupSequence(options: {
           rows: [{
             ...row(),
             packet_id: packetId,
-            source_version: 1,
             payload_hash: payloadHash,
             cutting_sequence_no: 91,
             completion_status: completed ? 'completed' : 'pending',
@@ -4420,6 +3848,97 @@ async function runManualSvgMdfFollowupSequence(options: {
     requestId: 'request-manual-svg-mdf-followup-2',
   });
   return { queries, first, second, hiddenAt };
+}
+
+/** Manual upload of an SVG file whose job exists; keys written by a failed transaction are rolled back. */
+function manualSvgIdempotencyHarness(options: { existingPayloadHash?: string; fileExists?: boolean } = {}) {
+  const packetId = '00000000-0000-0000-0000-000000000092';
+  const state = { fileExists: options.fileExists ?? true };
+  const queries: Array<{ text: string; params: readonly unknown[] }> = [];
+  const keys = new Map<string, { request_hash: unknown; response_json: unknown; status: string }>();
+  let mdfCardCreated = false;
+  const tx = {
+    query: vi.fn(async (text: string, params: readonly unknown[] = []) => {
+      queries.push({ text, params });
+      if (/INSERT INTO command_idempotency_keys/i.test(text)) {
+        if (keys.has(String(params[0]))) return { rows: [] };
+        const row = { request_hash: params[5], response_json: null, status: 'processing' };
+        keys.set(String(params[0]), row);
+        return { rows: [row] };
+      }
+      if (/UPDATE command_idempotency_keys/i.test(text)) {
+        Object.assign(keys.get(String(params[0]))!, {
+          status: 'completed', response_json: JSON.parse(String(params[1])),
+        });
+        return { rows: [] };
+      }
+      if (/FROM command_idempotency_keys/i.test(text)) return { rows: [keys.get(String(params[0]))] };
+      if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
+        return {
+          rows: options.existingPayloadHash
+            ? [{ packet_id: packetId, payload_hash: options.existingPayloadHash }]
+            : [],
+        };
+      }
+      if (/WITH manual_file AS/i.test(text)) {
+        return {
+          rows: state.fileExists
+            ? [{ cut_job_id: 30, cut_job_display_number: '12', cut_result_id: 500, packet_id: packetId, file_name: 'manual.svg' }]
+            : [],
+        };
+      }
+      if (/SELECT selection_criteria\s+FROM cut_job/i.test(text)) return { rows: [{ selection_criteria: {} }] };
+      if (/p\.workday/i.test(text) && /p\.packet_id = \$1::uuid/i.test(text)) {
+        return { rows: [manualSvgPacketRow(packetId, false)] };
+      }
+      if (/SELECT EXISTS/i.test(text) && /FROM outbox_events/i.test(text)) return { rows: [{ exists: mdfCardCreated }] };
+      if (/INSERT INTO outbox_events/i.test(text)) {
+        if (params[0] === 'cnc.manual_svg_upload.mdf_card_created') mdfCardCreated = true;
+        return { rows: [] };
+      }
+      if (/INSERT INTO cnc_manual_svg_upload_files\s*\(/i.test(text)) {
+        return { rows: [{ file_id: `file-${String(params[1])}`, expires_at: '2026-09-11T00:00:00.000Z' }] };
+      }
+      if (/INSERT INTO audit_log/i.test(text)) return { rows: [{ audit_id: 'audit-manual-file' }] };
+      return { rows: [] };
+    }),
+  };
+  const repo = new PgCncTelegramRepository({
+    transaction: vi.fn(async (handler) => {
+      const before = [...keys].map(([key, row]) => [key, { ...row }] as const);
+      try {
+        return await handler(tx);
+      } catch (error) {
+        keys.clear();
+        before.forEach(([key, row]) => keys.set(key, row));
+        throw error;
+      }
+    }),
+  } as never);
+  const upload = (idempotencyKey: string, overrides: { comments?: string[] } = {}) => repo.manualSvgUpload({
+    currentUser: user(),
+    dto: {
+      ...manualSvgUploadDto(true, idempotencyKey),
+      sourceFiles: [
+        manualSvgUploadFileForTest('svg', 'manual.svg', 'image/svg+xml', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')),
+        manualSvgUploadFileForTest('screenshot', 'manual.png', 'image/png', PNG.sync.write(new PNG({ width: 1, height: 1 }))),
+      ],
+      ...overrides,
+    },
+    requestId: `request-${idempotencyKey}`,
+  });
+  return { state, queries, keys, upload, count: (pattern: RegExp) => queries.filter((query) => pattern.test(query.text)).length };
+}
+
+function manualSvgUploadFileForTest(kind: 'svg' | 'screenshot', fileName: string, contentType: string, raw: Buffer) {
+  return {
+    kind,
+    fileName,
+    contentType,
+    sizeBytes: raw.length,
+    sha256: createHash('sha256').update(raw).digest('hex'),
+    base64Content: raw.toString('base64'),
+  };
 }
 
 function manualSvgPacketRow(packetId: string, completed: boolean) {
@@ -4593,10 +4112,7 @@ function sha256JsonForTest(value: unknown): string {
   })).digest('hex');
 }
 
-interface AutoCutIngestOptions {
-  previousExists?: boolean;
-  previousCompletionStatus?: 'pending' | 'completed' | 'failed';
-  previousThumbsUp?: boolean;
+interface AutoCutPacketOptions {
   currentCompletionStatus?: 'pending' | 'completed' | 'failed';
   currentThumbsUp?: boolean;
   currentItemMatched?: boolean;
@@ -4625,7 +4141,7 @@ interface AutoCutIngestOptions {
   }>;
 }
 
-async function runAutoCutIngest(options: AutoCutIngestOptions = {}) {
+function autoCutTransaction(options: AutoCutPacketOptions = {}) {
   const queries: Array<{ text: string; params: readonly unknown[] }> = [];
   let auditIndex = 0;
   const targetRows = options.targetRows ?? [{ order_id: 2689, detail_id: 3101 }];
@@ -4651,17 +4167,6 @@ async function runAutoCutIngest(options: AutoCutIngestOptions = {}) {
       }
       if (/INSERT INTO cnc_telegram_packets/i.test(text)) {
         return { rows: [{ packet_id: '00000000-0000-0000-0000-000000000001' }] };
-      }
-      if (/FROM cnc_telegram_packets\s+WHERE external_packet_key/i.test(text)) {
-        return {
-          rows: options.previousExists === false ? [] : [{
-            packet_id: '00000000-0000-0000-0000-000000000001',
-            source_version: 1,
-            payload_hash: 'sha256:previous',
-            completion_status: options.previousCompletionStatus ?? 'pending',
-            thumbs_up: options.previousThumbsUp ?? false,
-          }],
-        };
       }
       if (/FROM unnest\(\$1::bigint\[\], \$2::bigint\[\]\)/i.test(text)) {
         return { rows: [] };
@@ -4731,19 +4236,18 @@ async function runAutoCutIngest(options: AutoCutIngestOptions = {}) {
       return { rows: [] };
     }),
   };
-  const database = { transaction: vi.fn((handler) => handler(tx)) };
-  const repo = new PgCncTelegramRepository(database as never);
-  const dto = {
-    ...ingestDto(),
-    idempotencyKey: 'cnc:test:auto-cut-status-guard',
-    source: { ...ingestDto().source, version: 2 },
-    cuttingSequenceNo: 12,
-    completionStatus: options.currentCompletionStatus ?? 'completed',
-    thumbsUp: options.currentThumbsUp ?? true,
-    comments: options.comments ?? [],
-  };
+  return { tx, queries };
+}
 
-  await repo.ingest({ currentUser: user(), dto, requestId: 'request-cnc-auto-cut-guard' });
+async function runAutoCutCompletion(options: AutoCutPacketOptions = {}) {
+  const { tx, queries } = autoCutTransaction(options);
+  await completeCncTelegramPacketFromSignal(tx as never, {
+    packetId: '00000000-0000-0000-0000-000000000001',
+    currentUser: user(),
+    requestId: 'request-cnc-auto-cut-guard',
+    auditId: 'audit-signal',
+    idempotencyKey: 'cnc:test:auto-cut-status-guard',
+  });
   return queries;
 }
 

@@ -15,6 +15,7 @@ import type {
   MdfBoardManualMoveDeleteResponseDto,
   MdfBoardManualMovesResponseDto,
   MdfBoardManualMoveUpsertResponseDto,
+  MdfBoardManualSourceKind,
   MdfBoardManualTargetColumn,
 } from '../dto/mdf-board-manual-move.dto';
 import { OrdersRuntimeConfigService } from './orders-runtime-config.service';
@@ -72,13 +73,13 @@ export class MdfBoardManualMoveController {
     summary: 'Create or update a shared manual MDF board card placement',
   })
   @ApiResponse({ status: 200, description: 'Manual move saved' })
-  @ApiHeader({ name: 'X-Mdf-Source-Token', required: false, description: 'Required in active mode: current published card commandToken' })
-  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Required in active mode: reuse only for an exact retry of this command' })
-  @ApiResponse({ status: 409, description: 'Stale source, engine paused, idempotency conflict, or return confirmation required' })
+  @ApiHeader({ name: 'X-Mdf-Source-Token', required: false, description: 'Optional and not used now: published card commandToken' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional and not used now: key of the user action' })
+  @ApiResponse({ status: 409, description: 'Engine paused or return confirmation required' })
   @ApiResponse({ status: 401, description: 'Authentication required' })
   @ApiResponse({ status: 403, description: 'Insufficient permissions' })
   @ApiResponse({ status: 422, description: 'Invalid card kind, card id, or target column' })
-  @ApiResponse({ status: 503, description: 'Orders API is disabled' })
+  @ApiResponse({ status: 503, description: 'Orders API is disabled, or the MDF engine mode does not accept the command' })
   @Put(':cardKind/:cardId')
   upsert(
     @Req() request: RequestWithCurrentUser,
@@ -110,13 +111,13 @@ export class MdfBoardManualMoveController {
     summary: 'Clear a shared manual MDF board card placement',
   })
   @ApiResponse({ status: 200, description: 'Manual move cleared or already absent' })
-  @ApiHeader({ name: 'X-Mdf-Source-Token', required: false, description: 'Required in active mode: current published card commandToken' })
-  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Required in active mode: reuse only for an exact retry of this command' })
-  @ApiResponse({ status: 409, description: 'Stale source, engine paused, or idempotency conflict' })
+  @ApiHeader({ name: 'X-Mdf-Source-Token', required: false, description: 'Optional and not used now: published card commandToken' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional and not used now: key of the user action' })
+  @ApiResponse({ status: 409, description: 'Engine paused' })
   @ApiResponse({ status: 401, description: 'Authentication required' })
   @ApiResponse({ status: 403, description: 'Insufficient permissions' })
   @ApiResponse({ status: 422, description: 'Invalid card kind or card id' })
-  @ApiResponse({ status: 503, description: 'Orders API is disabled' })
+  @ApiResponse({ status: 503, description: 'Orders API is disabled, or the MDF engine mode does not accept the command' })
   @Delete(':cardKind/:cardId')
   delete(
     @Req() request: RequestWithCurrentUser,
@@ -187,7 +188,7 @@ export function parseMdfManualMoveBody(body: unknown): MdfBoardManualTargetColum
 export function assertMdfManualMoveAllowed(
   cardKind: MdfBoardManualCardKind,
   targetColumn: MdfBoardManualTargetColumn,
-): void {
+): asserts cardKind is MdfBoardManualSourceKind {
   if (
     (cardKind === 'packet' || cardKind === 'bazisCutSet')
     && (targetColumn === 'parsed' || targetColumn === 'completed' || targetColumn === 'completed_laminated')

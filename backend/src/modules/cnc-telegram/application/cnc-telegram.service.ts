@@ -13,6 +13,7 @@ import type {
   ListCncTelegramOriginalBoardCommand,
   ListCncTelegramTodayCommand,
   ManualSvgUploadCommand,
+  RecordCncTelegramDeniedAuditCommand,
 } from './cnc-telegram.types';
 import type {
   CncAutoCutStatusConfigureResponseDto,
@@ -85,7 +86,14 @@ export class CncTelegramService {
 
   async ingest(command: IngestCncTelegramPacketCommand): Promise<CncTelegramIngestResponseDto> {
     if (!this.permissions.canUser(command.currentUser, 'cut.manage')) {
-      await this.recordDenied(command);
+      await this.recordDenied({
+        currentUser: command.currentUser,
+        event: 'cnc.telegram_packet.ingest_denied',
+        requestId: command.requestId,
+        externalPacketKey: command.dto.externalPacketKey,
+        reason: 'PERMISSION_DENIED',
+        requiredPermissions: ['cut.manage'],
+      });
       throw new ApiError(403, 'PERMISSION_DENIED', 'Недостаточно прав для приёма CNC-пакетов', {
         requiredPermissions: ['cut.manage'],
       });
@@ -93,7 +101,16 @@ export class CncTelegramService {
     // Phase A deliberately has no approved bounded scan artifact. Keep this
     // legacy endpoint fail-closed even if an operator enables the env switch;
     // Phase B will add the persisted approval and explicit import path.
-    await this.recordBackgroundIngestDenied(command);
+    await this.recordDenied({
+      currentUser: command.currentUser,
+      event: 'cnc.telegram_packet.ingest_denied',
+      requestId: command.requestId,
+      externalPacketKey: command.dto.externalPacketKey,
+      reason: this.ports.backgroundIngestEnabled
+        ? 'BACKGROUND_INGEST_APPROVAL_REQUIRED'
+        : 'BACKGROUND_INGEST_DISABLED',
+      requiredPermissions: ['cut.manage'],
+    });
     throw new ApiError(
       503,
       this.ports.backgroundIngestEnabled
@@ -107,7 +124,14 @@ export class CncTelegramService {
 
   async manualSvgUpload(command: ManualSvgUploadCommand): Promise<CncTelegramManualSvgUploadResponseDto> {
     if (!this.permissions.canUser(command.currentUser, 'cut.manage')) {
-      await this.recordManualSvgUploadDenied(command);
+      await this.recordDenied({
+        currentUser: command.currentUser,
+        event: 'cnc.manual_svg_upload.denied',
+        requestId: command.requestId,
+        externalPacketKey: command.dto.svgContentHash,
+        reason: 'PERMISSION_DENIED',
+        requiredPermissions: ['cut.manage'],
+      });
       throw new ApiError(403, 'PERMISSION_DENIED', 'Недостаточно прав для загрузки SVG-раскроя', {
         requiredPermissions: ['cut.manage'],
       });
@@ -147,7 +171,13 @@ export class CncTelegramService {
     command: CreateManualSvgCommentPresetCommand,
   ): Promise<CncTelegramManualSvgCommentPresetDto> {
     if (!this.permissions.canUser(command.currentUser, 'cut.manage')) {
-      await this.recordManualSvgCommentPresetDenied(command);
+      await this.recordDenied({
+        currentUser: command.currentUser,
+        event: 'cnc.manual_svg_comment_preset.create_denied',
+        requestId: command.requestId,
+        reason: 'PERMISSION_DENIED',
+        requiredPermissions: ['cut.manage'],
+      });
       throw new ApiError(403, 'PERMISSION_DENIED', 'Недостаточно прав для создания пресета SVG-раскроя', {
         requiredPermissions: ['cut.manage'],
       });
@@ -159,7 +189,13 @@ export class CncTelegramService {
     command: ConfigureCncAutoCutStatusCommand,
   ): Promise<CncAutoCutStatusConfigureResponseDto> {
     if (!this.permissions.canUser(command.currentUser, 'status_automation.manage')) {
-      await this.recordAutoCutStatusConfigureDenied(command);
+      await this.recordDenied({
+        currentUser: command.currentUser,
+        event: 'cnc.telegram_packet.auto_cut_status_configure_denied',
+        requestId: command.requestId,
+        reason: 'PERMISSION_DENIED',
+        requiredPermissions: ['status_automation.manage'],
+      });
       throw new ApiError(
         403,
         'PERMISSION_DENIED',
@@ -170,80 +206,9 @@ export class CncTelegramService {
     return this.ports.packets.configureAutoCutStatus(command);
   }
 
-  private async recordDenied(command: IngestCncTelegramPacketCommand): Promise<void> {
+  private async recordDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void> {
     try {
-      await this.ports.deniedAudit?.recordIngestDenied({
-        currentUser: command.currentUser,
-        event: 'cnc.telegram_packet.ingest_denied',
-        requestId: command.requestId,
-        externalPacketKey: command.dto.externalPacketKey,
-        reason: 'PERMISSION_DENIED',
-        requiredPermissions: ['cut.manage'],
-      });
-    } catch {
-      // Deny response must not depend on the audit sink.
-    }
-  }
-
-  private async recordBackgroundIngestDenied(command: IngestCncTelegramPacketCommand): Promise<void> {
-    try {
-      await this.ports.deniedAudit?.recordIngestDenied({
-        currentUser: command.currentUser,
-        event: 'cnc.telegram_packet.ingest_denied',
-        requestId: command.requestId,
-        externalPacketKey: command.dto.externalPacketKey,
-        reason: this.ports.backgroundIngestEnabled
-          ? 'BACKGROUND_INGEST_APPROVAL_REQUIRED'
-          : 'BACKGROUND_INGEST_DISABLED',
-        requiredPermissions: ['cut.manage'],
-      });
-    } catch {
-      // Fail-closed response must not depend on the audit sink.
-    }
-  }
-
-  private async recordManualSvgUploadDenied(command: ManualSvgUploadCommand): Promise<void> {
-    try {
-      await this.ports.deniedAudit?.recordIngestDenied({
-        currentUser: command.currentUser,
-        event: 'cnc.manual_svg_upload.denied',
-        requestId: command.requestId,
-        externalPacketKey: command.dto.svgContentHash,
-        reason: 'PERMISSION_DENIED',
-        requiredPermissions: ['cut.manage'],
-      });
-    } catch {
-      // Deny response must not depend on the audit sink.
-    }
-  }
-
-  private async recordManualSvgCommentPresetDenied(
-    command: CreateManualSvgCommentPresetCommand,
-  ): Promise<void> {
-    try {
-      await this.ports.deniedAudit?.recordIngestDenied({
-        currentUser: command.currentUser,
-        event: 'cnc.manual_svg_comment_preset.create_denied',
-        requestId: command.requestId,
-        reason: 'PERMISSION_DENIED',
-        requiredPermissions: ['cut.manage'],
-      });
-    } catch {
-      // Deny response must not depend on the audit sink.
-    }
-  }
-
-  private async recordAutoCutStatusConfigureDenied(
-    command: ConfigureCncAutoCutStatusCommand,
-  ): Promise<void> {
-    try {
-      await this.ports.deniedAudit?.recordAutoCutStatusConfigureDenied({
-        currentUser: command.currentUser,
-        event: 'cnc.telegram_packet.auto_cut_status_configure_denied',
-        requestId: command.requestId,
-        reason: 'PERMISSION_DENIED',
-        requiredPermissions: ['status_automation.manage'],
-      });
+      await this.ports.deniedAudit?.recordDenied(command);
     } catch {
       // Deny response must not depend on the audit sink.
     }

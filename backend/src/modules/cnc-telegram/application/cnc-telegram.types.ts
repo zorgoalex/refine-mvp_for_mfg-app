@@ -1,7 +1,6 @@
 import type { CurrentUser } from '../../../permissions/current-user';
 import type {
   CncAutoCutStatusConfigureResponseDto,
-  CncTelegramIngestResponseDto,
   CncTelegramManualSvgCommentPresetDto,
   CncTelegramManualSvgUploadDto,
   CncTelegramManualSvgUploadResponseDto,
@@ -71,7 +70,6 @@ export interface CncTelegramRepositoryPort {
   listOrderCuttingSequences(
     command: ListCncTelegramOrderCuttingSequencesCommand,
   ): Promise<CncTelegramOrderCuttingSequencesResponseDto>;
-  ingest(command: IngestCncTelegramPacketCommand): Promise<CncTelegramIngestResponseDto>;
   manualSvgUpload(command: ManualSvgUploadCommand): Promise<CncTelegramManualSvgUploadResponseDto>;
   listManualSvgCommentPresets(
     command: ListManualSvgCommentPresetsCommand,
@@ -99,7 +97,5 @@ export interface RecordCncTelegramDeniedAuditCommand {
 }
 
 export interface CncTelegramDeniedAuditPort {
-  recordIngestDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
-  recordAutoCutStatusConfigureDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
-  recordWorkerAuditWriteDenied?(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
+  recordDenied(command: RecordCncTelegramDeniedAuditCommand): Promise<void>;
 }
