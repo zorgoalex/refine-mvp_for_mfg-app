@@ -74,7 +74,8 @@ describe('MessengerService — entry', () => {
 
   it('gives a one-time address on the messenger host', async () => {
     const { service, client } = setup();
-    const { url } = await service.openSession(currentUser, palette);
+    const { url, quietUrl } = await service.openSession(currentUser, palette);
+    expect(quietUrl).toBe(`${url}&quiet=1`);
     expect(url).toMatch(/^https:\/\/chat\.example\.test\/erp-enter\?code=[\w-]{43}$/);
     expect(url).not.toContain('tok');
     expect(client.savePreferences).toHaveBeenCalledWith('mm42', expect.arrayContaining([expect.objectContaining({ category: 'theme' })]));

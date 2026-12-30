@@ -102,4 +102,46 @@ describe('MessengerFrame', () => {
     await act(async () => { vi.advanceTimersByTime(30_000); });
     expect(JSON.stringify(page.toJSON())).toContain('Чат не ответил вовремя');
   });
+
+  describe('started ahead', () => {
+    const show = (shown: boolean) => act(async () => { page.update(<MessengerFrame onOpenPath={openPath} shown={shown} />); });
+    const startAhead = () => act(async () => {
+      page = create(<MessengerFrame onOpenPath={openPath} shown={false} />, { createNodeMock: (element) => (element.type === 'iframe' ? { contentWindow: frame, blur: vi.fn() } : null) });
+    });
+    const wakes = () => frame.postMessage.mock.calls.filter(([data]) => data.type === 'wake').length;
+
+    beforeEach(() => {
+      frame.postMessage.mockClear();
+      api.openSession.mockImplementation(async () => ({ url: `${ORIGIN}/erp-enter?code=1`, quietUrl: `${ORIGIN}/erp-enter?code=1&quiet=1` }));
+    });
+
+    it('waits on the page without messages until somebody looks, and goes on once', async () => {
+      await startAhead();
+      expect(page.root.findByType('iframe').props.src).toContain('quiet=1');
+      await say('ready');
+      expect(wakes()).toBe(0);
+      await show(true);
+      expect(wakes()).toBe(1);
+      await show(false);
+      await show(true);
+      expect(wakes()).toBe(1);
+      expect(api.openSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('goes on as soon as it is ready when it was opened during the start', async () => {
+      await startAhead();
+      await show(true);
+      expect(wakes()).toBe(0);
+      await say('ready');
+      expect(wakes()).toBe(1);
+    });
+
+    it('tries again for the person what did not work ahead', async () => {
+      api.openSession.mockRejectedValueOnce(new Error('503'));
+      await startAhead();
+      await show(true);
+      expect(api.openSession).toHaveBeenCalledTimes(2);
+      expect(page.root.findByType('iframe').props.src).not.toContain('quiet');
+    });
+  });
 });

@@ -44,6 +44,14 @@ const panelSchema = z.object({ sidebar: z.boolean() }).strict();
 const SYNC_INTERVAL_MS = 5 * 60_000;
 export const MESSENGER_ENTRY_PATH = '/erp-enter';
 
+export interface MessengerEntry {
+  /** A one-time address: the chat opens on the last talk, which counts as read. */
+  url: string;
+  /** The same entry for a chat started ahead, which nobody looks at yet: it stops at a page without messages. */
+  quietUrl: string;
+  sidebar: boolean;
+}
+
 const ACTIVE_USERS_SQL = `SELECT u.user_id, u.username, ${AUTH_USER_FULL_NAME_SQL} AS full_name
    FROM users u LEFT JOIN employees e ON e.employee_id = u.employee_id
   WHERE u.is_active AND NOT u.is_service_account`;
@@ -95,7 +103,7 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async openSession(currentUser: CurrentUser | undefined, body: unknown): Promise<{ url: string; sidebar: boolean }> {
+  async openSession(currentUser: CurrentUser | undefined, body: unknown): Promise<MessengerEntry> {
     const user = this.requireUser(currentUser);
     const palette = this.palette(body);
     await this.limit('messenger_session', user.id, 20);
@@ -115,7 +123,9 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     this.entries.set(code, { session, expiresAt: this.now() + ENTRY_CODE_TTL_MS });
     const url = new URL(MESSENGER_ENTRY_PATH, this.publicUrl());
     url.searchParams.set('code', code);
-    return { url: url.toString(), sidebar };
+    const quietUrl = new URL(url);
+    quietUrl.searchParams.set('quiet', '1');
+    return { url: url.toString(), quietUrl: quietUrl.toString(), sidebar };
   }
 
   /** The ERP theme was switched while the chat is open: the messenger repaints its open pages by itself. */
@@ -198,6 +208,11 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     const entry = this.entries.get(code);
     this.entries.delete(code);
     return entry && entry.expiresAt > this.now() ? entry.session : null;
+  }
+
+  /** A page of the chat without messages: opening it marks nothing as read. */
+  quietPath(): string {
+    return `/${this.settings.team}/drafts`;
   }
 
   assertMessengerHost(host: string | undefined): void {

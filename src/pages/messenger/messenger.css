@@ -1,10 +1,5 @@
 .messenger-page {
-  position: relative;
   min-height: 360px;
-  overflow: hidden;
-  border: 1px solid var(--evo-border, rgba(128, 128, 128, 0.25));
-  border-radius: var(--evo-radius-lg, 8px);
-  background: var(--evo-surface, transparent);
 }
 
 .messenger-frame {
@@ -63,7 +58,26 @@
   border-top: 1px solid var(--evo-border, rgba(128, 128, 128, 0.25));
 }
 
-.messenger-panel[hidden] {
+/* Hidden with its size: the chat keeps its layout, and one started ahead gets the right one at once. */
+.messenger-panel[data-shown='false'] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* On its own screen it is a part of the page: under the menus and dialogs of the ERP. */
+.messenger-panel[data-page] {
+  right: auto;
+  bottom: auto;
+  z-index: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--evo-border, rgba(128, 128, 128, 0.25));
+  border-radius: var(--evo-radius-lg, 8px);
+  box-shadow: none;
+}
+
+.messenger-panel[data-page] .messenger-panel__resizer,
+.messenger-panel[data-page] .messenger-panel__header {
   display: none;
 }
 

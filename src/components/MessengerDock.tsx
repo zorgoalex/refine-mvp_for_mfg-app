@@ -19,10 +19,37 @@ const STATUS_INTERVAL_MS = 15_000;
 /** After the ERP screen has loaded its own data. */
 const PREFETCH_DELAY_MS = 8_000;
 
+/** Who has used the chat in this browser gets it started ahead; for the others only the files are fetched. */
+const USED_KEY = 'erp.messengerPanel.used';
+const START_AHEAD_DELAY_MS = 5_000;
+
+const savesData = () => (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true;
+
+/** Runs once the page has been in sight for a while and is idle; a background tab waits for its turn. */
+function whenIdleInSight(run: () => void, delay: number): () => void {
+  let timer: number | undefined;
+  let idle: number | undefined;
+  const arm = () => {
+    window.clearTimeout(timer);
+    if (document.visibilityState !== 'visible') return;
+    timer = window.setTimeout(() => {
+      document.removeEventListener('visibilitychange', arm);
+      if (typeof window.requestIdleCallback === 'function') idle = window.requestIdleCallback(run, { timeout: 5_000 });
+      else run();
+    }, delay);
+  };
+  document.addEventListener('visibilitychange', arm);
+  arm();
+  return () => {
+    document.removeEventListener('visibilitychange', arm);
+    window.clearTimeout(timer);
+    if (idle !== undefined) window.cancelIdleCallback(idle);
+  };
+}
+
 /** The first chat takes megabytes: the browser fetches them at its lowest priority and keeps them in its cache. */
 function prefetchChat(): void {
-  const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
-  if (connection?.saveData) return;
+  if (savesData()) return;
   messengerApi.files().then(({ urls }) => {
     for (const href of urls) {
       const link = document.createElement('link');
@@ -46,9 +73,13 @@ export const MessengerDock: React.FC = () => {
   const active = isMessengerActive();
   const onChatPage = pathname === '/messenger';
 
-  useEffect(() => { if (open) setLoaded(true); }, [open]);
+  useEffect(() => {
+    if (!open && !onChatPage) return;
+    setLoaded(true);
+    localStorage.setItem(USED_KEY, '1');
+  }, [onChatPage, open]);
   // the page shows the same chat
-  useEffect(() => { if (onChatPage) close(); }, [close, onChatPage]);
+  useEffect(() => { if (onChatPage && open) close(); }, [close, onChatPage, open]);
   useEffect(() => () => { reset(); closeSending(); }, [closeSending, reset]);
 
   useEffect(() => {
@@ -68,6 +99,12 @@ export const MessengerDock: React.FC = () => {
     const timer = window.setTimeout(prefetchChat, PREFETCH_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [active]);
+
+  useEffect(() => {
+    // a phone has little memory to keep a chat nobody may open
+    if (!active || loaded || tier === 'phone' || savesData() || localStorage.getItem(USED_KEY) !== '1') return undefined;
+    return whenIdleInSight(() => setLoaded(true), START_AHEAD_DELAY_MS);
+  }, [active, loaded, tier]);
 
   if (!active) return null;
   return createPortal(

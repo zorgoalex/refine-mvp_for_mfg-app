@@ -21,8 +21,14 @@ const session = { userId: 'u', token: 't', csrf: 'c', maxAgeSeconds: 60 };
 describe('MessengerController', () => {
   it('sets the cookies and goes on to the chat', () => {
     const { sent, api } = response();
-    new MessengerController({ enter: () => session, isSecure: () => true } as never).enter('chat', 'iframe', 'code', api);
+    new MessengerController({ enter: () => session, isSecure: () => true } as never).enter('chat', 'iframe', 'code', undefined, api);
     expect(sent).toMatchObject({ status: 303, redirect: '/' });
+
+    // a chat started ahead opens a page without messages: nothing becomes read
+    const quiet = { enter: () => session, isSecure: () => true, quietPath: () => '/erp/drafts' };
+    const second = response();
+    new MessengerController(quiet as never).enter('chat', 'iframe', 'code', '1', second.api);
+    expect(second.sent.redirect).toBe('/erp/drafts');
     expect(sent.headers['Set-Cookie']).toHaveLength(3);
     expect(sent.headers['Cache-Control']).toBe('no-store');
   });
@@ -30,7 +36,7 @@ describe('MessengerController', () => {
   it('does not spend the code outside a frame', () => {
     const { sent, api } = response();
     const enter = vi.fn(() => session);
-    new MessengerController({ enter, isSecure: () => true } as never).enter('chat', 'document', 'code', api);
+    new MessengerController({ enter, isSecure: () => true } as never).enter('chat', 'document', 'code', undefined, api);
     expect(sent.status).toBe(400);
     expect(sent.headers['Set-Cookie']).toBeUndefined();
     expect(enter).not.toHaveBeenCalled();
