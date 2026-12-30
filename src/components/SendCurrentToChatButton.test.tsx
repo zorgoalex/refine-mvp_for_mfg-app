@@ -21,7 +21,7 @@ const render = (pathname: string) => {
 describe('SendCurrentToChatButton', () => {
   beforeEach(() => {
     env.active = true;
-    useSendToChat.setState({ link: null });
+    useSendToChat.setState({ parcel: null });
     useTabStore.setState({ tabs: [
       { key: '/clients/edit/7', path: '/clients/edit/7', label: 'Клиенты · Редактирование · Лес', resource: 'clients', dirty: true },
     ] });
@@ -29,12 +29,12 @@ describe('SendCurrentToChatButton', () => {
 
   it('sends the card of the open record', () => {
     render('/clients/edit/7').props.onClick();
-    expect(useSendToChat.getState().link).toEqual({ path: '/clients/show/7', label: 'Клиенты · Лес' });
+    expect(useSendToChat.getState().parcel?.link).toEqual({ path: '/clients/show/7', label: 'Клиенты · Лес' });
   });
 
   it('sends a screen without a tab with its filters', () => {
     render('/payments').props.onClick();
-    expect(useSendToChat.getState().link).toEqual({ path: '/payments?page=2', label: 'Платежи' });
+    expect(useSendToChat.getState().parcel?.link).toEqual({ path: '/payments?page=2', label: 'Платежи' });
   });
 
   it('is hidden for a new record, for the chat itself and with the chat turned off', () => {

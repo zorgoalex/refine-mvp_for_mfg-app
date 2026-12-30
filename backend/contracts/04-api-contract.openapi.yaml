@@ -5211,6 +5211,53 @@ paths:
         '503':
           description: Чат не отвечает (MESSENGER_UNAVAILABLE)
 
+  /api/v1/messenger/share-picture:
+    post:
+      tags: [Messenger]
+      operationId: messengerSharePicture
+      summary: Отправить в чат картинку с экрана ERP
+      description: |
+        Как messengerShare, но с картинкой, например снимком страницы. Картинка входит в общий предел вложений чата.
+      x-rate-limit: messenger_share
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, id, file]
+              properties:
+                kind: {type: string, enum: [channel, person]}
+                id: {type: string}
+                message: {type: string, maxLength: 4000}
+                file: {type: string, format: binary, description: 'PNG или JPEG, до 10 МБ'}
+      responses:
+        '201':
+          description: Сообщение отправлено
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [postId]
+                properties:
+                  postId: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Сессия ERP или пользователь больше не активны (MESSENGER_ACCESS_DENIED)
+        '404':
+          description: Чат выключен
+        '413':
+          description: Картинка больше 10 МБ, или вложения чата достигли общего предела (MESSENGER_STORAGE_FULL)
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          description: Чат не отвечает (MESSENGER_UNAVAILABLE)
+
   /api/v1/messenger/status:
     get:
       tags: [Messenger]

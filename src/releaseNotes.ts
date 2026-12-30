@@ -29,6 +29,13 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-30", title: "Скриншот страницы в чат",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: [
+      "Кнопка с камерой рядом с «В чат» и в заголовке чата делает снимок открытой страницы и отправляет его в канал или сотруднику. Открытый чат в снимок не попадает, перед отправкой снимок можно посмотреть и добавить комментарий.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-30", title: "Чат открывается быстрее",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: [

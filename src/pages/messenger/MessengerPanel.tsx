@@ -3,6 +3,7 @@ import { BorderBottomOutlined, BorderTopOutlined, CloseOutlined, ColumnHeightOut
 import { Button, Dropdown, type MenuProps } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { messengerApi } from '../../api/messengerApi';
+import { ScreenshotToChatButton } from '../../components/ScreenshotToChatButton';
 import { useIsMobile } from '../../hooks/useDeviceTier';
 import { useMessengerPanel } from '../../stores/messengerPanelStore';
 import { useTabStore } from '../../stores/tabStore';
@@ -173,6 +174,7 @@ export const MessengerPanel: React.FC = () => {
         >
           <Button icon={<LinkOutlined />} size="small">Ссылка</Button>
         </Dropdown>
+        <ScreenshotToChatButton size="small" />
         {halfFits ? (
           <Dropdown menu={dockMenu} overlayClassName="messenger-panel__links" placement="bottomRight" trigger={['click']}>
             <Button

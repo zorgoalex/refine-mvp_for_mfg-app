@@ -24,6 +24,20 @@ export const messengerShareSchema = z.object({
   message: z.string().trim().min(1).max(4000),
 }).strict();
 
+/** The text fields beside a picture; the text itself may be missing. */
+export const messengerSharePictureSchema = z.object({
+  kind: z.enum(['channel', 'person']),
+  id,
+  message: z.string().trim().max(4000).default(''),
+}).strict().transform(({ kind, id: to, message }) => ({ to: { kind, id: to }, message }));
+
+/** Told by the first bytes: the browser may call the file anything. */
+export function pictureExtension(file: Buffer): 'png' | 'jpg' | null {
+  if (file.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) return 'png';
+  if (file.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'jpg';
+  return null;
+}
+
 /** Whom a person can write to. `people` — the accounts of the active ERP users. */
 export function messengerRecipients(
   accountId: string,

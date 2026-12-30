@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Query, Req, Res } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Post, Query, Req, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { SchemaObject } from '@nestjs/swagger/dist/interfaces/open-api-spec.interface';
 import type { Request, Response } from 'express';
 import { ApiError } from '../../common/errors/api-error';
@@ -8,6 +9,8 @@ import type { MattermostSession } from './mattermost.client';
 import type { MessengerRecipients } from './messenger-share';
 import type { MessengerStatus } from './messenger-status';
 import { type MessengerEntry, MessengerService } from './messenger.service';
+
+const MAX_PICTURE_BYTES = 10 * 1024 * 1024;
 
 type MessengerRequest = Request & RequestWithCurrentUser;
 
@@ -187,6 +190,44 @@ export class MessengerController {
   @HttpCode(201)
   share(@Req() request: MessengerRequest, @Body() body: unknown): Promise<{ postId: string }> {
     return this.messenger.share(request.user, body);
+  }
+
+  @ApiBearerAuth('bearerAuth')
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['kind', 'id', 'file'],
+      properties: {
+        kind: { type: 'string', enum: ['channel', 'person'] },
+        id: { type: 'string' },
+        message: { type: 'string', maxLength: 4000 },
+        file: { type: 'string', format: 'binary', description: 'PNG or JPEG, up to 10 MB' },
+      },
+    },
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'The message is written',
+    schema: { type: 'object', required: ['postId'], properties: { postId: { type: 'string' } } },
+  })
+  @ApiResponse({ status: 401, description: 'Authentication required' })
+  @ApiResponse({ status: 403, description: 'The ERP session or the user is no longer active (MESSENGER_ACCESS_DENIED)' })
+  @ApiResponse({ status: 404, description: 'The chat is disabled' })
+  @ApiResponse({ status: 413, description: 'The picture is too large, or the attachments have reached the common limit (MESSENGER_STORAGE_FULL)' })
+  @ApiResponse({ status: 422, description: 'Not a picture, or the recipient cannot be written to (MESSENGER_RECIPIENT_REFUSED)' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  @ApiResponse({ status: 503, description: 'The messenger does not answer (MESSENGER_UNAVAILABLE)' })
+  @ApiOperation({ operationId: 'messengerSharePicture', summary: 'Write to the chat with a picture, such as a screenshot of the page' })
+  @Post('share-picture')
+  @HttpCode(201)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_PICTURE_BYTES, files: 1 } }))
+  sharePicture(
+    @Req() request: MessengerRequest,
+    @Body() body: unknown,
+    @UploadedFile() file: { buffer: Buffer } | undefined,
+  ): Promise<{ postId: string }> {
+    return this.messenger.sharePicture(request.user, { ...(body as object) }, file?.buffer);
   }
 
   /**

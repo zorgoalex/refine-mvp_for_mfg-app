@@ -18,7 +18,7 @@ import {
   messengerPassword,
   messengerUsername,
 } from './messenger-identity';
-import { type MessengerRecipients, messengerRecipients, messengerShareSchema } from './messenger-share';
+import { type MessengerRecipients, messengerRecipients, messengerSharePictureSchema, messengerShareSchema, pictureExtension } from './messenger-share';
 import { type MessengerStatus, MessengerStatusReader, NOTHING_NEW } from './messenger-status';
 import type { MessengerStorageLimit } from './messenger-storage-limit';
 import { mattermostTheme, type MessengerPalette, messengerPaletteSchema } from './messenger-theme';
@@ -185,15 +185,36 @@ export class MessengerService implements OnModuleInit, OnModuleDestroy {
     const user = this.requireUser(currentUser);
     const parsed = messengerShareSchema.safeParse(body);
     if (!parsed.success) throw new ApiError(422, 'VALIDATION_ERROR', 'Выберите получателя и проверьте текст сообщения');
-    const { to, message } = parsed.data;
+    return this.write(user, parsed.data);
+  }
+
+  /** The same with a picture, such as a screenshot of an ERP page. It counts towards the limit of the attachments. */
+  async sharePicture(currentUser: CurrentUser | undefined, body: unknown, file: Buffer | undefined): Promise<{ postId: string }> {
+    const user = this.requireUser(currentUser);
+    const parsed = messengerSharePictureSchema.safeParse(body);
+    const extension = file && pictureExtension(file);
+    if (!parsed.success || !extension) {
+      throw new ApiError(422, 'VALIDATION_ERROR', 'Выберите получателя и приложите картинку PNG или JPEG');
+    }
+    return this.write(user, parsed.data, { name: `screenshot.${extension}`, file });
+  }
+
+  private async write(
+    user: CurrentUser,
+    { to, message }: { to: { kind: 'channel' | 'person'; id: string }; message: string },
+    picture?: { name: string; file: Buffer },
+  ): Promise<{ postId: string }> {
     await this.limit('messenger_share', user.id, 20);
     const erpUser = await this.loadSignedInUser(user);
     return this.available(async () => {
+      // the proxy, which asks for it otherwise, is not on this way
+      if (picture) await this.storageLimit?.assertRoom();
       const account = await this.ensureAccount(erpUser);
       const { token } = await this.sessionOf(user.sessionId!, erpUser.id, account.id);
       try {
         const channelId = to.kind === 'channel' ? to.id : await this.client.directChannel(token, [account.id, to.id]);
-        return { postId: (await this.client.post(token, channelId, message)).id };
+        const files = picture && [await this.client.uploadFile(token, channelId, picture.name, picture.file)];
+        return { postId: (await this.client.post(token, channelId, message, files)).id };
       } catch (error) {
         if (!(error instanceof MattermostApiError) || ![400, 403, 404].includes(error.status)) throw error;
         throw new ApiError(422, 'MESSENGER_RECIPIENT_REFUSED', 'Этому получателю написать нельзя. Выберите другого.');

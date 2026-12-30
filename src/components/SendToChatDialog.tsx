@@ -1,21 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Collapse, Empty, Input, message, Modal, Radio, Spin } from 'antd';
+import { Alert, Button, Collapse, Empty, Image, Input, message, Modal, Radio, Spin } from 'antd';
 import { isApiError } from '../api/apiError';
 import { messengerApi, type MessengerRecipient, type MessengerRecipients } from '../api/messengerApi';
-import { erpLinkMarkdown, type ErpLink } from '../pages/messenger/erpLinks';
+import { erpLinkMarkdown } from '../pages/messenger/erpLinks';
 import { useMessengerPanel } from '../stores/messengerPanelStore';
+import type { ChatParcel } from '../stores/sendToChatStore';
 import './sendToChatDialog.css';
 
 const COMMENT_LENGTH = 2000;
 const keyOf = ({ kind, id }: MessengerRecipient) => `${kind}:${id}`;
 
 interface SendToChatDialogProps {
-  link: ErpLink;
+  parcel: ChatParcel;
   onClose: () => void;
 }
 
-/** A link to an ERP record goes to a channel or a person of the chat, with a comment. */
-export const SendToChatDialog: React.FC<SendToChatDialogProps> = ({ link, onClose }) => {
+/** A link to an ERP record or a picture of the page goes to a channel or a person of the chat, with a comment. */
+export const SendToChatDialog: React.FC<SendToChatDialogProps> = ({ parcel: { label, link, picture }, onClose }) => {
   const openPost = useMessengerPanel((state) => state.openPost);
   const [recipients, setRecipients] = useState<MessengerRecipients | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -33,6 +34,9 @@ export const SendToChatDialog: React.FC<SendToChatDialogProps> = ({ link, onClos
     return () => { current = false; };
   }, []);
 
+  const pictureUrl = useMemo(() => (picture ? URL.createObjectURL(picture) : null), [picture]);
+  useEffect(() => () => { if (pictureUrl) URL.revokeObjectURL(pictureUrl); }, [pictureUrl]);
+
   const people = useMemo(() => {
     const words = filter.trim().toLocaleLowerCase('ru');
     return (recipients?.people ?? []).filter(({ name }) => name.toLocaleLowerCase('ru').includes(words));
@@ -44,7 +48,8 @@ export const SendToChatDialog: React.FC<SendToChatDialogProps> = ({ link, onClos
     setSending(true);
     setFailure(null);
     try {
-      const { postId } = await messengerApi.share(to, [comment.trim(), erpLinkMarkdown(link)].filter(Boolean).join('\n'));
+      const text = [comment.trim(), link ? erpLinkMarkdown(link) : ''].filter(Boolean).join('\n');
+      const { postId } = await (picture ? messengerApi.sharePicture(to, text, picture) : messengerApi.share(to, text));
       message.success({
         content: (
           <>
@@ -81,12 +86,13 @@ export const SendToChatDialog: React.FC<SendToChatDialogProps> = ({ link, onClos
       okText="Отправить"
       onCancel={onClose}
       onOk={() => { void send(); }}
-      title="Отправить в чат"
+      title={picture ? 'Скриншот страницы в чат' : 'Отправить в чат'}
       width={440}
       zIndex={1950}
     >
       <div className="send-to-chat">
-        <strong>{link.label}</strong>
+        <strong>{label}</strong>
+        {pictureUrl ? <Image alt="Скриншот страницы" className="send-to-chat__picture" preview={{ zIndex: 1960 }} src={pictureUrl} /> : null}
         <Input.TextArea
           aria-label="Комментарий"
           autoSize={{ minRows: 2, maxRows: 6 }}

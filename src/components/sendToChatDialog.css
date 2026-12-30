@@ -35,3 +35,10 @@
 .send-to-chat .ant-collapse .ant-collapse-content > .ant-collapse-content-box {
   padding-inline: 0;
 }
+
+.send-to-chat__picture.ant-image-img {
+  max-height: 24vh;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 6px;
+  object-fit: contain;
+}

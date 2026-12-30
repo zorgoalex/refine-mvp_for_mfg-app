@@ -66,7 +66,7 @@ function prefetchChat(): void {
  */
 export const MessengerDock: React.FC = () => {
   const { open, status, toggle, close, refreshStatus, reset } = useMessengerPanel();
-  const { link: linkToSend, close: closeSending } = useSendToChat();
+  const { parcel, close: closeSending } = useSendToChat();
   const { pathname } = useLocation();
   const tier = useDeviceTier();
   const [loaded, setLoaded] = useState(false);
@@ -123,9 +123,9 @@ export const MessengerDock: React.FC = () => {
         </Badge>
       )}
       {loaded ? <Suspense fallback={null}><MessengerPanel /></Suspense> : null}
-      {linkToSend ? (
+      {parcel ? (
         <Suspense fallback={null}>
-          <SendToChatDialog key={linkToSend.path} link={linkToSend} onClose={closeSending} />
+          <SendToChatDialog onClose={closeSending} parcel={parcel} />
         </Suspense>
       ) : null}
     </>,
