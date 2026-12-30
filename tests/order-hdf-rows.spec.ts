@@ -60,6 +60,7 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', 
 
 test.describe('ХДФ в деталях заказа', () => {
   const hdfInk = 'rgb(196, 85, 0)';
+  const fadedSummary = 'rgba(128, 128, 128, 0.2)';
   const hdfStripe = `${hdfInk} 3px 0px 0px 0px inset`;
   test.setTimeout(300_000);
   test.use({ viewport: { width: 1700, height: 920 } });
@@ -82,8 +83,8 @@ test.describe('ХДФ в деталях заказа', () => {
     const originalColor = await size.evaluate((node) => getComputedStyle(node).color);
     await first.click();
     await expect(child).toHaveCount(1);
-    await expect(size).toHaveCSS('color', 'rgb(153, 153, 153)');
-    await expect(first.getByText('2 шт.')).toHaveCSS('color', 'rgb(153, 153, 153)');
+    await expect(size).toHaveCSS('color', fadedSummary);
+    await expect(first.getByText('2 шт.')).toHaveCSS('color', fadedSummary);
     await expect(row(2).locator('.order-detail-hdf-cell__size')).toHaveCSS('color', originalColor);
     await expect(child.locator('[data-hdf-column="height"]')).toHaveCSS('color', hdfInk);
     await expect(child.locator('[data-hdf-column="detail_number"]')).toHaveCSS('box-shadow', hdfStripe);
@@ -97,6 +98,18 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(child).not.toContainText('основное задание');
     await expect(child.locator('a')).toHaveText('31');
     await expect(child).not.toContainText('Тест ЧПУ');
+    await page.mouse.move(50, 90);
+    await table.screenshot({ path: test.info().outputPath('hdf-fade-light.png') });
+    const theme = page.getByRole('switch', { name: 'Переключить тему' });
+    await theme.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(size).toHaveCSS('color', fadedSummary);
+    await expect(first.getByText('2 шт.')).toHaveCSS('color', fadedSummary);
+    await expect(row(2).locator('.order-detail-hdf-cell__size')).not.toHaveCSS('color', fadedSummary);
+    await expect(child.locator('[data-hdf-column="height"]')).toHaveCSS('color', 'rgb(255, 163, 72)');
+    await table.screenshot({ path: test.info().outputPath('hdf-fade-dark.png') });
+    await theme.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await all.press('Enter');
     await expect(child).toHaveCount(3);
     await expect(all.locator('xpath=ancestor::th')).not.toHaveAttribute('aria-sort', /ascending|descending/);
@@ -125,13 +138,14 @@ test.describe('ХДФ в деталях заказа', () => {
     await edit.getByRole('button', { name: /все строки ХДФ/ }).click();
     await expect(edit.locator('tr.order-hdf-child')).toHaveCount(3);
     await expect(edit.locator('[data-hdf-column="detail_number"]').first()).toHaveCSS('box-shadow', hdfStripe);
-    await expect(edit.locator('.order-detail-hdf-cell__size').first()).toHaveCSS('color', 'rgb(153, 153, 153)');
-    await expect(edit.locator('.order-detail-hdf-cell--status').first()).toHaveCSS('color', 'rgb(153, 153, 153)');
+    await expect(edit.locator('.order-detail-hdf-cell__size').first()).toHaveCSS('color', fadedSummary);
+    await expect(edit.locator('.order-detail-hdf-cell--status').first()).toHaveCSS('color', fadedSummary);
     await expect.poll(() => edit.locator('.ant-table-body').evaluate((body) => body.scrollHeight - body.clientHeight))
       .toBeLessThanOrEqual(1);
     await page.screenshot({ path: test.info().outputPath('hdf-edit.png') });
     await edit.getByRole('button', { name: /все строки ХДФ/ }).click();
     await expect(edit.locator('tr.order-hdf-child')).toHaveCount(0);
+    await expect(edit.locator('.order-detail-hdf-cell__size').first()).toHaveCSS('color', originalColor);
     const ordinary = edit.locator('td[data-order-detail-column-key="milling_type_id"]').filter({ hasText: 'Модерн' }).last();
     const noHdf = ordinary.locator('..').locator('td[data-order-detail-column-key="hdf_parameter_override_mm"]');
     await noHdf.dblclick();
