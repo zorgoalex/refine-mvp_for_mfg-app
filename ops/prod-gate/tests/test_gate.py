@@ -1353,6 +1353,16 @@ class OwnerHold(GateCase):
         self.assertIn("пауза владельца: ВКЛЮЧЕНА", text)
         self.assertNotIn("ПРОБЛЕМЫ", text)
 
+    def test_дано_пауза_включена_посреди_status_тогда_вывод_строится_по_одному_снимку(self) -> None:
+        self.deployed("1.0")
+        answers = iter([False, True, True])
+        shown = len(self.out.getvalue())
+        with mock.patch.object(self.gate, "on_hold", lambda: next(answers)):
+            self.gate.dispatch("status")
+        text = self.out.getvalue()[shown:]
+        self.assertNotIn("пауза владельца", text)
+        self.assertIn("службы: соответствуют одобренной версии и здоровы", text)
+
     def test_дано_пауза_прервала_выкладку_при_рабочей_версии_тогда_статус_не_обещает_возврат(self) -> None:
         self.deployed("1.0")
         self.gate._set_state(current="2.0", phase="failed", last_failed="2.0")

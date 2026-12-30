@@ -1516,11 +1516,13 @@ class Gate:
         self.say(f"текущая версия: {current or '—'}; последняя рабочая: {state['good'] or '—'}; "
                  f"предыдущая рабочая: {state['prev_good'] or '—'}; последняя выкладка: {last}")
         # Пауза сообщается до опроса служб: он может не дождаться Docker, а о паузе агент знать должен.
-        if self.on_hold():
+        # Признак читается один раз: владелец может включить или снять паузу посреди этого вывода.
+        held = self.on_hold()
+        if held:
             self.say("пауза владельца: " + self.hold_status_text().replace("пауза ВКЛЮЧЕНА", "ВКЛЮЧЕНА", 1)
                      + " (снять: sudo erp-prod-hold off)")
         settled = bool(current) and state["phase"] == "ok" and current == state["good"]
-        if settled and self.on_hold():
+        if settled and held:
             pass    # службы остановлены паузой: о них уже сказала строка о паузе, «ПРОБЛЕМЫ» здесь ложны
         elif settled:
             try:
@@ -1538,7 +1540,7 @@ class Gate:
             self.say("службы: состояние не подтверждено — последняя выкладка не завершилась успешно"
                      + ("; рабочей версии нет, нужен deploy" if not state["good"]
                         else f"; рабочую версию {state['good']} erp-prod-boot вернёт после снятия паузы"
-                        if self.on_hold()
+                        if held
                         else f"; erp-prod-boot возвращает рабочую версию {state['good']}"))
         uid = os.environ.get("SUDO_UID", "")
         if uid:
