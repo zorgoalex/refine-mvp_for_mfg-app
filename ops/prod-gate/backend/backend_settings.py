@@ -474,11 +474,18 @@ def cmd_render(args: argparse.Namespace, stdin: Any, out: Any) -> int:
         if not path.parent.is_dir():
             raise SettingsError(f"нет каталога {path.parent}")
     old_text = read_text(env_path)
-    old_env = parse_env_file(old_text) if old_text is not None else None
+    # Заготовка установки (bootstrap.sh) — одни комментарии: настроек в ней нет, сравнивать нечего,
+    # она сохраняется как <файл>.prev. Файл с настройками в чужом формате по-прежнему останавливает.
+    foreign = old_text is not None and bool(old_text.strip()) and all(
+        not line.strip() or line.lstrip().startswith("#") for line in old_text.splitlines())
+    old_env = parse_env_file(old_text) if old_text is not None and not foreign else None
     old_staged = read_text(staged_path)
 
     out.write(f"Ключей окружения backend: {len(env)}\n")
-    if old_env is None:
+    if foreign:
+        out.write(f"Прежний файл окружения — заготовка установки без настроек: сохраняется как "
+                  f"{env_path.name}.prev\n")
+    elif old_env is None:
         out.write("Прежнего файла окружения нет.\n")
     else:
         added, removed, changed = diff_keys(old_env, env)

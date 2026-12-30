@@ -284,6 +284,15 @@ class Render(Case):
         self.assertEqual(self.files(), ["prod.env", "route.yml"])
         self.assertEqual(list(self.live_dir.iterdir()), [])
 
+    def test_first_render_over_the_installer_placeholder_keeps_it_as_prev(self):
+        placeholder = "# Секреты продукта.\n# Значения вносит владелец сервера.\n"
+        self.env_out.write_text(placeholder)
+        code, out = self.render(source())
+        self.assertEqual(code, 0, out)
+        self.assertIn("заготовка установки", out)
+        self.assertEqual(bs.parse_env_file(self.env_out.read_text()), ENV)
+        self.assertEqual((self.dir / "prod.env.prev").read_text(), placeholder)
+
     def test_live_route_is_reported_but_never_written(self):
         self.route_live.write_text("old route\n")
         code, out = self.render(source(gate=True), "--route-live", str(self.route_live))
