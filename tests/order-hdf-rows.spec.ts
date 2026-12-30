@@ -47,6 +47,7 @@ async function setup(page: Page, variant: 'legacy' | 'workbench' = 'workbench', 
       totals: { partsCount: 8, totalArea: 1.92, totalAmount: 0, finalAmount: 0, paidAmount: 0, debtAmount: 0 },
     } } });
   });
+  await page.route('**/api/v1/cut-jobs/order-issues?*', (r) => r.fulfill({ json: { jobs: [] } }));
   await page.route('**/api/v1/cut-jobs/order-distribution?*', (r) => r.fulfill({ json: {
     placements: [{ orderDetailId: 1, cutJobId: 11, cutNumber: '71', resultNo: 1, name: 'Тест основное задание', quantity: 2, inBasket: true }],
     hdfPlacements: distribution ? [
@@ -94,7 +95,8 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(child.locator('[data-hdf-column="milling_type"]')).toHaveText('—');
     await expect(child.locator('a')).toHaveAttribute('href', '/cut?job=567&result=4');
     await expect(child).not.toContainText('основное задание');
-    await expect(child.locator('a')).toHaveText('Тест ЧПУ');
+    await expect(child.locator('a')).toHaveText('31');
+    await expect(child).not.toContainText('Тест ЧПУ');
     await all.press('Enter');
     await expect(child).toHaveCount(3);
     await expect(all.locator('xpath=ancestor::th')).not.toHaveAttribute('aria-sort', /ascending|descending/);
@@ -182,30 +184,33 @@ test.describe('ХДФ в деталях заказа', () => {
     await table.getByRole('button', { name: /ХДФ позиции №4/ }).waitFor({ timeout: 90000 });
     await expect(table.locator('thead th').filter({ hasText: 'Обкат' })).toHaveCount(0);
     const toggle = table.getByRole('button', { name: /ХДФ позиции №1/ });
-    await expect(table.getByText('Тест карта')).toHaveCount(0);
+    await expect(table.locator('a[href="/cut?job=562&result=3"]')).toHaveCount(0);
     await expect(table.getByText('Тест лист')).toHaveCount(0);
     await toggle.click();
     await table.getByRole('button', { name: /ХДФ позиции №2/ }).click();
     await expect(child).toHaveCount(2);
     const jobs = child.first().locator('[data-hdf-column="cut_job"]');
     const sets = child.first().locator('[data-hdf-column="bazis_cut_sets"]');
-    await expect(jobs).toContainText('ЧПУ · 2 шт.');
+    await expect(jobs.getByRole('table')).toHaveAttribute('title', 'ЧПУ · 2 шт.');
+    await expect(jobs.getByRole('columnheader')).toHaveText(['25', '31']);
+    await expect(jobs.getByRole('cell')).toHaveText(['1', '1']);
+    await expect(jobs).not.toContainText(/Тест ЧПУ|Тест карта/);
     await expect(child.first().locator('.order-hdf-balance')).toContainText('5 из 2');
     await expect(child.first().locator('.order-hdf-balance')).toContainText('Сверх 3 шт.');
     await expect(toggle.locator('.order-hdf-mark')).toHaveAttribute('title', /переделке, браке или возврате/);
-    await expect(jobs.getByText('Тест ЧПУ')).toHaveCSS('color', 'rgb(188, 36, 43)');
+    await expect(jobs.getByText('31', { exact: true })).toHaveCSS('color', 'rgb(188, 36, 43)');
     await expect(sets.getByText('Тест лист')).toHaveCSS('color', 'rgb(188, 36, 43)');
     await expect(sets.getByText('Сверх 1 шт.')).toHaveCount(2);
     await expect(child.nth(1).locator('.order-hdf-balance')).toContainText('Не хватает 1 шт.');
     await expect(table.locator('.order-hdf-counter')).toContainText('0 из 3');
     await expect(table.locator('.order-hdf-counter')).toContainText('+3');
-    await expect(jobs.getByRole('link', { name: /25.*Тест карта.*1 шт/ })).toHaveAttribute('href', '/cut?job=562&result=3');
-    await expect(jobs.getByRole('link', { name: /31.*Тест ЧПУ.*1 шт/ })).toHaveAttribute('href', '/cut?job=567&result=4');
-    await expect(jobs.getByText('Тест карта')).toHaveCSS('color', hdfInk);
+    await expect(jobs.getByRole('link', { name: /25.*1 шт/ })).toHaveAttribute('href', '/cut?job=562&result=3');
+    await expect(jobs.getByRole('link', { name: /31.*1 шт/ })).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(jobs.getByText('25', { exact: true })).toHaveCSS('color', hdfInk);
     await expect(sets.getByRole('link', { name: /Тест лист.*2 шт/ })).toHaveAttribute('href', '/bazis-cut/989');
     await expect(sets.getByRole('link', { name: /Тест добор.*1 шт/ })).toHaveAttribute('href', '/bazis-cut/990');
-    await expect(child.nth(1)).toContainText('Без ЧПУ 1 шт.');
-    await expect(child.nth(1)).toContainText('Убрано из корзины');
+    await expect(child.nth(1).locator('.order-cut-matrix')).toHaveAttribute('title', /Без ЧПУ 1 шт/);
+    await expect(child.nth(1).locator('.order-cut-matrix a')).toHaveAttribute('title', /Убрано из корзины/);
     await expect(child.first()).not.toContainText('Тест основное задание');
     await expect(table.locator('tr[data-row-key="1"]')).not.toContainText('Тест карта');
     await expect(child.nth(1).locator('[data-hdf-column="bazis_cut_sets"]')).toContainText('Не кроить');
@@ -214,7 +219,7 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(table.locator('tr.order-hdf-child[data-related]')).toHaveCount(2);
     const bg = (index: number) => child.nth(index).locator('[data-hdf-column="height"]').evaluate((td) => getComputedStyle(td).backgroundColor);
     await expect.poll(async () => (await bg(0)) === (await bg(1))).toBe(true);
-    await jobs.getByRole('link', { name: /Тест карта/ }).focus();
+    await jobs.getByRole('link', { name: /25.*1 шт/ }).focus();
     await expect(table.locator('tr[data-hdf-related]')).toHaveCount(1);
     await expect(child.first().locator('[data-hdf-column="detail_cost"]')).toHaveText('—');
     await page.mouse.move(50, 90);
@@ -239,7 +244,7 @@ test.describe('ХДФ в деталях заказа', () => {
     await table.getByRole('button', { name: /распределение по раскроям/i }).click();
     await expect(jobs.getByRole('link')).toHaveCount(2);
     await toggle.click();
-    await expect(table.getByText('Тест карта')).toHaveCount(0);
+    await expect(table.locator('a[href="/cut?job=562&result=3"]')).toHaveCount(0);
     await expect(table.getByText('Тест добор')).toHaveCount(0);
     await toggle.click();
     await page.goto('/orders/edit/19', { waitUntil: 'domcontentloaded' });
@@ -387,7 +392,7 @@ test.describe('ХДФ в деталях заказа', () => {
     await expect(child).toHaveCSS('color', hdfInk);
     await expect(child.locator('a')).toHaveCount(4);
     await expect(child.locator('a').first()).toHaveCSS('color', hdfInk);
-    await expect(child.getByRole('link', { name: /Тест ЧПУ/ })).toHaveAttribute('href', '/cut?job=567&result=4');
+    await expect(child.getByRole('link', { name: /31.*1 шт/ })).toHaveAttribute('href', '/cut?job=567&result=4');
     await expect(child.getByRole('link', { name: /Тест лист/ })).toHaveAttribute('href', '/bazis-cut/989');
     await expect(page.getByRole('button', { name: /ХДФ позиции №3/ })).toHaveCount(0);
   });

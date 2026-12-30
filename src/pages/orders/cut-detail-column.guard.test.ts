@@ -15,7 +15,9 @@ describe('cut detail column', () => {
     expect(show).toContain("title: 'Расчет ванны'");
     expect(show).toContain('bathCutJobByDetailId');
     expect(show).toContain('<OrderCutCell detailId={detail.detail_id} />');
-    expect(column).toContain('<CutJobVersionLines job={ref}');
+    expect(column).toContain('cutJobVersionLabel(ref)');
+    expect(column).toContain('job.cutNumber');
+    expect(column).not.toMatch(/\b(?:job|ref)\.name\b|CutJobVersionLines/);
     expect(show).toContain('pollIntervalMs: ORDER_DETAIL_STATUS_REFRESH_MS');
     expect(show).toContain("column.key === 'cut_job'");
     expect(show).toContain("column.key === 'bath_cut_job'");

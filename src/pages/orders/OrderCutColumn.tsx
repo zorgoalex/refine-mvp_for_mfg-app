@@ -1,8 +1,7 @@
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
-import React, { createContext, useContext, type CSSProperties } from 'react';
+import React, { createContext, useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { cutJobDeepLink, cutJobVersionLabel } from './cutColumnHelpers';
-import { CutJobVersionLines } from './CutJobVersionLines';
 import { orderCutBalances, type CutRow, type useOrderCutColumn } from './useOrderCutColumn';
 import './OrderCutColumn.css';
 
@@ -31,9 +30,8 @@ export function OrderCutColumnHeader() {
   );
 }
 
-export function OrderCutCell({ detailId, nameFontSize, draftQuantity }: {
+export function OrderCutCell({ detailId, draftQuantity }: {
   detailId: number;
-  nameFontSize?: CSSProperties['fontSize'];
   draftQuantity?: number | null;
 }) {
   const view = useContext(OrderCutColumn);
@@ -42,55 +40,70 @@ export function OrderCutCell({ detailId, nameFontSize, draftQuantity }: {
   const row = saved && draftQuantity != null && Number.isSafeInteger(draftQuantity) && draftQuantity > 0 && draftQuantity !== saved.target
     ? orderCutBalances([{ detail_id: detailId, quantity: draftQuantity }], saved.jobs).get(detailId)
     : saved;
-  if (!view?.expanded || !row) {
-    const excess = ref && row?.jobs.find((j) => j.cutJobId === ref.cutJobId && j.resultNo === ref.resultNo)?.excess;
-    return (
-      <>
-        {ref ? (
-          <Link
-            to={cutJobDeepLink(ref)}
-            aria-label={excess ? `${cutJobVersionLabel(ref)} ${ref.name}, сверх ${excess} шт.` : undefined}
-            title={excess ? `${ref.name} · сверх ${excess} шт.` : ref.name}
-            style={{ display: 'inline-block', maxWidth: '100%' }}
-          >
-            <CutJobVersionLines job={ref} nameFontSize={nameFontSize} excess={excess} />
-          </Link>
-        ) : !view?.expanded ? '—' : null}
-        {view?.expanded && <span className="order-cut-note">{view.isError || view.rows ? 'Нет данных' : 'Загрузка…'}</span>}
-      </>
-    );
-  }
+  if (view?.expanded && row) return <OrderCutBreakdown row={row} />;
 
-  return <OrderCutBreakdown row={row} />;
+  const excess = ref && row?.jobs.find((j) => j.cutJobId === ref.cutJobId && j.resultNo === ref.resultNo)?.excess;
+  const number = ref && cutJobVersionLabel(ref);
+  const hint = excess ? `${number}, сверх ${excess} шт.` : undefined;
+  return (
+    <>
+      {ref ? (
+        <Link className="order-cut-number" to={cutJobDeepLink(ref)} aria-label={hint} title={hint}>
+          <span className={excess ? 'order-cut-excess' : undefined}>{number}</span>
+        </Link>
+      ) : !view?.expanded ? <span className="order-cut-note">—</span> : null}
+      {view?.expanded && <span className="order-cut-note">{view.isError || view.rows ? 'Нет данных' : 'Загрузка…'}</span>}
+    </>
+  );
 }
 
 export function OrderCutBreakdown({ row, missingLabel = 'Без раскроя', combined = false }: {
   row: CutRow; missingLabel?: string; combined?: boolean;
 }) {
   const missing = row.target == null ? 0 : row.target - row.assigned;
+  const total = combined ? `ЧПУ · ${row.assigned} шт.`
+    : row.target == null ? `${row.assigned} шт.`
+      : `${row.assigned} из ${row.target}${missing > 0 ? ` · ${missingLabel} ${missing} шт.` : ''}`;
+  if (!row.jobs.length) return <span className="order-cut-note" title={total} aria-label={total}>—</span>;
+
+  const columns = row.jobs.map((job) => {
+    const number = job.cutNumber?.trim() || '—';
+    const hint = [
+      `${number} · ${job.quantity} шт.`,
+      job.excess > 0 && `Сверх ${job.excess} шт.`,
+      !job.inBasket && 'Убрано из корзины, в действующем раскрое деталь ещё есть',
+    ].filter(Boolean).join(' · ');
+    const documentKey = 'orderHdfDetailId' in job ? `job-${job.cutJobId}` : undefined;
+    return { job, number, hint, documentKey };
+  });
+
   return (
-    <div className="order-cut-breakdown">
-      {row.target != null && row.jobs.length > 0 && (row.jobs.length > 1 || (!combined && missing !== 0)) && (
-        <div className="order-cut-total">{combined ? `ЧПУ · ${row.assigned} шт.` : `${row.assigned} из ${row.target}`}</div>
-      )}
-      {row.jobs.map((job) => (
-        <div className="order-cut-entry" key={job.cutJobId}>
-          <Link className="order-cut-pair" data-hdf-document={'orderHdfDetailId' in job ? `job-${job.cutJobId}` : undefined}
-            to={cutJobDeepLink(job)} title={job.name}>
-            <span>
-              {job.cutNumber?.trim() || '—'}{' '}
-              <span className={job.excess ? 'order-cut-excess' : 'order-cut-name'}>{job.name.trim() || '—'}</span>
-            </span>
-            <span>{job.quantity} шт.</span>
-          </Link>
-          {job.excess > 0 && <span className="order-cut-excess">Сверх {job.excess} шт.</span>}
-          {!job.inBasket && (
-            <span className="order-cut-note" title="В действующем раскрое деталь ещё есть">Убрано из корзины</span>
-          )}
-        </div>
-      ))}
-      {!combined && missing > 0 && <div className="order-cut-pair order-cut-missing">{missingLabel} <span>{missing} шт.</span></div>}
-      {!row.jobs.length && !missing && '—'}
+    <div className="order-cut-scroll">
+      <table className="order-cut-matrix" aria-label={`Распределение по раскроям · ${total}`} title={total}>
+        <thead>
+          <tr>
+            {columns.map(({ job, number, hint, documentKey }) => (
+              <th scope="col" key={job.cutJobId}>
+                <Link
+                  to={cutJobDeepLink(job)}
+                  data-hdf-document={documentKey}
+                  title={`${hint}\n${total}`}
+                  aria-label={hint}
+                >
+                  <span className={job.excess ? 'order-cut-excess' : undefined}>{number}</span>
+                </Link>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            {columns.map(({ job, documentKey }) => (
+              <td key={job.cutJobId} data-hdf-document={documentKey}>{job.quantity}</td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
     </div>
   );
 }

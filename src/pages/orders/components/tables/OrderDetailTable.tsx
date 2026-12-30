@@ -2465,7 +2465,7 @@ export const OrderDetailTable = forwardRef<OrderDetailTableRef, OrderDetailTable
               const d = asDetail(row);
               if (!d?.detail_id) return null;
               const cell = (draftQuantity?: number) => (
-                <OrderCutCell detailId={d.detail_id} nameFontSize={ORDER_DETAIL_TABLE_CUT_JOB_NAME_FONT_SIZE} draftQuantity={draftQuantity} />
+                <OrderCutCell detailId={d.detail_id} draftQuantity={draftQuantity} />
               );
               if (!isEditing(d)) return cell();
               return (

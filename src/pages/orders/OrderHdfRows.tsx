@@ -7,7 +7,7 @@ import { authSession } from '../../api/authSession';
 import { formatNumber } from '../../utils/numberFormat';
 import { OrderCutBreakdown, OrderCutColumn } from './OrderCutColumn';
 import { coverageLabels, hdfOverview, matchesCoverage, repeatHint, type CoverageState, type HdfCoverage } from './hdfCoverage';
-import { cutJobDeepLink } from './cutColumnHelpers';
+import { cutJobDeepLink, cutJobVersionLabel } from './cutColumnHelpers';
 import { hdfCellText, hdfNumber, hdfStatus, type HdfRow } from './hdfDetailRows';
 import './OrderHdfRows.css';
 
@@ -280,8 +280,9 @@ function cutLinks(
   } else if (hasCut && distribution?.awaitingDistribution) {
     cut = <span className="order-cut-note">Загрузка…</span>;
   } else if (hasCut && !distribution?.hdfJobs && part.cut_job) {
-    // Older servers only supply a named reference. Its cutNumber may be an internal ID.
-    cut = <Link to={cutJobDeepLink(part.cut_job)}>{part.cut_job.name?.trim() || 'Задание ЧПУ'}</Link>;
+    // Older servers may supply the internal ID instead of a display number.
+    const number = cutJobVersionLabel(part.cut_job);
+    cut = <Link to={cutJobDeepLink(part.cut_job)}>{number === String(part.cut_job.cutJobId) ? '—' : number}</Link>;
   }
   if (hasCut && distribution?.isError) {
     cut = <>{cut}<span className="order-cut-note">Нет данных</span></>;

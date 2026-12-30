@@ -3,7 +3,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { StaticRouter } from 'react-router-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { CutOrderPlacement } from '../../api/types/cutApi.types';
-import { OrderCutCell, OrderCutColumn, OrderCutColumnHeader } from './OrderCutColumn';
+import { OrderCutBreakdown, OrderCutCell, OrderCutColumn, OrderCutColumnHeader } from './OrderCutColumn';
 import { orderCutBalances } from './useOrderCutColumn';
 import { buildOrderDetailLiveStateMaps } from './useOrderDetailLiveState';
 
@@ -55,9 +55,12 @@ describe('order cut quantities', () => {
     const text = content(renderer.root);
     expect(text).toContain('—');
     expect(text).not.toMatch(/810[012]/);
-    expect(text).toContain('Без раскроя 1 шт.');
+    expect(renderer.root.findByType('table').props.title).toBe('3 из 4 · Без раскроя 1 шт.');
+    expect(renderer.root.findAllByType('th').map(content)).toEqual(['—', '—', '—']);
+    expect(renderer.root.findAllByType('td').map(content)).toEqual(['1', '1', '1']);
     await act(async () => { renderer.update(render(true, true)); });
     expect(content(renderer.root)).toContain('Нет данных');
+    expect(renderer.root.findAllByType('table')).toHaveLength(0);
     expect(content(renderer.root)).not.toContain('Без раскроя');
     await act(async () => { renderer.update(render(false, true)); });
     expect(renderer.root.findAllByType('button')).toHaveLength(0);
@@ -65,7 +68,7 @@ describe('order cut quantities', () => {
   });
 
   it.each([null, '8100'])('shows only the business number (%s) in realtime compact and expanded links', async (cutNumber) => {
-    const name = 'Тест повтор';
+    const name = 'Тест повтор_001.nc';
     const cutJob = { ...ref(8100), name, cutNumber: cutNumber ?? '—' };
     const latest = buildOrderDetailLiveStateMaps({
       orderId: 7, orderVersion: 1, streamEnabled: true, streamCursor: 'cursor', cutRefsAccess: 'allowed',
@@ -85,11 +88,43 @@ describe('order cut quantities', () => {
     let renderer!: ReactTestRenderer;
     await act(async () => { renderer = create(render(false)); });
     const link = () => renderer.root.findByType('a');
-    expect(content(link())).toBe((cutNumber ?? '—') + name);
-    expect(link().props['aria-label']).toBe(`${cutNumber ?? '—'} ${name}, сверх 1 шт.`);
+    expect(content(link())).toBe(cutNumber ?? '—');
+    expect(link().props['aria-label']).toBe(`${cutNumber ?? '—'}, сверх 1 шт.`);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain(name);
     await act(async () => { renderer.update(render(true)); });
-    expect(content(link())).toBe(`${cutNumber ?? '—'} ${name}2 шт.`);
+    expect(content(link())).toBe(cutNumber ?? '—');
+    expect(link().props.title).toContain('Сверх 1 шт.');
+    expect(content(renderer.root.findByType('td'))).toBe('2');
+    expect(JSON.stringify(renderer.toJSON())).not.toContain(name);
     expect(link().props.href).toBe('/cut?job=8100&result=1');
+    await act(async () => { renderer.unmount(); });
+  });
+
+  it('keeps one column per job in creation order, including repeated numbers and partial excess', async () => {
+    const row = orderCutBalances([{ detail_id: 1, quantity: 4 }], [
+      { ...job(20, 2), cutNumber: ' 013 ', inBasket: false },
+      { ...job(12, 1), cutNumber: 'Р-02' },
+      { ...job(15, 3), cutNumber: '013', resultNo: 4 },
+    ]).get(1)!;
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<StaticRouter location="/"><OrderCutBreakdown row={row} /></StaticRouter>);
+    });
+    const table = renderer.root.findByType('table');
+    const rows = table.findAllByType('tr');
+    expect(rows).toHaveLength(2);
+    const headers = rows[0].findAllByType('th');
+    expect(headers.map(content)).toEqual(['013', 'Р-02', '013']);
+    expect(headers.every((cell) => cell.props.scope === 'col')).toBe(true);
+    expect(rows[1].findAllByType('td').map(content)).toEqual(['2', '1', '3']);
+    const links = table.findAllByType('a');
+    expect(links.map((link) => link.props.href)).toEqual([
+      '/cut?job=20&result=1', '/cut?job=12&result=1', '/cut?job=15&result=4',
+    ]);
+    expect(links[0].props.title).toContain('Убрано из корзины');
+    expect(links[2].props.title).toContain('Сверх 2 шт.');
+    expect(links.map((link) => link.findAllByProps({ className: 'order-cut-excess' }).length)).toEqual([0, 0, 1]);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('Тест');
     await act(async () => { renderer.unmount(); });
   });
 

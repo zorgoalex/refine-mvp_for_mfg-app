@@ -29,6 +29,14 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2026-12-30", title: "Номера и количества в колонке «Раскрой»",
+    services: ["ERP", "Cutting"], repositories: ["repo_erp"],
+    changed: [
+      "В карточке заказа виден только номер задания без имени файла G-code. Нажмите «+» в заголовке «Раскрой», чтобы увидеть номера всех заданий и количество деталей под каждым номером.",
+      "Красным выделены номера заданий с лишними деталями. Наведите указатель на номер, чтобы проверить превышение или остаток без раскроя.",
+    ],
+  },
+  {
     version: APP_VERSION, date: "2026-12-30", title: "Чат открывается быстрее",
     services: ["ERP"], repositories: ["repo_erp"],
     fixed: [

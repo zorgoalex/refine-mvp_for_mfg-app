@@ -124,7 +124,8 @@ describe('remembered ХДФ rows', () => {
     expect(states()).toEqual([false]);
     await click();
     expect(renderer.root.findAllByType('a').map((link) => link.props.href)).toEqual(['/cut?job=9517&result=1', '/bazis-cut/9821']);
-    expect(renderer.root.findAllByType('a')[0].children).toEqual(['Тест ЧПУ']);
+    // This older response used the internal ID as its number. Do not expose it or the file name.
+    expect(renderer.root.findAllByType('a')[0].children).toEqual(['—']);
     await act(async () => renderer.update(card(1, false, true, false)));
     expect(renderer.root.findAllByType('a').map((link) => link.props.href)).toEqual(['/bazis-cut/9821']);
     await act(async () => renderer.update(card(1, false, false)));

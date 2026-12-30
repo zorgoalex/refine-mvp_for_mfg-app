@@ -24,6 +24,61 @@
   background: var(--app-selection-bg);
 }
 
+.order-cut-number {
+  display: block;
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-cut-scroll {
+  /* The parent table uses max-content. A long run of jobs must not widen its column. */
+  contain: inline-size;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.order-cut-scroll > table.order-cut-matrix {
+  width: max-content;
+  min-width: 0;
+  margin-inline: auto;
+  border-collapse: collapse;
+  table-layout: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.order-cut-matrix :is(th, td) {
+  min-width: 32px;
+  padding: 0;
+  text-align: center;
+  font-weight: 500;
+}
+
+.order-cut-matrix :is(th, td) + :is(th, td) {
+  border-inline-start: 1px solid var(--app-border);
+}
+
+.order-cut-matrix a {
+  display: block;
+  padding: 1px 6px;
+}
+
+.order-cut-matrix a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.order-cut-matrix td {
+  padding-inline: 6px;
+  border-top: 1px solid var(--app-border);
+}
+
 .order-cut-breakdown {
   display: grid;
   gap: 4px;
@@ -63,18 +118,8 @@
   color: var(--app-text);
 }
 
-.order-cut-name,
-.order-cut-missing {
-  color: var(--app-text-muted);
-  font-size: 12px;
-}
-
-.order-cut-name,
-.order-cut-pair .order-cut-excess {
-  margin-inline-start: 2px;
-}
-
 .order-cut-note {
+  text-align: center;
   color: var(--app-text-muted);
   font-size: 11px;
 }

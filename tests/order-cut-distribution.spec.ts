@@ -1,9 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createWorkflowMockDb, setupWorkflowMockApi } from './helpers/mockWorkflowApi';
 
-const first = { cutJobId: 810, resultNo: 2, cutNumber: '41', name: 'Тест фасады' };
-const second = { cutJobId: 821, resultNo: 1, cutNumber: '12', name: 'Тест добор' };
-const last = { cutJobId: 830, resultNo: 3, cutNumber: '33', name: 'Тест переделка' };
+const first = { cutJobId: 810, resultNo: 2, cutNumber: '41', name: 'Тест фасады.nc' };
+const second = { cutJobId: 821, resultNo: 1, cutNumber: '12', name: 'Тест щит.tap' };
+const last = { cutJobId: 830, resultNo: 3, cutNumber: '33', name: 'Тест переделка.gcode' };
 const placements = [
   { ...first, orderDetailId: 1, quantity: 2 },
   { ...second, orderDetailId: 1, quantity: 1 },
@@ -17,6 +17,7 @@ const placements = [
 function mockPreferences() {
   return {
     expanded: false, writes: [] as unknown[], reads: 0, fail: false, theme: 'light' as 'light' | 'dark',
+    placements,
     columns: {} as Record<string, { order: string[]; hidden: string[] }>,
     failLayout: false,
     pauseLayout: null as Promise<void> | null,
@@ -70,9 +71,10 @@ async function openOrder(page: Page, allowed = true, state = mockPreferences()) 
   await page.route(/\/api\/v1\/cut-jobs\/detail-last-ready\?/, (route) => route.fulfill({
     json: { details: [second, last, second, null].map((cutJob, index) => ({ orderDetailId: index + 1, cutJob, bathCutJob: null })) },
   }));
+  await page.route('**/api/v1/cut-jobs/order-issues?*', (route) => route.fulfill({ json: { jobs: [] } }));
   await page.route(/\/api\/v1\/cut-jobs\/order-distribution\?orderId=15$/, async (route) => {
     state.reads += 1;
-    await route.fulfill(state.fail ? { status: 503, json: {} } : { json: { placements } });
+    await route.fulfill(state.fail ? { status: 503, json: {} } : { json: { placements: state.placements } });
   });
   await page.goto('/orders/show/15', { waitUntil: 'domcontentloaded' });
   await Promise.race([
@@ -80,6 +82,21 @@ async function openOrder(page: Page, allowed = true, state = mockPreferences()) 
     expect(page.locator('.order-show-details-table tr[data-row-key="1"]')).toBeVisible({ timeout: 120_000 }),
   ]);
   return state;
+}
+
+async function expectDistribution(cell: Locator, numbers: string[], quantities: string[]) {
+  const table = cell.locator('.order-cut-matrix');
+  await expect(table.getByRole('row')).toHaveCount(2);
+  const headers = table.getByRole('columnheader');
+  const amounts = table.getByRole('cell');
+  await expect(headers).toHaveText(numbers);
+  await expect(amounts).toHaveText(quantities);
+  await expect(table.getByRole('link')).toHaveCount(numbers.length);
+  const centers = (cells: Locator) => cells.evaluateAll((items) => items.map((item) => {
+    const rect = item.getBoundingClientRect();
+    return Math.round(rect.left + rect.width / 2);
+  }));
+  expect(await centers(amounts)).toEqual(await centers(headers));
 }
 
 test.describe('Распределение деталей по раскроям', () => {
@@ -92,13 +109,21 @@ test.describe('Распределение деталей по раскроям',
     const row = (n: number) => table.locator(`tr[data-row-key="${n}"]`);
     const toggle = table.getByRole('button', { name: /распределение по раскроям/i });
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(row(1).getByText(second.name, { exact: true })).toBeVisible();
-    await expect(row(1).getByText(first.name, { exact: true })).toHaveCount(0);
-    await expect(row(2).getByText(last.name, { exact: true })).toBeVisible();
-    const color = (n: number, name: string) => row(n).getByText(name, { exact: true }).evaluate((e) => getComputedStyle(e).color);
-    await expect.poll(async () => (await color(1, second.name)) !== (await color(2, last.name))).toBe(true);
-    const red = await color(2, last.name);
-    const normal = await color(1, second.name);
+    const link = (n: number, job: typeof first) => row(n).locator(`a[href="/cut?job=${job.cutJobId}&result=${job.resultNo}"]`);
+    await expect(link(1, second)).toHaveText('12');
+    await expect(link(1, first)).toHaveCount(0);
+    await expect(link(2, last)).toHaveText('33');
+    const expectNoFiles = async (container: Locator) => {
+      for (const job of [first, second, last]) {
+        await expect(container).not.toContainText(job.name);
+        await expect(container.locator(`[title*="${job.name}"], [aria-label*="${job.name}"]`)).toHaveCount(0);
+      }
+    };
+    await expectNoFiles(table);
+    const color = (n: number, job: typeof first) => link(n, job).locator('span').evaluate((e) => getComputedStyle(e).color);
+    await expect.poll(async () => (await color(1, second)) !== (await color(2, last))).toBe(true);
+    const red = await color(2, last);
+    const normal = await color(1, second);
     const header = table.locator('thead th').filter({ has: page.getByRole('button', { name: /распределение по раскроям/i }) });
     await expect(header).toHaveCount(1);
     const [r, g, b] = red.match(/\d+/g)!.map(Number);
@@ -106,49 +131,84 @@ test.describe('Распределение деталей по раскроям',
     await toggle.press('Enter');
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(header).not.toHaveAttribute('aria-sort', /ascending|descending/);
-    await expect(row(1)).toContainText('3 из 4');
-    await expect(row(1)).toContainText(/Без раскроя\s*1 шт/);
-    const link = row(1).getByRole('link', { name: /Тест фасады/ });
-    await expect(link).toHaveAttribute('href', '/cut?job=810&result=2');
-    await expect(link).toContainText('2 шт.');
-    await expect(row(1).getByRole('link', { name: /Тест добор/ })).toContainText('1 шт.');
-    await expect(row(2)).toContainText(/сверх\s*1 шт/i);
-    await expect(row(3)).toContainText(/сверх\s*2 шт/i);
-    await expect(row(3)).toContainText('Убрано из корзины');
-    await expect(row(4)).toContainText(/Без раскроя\s*4 шт/);
-    await table.locator('tr[data-row-key="1"] .order-cut-breakdown').scrollIntoViewIfNeeded();
+    await expectDistribution(row(1), ['41', '12'], ['2', '1']);
+    await expectDistribution(row(2), ['41', '12', '33'], ['2', '2', '1']);
+    await expectDistribution(row(3), ['41', '12'], ['3', '3']);
+    await expectNoFiles(table);
+    await expect(row(1).locator('.order-cut-matrix')).toHaveAttribute('title', '3 из 4 · Без раскроя 1 шт.');
+    await expect(link(1, first)).toHaveText('41');
+    await expect(link(1, second)).toHaveText('12');
+    await expect(link(2, last)).toHaveAttribute('title', /Сверх 1 шт/);
+    await expect(link(3, second)).toHaveAttribute('title', /Сверх 2 шт/);
+    await expect(link(3, first)).toHaveAttribute('title', /Убрано из корзины/);
+    await expect(row(4).locator('.order-cut-note')).toHaveAttribute('title', /Без раскроя 4 шт/);
+    await row(1).locator('.order-cut-matrix').scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath('order-expanded.png') });
-    expect(await color(2, first.name)).toBe(normal);
-    expect(await color(2, second.name)).toBe(normal);
-    expect(await color(2, last.name)).toBe(red);
-    expect(await color(3, second.name)).toBe(red);
+    const top = (await header.boundingBox())!;
+    const bottom = (await row(4).boundingBox())!;
+    await page.screenshot({
+      path: test.info().outputPath('order-cut-column.png'),
+      clip: { ...top, height: bottom.y + bottom.height - top.y },
+    });
+    expect(await color(2, first)).toBe(normal);
+    expect(await color(2, second)).toBe(normal);
+    expect(await color(2, last)).toBe(red);
+    expect(await color(3, second)).toBe(red);
     await expect.poll(() => state.writes).toEqual([{ orderCutExpanded: true }]);
     expect(state.reads).toBe(1);
+    // The order of the filenames is deliberately the opposite of the job numbers.
+    await header.getByText('Раскрой', { exact: true }).click({ position: { x: 4, y: 8 } });
+    await expect(header).toHaveAttribute('aria-sort', 'ascending');
+    await expect(table.locator('tr[data-row-key] .order-cut-matrix th:last-child a')).toHaveText(['12', '12', '33']);
     await page.goto('/orders/edit/15', { waitUntil: 'domcontentloaded' });
     const edit = page.locator('.order-details-table');
     const editToggle = edit.getByRole('button', { name: /распределение по раскроям/i });
     await expect(editToggle).toHaveAttribute('aria-expanded', 'true', { timeout: 60_000 });
-    await expect(edit).toContainText('3 из 4', { timeout: 45_000 });
-    await expect(edit).toContainText('Сверх 2 шт.');
+    const firstEditRow = edit.locator('tr[data-row-key]').filter({ has: page.locator('.order-cut-matrix[title^="3 из 4"]') });
+    await expectDistribution(firstEditRow, ['41', '12'], ['2', '1']);
+    await expect(edit.locator('.order-cut-matrix a[title*="Сверх 2 шт."]')).toHaveText('12');
+    await expectNoFiles(edit);
     await expect.poll(() => edit.locator('.ant-table-body').evaluate((body) => body.scrollHeight - body.clientHeight))
       .toBeLessThanOrEqual(1);
-    await edit.locator('.order-cut-breakdown').first().scrollIntoViewIfNeeded();
+    await firstEditRow.locator('.order-cut-matrix').scrollIntoViewIfNeeded();
     await page.screenshot({ path: test.info().outputPath('order-edit-expanded.png') });
-    const firstEditRow = edit.locator('tbody tr[data-row-key]').filter({ hasText: '3 из 4' }).first();
     const quantity = firstEditRow.locator('[data-order-detail-column-key="quantity"]');
     await quantity.dblclick();
     const input = edit.locator('[data-order-detail-column-key="quantity"] input').first();
     await input.fill('2');
     const editingRow = edit.locator('tr[data-row-key]').filter({ has: page.locator('[data-order-detail-column-key="quantity"] input') });
-    await expect(editingRow).toContainText('3 из 2');
-    await expect(editingRow).toContainText('Сверх 1 шт.');
-    await expect(editingRow.getByText(second.name, { exact: true })).toHaveCSS('color', red);
+    const matrix = editingRow.locator('.order-cut-matrix');
+    await expect(matrix).toHaveAttribute('title', '3 из 2');
+    await expect(matrix.locator('a[title*="Сверх 1 шт."]')).toHaveText('12');
+    await expect(matrix.getByText('12', { exact: true })).toHaveCSS('color', red);
     await input.fill('4');
-    await expect(editingRow).toContainText('3 из 4');
-    await expect(editingRow).not.toContainText('Сверх');
+    await expect(matrix).toHaveAttribute('title', /3 из 4/);
+    await expect(matrix.locator('.order-cut-excess')).toHaveCount(0);
     await editToggle.click();
-    await expect(edit.getByText(first.name, { exact: true })).toHaveCount(0);
+    await expect(edit.locator('.order-cut-matrix')).toHaveCount(0);
+    await expect(edit.locator('a.order-cut-number')).toHaveText(['12', '33', '12']);
+    await expectNoFiles(edit);
     await expect.poll(() => state.writes).toEqual([{ orderCutExpanded: true }, { orderCutExpanded: false }]);
+  });
+
+  test('keeps long numbers paired with quantities and scrolls inside one cell', async ({ page }) => {
+    const many = [1, 2, 1, 12, 3, 10].map((quantity, i) => ({
+      ...placements[0], cutJobId: 900 + i, cutNumber: `Р-01234${i}`, quantity,
+    }));
+    await openOrder(page, true, { ...mockPreferences(), expanded: true, placements: many });
+    const row = page.locator('.order-show-details-table tr[data-row-key="1"]');
+    await expectDistribution(row, many.map((job) => job.cutNumber), many.map((job) => String(job.quantity)));
+    const scroll = row.locator('.order-cut-scroll');
+    const dimensions = await scroll.evaluate((el) => ({
+      viewport: el.clientWidth, content: el.scrollWidth, column: el.closest('td')!.clientWidth,
+    }));
+    expect(dimensions.content).toBeGreaterThan(dimensions.viewport);
+    expect(dimensions.viewport).toBeLessThanOrEqual(dimensions.column);
+    const lastLink = scroll.getByRole('link').last();
+    await lastLink.focus();
+    await expect(lastLink).toBeInViewport();
+    await expect(lastLink).toHaveAttribute('href', '/cut?job=905&result=2');
+    await expect(scroll.locator('.order-cut-excess')).toHaveText(many.slice(3).map((job) => job.cutNumber));
   });
 
   test('shares the saved mode across tabs during a concurrent layout save', async ({ page, context }) => {
@@ -271,14 +331,14 @@ test.describe('Распределение деталей по раскроям',
     await table.getByRole('button', { name: /распределение по раскроям/i }).click();
     await expect(row).toContainText('Нет данных');
     await expect(row).not.toContainText('Без раскроя');
-    await expect(row.getByRole('link', { name: /Тест добор/ })).toHaveAttribute('href', '/cut?job=821&result=1');
+    await expect(row.getByRole('link', { name: '12', exact: true })).toHaveAttribute('href', '/cut?job=821&result=1');
     state.fail = false;
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('erp:cut-job-ready', {
-      detail: { cutJobId: 810, name: 'Тест фасады', detailIds: [1], orderIds: [15] },
+      detail: { cutJobId: 810, name: 'Тест фасады.nc', detailIds: [1], orderIds: [15] },
     })));
-    await expect(row).toContainText('3 из 4');
+    await expectDistribution(row, ['41', '12'], ['2', '1']);
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await expect(table.getByText(last.name, { exact: true })).toHaveCSS('color', 'rgb(255, 144, 150)');
+    await expect(table.locator('a[href="/cut?job=830&result=3"] .order-cut-excess')).toHaveCSS('color', 'rgb(255, 144, 150)');
   });
 
   test('never reads the distribution without cut.view', async ({ page }) => {

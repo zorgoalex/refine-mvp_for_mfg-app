@@ -2291,7 +2291,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
         case 'doweling':
           return compareOrderShowNumbers(left?.doweling === true ? 1 : 0, right?.doweling === true ? 1 : 0);
         case 'cut_job':
-          return compareOrderShowText(cutJobByDetailId.get(left?.detail_id)?.name, cutJobByDetailId.get(right?.detail_id)?.name);
+          return compareOrderShowText(cutJobByDetailId.get(left?.detail_id)?.cutNumber, cutJobByDetailId.get(right?.detail_id)?.cutNumber);
         case 'bath_cut_job':
           return compareOrderShowText(bathCutJobByDetailId.get(left?.detail_id)?.name, bathCutJobByDetailId.get(right?.detail_id)?.name);
         case 'basis_project':

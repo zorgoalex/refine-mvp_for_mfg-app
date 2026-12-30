@@ -94,7 +94,7 @@
   font-weight: inherit;
 }
 
-:is(.order-hdf-child, .order-hdf-mobile) :is(.order-cut-name, .order-cut-total, .order-cut-missing, .order-cut-note),
+:is(.order-hdf-child, .order-hdf-mobile) :is(.order-cut-total, .order-cut-note),
 :is(.order-hdf-child, .order-hdf-mobile) .order-cut-pair > :last-child {
   color: inherit;
 }
