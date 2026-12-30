@@ -44,13 +44,16 @@ function onWindowResize(listener: () => void) {
 }
 
 /**
- * The chat over the current screen. Closing only hides it: the message being written and the place in the talk stay.
- * Not modal — the screen under it goes on working.
+ * The one chat of the ERP page: over the current screen, or on its own screen in the place MessengerPage keeps for it.
+ * Closing only hides it: the message being written and the place in the talk stay. Not modal — the screen under it goes
+ * on working.
  */
 export const MessengerPanel: React.FC = () => {
-  const { open, close, post, postShown, refreshStatus } = useMessengerPanel();
+  const { open, page, close, post, postShown, refreshStatus } = useMessengerPanel();
   const tabs = useTabStore((state) => state.tabs);
   const current = useCurrentErpTab();
+  const onPage = current.key === '/messenger';
+  const shown = onPage ? page !== null : open;
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const frameRef = useRef<MessengerFrameHandle | null>(null);
@@ -78,10 +81,10 @@ export const MessengerPanel: React.FC = () => {
   }, [close, dock, isMobile, navigate]);
 
   useEffect(() => {
-    if (!ready || !post) return;
+    if (!ready || !post || !shown) return;
     frameRef.current?.openPost(post);
     postShown();
-  }, [post, postShown, ready]);
+  }, [post, postShown, ready, shown]);
 
   const resize = (next: number) => {
     const value = clampWidth(next);
@@ -122,7 +125,14 @@ export const MessengerPanel: React.FC = () => {
   };
 
   return (
-    <section aria-label="Чат" className="messenger-panel" data-dock={dock} hidden={!open} style={{ width: isMobile ? undefined : width }}>
+    <section
+      aria-label="Чат"
+      className="messenger-panel"
+      data-dock={onPage ? undefined : dock}
+      data-page={onPage || undefined}
+      data-shown={shown}
+      style={onPage ? page ?? undefined : { width: isMobile ? undefined : width }}
+    >
       <div
         aria-label="Ширина чата"
         aria-orientation="vertical"
@@ -184,7 +194,7 @@ export const MessengerPanel: React.FC = () => {
         />
       </header>
       <div className="messenger-panel__body">
-        <MessengerFrame handle={frameRef} onActivity={refreshStatus} onOpenPath={openPath} onReadyChange={setReady} onSidebar={applySidebar} />
+        <MessengerFrame handle={frameRef} onActivity={refreshStatus} onOpenPath={openPath} onReadyChange={setReady} onSidebar={applySidebar} shown={shown} />
       </div>
     </section>
   );

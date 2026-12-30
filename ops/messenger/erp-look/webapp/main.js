@@ -74,6 +74,7 @@
     if (event.source !== window.parent || !event.data || event.data.source !== 'erp') return;
     if (event.data.type === 'hello') erpOrigin = event.origin;
     if (event.data.type === 'insert' && event.origin === erpOrigin) insert(String(event.data.text));
+    if (event.data.type === 'wake' && event.origin === erpOrigin) wake();
     if (event.data.type === 'show' && event.origin === erpOrigin) show(String(event.data.postId));
   }
 
@@ -91,8 +92,20 @@
     editor.setSelectionRange(before.length + added.length, before.length + added.length);
   }
 
+  function teamName() {
+    return window.location.pathname.slice((window.basename || '').length).split('/')[1];
+  }
+
+  /**
+   * The ERP page starts the chat ahead on a page without messages (backend, quietUrl), because an opened talk counts as
+   * read. Now somebody looks: on to the last talk.
+   */
+  function wake() {
+    window.WebappUtils.browserHistory.replace('/' + teamName());
+  }
+
   function show(postId) {
-    var team = window.location.pathname.slice((window.basename || '').length).split('/')[1];
+    var team = teamName();
     if (/^[a-z0-9]{26}$/.test(postId)) window.WebappUtils.browserHistory.push('/' + team + '/pl/' + postId);
   }
 

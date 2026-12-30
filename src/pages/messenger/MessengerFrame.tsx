@@ -30,11 +30,13 @@ interface MessengerFrameProps {
   onSidebar?: (sidebar: boolean) => void;
   /** Something was written or read. */
   onActivity?: () => void;
+  /** Whether somebody looks at the chat. Until then it is only started ahead, and nothing becomes read. */
+  shown?: boolean;
   handle?: React.Ref<MessengerFrameHandle>;
 }
 
 /** «Чат»: Mattermost in a frame of the ERP page, signed in with the ERP account. Fills the element around it. */
-export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onReadyChange, onSidebar, onActivity, handle }) => {
+export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onReadyChange, onSidebar, onActivity, shown = true, handle }) => {
   const { token } = antdTheme.useToken();
   const { mode } = useAppTheme();
   const palette = useMemo(() => messengerPalette(token, mode), [token, mode]);
@@ -43,10 +45,14 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const requestRef = useRef(0);
   const entriesRef = useRef<number[]>([]);
+  const shownRef = useRef(shown);
+  /** The chat stands on the page without messages. */
+  const quietRef = useRef(false);
   const [url, setUrl] = useState<string | null>(null);
   const [state, setState] = useState<FrameState>({ kind: 'loading' });
   const callbacksRef = useRef({ onOpenPath, onReadyChange, onSidebar, onActivity });
   paletteRef.current = palette;
+  shownRef.current = shown;
   callbacksRef.current = { onOpenPath, onReadyChange, onSidebar, onActivity };
 
   const enter = useCallback(async () => {
@@ -58,9 +64,13 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
     try {
       const session = await messengerApi.openSession(colors);
       if (request !== requestRef.current) return;
+      const quiet = !shownRef.current;
+      // an older backend cannot start the chat quietly: it waits for the person
+      if (quiet && !session.quietUrl) return setState({ kind: 'failed', message: 'Чат ещё не открыт' });
       appliedPaletteRef.current = JSON.stringify(colors);
       callbacksRef.current.onSidebar?.(session.sidebar);
-      setUrl(session.url);
+      quietRef.current = quiet;
+      setUrl(quiet ? session.quietUrl! : session.url);
     } catch (error) {
       if (request !== requestRef.current) return;
       setState({ kind: 'failed', message: isApiError(error) ? error.message : 'Не удалось войти в чат' });
@@ -99,6 +109,25 @@ export const MessengerFrame: React.FC<MessengerFrameProps> = ({ onOpenPath, onRe
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [enter, url]);
+
+  useEffect(() => {
+    if (!shown) {
+      // a focused chat goes on marking new messages as read
+      frameRef.current?.blur();
+      return;
+    }
+    if (state.kind === 'ready' && quietRef.current && url) {
+      quietRef.current = false;
+      frameRef.current?.contentWindow?.postMessage({ source: 'erp', type: 'wake' }, new URL(url).origin);
+    }
+  }, [shown, state.kind, url]);
+
+  // what did not work ahead is tried again for the person
+  const wasShownRef = useRef(shown);
+  useEffect(() => {
+    if (shown && !wasShownRef.current && state.kind === 'failed') void enter();
+    wasShownRef.current = shown;
+  }, [enter, shown, state.kind]);
 
   useEffect(() => { callbacksRef.current.onReadyChange?.(state.kind === 'ready'); }, [state.kind]);
 

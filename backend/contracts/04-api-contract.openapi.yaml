@@ -5057,9 +5057,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [url, sidebar]
+                required: [url, quietUrl, sidebar]
                 properties:
                   url: {type: string, format: uri}
+                  quietUrl:
+                    type: string
+                    format: uri
+                    description: Тот же вход для чата, запущенного заранее; открывает экран без переписки, ничего не становится прочитанным
                   sidebar:
                     type: boolean
                     description: Открывать ли чат со списком чатов слева

@@ -40,6 +40,8 @@ export interface MessengerRecipients {
 export interface MessengerSession {
   /** A one-time address for the frame. */
   url: string;
+  /** The same entry for a chat started ahead: nothing becomes read. Absent on an older backend. */
+  quietUrl?: string;
   /** Whether the user keeps the list of talks open. */
   sidebar: boolean;
 }

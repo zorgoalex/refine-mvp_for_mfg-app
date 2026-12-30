@@ -7,7 +7,7 @@ import type { RequestWithCurrentUser } from '../../permissions/current-user';
 import type { MattermostSession } from './mattermost.client';
 import type { MessengerRecipients } from './messenger-share';
 import type { MessengerStatus } from './messenger-status';
-import { MessengerService } from './messenger.service';
+import { type MessengerEntry, MessengerService } from './messenger.service';
 
 type MessengerRequest = Request & RequestWithCurrentUser;
 
@@ -39,9 +39,10 @@ export class MessengerController {
     description: 'One-time address for the chat frame',
     schema: {
       type: 'object',
-      required: ['url', 'sidebar'],
+      required: ['url', 'quietUrl', 'sidebar'],
       properties: {
         url: { type: 'string' },
+        quietUrl: { type: 'string', description: 'The same entry for a chat started ahead: nothing becomes read' },
         sidebar: { type: 'boolean', description: 'Whether the person keeps the list of talks open' },
       },
     },
@@ -55,7 +56,7 @@ export class MessengerController {
   @ApiOperation({ operationId: 'messengerOpenSession', summary: 'Sign the ERP user in to the chat' })
   @Post('session')
   @HttpCode(201)
-  open(@Req() request: MessengerRequest, @Body() body: unknown): Promise<{ url: string; sidebar: boolean }> {
+  open(@Req() request: MessengerRequest, @Body() body: unknown): Promise<MessengerEntry> {
     return this.messenger.openSession(request.user, body);
   }
 
@@ -201,6 +202,7 @@ export class MessengerController {
     @Headers('host') host: string | undefined,
     @Headers('sec-fetch-dest') destination: string | undefined,
     @Query('code') code: unknown,
+    @Query('quiet') quiet: unknown,
     @Res() response: Response,
   ): void {
     // only inside a frame: a link sent to somebody must not sign them in under a foreign name
@@ -212,7 +214,7 @@ export class MessengerController {
       return;
     }
     response.setHeader('Set-Cookie', messengerCookies(session, this.messenger.isSecure()));
-    response.redirect(303, '/');
+    response.redirect(303, quiet === '1' ? this.messenger.quietPath() : '/');
   }
 
   /**
