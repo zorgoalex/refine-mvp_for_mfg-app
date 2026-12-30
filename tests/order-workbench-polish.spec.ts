@@ -139,7 +139,7 @@ test.describe('Workbench orders polish', () => {
         await expect(actions.getByRole('button', { name: 'Изменить' })).toBeVisible();
         await actions.getByRole('button', { name: /Печать/ }).click();
         for (const item of ['Печать', 'Экспорт в Excel', 'PDF для производства', 'Excel для производства', 'JSON snapshot']) {
-            await expect(page.getByRole('menuitem', { name: item })).toBeVisible();
+            await expect(page.locator('.ant-dropdown').getByRole('menuitem', { name: item })).toBeVisible();
         }
         await page.keyboard.press('Escape');
         await actions.getByRole('button', { name: 'Ещё действия' }).click();
