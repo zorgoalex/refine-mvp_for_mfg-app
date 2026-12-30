@@ -198,7 +198,7 @@ export interface LabelPrintOrder {
   stationTitle: string;
   orderFolder: string;
   state: LabelPrintOrderState;
-  /** The machine has two folders of this name: nothing is known about the sheets. */
+  /** The machine has or once had two folders of this name: its printed maps are not known, and it is never `done`. */
   ambiguous: boolean;
   /** Labels of the maps whose sheet is known, and how many of them are printed. */
   labels: number;
@@ -244,7 +244,7 @@ export interface LabelPrintOrdersQuery {
 
 export interface LabelPrintOrderMap {
   mapFolder: string;
-  kind: 'current' | 'finished_removed' | 'no_file' | 'no_summary';
+  kind: 'current' | 'finished_removed' | 'no_file' | 'no_summary' | 'two_folders';
   /** Labels of the sheet; null — not known. */
   labels: number | null;
   printed: number;
