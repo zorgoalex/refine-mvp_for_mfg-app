@@ -56,6 +56,9 @@ interface OrderShowHeaderProps {
   actions?: React.ReactNode;
   /** Compact bar: the page head's actions as icons, shown while the head is scrolled away. */
   compactActions?: React.ReactNode;
+  /** quick buttons of that bar, shown while there is spare room; the reserve is what a click adds to the actions */
+  compactQuick?: React.ReactNode;
+  compactQuickReserve?: number;
   /** Compact bar: it needs (or no longer needs) the second row. */
   onCompactTwoRowsChange?: (twoRows: boolean) => void;
   /** «NewLine» page head: project code shown in the sub line. */
@@ -78,6 +81,8 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
   hdfDetails = [],
   actions,
   compactActions,
+  compactQuick,
+  compactQuickReserve,
   onCompactTwoRowsChange,
   projectLabel,
   projectId = null,
@@ -510,6 +515,8 @@ export const OrderShowHeader: React.FC<OrderShowHeaderProps> = ({
             )}
           </>}
           actions={compactActions}
+          quick={compactQuick}
+          quickReserve={compactQuickReserve}
         />
       );
     }
