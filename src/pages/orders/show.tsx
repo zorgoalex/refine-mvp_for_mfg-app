@@ -101,6 +101,7 @@ import {
 } from './detailGrouping';
 import { useDetailGrouping } from './useDetailGrouping';
 import { DetailGroupingControls } from './components/DetailGroupingControls';
+import { QuickGroupingButtons } from './components/QuickGroupingButtons';
 import { groupCheckboxState, toggleGroupSelection, filterNumericKeys } from './groupSelection';
 import { authSession } from '../../api/authSession';
 import { orderSendApi } from '../../api/orderSendApi';
@@ -248,6 +249,8 @@ const ORDER_DETAIL_SHOW_BAZIS_CUT_COLUMN_WIDTH = 104;
 const ORDER_DETAIL_SHOW_HDF_COLUMN_WIDTH = 86;
 const ORDER_SHOW_COMPACT_HEADER_STICKY_HEIGHT = 40;
 const ORDER_SHOW_COMPACT_HEADER_TALL_HEIGHT = 60;
+// the «Разделить на группы» icon that joins the bar's actions once a grouping is on, with its gap
+const ORDER_BAR_SEPARATION_ICON_WIDTH = 38;
 const ORDER_DETAIL_STATUS_REFRESH_MS = 15_000;
 const ORDER_CUT_ISSUES_REFRESH_MS = 60_000;
 const EMPTY_DETAIL_PRODUCTION_STATUS_MAP = new Map<number, number | null>();
@@ -3169,6 +3172,7 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
       </div>
       <Space size="small" wrap>
         {!isMobile && <>
+          <QuickGroupingButtons state={grouping.state} onFieldChange={grouping.setField} />
           <DetailGroupingControls
             state={grouping.state}
             onFieldChange={grouping.setField}
@@ -3891,6 +3895,8 @@ export const OrderShow: React.FC<IResourceComponentsProps> = () => {
                   showFinancials={canViewFinancials}
                   hdfDetails={hdfDetails}
                   onRefreshOrder={refreshOrderShow}
+                  compactQuick={<QuickGroupingButtons state={grouping.state} onFieldChange={grouping.setField} />}
+                  compactQuickReserve={grouping.state.field === null ? ORDER_BAR_SEPARATION_ICON_WIDTH : 0}
                   compactActions={workbenchBarActions}
                   onCompactTwoRowsChange={setOrderBarTwoRows}
                   detailMaterialNames={headerMaterialNames}

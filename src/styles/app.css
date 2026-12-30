@@ -1127,6 +1127,25 @@ html {
   margin-left: 10px;
 }
 
+/* быстрые кнопки разделения: только когда строке заказа хватает места (замер — OrderShowCompactBar) */
+.order-bar__quick {
+  flex: 0 0 auto;
+  margin-left: 10px;
+}
+
+.order-bar:not([data-quick="1"]) .order-bar__quick,
+.order-bar[data-rows="0"] .order-bar__quick {
+  position: absolute;
+  visibility: hidden;
+}
+
+.order-quick-grouping {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
 .order-bar__slot {
   display: contents;
 }

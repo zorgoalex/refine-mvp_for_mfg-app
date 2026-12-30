@@ -16,3 +16,18 @@ export function orderBarNeedsTwoRows(itemWidths: readonly number[], gap: number,
   const needed = shown.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, shown.length - 1);
   return needed > available;
 }
+
+/** Whether the quick buttons fit beside the bar's rows without pushing or cutting anything there. */
+export function orderBarQuickFits(
+  rows: readonly (readonly number[])[],
+  gap: number,
+  available: number,
+  quickWidth: number,
+  twoRows: boolean,
+): boolean {
+  if (quickWidth <= 0) return false;
+  const left = available - quickWidth;
+  return twoRows
+    ? rows.every((row) => !orderBarNeedsTwoRows(row, gap, left))
+    : !orderBarNeedsTwoRows(rows.flat(), gap, left);
+}
