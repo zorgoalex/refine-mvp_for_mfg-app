@@ -1344,6 +1344,15 @@ class OwnerHold(GateCase):
         self.assertEqual(self.st()[3], "failed")
         self.assertEqual(self.gate.state()["last_failed"], "1.0")
 
+    def test_дано_пауза_тогда_status_не_называет_остановленные_службы_проблемой(self) -> None:
+        self.deployed("1.0")
+        self.assertEqual(self.hold("on")[0], 0)
+        shown = len(self.out.getvalue())
+        self.gate.dispatch("status")
+        text = self.out.getvalue()[shown:]
+        self.assertIn("пауза владельца: ВКЛЮЧЕНА", text)
+        self.assertNotIn("ПРОБЛЕМЫ", text)
+
     def test_дано_пауза_прервала_выкладку_при_рабочей_версии_тогда_статус_не_обещает_возврат(self) -> None:
         self.deployed("1.0")
         self.gate._set_state(current="2.0", phase="failed", last_failed="2.0")
@@ -2074,6 +2083,17 @@ class Approval(GateCase):
         self.load("1.0")
         self.assertEqual(self.run_approve("1.0", answer="нет")[0], 1)
         self.assertEqual(g.read_approved(self.paths.approved), {})
+
+    def test_дано_ответ_yes_в_любом_регистре_тогда_версия_одобрена(self) -> None:
+        self.load("1.0")
+        seen: list[str] = []
+
+        def answer(question: str) -> str:
+            seen.append(question)
+            return " YES "
+
+        self.assertEqual(self.run_approve("1.0", answer=answer)[0], 0)
+        self.assertIn("«yes»", seen[-1])
 
     def test_дано_одобрение_неработающей_версии_отозвано_тогда_запуск_отклонён(self) -> None:
         self.load("1.0")

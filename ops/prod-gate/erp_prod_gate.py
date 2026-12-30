@@ -1519,7 +1519,10 @@ class Gate:
         if self.on_hold():
             self.say("пауза владельца: " + self.hold_status_text().replace("пауза ВКЛЮЧЕНА", "ВКЛЮЧЕНА", 1)
                      + " (снять: sudo erp-prod-hold off)")
-        if current and state["phase"] == "ok" and current == state["good"]:
+        settled = bool(current) and state["phase"] == "ok" and current == state["good"]
+        if settled and self.on_hold():
+            pass    # службы остановлены паузой: о них уже сказала строка о паузе, «ПРОБЛЕМЫ» здесь ложны
+        elif settled:
             try:
                 issues = self.service_issues(self._working())
                 texts = "; ".join(text for _, _, text in issues)
@@ -2325,7 +2328,7 @@ def main_approve(argv: Sequence[str], paths: Paths | None = None,
         if problems:
             print("\nВерсия не одобрена: описание служб не прошло проверку.")
             return 2
-        answer = ask(f"\nОдобрить выкладку версии {version}? Введите «да»: ").strip().lower()
+        answer = ask(f"\nОдобрить выкладку версии {version}? Введите «да» или «yes»: ").strip().lower()
         if answer not in ("да", "yes", "y"):
             print("не одобрено")
             return 1
