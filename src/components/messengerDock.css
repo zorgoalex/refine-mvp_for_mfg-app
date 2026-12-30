@@ -68,3 +68,8 @@ body:has(.ant-modal-wrap:not([style*='display: none']), .cad-sheet-expanded:not(
   0%, 12% { transform: translateX(0); }
   88%, 100% { transform: translateX(var(--hidden)); }
 }
+
+/* The short notices stay above the open chat and the dialog of sending, as they are above any other dialog. */
+body .ant-message {
+  z-index: 1960;
+}

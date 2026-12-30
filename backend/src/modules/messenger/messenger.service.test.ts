@@ -39,6 +39,7 @@ function setup(options: { rows?: unknown[]; settings?: Partial<MessengerSettings
     preference: vi.fn(async (): Promise<string | null> => null),
     channels: vi.fn(async (): Promise<unknown[]> => []),
     directChannel: vi.fn(async () => 'direct'),
+    uploadFile: vi.fn(async () => 'file'),
     post: vi.fn(async () => ({ id: 'post' })),
     login: vi.fn(async () => session),
     isSignedIn: vi.fn(async () => true),
@@ -176,7 +177,7 @@ describe('MessengerService — writing from ERP screens', () => {
     expect(client.directChannel).not.toHaveBeenCalled();
     await service.share(currentUser, { to: { kind: 'person', id: id('p') }, message: 'Заказ 6' });
     expect(client.directChannel).toHaveBeenCalledWith('tok', ['mm42', id('p')]);
-    expect(client.post.mock.calls).toEqual([['tok', id('c'), 'Заказ 5'], ['tok', 'direct', 'Заказ 6']]);
+    expect(client.post.mock.calls).toEqual([['tok', id('c'), 'Заказ 5', undefined], ['tok', 'direct', 'Заказ 6', undefined]]);
     expect(client.login).toHaveBeenCalledTimes(1);
   });
 
@@ -192,6 +193,21 @@ describe('MessengerService — writing from ERP screens', () => {
     database.query.mockResolvedValue({ rows: [], rowCount: 0 });
     await expect(service.share(currentUser, { to, message: 'x' })).rejects.toMatchObject({ statusCode: 403 });
     expect(client.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes a picture, with or without words, within the limit of the attachments', async () => {
+    const { service, client, storageLimit } = setup();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]);
+    const fields = { kind: 'person', id: id('p') };
+    expect(await service.sharePicture(currentUser, fields, png)).toEqual({ postId: 'post' });
+    expect(client.uploadFile).toHaveBeenCalledWith('tok', 'direct', 'screenshot.png', png);
+    expect(client.post).toHaveBeenCalledWith('tok', 'direct', '', ['file']);
+    for (const file of [undefined, Buffer.from('<svg/>')]) {
+      await expect(service.sharePicture(currentUser, fields, file)).rejects.toMatchObject({ statusCode: 422 });
+    }
+    storageLimit.assertRoom.mockRejectedValueOnce(new ApiError(413, 'MESSENGER_STORAGE_FULL', 'full'));
+    await expect(service.sharePicture(currentUser, fields, png)).rejects.toMatchObject({ statusCode: 413 });
+    expect(client.uploadFile).toHaveBeenCalledTimes(1);
   });
 
   it('offers the living channels, the recent talks and the other active users', async () => {

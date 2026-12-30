@@ -67,6 +67,16 @@ export const messengerApi = {
     return httpClient.post<{ postId: string }>(apiRoutes.messenger.share, { to: { kind, id }, message });
   },
 
+  /** The same with a picture; the words may be empty. */
+  sharePicture({ kind, id }: MessengerRecipient, message: string, picture: Blob): Promise<{ postId: string }> {
+    const form = new FormData();
+    form.append('kind', kind);
+    form.append('id', id);
+    form.append('message', message);
+    form.append('file', picture, 'screenshot');
+    return httpClient.post<{ postId: string }>(apiRoutes.messenger.sharePicture, form);
+  },
+
   /** Remembers whether the chat opens with the list of talks, for every computer of the user. */
   async updatePanel(panel: { sidebar: boolean }): Promise<void> {
     await httpClient.post<void>(apiRoutes.messenger.panel, panel);

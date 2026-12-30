@@ -72,6 +72,8 @@ export class MattermostApiError extends Error {
 }
 
 const PAGE_SIZE = 200;
+/** The messenger answers after the file is in the storage and its preview is made. */
+const UPLOAD_TIMEOUT_MS = 30_000;
 /** The sign-in sets cookies only for a request of a web page. */
 const WEB_PAGE = { 'X-Requested-With': 'XMLHttpRequest' };
 
@@ -177,9 +179,19 @@ export class MattermostClient {
     return (await response.json() as { id: string }).id;
   }
 
+  /** A file for a message of this channel that is about to be written. */
+  async uploadFile(sessionToken: string, channelId: string, name: string, file: Buffer): Promise<string> {
+    const form = new FormData();
+    form.append('channel_id', channelId);
+    form.append('files', new Blob([new Uint8Array(file)]), name);
+    const response = await this.send('POST', '/files', form, { Authorization: `Bearer ${sessionToken}` });
+    return (await response.json() as { file_infos: [{ id: string }] }).file_infos[0].id;
+  }
+
   /** Written by the owner of the session, within their rights. */
-  async post(sessionToken: string, channelId: string, message: string): Promise<{ id: string }> {
-    const response = await this.send('POST', '/posts', { channel_id: channelId, message }, { Authorization: `Bearer ${sessionToken}` });
+  async post(sessionToken: string, channelId: string, message: string, fileIds?: string[]): Promise<{ id: string }> {
+    const body = { channel_id: channelId, message, ...(fileIds ? { file_ids: fileIds } : {}) };
+    const response = await this.send('POST', '/posts', body, { Authorization: `Bearer ${sessionToken}` });
     return await response.json() as { id: string };
   }
 
@@ -235,11 +247,13 @@ export class MattermostClient {
     body?: unknown,
     identity: Record<string, string> = { Authorization: `Bearer ${this.options.adminToken}` },
   ): Promise<Response> {
+    // a form names its own type, with the boundary of its parts
+    const form = body instanceof FormData ? body : null;
     const response = await this.fetchImpl(`${this.options.baseUrl.replace(/\/+$/, '')}/api/v4${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json', ...identity },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      headers: form ? identity : { 'Content-Type': 'application/json', ...identity },
+      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
+      signal: AbortSignal.timeout(form ? UPLOAD_TIMEOUT_MS : this.timeoutMs),
     });
     if (!response.ok) {
       const answer = await response.json().catch(() => null) as { id?: unknown } | null;
