@@ -61,7 +61,7 @@ Options:
   --skip-globals                 Do not dump global roles/tablespaces
   --skip-hasura-md-db            Do not dump Hasura metadata DB
   --skip-hasura-metadata-json    Do not export Hasura metadata JSON
-  --include-cnc-media            Archive cnc-telegram-media volume via backend
+  --include-cnc-media            Archive cnc-telegram-media (via backend; from its storage under the gate)
   --include-cnc-worker-data      Archive cnc-telegram-worker /data volume
   --upload                       Upload packet tarball via rclone
   --remote NAME                  Rclone remote (default: r2)
@@ -143,7 +143,8 @@ required_running_services() {
   if [[ "$INCLUDE_HASURA_METADATA_JSON" == "1" ]]; then
     printf '%s\n' "$HASURA_SERVICE"
   fi
-  if [[ "$INCLUDE_CNC_MEDIA" == "1" ]]; then
+  # Under the production gate the backend is not a service of this stack (see archive_cnc_media).
+  if [[ "$INCLUDE_CNC_MEDIA" == "1" && "${ERP_BACKEND_OWNER:-}" != "gate" ]]; then
     printf '%s\n' "$BACKEND_SERVICE"
   fi
 }
@@ -354,6 +355,55 @@ archive_from_container() {
   docker exec "$cid" tar -C "$(dirname "$path")" -czf - "$(basename "$path")" > "$out"
 }
 
+# CNC media without the backend container. With ERP_BACKEND_OWNER=gate the backend belongs to the production gate
+# (ops/prod-gate): it is another Compose project, `compose ps` of this stack does not see it, and during the owner's
+# hold it does not run at all. The files are then read straight from their storage through a throw-away container
+# of the PostgreSQL image (already on the host, has tar): the data directory when ERP_BACKEND_DATA_DIR is set,
+# the named volume of this project otherwise. `--mount` fails on a missing source instead of creating it.
+cnc_media_mount() {
+  local dir="${ERP_BACKEND_DATA_DIR:-}" volume="${COMPOSE_PROJECT_NAME}_cnc-telegram-media"
+  if [[ -n "$dir" ]]; then
+    [[ "$dir" == /* ]] || fail "ERP_BACKEND_DATA_DIR must be an absolute path"
+    printf 'type=bind,source=%s/cnc-telegram-media,target=/data/cnc-telegram-media,readonly\n' "$dir"
+  else
+    docker volume inspect "$volume" >/dev/null 2>&1 || fail "CNC media volume not found: $volume"
+    printf 'type=volume,source=%s,target=/data/cnc-telegram-media,readonly\n' "$volume"
+  fi
+}
+
+cnc_media_helper_image() {
+  local cid
+  cid="$(container_id_for "$POSTGRES_SERVICE")"
+  [[ -n "$cid" ]] || fail "Compose service is not running or not found: $POSTGRES_SERVICE"
+  docker inspect --format '{{.Image}}' "$cid"
+}
+
+# Called before the dumps: a packet must not fail on media after the long part is done.
+require_cnc_media_source() {
+  local mount image
+  [[ -n "$(container_id_for "$BACKEND_SERVICE")" ]] && return 0
+  [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]] \
+    || fail "Compose service is not running or not found: $BACKEND_SERVICE (needed by --include-cnc-media)"
+  mount="$(cnc_media_mount)"
+  image="$(cnc_media_helper_image)"
+  docker run --rm --network none --entrypoint test --mount "$mount" "$image" -d /data/cnc-telegram-media \
+    || fail "CNC media storage is not readable: ${mount%%,target=*}"
+}
+
+archive_cnc_media() {
+  local out="$1" mount image
+  if [[ -n "$(container_id_for "$BACKEND_SERVICE")" ]]; then
+    log "Archiving CNC media from backend container"
+    archive_from_container "$BACKEND_SERVICE" "/data/cnc-telegram-media" "$out"
+    return 0
+  fi
+  mount="$(cnc_media_mount)"
+  image="$(cnc_media_helper_image)"
+  log "Archiving CNC media from its storage (backend is owned by the production gate): ${mount%%,target=*}"
+  docker run --rm --network none --entrypoint tar --mount "$mount" "$image" \
+    -C /data -czf - cnc-telegram-media > "$out"
+}
+
 write_runtime_snapshot() {
   local out_dir="$1" svc cid name config_image image_id status started_at config_files
 
@@ -376,6 +426,21 @@ write_runtime_snapshot() {
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$svc" "$cid" "$name" "$config_image" "$image_id" "$status" "$started_at" "$config_files"
     done
+    # The gate's backend is not in this project: record it too, or the packet would not say which backend ran.
+    if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
+      while IFS= read -r cid; do
+        [[ -n "$cid" ]] || continue
+        [[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid" 2>/dev/null)" \
+            != "$COMPOSE_PROJECT_NAME" ]] || continue
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$BACKEND_SERVICE (production gate)" "$cid" \
+          "$(docker inspect --format '{{.Name}}' "$cid" 2>/dev/null || true)" \
+          "$(docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null || true)" \
+          "$(docker inspect --format '{{.Image}}' "$cid" 2>/dev/null || true)" \
+          "$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || true)" \
+          "$(docker inspect --format '{{.State.StartedAt}}' "$cid" 2>/dev/null || true)" \
+          "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$cid" 2>/dev/null || true)"
+      done < <(docker ps -aq --filter "label=com.docker.compose.service=$BACKEND_SERVICE")
+    fi
   } > "$out_dir/docker-containers.tsv"
 }
 
@@ -478,6 +543,9 @@ fi
 if [[ "$INCLUDE_HASURA_METADATA_JSON" == "1" ]]; then
   require_service_running "$HASURA_SERVICE"
 fi
+if [[ "$INCLUDE_CNC_MEDIA" == "1" ]]; then
+  require_cnc_media_source
+fi
 
 log "Checking PostgreSQL tools"
 pg_exec_main sh -lc 'command -v pg_dump >/dev/null && command -v pg_dumpall >/dev/null && command -v pg_restore >/dev/null'
@@ -542,8 +610,7 @@ run_main_query_to_file \
   "$PACKET_DIR/notification_delivery_status_counts.tsv" || true
 
 if [[ "$INCLUDE_CNC_MEDIA" == "1" ]]; then
-  log "Archiving CNC media from backend container"
-  archive_from_container "$BACKEND_SERVICE" "/data/cnc-telegram-media" "$PACKET_DIR/cnc-telegram-media.tar.gz"
+  archive_cnc_media "$PACKET_DIR/cnc-telegram-media.tar.gz"
 fi
 
 if [[ "$INCLUDE_CNC_WORKER_DATA" == "1" ]]; then

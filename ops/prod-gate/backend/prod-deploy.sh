@@ -22,15 +22,16 @@ WAIT_SECONDS="${ERP_PROD_EXTERNAL_WAIT_SECONDS:-90}"
 
 note() { printf '[%s UTC] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
-# Окна UTC без пересоздания backend: :00–:06 каждого часа, 20:45–21:30, 23:35–00:20.
+# Окна UTC без пересоздания backend: :00–:06 и :50–:56 каждого часа, 20:45–21:30, 23:35–00:20.
+# Это только предупреждение: решает сервер по своему NO_RECREATE_WINDOWS_UTC.
 # ERP_PROD_NOW_MINUTES — только для проверки самого скрипта.
 window_warning() {
   local now="${ERP_PROD_NOW_MINUTES:-$((10#$(date -u +%H) * 60 + 10#$(date -u +%M)))}" soon start
-  if (( now % 60 < 6 || (now >= 1245 && now < 1290) || now >= 1415 || now < 20 )); then
-    note "ПРЕДУПРЕЖДЕНИЕ: сейчас окно без пересоздания backend — сервер откажет в deploy."
+  if (( now % 60 < 6 || now % 60 >= 50 || (now >= 1245 && now < 1290) || now >= 1415 || now < 20 )); then
+    note "ПРЕДУПРЕЖДЕНИЕ: сейчас окно без пересоздания backend или промежуток между окнами — сервер откажет в deploy."
     return
   fi
-  soon=$((60 - now % 60))
+  soon=$((50 - now % 60))
   for start in 1245 1415; do
     (( start > now && start - now < soon )) && soon=$((start - now))
   done

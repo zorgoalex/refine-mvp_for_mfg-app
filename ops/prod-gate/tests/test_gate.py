@@ -2603,6 +2603,22 @@ class ExternalNetworks(GateCase):
         self.assertEqual((cfg.external_networks, cfg.require_image_revision, cfg.no_recreate_windows),
                          (("erp_back", "erp_edge"), True, ((0, 6), (1415, 20))))
 
+    def test_дано_окно_каждого_часа_тогда_оно_разворачивается_на_сутки(self) -> None:
+        conf = self.root / "gate.conf"
+        for bad in ("NO_RECREATE_WINDOWS_UTC=*:10-*:10", "NO_RECREATE_WINDOWS_UTC=*:60-*:05",
+                    "NO_RECREATE_WINDOWS_UTC=*:00-00:06", "NO_RECREATE_WINDOWS_UTC=*:0-*:6"):
+            conf.write_text(bad + "\n", encoding="utf-8")
+            with self.subTest(bad=bad), self.assertRaises(g.GateError):
+                g.load_config(conf)
+        conf.write_text("NO_RECREATE_WINDOWS_UTC=*:50-*:56 20:45-21:30 *:58-*:03\n", encoding="utf-8")
+        windows = g.load_config(conf).no_recreate_windows
+        self.assertEqual(len(windows), 49)
+        self.assertEqual(windows[0], (50, 56))
+        self.assertEqual(windows[23], (23 * 60 + 50, 23 * 60 + 56))
+        self.assertEqual(windows[24], (1245, 1290))
+        self.assertEqual(windows[25], (58, 63))                 # переход через границу часа
+        self.assertEqual(windows[48], (23 * 60 + 58, 3))        # и через полночь
+
 
 class ImageRevision(GateCase):
     def setUp(self) -> None:
@@ -2709,6 +2725,26 @@ class RecreateWindows(GateCase):
                 self.assertFalse(self.docker.ran("up") or self.docker.ran("stop") or self.docker.ran("down"))
                 self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
                 self.assertEqual(self.docker.version_of(), "1.0")
+
+    def test_дано_окна_каждого_часа_тогда_выкладка_идёт_только_между_ними(self) -> None:
+        conf = self.root / "gate.conf"
+        conf.write_text("NO_RECREATE_WINDOWS_UTC=*:00-*:06 *:50-*:56\n", encoding="utf-8")
+        self.cfg.no_recreate_windows = g.load_config(conf).no_recreate_windows
+        self.at("03:10:00")
+        self.deployed("1.0")
+        self.approve("2.0", self.load("2.0"))
+        # в окне, перед окном ближе срока переключения и в четырёх минутах между двумя окнами
+        for moment in ("03:45:01", "03:52:00", "03:57:00", "04:03:00", "23:58:00", "00:05:59"):
+            with self.subTest(moment=moment):
+                self.at(moment)
+                self.docker.calls.clear()
+                with self.assertRaises(g.GateError):
+                    self.gate.dispatch("deploy 2.0")
+                self.assertFalse(self.docker.ran("up"))
+                self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
+        self.at("04:06:00")
+        self.gate.dispatch("deploy 2.0")
+        self.assertEqual(self.st(), ("2.0", "2.0", "1.0", "ok"))
 
     def test_дано_окно_закончилось_тогда_выкладка_идёт(self) -> None:
         self.at("12:00:00")

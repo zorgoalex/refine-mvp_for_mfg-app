@@ -89,6 +89,7 @@ MAX_STOP_GRACE_SECONDS = 300    # наибольший stop_grace_period слу�
 GATE_LOG_LIMIT = 5 * 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 WINDOW_RE = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])-([01][0-9]|2[0-3]):([0-5][0-9])$")
+HOURLY_WINDOW_RE = re.compile(r"^\*:([0-5][0-9])-\*:([0-5][0-9])$")   # окно в каждом часе
 REVISION_LABEL = "org.opencontainers.image.revision"
 UP_LIMIT_SECONDS = 900          # предел одного вызова compose up, если окна без пересоздания не заданы
 SWITCH_SLACK_SECONDS = 60       # наименьшее время на сам compose up внутри SWITCH_BUDGET_SECONDS
@@ -377,9 +378,20 @@ def load_config(path: Path) -> Config:
         elif key == "NO_RECREATE_WINDOWS_UTC":
             windows = []
             for item in value.split():
+                hourly = HOURLY_WINDOW_RE.match(item)
+                if hourly:
+                    # «*:50-*:56» — одно и то же окно в каждом часе; «*:56-*:04» переходит через час.
+                    first, last = int(hourly[1]), int(hourly[2])
+                    if first == last:
+                        raise GateError("gate.conf: NO_RECREATE_WINDOWS_UTC — начало и конец окна совпадают")
+                    for hour in range(24):
+                        start = hour * 60 + first
+                        windows.append((start, (start + (last - first) % 60) % (24 * 60)))
+                    continue
                 m = WINDOW_RE.match(item)
                 if not m:
-                    raise GateError("gate.conf: NO_RECREATE_WINDOWS_UTC — окна вида ЧЧ:ММ-ЧЧ:ММ через пробел")
+                    raise GateError("gate.conf: NO_RECREATE_WINDOWS_UTC — окна вида ЧЧ:ММ-ЧЧ:ММ или "
+                                    "*:ММ-*:ММ (каждый час) через пробел")
                 start, end = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
                 if start == end:
                     raise GateError("gate.conf: NO_RECREATE_WINDOWS_UTC — начало и конец окна совпадают")
