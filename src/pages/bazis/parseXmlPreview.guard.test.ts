@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   formatBazisFaceFilmName,
+  pickBazisPanelPropertyFilmName,
   stripBazisModelFileExtension,
   swapImportedBazisPanelDimensions,
 } from './parseXmlPreview';
@@ -70,7 +71,18 @@ describe('parseXmlPreview facade export («Экспорт фасадов»)', ()
     expect(formatBazisFaceFilmName('Шагрень черный\rDECOR +')).toBe('Шагрень черный; DECOR +');
     expect(formatBazisFaceFilmName('  AL 31  Белый мат ')).toBe('AL 31  Белый мат');
     expect(formatBazisFaceFilmName(null)).toBeNull();
-    expect(source).toContain("formatBazisFaceFilmName(textOfChild(plast, 'Наименование'))");
+    expect(source).toContain("for (const film of faceFilms) recordMaterial('плёнка', formatBazisFaceFilmName(film));");
+  });
+
+  it('counts the film of a panel as the backend does: its property first, with the vendor of the same face film', () => {
+    const faces = ['Плёнка мат. OR-11 Газания (0,25мм)\nADILET', 'Белая матовая'];
+    expect(pickBazisPanelPropertyFilmName('Плёнка мат. OR-11 Газания (0,25мм)', faces)).toBe('Плёнка мат. OR-11 Газания (0,25мм); ADILET');
+    expect(pickBazisPanelPropertyFilmName('плёнка мат. or-11  газания (0,25мм)', faces)).toBe('Плёнка мат. OR-11 Газания (0,25мм); ADILET');
+    expect(pickBazisPanelPropertyFilmName('Дуб Вотан\rFocusPrime', faces)).toBe('Дуб Вотан; FocusPrime');
+    expect(pickBazisPanelPropertyFilmName('Орех', faces)).toBe('Орех');
+    expect(pickBazisPanelPropertyFilmName(null, faces)).toBeNull();
+    expect(source).toContain("userPropertyValue(element, 'пленка') ?? userPropertyValue(element, 'пленка (обр)')");
+    expect(source).toContain("if (propertyFilm) {\n      recordMaterial('плёнка', propertyFilm);");
   });
 
   it('drops the .b3d extension from product names in the header and tree', () => {
