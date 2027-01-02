@@ -271,6 +271,23 @@ describe('restore-prod-backup safety contract', () => {
       expect(check).toContain(`*) fail "ERP_BACKEND_OWNER must be empty or 'gate'" ;;`);
     });
 
+    it('keeps the 1C state only when asked to: a same-server rollback from a copy with the 1C data', () => {
+      expect(source).toContain('--keep-onec-state) KEEP_ONEC_STATE=1; shift ;;');
+      const bump = source.indexOf('UPDATE onec_sources s SET generation = s.generation + 1');
+      const guard = source.lastIndexOf('if [[ "$KEEP_ONEC_STATE" == "1" ]]; then', bump);
+      const otherwise = source.lastIndexOf('\nelse\n', bump);
+      expect(guard).toBeGreaterThan(-1);
+      expect(otherwise).toBeGreaterThan(guard);
+      // nothing else sits between the guard and the generation bump that could run in both cases
+      expect(source.slice(guard, otherwise)).not.toContain('psql');
+      // the default stays the safe one
+      expect(source).toContain('KEEP_ONEC_STATE=0');
+      const backup = readFileSync(join(__dirname, 'backup-prod-packet.sh'), 'utf8');
+      expect(backup).toContain('--include-onec-etl-data) INCLUDE_ONEC_ETL_DATA="1"; shift ;;');
+      expect(backup).toContain("onec_etl_excludes=(--exclude-table-data='public.onec_etl_runs'");
+      expect(backup).toMatch(/if \[\[ "\$INCLUDE_ONEC_ETL_DATA" == "1" \]\]; then\n  onec_etl_excludes=\(\)/);
+    });
+
     it('starts the stopped containers as they are and never the backend of the stack', () => {
       const tail = source.slice(source.indexOf('services_to_restart=()'));
       expect(tail).toContain('restart_command=(up -d)');

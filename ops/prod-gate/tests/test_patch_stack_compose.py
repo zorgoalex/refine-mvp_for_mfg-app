@@ -94,6 +94,24 @@ class Case(unittest.TestCase):
         self.assertIn("уже задано", out)
         self.assertIn("уже снята", out)
 
+    def test_gate_owner_makes_the_old_version_substitutions_optional(self) -> None:
+        text = SAMPLE.replace("      PORT: 3000\n",
+                              "      BACKEND_BUILD_SHA: ${BACKEND_BUILD_SHA:?BACKEND_BUILD_SHA is required}\n      PORT: 3000\n")
+        code, out, result = self.run_step("gate-owner", text)
+        self.assertEqual(code, 0, out)
+        self.assertIn("    image: ${BACKEND_BUILD_IMAGE:-erp-backend:run-by-the-production-gate}\n", result)
+        self.assertIn("      BACKEND_BUILD_SHA: ${BACKEND_BUILD_SHA:-}\n", result)
+        self.assertNotIn(":?", result)
+        self.assertEqual(out.count("больше не обязательна"), 2)
+        code, out, again = self.run_step("gate-owner", result)
+        self.assertEqual((code, again), (0, result), out)
+        # файл, где подстановки и так необязательны (шаблон репозитория), не меняется в этих строках
+        plain = SAMPLE.replace("${BACKEND_BUILD_IMAGE:?BACKEND_BUILD_IMAGE is required}", "${BACKEND_BUILD_IMAGE:-erp-backend:local}")
+        code, out, result = self.run_step("gate-owner", plain)
+        self.assertEqual(code, 0, out)
+        self.assertIn("    image: ${BACKEND_BUILD_IMAGE:-erp-backend:local}\n", result)
+        self.assertNotIn("больше не обязательна", out)
+
     def test_backend_as_the_only_dependency_removes_the_whole_section(self) -> None:
         text = SAMPLE.replace("      ocr-service:\n        condition: service_healthy\n    volumes:\n      - cnc-telegram-worker",
                               "    volumes:\n      - cnc-telegram-worker")

@@ -14,6 +14,7 @@ STOP_WRITERS=1
 START_WRITERS=1
 RESTORE_GLOBALS=0
 RESET_SEQUENCES=1
+KEEP_ONEC_STATE=0
 ENV_FILE_ARG_SET=0
 COMPOSE_FILE_ARG_SET=0
 RESTORE_STARTED=0
@@ -47,6 +48,10 @@ Options:
   --no-stop-writers        Keep backend/CNC writer running during restore
   --no-start-writers       Do not restart backend/CNC writer after restore
   --no-reset-sequences     Skip the post-restore identity-sequence realignment
+  --keep-onec-state        Do not renew the 1C source generations and do not block publishing to
+                           agents. Only for a rollback on the same server: the dump was taken with
+                           --include-onec-etl-data while the writers were stopped, and no 1C agent
+                           has exchanged runs or configuration with a backend since that moment
 EOF
 }
 
@@ -74,6 +79,7 @@ while [[ $# -gt 0 ]]; do
     --no-stop-writers) STOP_WRITERS=0; shift ;;
     --no-start-writers) START_WRITERS=0; shift ;;
     --no-reset-sequences) RESET_SEQUENCES=0; shift ;;
+    --keep-onec-state) KEEP_ONEC_STATE=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
   esac
@@ -569,6 +575,12 @@ fi
 # a new generation (runs of the old one are refused 409 RUN_GENERATION_CLOSED) and publishing
 # to agents stays blocked until each agent's first heartbeat after the restore (fresh
 # activeConfigVersion). Then: publish with PauseEtl, start_full_sync, mode Normal (ops/README).
+if [[ "$KEEP_ONEC_STATE" == "1" ]]; then
+  # Rollback on the same server from a copy that holds the 1C data too (--include-onec-etl-data), taken with the
+  # writers stopped: the agents have seen no backend since, so their runs and configuration versions are exactly
+  # what this database says. A new generation would refuse their runs and force a full export for nothing.
+  log "1C agent: state kept as restored (--keep-onec-state): source generations and publishing are not touched"
+else
 log "1C agent: new source generations, configuration publishing blocked until fresh heartbeats"
 ONEC_RESTORE_ID="restore-$(date -u +%Y%m%dT%H%M%SZ)"
 "${compose[@]}" exec -T -e PGPASSWORD="$PG_PASSWORD" postgresdb \
@@ -615,6 +627,7 @@ BEGIN
   END IF;
 END $$;
 SQL
+fi
 
 # The database itself is complete from here on: the marker goes away BEFORE writers start (a failure while starting
 # them is a service problem, not a reason to restore again).

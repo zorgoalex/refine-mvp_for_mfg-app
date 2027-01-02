@@ -32,6 +32,7 @@ INCLUDE_HASURA_MD_DB="1"
 INCLUDE_HASURA_METADATA_JSON="1"
 INCLUDE_CNC_MEDIA="0"
 INCLUDE_CNC_WORKER_DATA="0"
+INCLUDE_ONEC_ETL_DATA="0"
 UPLOAD_TO_CLOUD="${UPLOAD_TO_CLOUD:-0}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-r2}"
 RCLONE_BUCKET="${RCLONE_BUCKET:-}"
@@ -63,6 +64,9 @@ Options:
   --skip-hasura-metadata-json    Do not export Hasura metadata JSON
   --include-cnc-media            Archive cnc-telegram-media (via backend; from its storage under the gate)
   --include-cnc-worker-data      Archive cnc-telegram-worker /data volume
+  --include-onec-etl-data        Dump the 1C data copy too (runs, batches, staging, mirror). Only for a
+                                 rollback copy that stays on this server and is restored within hours:
+                                 the regular packet leaves it out (large, personal data)
   --upload                       Upload packet tarball via rclone
   --remote NAME                  Rclone remote (default: r2)
   --bucket NAME                  Rclone bucket/path
@@ -322,6 +326,7 @@ manifest = {
     "hasura_metadata_json": "${INCLUDE_HASURA_METADATA_JSON}" == "1",
     "cnc_media": "${INCLUDE_CNC_MEDIA}" == "1",
     "cnc_worker_data": "${INCLUDE_CNC_WORKER_DATA}" == "1",
+  "onec_etl_data": "${INCLUDE_ONEC_ETL_DATA}" == "1",
   },
   "restore_notes": [
     "Restore main_db.dump first, then hasura_metadata_db.dump when included.",
@@ -474,6 +479,7 @@ while [[ $# -gt 0 ]]; do
     --skip-hasura-metadata-json) INCLUDE_HASURA_METADATA_JSON="0"; shift ;;
     --include-cnc-media) INCLUDE_CNC_MEDIA="1"; shift ;;
     --include-cnc-worker-data) INCLUDE_CNC_WORKER_DATA="1"; shift ;;
+    --include-onec-etl-data) INCLUDE_ONEC_ETL_DATA="1"; shift ;;
     --upload) UPLOAD_TO_CLOUD="1"; shift ;;
     --remote) RCLONE_REMOTE="$2"; shift 2 ;;
     --bucket) RCLONE_BUCKET="$2"; shift 2 ;;
@@ -563,9 +569,15 @@ log "Dumping main database"
 # The 1C data copy is rebuilt by a full export after a restore (plan §6.8): runs, batches,
 # staging and the mirror are dumped as schema only (large, and personal data must not outlive a
 # revocation in a backup). onec_etl_entity_state IS kept: it carries the revocation bans.
-pg_exec_main pg_dump -U "$DB_USER" -d "$DB_NAME" -F c -b -v \
-  --exclude-table-data='public.onec_etl_runs' --exclude-table-data='public.onec_etl_batches' \
-  --exclude-table-data='public.onec_etl_staging_rows' --exclude-table-data='public.onec_etl_mirror_rows' \
+# --include-onec-etl-data keeps that data: a rollback copy taken with the writers stopped must bring the
+# database back exactly as it was, not with a 1C copy that has to be exported again.
+onec_etl_excludes=(--exclude-table-data='public.onec_etl_runs' --exclude-table-data='public.onec_etl_batches'
+  --exclude-table-data='public.onec_etl_staging_rows' --exclude-table-data='public.onec_etl_mirror_rows')
+if [[ "$INCLUDE_ONEC_ETL_DATA" == "1" ]]; then
+  onec_etl_excludes=()
+  log "The 1C data copy is included: this packet is a rollback copy, not an archive"
+fi
+pg_exec_main pg_dump -U "$DB_USER" -d "$DB_NAME" -F c -b -v "${onec_etl_excludes[@]}" \
   > "$PACKET_DIR/main_db.dump"
 [[ -s "$PACKET_DIR/main_db.dump" ]] || fail "main_db.dump is empty"
 write_dump_toc "$POSTGRES_SERVICE" "$PACKET_DIR/main_db.dump" "$PACKET_DIR/main_db.toc" || fail "main_db.dump TOC check failed"

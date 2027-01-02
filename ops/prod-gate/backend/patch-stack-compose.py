@@ -10,8 +10,9 @@
       ${ERP_BACKEND_DATA_DIR}/cnc-telegram-media и т. д. Выполняется ещё на прежнем backend.
 
   patch-stack-compose.py gate-owner ВХОД ВЫХОД
-      у службы backend ноль экземпляров (никакая команда этого стека её не запустит), у
-      cnc-telegram-worker снята зависимость от backend.
+      у службы backend ноль экземпляров (никакая команда этого стека её не запустит) и
+      необязательные подстановки версии (командам стека больше не нужен файл версии backend),
+      у cnc-telegram-worker снята зависимость от backend.
 
 Правка текстовая и точечная: каждая заменяемая строка должна встретиться в своей службе ровно один
 раз, иначе — остановка без записи. Остальные строки файла не меняются. Повторный запуск шага на уже
@@ -104,6 +105,24 @@ def step_gate_owner(lines: List[str]) -> Tuple[List[str], List[str]]:
     else:
         lines = lines[:start + 1] + GATE_NOTE.splitlines(keepends=True) + lines[start + 1:]
         notes.append("backend: задано ноль экземпляров")
+
+    # Обязательные подстановки версии прежнего backend. Пока они обязательны, любая команда этого
+    # стека (Traefik, FreeCut, воркер, резервная копия, восстановление базы) требует файл версии
+    # backend, которого после перевода никто не ведёт. Служба backend здесь больше не запускается,
+    # поэтому подстановки становятся необязательными; версию теперь задаёт ограничитель.
+    for pattern, replacement, what in (
+        (r"^    image: \$\{BACKEND_BUILD_IMAGE:\?[^}]*\}\s*$",
+         "    image: ${BACKEND_BUILD_IMAGE:-erp-backend:run-by-the-production-gate}\n", "образ"),
+        (r"^      BACKEND_BUILD_SHA: \$\{BACKEND_BUILD_SHA:\?[^}]*\}\s*$",
+         "      BACKEND_BUILD_SHA: ${BACKEND_BUILD_SHA:-}\n", "BACKEND_BUILD_SHA"),
+    ):
+        start, end = service_block(lines, "backend")
+        hits = [i for i in range(start, end) if re.match(pattern, lines[i])]
+        if len(hits) > 1:
+            raise PatchError(f"служба backend: обязательная подстановка ({what}) встречается несколько раз")
+        if hits:
+            lines = lines[:hits[0]] + [replacement] + lines[hits[0] + 1:]
+            notes.append(f"backend: подстановка версии ({what}) больше не обязательна")
 
     start, end = service_block(lines, "cnc-telegram-worker")
     block = lines[start:end]
