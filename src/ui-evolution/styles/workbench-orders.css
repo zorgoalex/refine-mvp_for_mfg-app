@@ -495,6 +495,14 @@
   padding-inline: 0;
 }
 
+:root[data-ui-variant="workbench"] .wb-order-bar .order-bar__quick {
+  margin-left: 0;
+}
+
+:root[data-ui-variant="workbench"] .wb-order-bar .order-bar__quick .ant-btn {
+  padding-inline: 7px;
+}
+
 :root[data-ui-variant="workbench"] .wb-order-bar .order-bar__row > .wb-pill {
   flex: 0 0 auto;
 }
