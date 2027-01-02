@@ -10,6 +10,7 @@ ONEC_AGENT_OVERLAY="$REPO_DIR/ops/templates/docker-compose.onec-agent.yml"
 TRAEFIK_DYNAMIC_SRC="$REPO_DIR/ops/traefik/dynamic"
 BACKEND_IDENTITY_OVERLAY="$REPO_DIR/ops/templates/docker-compose.backend-build-identity.yml"
 BACKEND_OWNER_GATE_OVERLAY="$REPO_DIR/ops/templates/docker-compose.backend-owner-gate.yml"
+BACKEND_DATA_DIRS_OVERLAY="$REPO_DIR/ops/templates/docker-compose.backend-data-dirs.yml"
 BACKEND_OWNER=""
 PRINT_BACKEND_CONFIG=0
 STACK_ENV_OVERLAY=""
@@ -155,6 +156,21 @@ prepare_compose_file_args() {
   [[ -f "$BACKEND_IDENTITY_OVERLAY" ]] \
     || fail "Backend build identity overlay not found: $BACKEND_IDENTITY_OVERLAY"
   COMPOSE_FILE_ARGS+=(-f "$BACKEND_IDENTITY_OVERLAY")
+  # Backend data in host directories (the layout the production gate mounts) instead of named volumes.
+  local data_dir name
+  data_dir="$(env_file_get "$ENV_FILE" ERP_BACKEND_DATA_DIR)" \
+    || fail "cannot read ERP_BACKEND_DATA_DIR from $ENV_FILE"
+  if [[ -n "$data_dir" ]]; then
+    [[ "$data_dir" == /* ]] || fail "ERP_BACKEND_DATA_DIR must be an absolute path"
+    for name in cnc-telegram-media whatsapp-daily-digest onec-etl-spool; do
+      [[ -d "$data_dir/$name" && ! -L "$data_dir/$name" ]] \
+        || fail "ERP_BACKEND_DATA_DIR: directory $name is missing (the owner creates and fills it, see ops/prod-gate/README.md)"
+    done
+    [[ -f "$BACKEND_DATA_DIRS_OVERLAY" ]] \
+      || fail "Backend data directories overlay not found: $BACKEND_DATA_DIRS_OVERLAY"
+    COMPOSE_FILE_ARGS+=(-f "$BACKEND_DATA_DIRS_OVERLAY")
+    log "Backend data lives in host directories (ERP_BACKEND_DATA_DIR)"
+  fi
   if [[ "$BACKEND_OWNER" == "gate" ]]; then
     require_compose_override_support
     [[ -f "$BACKEND_OWNER_GATE_OVERLAY" ]] \

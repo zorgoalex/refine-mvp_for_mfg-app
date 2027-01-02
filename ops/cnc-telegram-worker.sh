@@ -116,6 +116,18 @@ prepare_compose_file_args() {
   # Backend owned by the production gate (ops/prod-gate): the template still lists the backend of this stack as the
   # worker's dependency, so without the overlay starting the worker would start a second backend outside the gate.
   # Read as deploy-stack.sh and restore-prod-backup.sh read it (ops/lib/env-file.sh), not by the simpler env_value.
+  # Backend data in host directories (see deploy-stack.sh): the worker must write CNC media where the backend reads it.
+  local data_dir
+  data_dir="$(env_file_get "$ENV_FILE" ERP_BACKEND_DATA_DIR)" || die "cannot read ERP_BACKEND_DATA_DIR from $ENV_FILE"
+  if [[ -n "$data_dir" ]]; then
+    [[ "$data_dir" == /* ]] || die "ERP_BACKEND_DATA_DIR must be an absolute path"
+    [[ -d "$data_dir/cnc-telegram-media" && ! -L "$data_dir/cnc-telegram-media" ]] \
+      || die "ERP_BACKEND_DATA_DIR: directory cnc-telegram-media is missing"
+    overlay="$ROOT/repo_erp/ops/templates/docker-compose.backend-data-dirs.yml"
+    [[ -f "$overlay" ]] || overlay="$SCRIPT_PATH/templates/docker-compose.backend-data-dirs.yml"
+    [[ -f "$overlay" ]] || die "ERP_BACKEND_DATA_DIR is set, but docker-compose.backend-data-dirs.yml is missing"
+    COMPOSE_FILE_ARGS+=(-f "$overlay")
+  fi
   local owner
   owner="$(env_file_get "$ENV_FILE" ERP_BACKEND_OWNER)" || die "cannot read ERP_BACKEND_OWNER from $ENV_FILE"
   case "$owner" in

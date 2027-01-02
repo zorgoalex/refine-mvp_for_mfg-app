@@ -1,0 +1,36 @@
+# Backend data in host directories instead of named volumes. Applied by
+# ops/deploy-stack.sh and ops/cnc-telegram-worker.sh when the stack .env carries
+# ERP_BACKEND_DATA_DIR=<absolute path>.
+#
+# The production gate (ops/prod-gate) mounts the same three directories into the
+# backend it starts, so the move is done first, still on the backend of this
+# stack: the gate's backend and the CNC Telegram worker then keep seeing one
+# set of files. Compose merges service volumes by the path inside the
+# container, so each entry below replaces the named volume of the template.
+# The directories are created and filled by the server owner
+# (ops/prod-gate/backend/copy-data-volumes.sh); Docker must not create them.
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: ${ERP_BACKEND_DATA_DIR:?ERP_BACKEND_DATA_DIR must be an absolute path}/cnc-telegram-media
+        target: /data/cnc-telegram-media
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ERP_BACKEND_DATA_DIR:?ERP_BACKEND_DATA_DIR must be an absolute path}/whatsapp-daily-digest
+        target: /data/whatsapp-daily-digest
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ERP_BACKEND_DATA_DIR:?ERP_BACKEND_DATA_DIR must be an absolute path}/onec-etl-spool
+        target: /data/onec-etl-spool
+        bind:
+          create_host_path: false
+  cnc-telegram-worker:
+    volumes:
+      - type: bind
+        source: ${ERP_BACKEND_DATA_DIR:?ERP_BACKEND_DATA_DIR must be an absolute path}/cnc-telegram-media
+        target: /data/cnc-telegram-media
+        bind:
+          create_host_path: false
