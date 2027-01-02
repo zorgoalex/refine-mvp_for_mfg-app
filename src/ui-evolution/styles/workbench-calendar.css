@@ -589,7 +589,7 @@
 }
 
 :root[data-ui-variant="workbench"] .order-card--wb > .order-card__materials {
-  /* справа от клиента и оплаты; строка фрезеровки остаётся во всю ширину, «Неоклассика» не урезается */
+  /* справа от клиента и оплаты; строка фрезеровки остаётся во всю ширину, подпись не урезается */
   grid-column: 2;
   grid-row: 3 / span 2;
   flex-direction: column;

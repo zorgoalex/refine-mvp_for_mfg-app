@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2027-01-02", title: "Календарь: неоклассика — это «Выборка»",
+    services: ["ERP"], repositories: ["repo_erp"],
+    changed: ["Календарь: заказы с неоклассикой подписаны на карточке «Выборка», отдельной подписи и отдельного пункта в фильтре «Вид фрезеровки» больше нет. Фильтр «Выборка» находит и их."],
+  },
+  {
     version: APP_VERSION, date: "2027-01-02", title: "Календарь: сброс фильтров одной кнопкой",
     services: ["ERP"], repositories: ["repo_erp"],
     added: ["Календарь (NewLine и телефон): когда фильтры применены, рядом с кнопкой «Фильтры» есть «Сбросить фильтры» — блок открывать не нужно."],

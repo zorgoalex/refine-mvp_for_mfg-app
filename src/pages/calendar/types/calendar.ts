@@ -172,7 +172,7 @@ export interface CalendarFilters {
 }
 
 /** Подпись фрезеровки на карточке календаря (см. getMillingDisplayValue). */
-export type CalendarMillingKind = 'Модерн' | 'Фрезеровка' | 'Выборка' | 'Неоклассика';
+export type CalendarMillingKind = 'Модерн' | 'Фрезеровка' | 'Выборка';
 
 export interface CalendarFilterOption {
   label: string;

@@ -16,7 +16,7 @@ const TEXT_FILTER_KEYS: CalendarTextFilterKey[] = [
 const LIST_FILTER_KEYS: CalendarListFilterKey[] = ['orderStatusNames', 'millingKinds', 'productionStageCodes'];
 
 /** The milling captions of the calendar card, in the order of the filter. */
-export const CALENDAR_MILLING_KINDS: readonly CalendarMillingKind[] = ['Модерн', 'Фрезеровка', 'Выборка', 'Неоклассика'];
+export const CALENDAR_MILLING_KINDS: readonly CalendarMillingKind[] = ['Модерн', 'Фрезеровка', 'Выборка'];
 
 const normalize = (value: unknown) => String(value ?? '').trim().toLowerCase();
 
@@ -53,10 +53,10 @@ const detailMillingNames = (order: CalendarOrder) =>
     .map((detail) => detail.milling_type?.milling_type_name)
     .filter(Boolean);
 
-/** What the card shows as its milling, as filter options: «Выборка, неоклассика» is both. */
+/** What the card shows as its milling, as a filter option. */
 export const calendarMillingKinds = (order: CalendarOrder): CalendarMillingKind[] => {
-  const shown = getMillingDisplayValue(order.order_details).split(',').map(normalize);
-  return CALENDAR_MILLING_KINDS.filter((kind) => shown.includes(normalize(kind)));
+  const shown = normalize(getMillingDisplayValue(order.order_details));
+  return CALENDAR_MILLING_KINDS.filter((kind) => shown === normalize(kind));
 };
 
 /** The production stages of the card's bottom strip as filter options, in its order: «О — Отрисован». */

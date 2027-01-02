@@ -114,17 +114,16 @@ describe('calendarFilters', () => {
     milled(1, 'Запланирован', 'модерн'),
     milled(2, 'В производстве', 'модерн', 'лапша-птичка'),
     milled(3, 'В производстве', 'модерн', 'выборка-2ступени'),
-    milled(4, 'Готов к выдаче', 'неоклассика', 'выборка'),
+    milled(4, 'Готов к выдаче', 'неоклассика', 'модерн'),
     milled(5, 'Запланирован'),
   ];
   const ids = (filters: Parameters<typeof applyCalendarFilters>[1]) => applyCalendarFilters(board, filters).map((row) => row.order_id);
 
-  it('milling kinds are what the card shows, one or several at once', () => {
-    expect(board.map(calendarMillingKinds)).toEqual([['Модерн'], ['Фрезеровка'], ['Выборка'], ['Выборка', 'Неоклассика'], []]);
+  it('milling kinds are what the card shows, one or several at once; neoclassic is «Выборка»', () => {
+    expect(board.map(calendarMillingKinds)).toEqual([['Модерн'], ['Фрезеровка'], ['Выборка'], ['Выборка'], []]);
     expect(ids({ millingKinds: ['Модерн'] })).toEqual([1]);
     expect(ids({ millingKinds: ['Выборка'] })).toEqual([3, 4]);
     expect(ids({ millingKinds: ['Модерн', 'Фрезеровка'] })).toEqual([1, 2]);
-    expect(ids({ millingKinds: ['Неоклассика'] })).toEqual([4]);
     expect(ids({ millingKinds: [] })).toEqual([1, 2, 3, 4, 5]);
   });
 

@@ -647,7 +647,7 @@
   border-bottom: none;
 }
 
-/* «Выборка» и «Неоклассика» — подчёркнуты, чтобы такие заказы выделялись среди остальных */
+/* «Выборка» подчёркнута, чтобы такие заказы выделялись среди остальных */
 .order-card__milling--accent {
   text-decoration: underline;
   text-decoration-thickness: 2px;
