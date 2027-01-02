@@ -29,6 +29,11 @@ export const REPOSITORY_LABELS: Record<ReleaseNoteRepository, string> = {
 
 export const releaseNotes: ReleaseNoteEntry[] = [
   {
+    version: APP_VERSION, date: "2027-01-02", title: "Календарь: сброс фильтров одной кнопкой",
+    services: ["ERP"], repositories: ["repo_erp"],
+    added: ["Календарь (NewLine и телефон): когда фильтры применены, рядом с кнопкой «Фильтры» есть «Сбросить фильтры» — блок открывать не нужно."],
+  },
+  {
     version: APP_VERSION, date: "2026-12-30", title: "Номера и количества в колонке «Раскрой»",
     services: ["ERP", "Cutting"], repositories: ["repo_erp"],
     changed: [

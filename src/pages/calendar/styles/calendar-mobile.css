@@ -125,6 +125,10 @@
     display: block;
   }
 
+  .calendar-navigation--mobile .calendar-navigation__reset-filters {
+    min-height: 44px;
+  }
+
   .calendar-navigation--mobile .calendar-navigation__tablet-filter .ant-btn {
     width: 100%;
     min-height: 44px;
