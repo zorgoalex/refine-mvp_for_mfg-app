@@ -271,15 +271,16 @@ describe('restore-prod-backup safety contract', () => {
       expect(check).toContain(`*) fail "ERP_BACKEND_OWNER must be empty or 'gate'" ;;`);
     });
 
-    it('starts the stopped services without their dependencies and never the backend of the stack', () => {
+    it('starts the stopped containers as they are and never the backend of the stack', () => {
       const tail = source.slice(source.indexOf('services_to_restart=()'));
-      expect(tail).toContain('up_options=(--no-deps)');
-      expect(tail).toContain('"${compose[@]}" up -d "${up_options[@]}" "${services_to_restart[@]}"');
+      expect(tail).toContain('restart_command=(up -d)');
+      expect(tail).toContain('restart_command=(start)');
+      expect(tail).toContain('"${compose[@]}" "${restart_command[@]}" "${services_to_restart[@]}"');
       const skip = tail.indexOf('if [[ "$service" == "backend" && "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then');
       expect(skip).toBeGreaterThan(-1);
       expect(skip).toBeLessThan(tail.indexOf('services_to_restart+=("$service")'));
       // and checks afterwards that no backend runs in the stack
-      const after = tail.slice(tail.indexOf('up -d "${up_options[@]}"'));
+      const after = tail.slice(tail.indexOf('"${compose[@]}" "${restart_command[@]}"'));
       expect(after).toContain('ps --services --status running --status restarting');
       expect(after).toContain('grep -qx backend');
 
@@ -289,11 +290,12 @@ describe('restore-prod-backup safety contract', () => {
         spawnSync(
           'bash',
           ['-c', ['set -euo pipefail', 'log() { :; }', 'stopped_services=(backend cnc-telegram-worker hasura)',
-            'START_HASURA=1', 'START_WRITERS=1', loop, 'echo "${up_options[*]-}|${services_to_restart[*]}"'].join('\n')],
+            'START_HASURA=1', 'START_WRITERS=1', loop, 'echo "${restart_command[*]}|${services_to_restart[*]}"'].join('\n')],
           { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...(owner ? { ERP_BACKEND_OWNER: owner } : {}) } },
         ).stdout.trim();
-      expect(pick('gate')).toBe('--no-deps|cnc-telegram-worker hasura');
-      expect(pick('')).toBe('|backend cnc-telegram-worker hasura');
+      // under the gate: `start` creates nothing — no dependency is pulled in, no service is recreated from the base file
+      expect(pick('gate')).toBe('start|cnc-telegram-worker hasura');
+      expect(pick('')).toBe('up -d|backend cnc-telegram-worker hasura');
     });
 
     it('passes under the pause with no gate container running, for the configured gate project', () => {

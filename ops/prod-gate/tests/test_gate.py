@@ -40,6 +40,8 @@ class FakeDocker:
         self.volumes: dict[str, str] = {}
         self.image_labels: dict[str, str] = {}      # образ → JSON меток
         self.networks: set[str] = set()             # внешние сети, существующие на сервере
+        self.foreign: list[tuple[str, str, str, str]] = []   # (имя, проект, сеть, служба) контейнеров в общих сетях
+        self.foreign_fails = False
         self.local_images: set[str] = set()         # образы, уже скачанные на сервер
         self.slow: dict[str, float] = {}            # слово команды → сколько секунд она занимает
         self.tick = None                            # вызывается с числом секунд, занятых командой
@@ -72,6 +74,14 @@ class FakeDocker:
             if self.on_pull:
                 self.on_pull()
             self.local_images.add(argv[-1])
+        elif argv[:2] == ["docker", "ps"] and any(a.startswith("network=") for a in argv):
+            # поиск чужих контейнеров с именем службы в общей сети: «имя<TAB>проект»
+            network = next(a.split("=", 1)[1] for a in argv if a.startswith("network="))
+            service = next(a.rsplit("=", 1)[1] for a in argv if a.startswith("label=com.docker.compose.service="))
+            if self.foreign_fails:
+                code = 1
+            text = "\n".join(f"{name}\t{project}" for name, project, net, svc in self.foreign
+                             if net == network and svc == service)
         elif argv[:2] == ["docker", "ps"]:
             def labels(c):
                 return dict(i.split("=", 1) for i in c["Labels"].split(",") if "=" in i)
@@ -2546,6 +2556,58 @@ class ExternalNetworks(GateCase):
         self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
         self.assertEqual(set(self.docker.containers["core"]["networks"]), {"erp_back"})
 
+    def test_дано_посторонний_контейнер_с_именем_службы_тогда_выкладка_отклонена_до_изменений(self) -> None:
+        self.deployed("1.0", self.net_compose())
+        self.approve("2.0", self.load("2.0", self.net_compose("2.0")))
+        self.docker.foreign = [("erp_test-core-1", "erp_test", "erp_back", "core")]
+        self.docker.calls.clear()
+        with self.assertRaises(g.GateError) as ctx:
+            self.gate.dispatch("deploy 2.0")
+        self.assertIn("erp_test-core-1 (служба core, сеть erp_back)", str(ctx.exception))
+        self.assertFalse(self.docker.ran("up"))
+        self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
+        # повторная выкладка рабочей версии отклоняется так же
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch("deploy 1.0")
+        self.assertFalse(self.docker.ran("up"))
+        # контейнер убран — выкладка проходит
+        self.docker.foreign = []
+        self.gate.dispatch("deploy 2.0")
+        self.assertEqual(self.st(), ("2.0", "2.0", "1.0", "ok"))
+
+    def test_дано_контейнер_своего_проекта_или_другой_службы_или_сети_тогда_он_не_посторонний(self) -> None:
+        self.docker.foreign = [("erp-prod-core-1", self.cfg.project, "erp_back", "core"),
+                               ("erp_test-other-1", "erp_test", "erp_back", "other"),
+                               ("erp_test-core-1", "erp_test", "erp_edge", "core")]
+        self.deployed("1.0", self.net_compose())
+        self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
+
+    def test_дано_посторонний_контейнер_тогда_status_предупреждает_а_возврат_и_таймер_работают(self) -> None:
+        self.deployed("1.0", self.net_compose())
+        self.deployed("2.0", self.net_compose("2.0"))
+        self.docker.foreign = [("erp_test-core-1", "erp_test", "erp_back", "core"), ("плохое имя", "x", "erp_back", "core")]
+        self.out.truncate(0)
+        self.gate.dispatch("status")
+        text = self.out.getvalue()
+        self.assertIn("ВНИМАНИЕ: имя службы в общей сети занято посторонним контейнером", text)
+        self.assertIn("erp_test-core-1 (служба core, сеть erp_back)", text)
+        self.assertNotIn("плохое имя", text)
+        self.gate.boot()                        # таймер продукт не останавливает
+        self.gate.dispatch("rollback")          # и возврат прежней версии не запрещён
+        self.assertEqual(self.st()[0], "1.0")
+
+    def test_дано_опрос_сети_не_удался_тогда_выкладка_отклонена_а_status_говорит_что_не_проверено(self) -> None:
+        self.deployed("1.0", self.net_compose())
+        self.approve("2.0", self.load("2.0", self.net_compose("2.0")))
+        self.docker.foreign_fails = True
+        self.docker.calls.clear()
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch("deploy 2.0")
+        self.assertFalse(self.docker.ran("up"))
+        self.out.truncate(0)
+        self.gate.dispatch("status")
+        self.assertIn("посторонние контейнеры: не проверено", self.out.getvalue())
+
     def test_дано_сеть_не_из_списка_тогда_описание_отклонено(self) -> None:
         doc = self.net_compose(networks={"back": {"external": True, "name": "bridge"}})
         self.assertTrue(any("EXTERNAL_NETWORKS" in p for p in self.problems(doc)))
@@ -2774,6 +2836,62 @@ class RecreateWindows(GateCase):
             self.gate.dispatch("deploy 2.0")
         self.assertIn("возвращена рабочая версия 1.0", str(ctx.exception))
         self.assertEqual(self.docker.version_of(), "1.0")
+
+    def apply(self, *args: str, answer: str = "да") -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = g.main_apply(list(args), self.paths, ask=lambda _q: answer, euid=lambda: 0,
+                                gate_factory=lambda _p: self.gate)
+        return code, buf.getvalue()
+
+    def test_дано_владелец_применяет_настройки_тогда_рабочая_версия_выложена_повторно(self) -> None:
+        self.at("12:00:00")
+        self.deployed("1.0")
+        self.docker.calls.clear()
+        code, text = self.apply()
+        self.assertEqual(code, 0, text)
+        self.assertTrue(self.docker.ran("up"))
+        self.assertEqual(self.st(), ("1.0", "1.0", "", "ok"))
+        self.assertEqual(self.gate.state()["op_kind"], "redeploy")
+        self.assertIn("(владелец) apply", (self.paths.log_dir / "gate.log").read_text(encoding="utf-8"))
+
+    def test_дано_окно_тогда_применение_ждёт_а_с_ключом_и_подтверждением_проходит(self) -> None:
+        self.at("12:00:00")
+        self.deployed("1.0")
+        self.at("13:02:00")
+        self.docker.calls.clear()
+        code, text = self.apply()
+        self.assertEqual(code, 2, text)
+        self.assertIn("окно без пересоздания", text)
+        self.assertFalse(self.docker.ran("up"))
+        code, text = self.apply("--ignore-windows", answer="нет")
+        self.assertEqual(code, 1, text)
+        self.assertFalse(self.docker.ran("up"))
+        code, text = self.apply("--ignore-windows", answer=" YES ")
+        self.assertEqual(code, 0, text)
+        self.assertTrue(self.docker.ran("up"))
+        self.assertIn("--ignore-windows", (self.paths.log_dir / "gate.log").read_text(encoding="utf-8"))
+        # обход окна — только у этой команды: выкладка агента в то же время отклоняется
+        self.gate.ignore_windows = False
+        with self.assertRaises(g.GateError):
+            self.gate.dispatch("deploy 1.0")
+
+    def test_дано_не_root_неверный_вызов_нет_рабочей_версии_или_пауза_тогда_ничего_не_меняется(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(g.main_apply([], self.paths, euid=lambda: 1000, gate_factory=lambda _p: self.gate), 1)
+        for bad in (["1.0"], ["--ignore-windows", "x"], ["--force"]):
+            self.assertEqual(self.apply(*bad)[0], 1)
+        self.at("12:00:00")
+        code, text = self.apply()
+        self.assertEqual(code, 2, text)                    # рабочей версии ещё нет
+        self.deployed("1.0")
+        self.paths.hold.write_text("работы\n", encoding="utf-8")
+        self.docker.calls.clear()
+        code, text = self.apply("--ignore-windows")
+        self.assertEqual(code, 2, text)
+        self.assertIn("приостановлены", text)
+        self.assertFalse(self.docker.ran("up"))
 
     def test_дано_окна_не_заданы_тогда_поведение_прежнее(self) -> None:
         self.cfg.no_recreate_windows = ()

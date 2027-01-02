@@ -58,7 +58,7 @@ def escape(value):
     return value.replace("$", "$$")
 
 
-def source(env=None, labels=None, extra_env=None, gate=False):
+def source(env=None, labels=None, extra_env=None, gate=False, name=None):
     env = dict(ENV if env is None else env)
     env.update(extra_env or {})
     labels = LABELS if labels is None else labels
@@ -68,7 +68,10 @@ def source(env=None, labels=None, extra_env=None, gate=False):
     }
     if gate:
         service["profiles"] = ["legacy-backend"]
-    return json.dumps({"services": {"backend": service}})
+    doc = {"services": {"backend": service}}
+    if name is not None:
+        doc["name"] = name
+    return json.dumps(doc)
 
 
 class Case(unittest.TestCase):
@@ -540,6 +543,66 @@ class PublishRoute(DockerCase):
         code, out = self.publish(FakeDocker(ENV), source(gate=True), "--route-mode", "640")
         self.assertEqual(code, 0, out)
         self.assertEqual(stat.S_IMODE(os.stat(self.route_live).st_mode), 0o640)
+
+
+class DataDirectories(Case):
+    def test_a_data_directory_outside_the_mounted_path_stops_everything(self):
+        template = json.loads((Path(bs.__file__).parent / "compose.template.json").read_text(encoding="utf-8"))
+        targets = {v["target"] for v in template["services"]["backend"]["volumes"] if v["type"] == "bind"}
+        self.assertEqual(set(bs.DATA_DIR_KEYS.values()), targets)
+        for key, target in bs.DATA_DIR_KEYS.items():
+            with self.subTest(key=key):
+                self.assertEqual(bs.load_source(source(extra_env={key: target + "/"}), "backend").env[key], target + "/")
+                with self.assertRaises(bs.SettingsError) as ctx:
+                    bs.load_source(source(extra_env={key: "/app/data"}), "backend")
+                self.assertIn(key, str(ctx.exception))
+                self.assertNotIn("/app/data", str(ctx.exception))
+
+
+class ContainerOfTheRightProject(DockerCase):
+    """По имени проекта из источника контейнер прежнего стека отличается от контейнера ограничителя."""
+
+    def test_before_the_cutover_the_stack_container_is_checked_and_other_projects_are_ignored(self):
+        text = source(name="erp_test")
+        self.render(text)
+        docker = FakeDocker(ENV, ids=("other\tui_redesign", "stack\terp_test"))
+        code, out = self.verify(docker, text)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(any(call[0] == "inspect" and call[-1] == "stack" for call in docker.calls))
+        code, out = self.verify(FakeDocker(ENV, ids=("other\tui_redesign",)), text)
+        self.assertEqual(code, 2, out)
+
+    def test_under_the_gate_the_container_outside_the_stack_project_is_checked(self):
+        text = source(gate=True, name="erp_test")
+        self.render(text)
+        docker = FakeDocker(ENV, ids=("gate\terp-prod",))
+        code, out = self.publish(docker, text)
+        self.assertEqual(code, 0, out)
+        code, out = self.verify(docker, text, "--route-live", str(self.route_live))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(any(call[0] == "inspect" and call[-1] == "gate" for call in docker.calls))
+
+    def test_under_the_gate_a_running_stack_backend_stops_publish_and_verify(self):
+        text = source(gate=True, name="erp_test")
+        self.render(text)
+        for ids in (("old\terp_test",), ("old\terp_test", "gate\terp-prod")):
+            for extra in ((), ("--container", "gate")):
+                with self.subTest(ids=ids, extra=extra):
+                    code, out = self.publish(FakeDocker(ENV, ids=ids), text, *extra)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn("прежнего стека", out)
+                    self.assertFalse(self.route_live.exists())
+        code, out = self.verify(FakeDocker(ENV, ids=("old\terp_test", "gate\terp-prod")), text,
+                                "--route-live", str(self.route_live))
+        self.assertEqual(code, 2, out)
+        self.assertIn("прежнего стека", out)
+
+    def test_without_a_project_name_in_the_source_a_single_container_is_required_as_before(self):
+        self.render(source())
+        code, out = self.verify(FakeDocker(ENV, ids=("a\tx", "b\ty")))
+        self.assertEqual(code, 2, out)
+        code, out = self.verify(FakeDocker(ENV, ids=("a\tx",)))
+        self.assertEqual(code, 0, out)
 
 
 class VerifyUnderGate(DockerCase):

@@ -73,12 +73,23 @@ def unescape_dollars(value: str, where: str) -> str:
     return "".join(out)
 
 
+# Пути каталогов данных внутри контейнера: те же, что в compose.template.json.
+DATA_DIR_KEYS = {
+    "CNC_TELEGRAM_MEDIA_DIR": "/data/cnc-telegram-media",
+    "WHATSAPP_DAILY_DIGEST_DIR": "/data/whatsapp-daily-digest",
+    "ONEC_ETL_SPOOL_DIR": "/data/onec-etl-spool",
+}
+
+
 class Source:
-    def __init__(self, env: Dict[str, str], labels: Dict[str, str], gate_owned: bool) -> None:
+    def __init__(self, env: Dict[str, str], labels: Dict[str, str], gate_owned: bool, project: str = "") -> None:
         self.env = env
         self.labels = labels
         # backend убран за профиль: его запускает только ограничитель, метки не действуют
         self.gate_owned = gate_owned
+        # имя проекта compose стека: по нему контейнер backend прежнего стека отличают от контейнера
+        # ограничителя и от одноимённых служб других проектов на сервере
+        self.project = project
 
 
 def load_source(text: str, service: str) -> Source:
@@ -111,8 +122,17 @@ def load_source(text: str, service: str) -> Source:
         labels[key] = unescape_dollars(value, f"метка {key}")
     if not env:
         raise SettingsError(f"у службы {service} в источнике пустое окружение")
+    for key, target in DATA_DIR_KEYS.items():
+        # Версия монтирует каталоги данных по постоянным путям (compose.template.json), а корень
+        # контейнера только для чтения: другой путь в настройках означал бы запись мимо диска данных.
+        if key in env and env[key].rstrip("/") != target:
+            raise SettingsError(
+                f"{key} в настройках стека не равен {target}: версия ограничителя монтирует каталог "
+                "данных только по этому пути")
     profiles = svc.get("profiles") or []
-    return Source(env, labels, isinstance(profiles, list) and GATE_PROFILE in profiles)
+    project = doc.get("name")
+    return Source(env, labels, isinstance(profiles, list) and GATE_PROFILE in profiles,
+                  project if isinstance(project, str) else "")
 
 
 # --- отпечаток ------------------------------------------------------------------
@@ -396,10 +416,26 @@ def _env_list(text: str, what: str) -> Dict[str, str]:
     return env
 
 
-def find_container(docker: Docker, service: str, allow_none: bool = False) -> Optional[str]:
+def find_container(docker: Docker, service: str, allow_none: bool = False,
+                   src: Optional[Source] = None) -> Optional[str]:
+    """Работающий контейнер backend, с которым сверяются настройки.
+
+    Пока backend запускает стек — это контейнер проекта стека; одноимённые службы других проектов
+    на сервере не мешают. Когда backend принадлежит ограничителю — это контейнер вне проекта стека,
+    а работающий контейнер самого стека означает второй backend: оба отвечали бы по одному имени.
+    Если имя проекта в источнике не названо, контейнер должен быть один, как раньше.
+    """
     out = docker(["ps", "--no-trunc", "--filter", f"label=com.docker.compose.service={service}",
-                  "--format", "{{.ID}}"])
-    ids = out.split()
+                  "--format", '{{.ID}}\t{{.Label "com.docker.compose.project"}}'])
+    rows = [line.split("\t", 1) + [""] for line in out.splitlines() if line.strip()]
+    project = src.project if src is not None else ""
+    stack = [row[0] for row in rows if project and row[1] == project]
+    other = [row[0] for row in rows if not (project and row[1] == project)]
+    if src is not None and src.gate_owned and stack:
+        raise SettingsError(
+            f"работает контейнер службы {service} прежнего стека (проект {project}), хотя backend принадлежит "
+            "ограничителю: два контейнера отвечали бы по одному имени. Остановите и удалите его")
+    ids = stack if (project and src is not None and not src.gate_owned) else other
     if not ids and allow_none:
         return None
     if len(ids) != 1:
@@ -532,7 +568,10 @@ def cmd_publish_route(args: argparse.Namespace, stdin: Any, out: Any, docker: Do
     file_text = read_text(Path(args.env_out))
     if file_text is None or parse_env_file(file_text) != src.env:
         raise SettingsError("файл окружения не соответствует настройкам стека — сначала render")
-    container = args.container or find_container(docker, args.service, allow_none=True)
+    # Прежний backend стека проверяется и при явном --container: пока он жив, у Traefik были бы два
+    # маршрута с одним правилом, а имя backend вело бы на оба контейнера.
+    found = find_container(docker, args.service, allow_none=True, src=src)
+    container = args.container or found
     if container is None:
         out.write("Работающего backend нет: маршрут публикуется до его запуска.\n")
     else:
@@ -581,7 +620,7 @@ def cmd_verify(args: argparse.Namespace, stdin: Any, out: Any, docker: Docker = 
             out.write("Если backend уже пересоздан с этими настройками — publish-route.\n")
 
     if not args.no_container:
-        container = args.container or find_container(docker, args.service)
+        container = args.container or find_container(docker, args.service, src=src)
         live = container_env(docker, container, list(env))
         out.write(f"Отпечаток контейнера:  {fingerprint(live)}\n")
         ok = _report_diff(out, "В контейнере", env, live) and ok

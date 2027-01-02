@@ -626,12 +626,14 @@ if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
   log "The backend belongs to the production gate and stays stopped under the owner's pause: after the checks of this restore, lift it — sudo erp-prod-hold off"
 fi
 services_to_restart=()
-up_options=()
+restart_command=(up -d)
 if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
-  # The stack's compose file still lists the backend as a dependency of the worker (deploy-stack.sh removes it with
-  # an overlay this script does not use): without --no-deps starting the worker would start a second backend, outside
-  # the gate and under the owner's pause.
-  up_options=(--no-deps)
+  # Under the gate the services stopped above are started as they are, not brought `up`. `start` creates nothing:
+  # it cannot start the backend as the worker's dependency (the stack's compose file still lists it; deploy-stack.sh
+  # removes it with an overlay this script does not use) — a second backend outside the gate and under the owner's
+  # pause. Nor can it recreate a service from the base file alone, dropping what its overlays gave it: the worker
+  # would lose its data directory (ERP_BACKEND_DATA_DIR) and write CNC media where the gate's backend does not look.
+  restart_command=(start)
 fi
 for service in "${stopped_services[@]}"; do
   if [[ "$service" == "backend" && "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
@@ -645,7 +647,7 @@ done
 
 if [[ "${#services_to_restart[@]}" -gt 0 ]]; then
   log "Restarting services: ${services_to_restart[*]}"
-  "${compose[@]}" up -d "${up_options[@]}" "${services_to_restart[@]}"
+  "${compose[@]}" "${restart_command[@]}" "${services_to_restart[@]}"
 fi
 if [[ "${ERP_BACKEND_OWNER:-}" == "gate" ]]; then
   stack_running="$("${compose[@]}" ps --services --status running --status restarting)" \

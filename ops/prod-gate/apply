@@ -1,0 +1,13 @@
+#!/usr/bin/python3 -I
+# Применить настройки владельцем сервера: sudo erp-prod-apply [--ignore-windows]
+# Повторная выкладка рабочей версии — службы заново читают файл окружения. Ставится скриптом
+# bootstrap.sh в /usr/local/sbin/erp-prod-apply. Ключ -I: переменные окружения PYTHON*, текущий
+# каталог и каталог пользователя на поиск модулей не влияют — модуль берётся только из
+# каталога ограничителя, доступного на запись одному root.
+import sys
+
+sys.path.insert(0, "/usr/local/lib/erp-prod")
+
+import erp_prod_gate  # noqa: E402
+
+sys.exit(erp_prod_gate.main_apply(sys.argv[1:]))

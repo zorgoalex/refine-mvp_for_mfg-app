@@ -794,6 +794,7 @@ class Gate:
         self.clock = clock
         self.monotonic = monotonic
         self._switch_until: float | None = None  # конец срока переключения версии командой агента; None — срока нет
+        self.ignore_windows = False     # только команда владельца erp-prod-apply --ignore-windows
         self._held_dev: int | None = None
         self._deadline: float | None = None     # конец бюджета прохода таймера; None — бюджета нет
         self._reserve_until: float | None = None    # конец резерва прохода на аварийную остановку
@@ -1299,13 +1300,38 @@ class Gate:
             if res.returncode != 0 or (res.stdout or "").strip() != network:
                 raise GateError(f"внешней сети {network} на сервере нет: её создаёт владелец сервера")
 
+    def foreign_twins(self, rel: Release) -> list[str]:
+        """Чужие работающие контейнеры, занявшие в общей сети имя службы этой версии.
+
+        Compose даёт контейнеру сетевое имя его службы. Если в той же внешней сети работает контейнер
+        другого проекта с таким же именем службы, запросы по этому имени делятся между ним и службой
+        ограничителя, а фоновые задания выполняются дважды. Так выглядит прежний экземпляр службы,
+        запущенный в обход ограничителя. Свои сети проекта чужим контейнерам недоступны.
+        """
+        found: list[str] = []
+        for network in external_network_names(rel.compose):
+            for service in sorted(rel.compose["services"]):
+                res = self.run(["docker", "ps", "--filter", f"network={network}",
+                                "--filter", f"label=com.docker.compose.service={service}",
+                                "--format", '{{.Names}}\t{{.Label "com.docker.compose.project"}}'], timeout=60)
+                if res.returncode != 0:
+                    raise GateError(f"не удалось опросить контейнеры сети {network}")
+                for line in (res.stdout or "").splitlines():
+                    name, _, project = line.strip().partition("\t")
+                    if name and project != self.cfg.project:
+                        shown = name if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name) else "контейнер"
+                        text = f"{shown} (служба {service}, сеть {network})"
+                        if text not in found:
+                            found.append(text)
+        return found
+
     def check_switch_window(self) -> None:
         """Отказ, если сейчас окно без пересоздания служб или до него меньше срока переключения.
 
         Вызывается под общей блокировкой непосредственно перед изменением контейнеров. Возврат
         рабочей версии после неудачной выкладки и проходы таймера окнами не ограничены.
         """
-        if not self.cfg.no_recreate_windows:
+        if not self.cfg.no_recreate_windows or self.ignore_windows:
             return
         now = dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc)
         second = now.hour * 3600 + now.minute * 60 + now.second + now.microsecond / 1e6
@@ -1330,7 +1356,7 @@ class Gate:
 
     def _switch_limit(self) -> int:
         """Предел времени compose up для команды агента."""
-        if not self.cfg.no_recreate_windows:
+        if not self.cfg.no_recreate_windows or self.ignore_windows:
             return UP_LIMIT_SECONDS
         return min(UP_LIMIT_SECONDS, self.cfg.switch_budget_seconds - self.cfg.health_wait_seconds
                    - SWITCH_MARGIN_SECONDS)
@@ -1554,6 +1580,16 @@ class Gate:
                         else f"; рабочую версию {state['good']} erp-prod-boot вернёт после снятия паузы"
                         if held
                         else f"; erp-prod-boot возвращает рабочую версию {state['good']}"))
+        known = state["good"] or current
+        if known:
+            try:
+                twins = self.foreign_twins(self.snapshot(known))
+                if twins:
+                    self.say("ВНИМАНИЕ: имя службы в общей сети занято посторонним контейнером — "
+                             + "; ".join(twins) + ". Запросы и фоновые задания делятся между ним и службой "
+                             "ограничителя; владелец сервера останавливает и удаляет его")
+            except GateError as exc:
+                self.say(f"посторонние контейнеры: не проверено — {str(exc).splitlines()[0][:200]}")
         uid = os.environ.get("SUDO_UID", "")
         if uid:
             self.say(session_limit(uid))
@@ -1669,7 +1705,7 @@ class Gate:
             # И возврат версии, и остановка неудавшейся первой выкладки меняют службы: под паузой — отказ.
             raise GateError(HOLD_TEXT)
         if target:
-            self._deploy(target)
+            self._deploy(target, guard_twins=False)
             self.say(f"возвращена версия {target}, службы здоровы")
             return
         if state["phase"] == "ok" or not state["current"]:
@@ -1744,7 +1780,7 @@ class Gate:
             self._run_quiet(f"logs {rel.version}", self._compose(rel) + ["logs", "--no-color", "--tail", "100"], 60)
         return bad
 
-    def _deploy(self, version: str) -> None:
+    def _deploy(self, version: str, guard_twins: bool = True) -> None:
         rel = self.snapshot(version)
         self._require_approved(rel)
         problems = self.compose_problems(rel)
@@ -1757,6 +1793,13 @@ class Gate:
             self._require_approved(rel)
             self.check_data_disk(rel.compose)
             self.check_networks(rel)
+            # Возврат прежней версии (rollback) этим не ограничен: продукт уже работает рядом с
+            # посторонним контейнером, и отказ в возврате только продлил бы работу неудачной версии.
+            twins = self.foreign_twins(rel) if guard_twins else []
+            if twins:
+                raise GateError("в общей сети работает посторонний контейнер с именем службы этой версии: "
+                                + "; ".join(twins) + ". Запросы делились бы между ним и службой ограничителя. "
+                                "Владелец сервера останавливает и удаляет его, затем выкладка повторяется")
             # Окно сверяется после скачивания образов: долгое скачивание не сдвигает
             # пересоздание служб в окно.
             self.check_switch_window()
@@ -2118,6 +2161,50 @@ def main_boot(paths: Paths | None = None, euid: Callable[[], int] = os.geteuid,
 
 
 # ── пауза служб владельцем сервера ─────────────────────────────────────────
+def main_apply(argv: Sequence[str], paths: Paths | None = None, ask: Callable[[str], str] = input,
+               euid: Callable[[], int] = os.geteuid, gate_factory: Callable[[Paths], Gate] = Gate) -> int:
+    """sudo erp-prod-apply [--ignore-windows]
+
+    Владелец сервера сам применяет настройки: повторная выкладка рабочей версии, которая заново
+    читает файл окружения служб. Нужна, когда настройку надо сменить, не дожидаясь агента, —
+    срочно выключить флаг. Версию команда не меняет и выбрать не даёт. Проверки те же, что у
+    выкладки агента: одобрение, диск данных, пауза владельца, посторонний контейнер с именем службы.
+
+    --ignore-windows — не ждать конца окна без пересоздания служб; команда спрашивает подтверждение.
+    Коды: 0 — службы пересозданы и здоровы; 1 — не выполнено (не root, неверный вызов, отмена);
+    2 — отказ; 3 — тайм-аут; 4 — сбой ограничителя.
+    """
+    paths = paths or Paths()
+    usage = "Запустите через sudo: sudo erp-prod-apply [--ignore-windows]"
+    if euid() != 0:
+        print(usage)
+        return 1
+    args = list(argv)
+    if args not in ([], ["--ignore-windows"]):
+        print(usage)
+        return 1
+    ignore = bool(args)
+    started = time.monotonic()
+    if ignore:
+        print("Службы будут пересозданы сейчас, даже если идёт окно без пересоздания служб.")
+        if ask("Введите «да» или «yes»: ").strip().lower() not in ("да", "yes", "y"):
+            print("Отменено.")
+            return 1
+
+    def action() -> None:
+        gate = gate_factory(paths)
+        gate.ignore_windows = ignore
+        with gate._lock(wait_seconds=gate.cfg.command_lock_wait_seconds):
+            gate.cmd_deploy(gate._working().version)
+
+    code, _, _ = _run_guarded(action)
+    audit(paths, "(владелец) apply" + (" --ignore-windows" if ignore else ""), code, time.monotonic() - started)
+    if code == 2:
+        print("Если службы не запустились с новыми настройками: верните прежний файл окружения, "
+              "подготовьте настройки заново и повторите команду — до этого службы не работают.")
+    return 2 if code == EXIT_BUSY else code
+
+
 def main_hold(argv: Sequence[str], paths: Paths | None = None, euid: Callable[[], int] = os.geteuid,
               gate_factory: Callable[[Paths], Gate] = Gate) -> int:
     """sudo erp-prod-hold [on [<причина>] | off]

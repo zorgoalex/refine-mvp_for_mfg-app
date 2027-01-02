@@ -2,25 +2,31 @@ name: Backend Image
 
 # Builds the backend image the production gate (ops/prod-gate) is allowed to run.
 # The package name is chosen from the branch here, never from an input:
-#   main           -> ghcr.io/<owner>/erp-prod/backend   (the only prefix production accepts)
-#   feat/prod-gate -> ghcr.io/<owner>/erp-proto/backend  (prototype stand only)
-# There is deliberately no workflow_dispatch: a manual run could build any ref.
+#   main          -> ghcr.io/<owner>/erp-prod/backend  (released code)
+#   integrate/**  -> ghcr.io/<owner>/erp-rc/backend    (a release candidate: the backend goes to
+#                    production before the pull request is merged, because merging publishes the
+#                    frontend; the package name shows the owner it is not yet in main)
+# A push builds only when backend/** changed. The manual run (workflow_dispatch) builds the head
+# of the chosen branch as it is — for a commit whose push run was superseded in the queue, or a
+# head that did not touch backend/**. It takes no inputs: the branch is the ref the run starts on,
+# and any other branch is refused below.
 #
 # The branch -> package mapping is routing, not a permission boundary: GitHub grants
 # package write access to the repository, so a workflow edited on another branch could
 # push under erp-prod/. What proves where an image came from is its build provenance
 # attestation: ops/prod-gate/backend/make-backend-release.sh refuses an image that was
-# not attested by THIS workflow file on refs/heads/main for the release commit, and the
+# not attested by THIS workflow file on the expected branch for the release commit, and the
 # server owner approves a concrete image digest. Actions are pinned by commit.
 
 on:
   push:
     branches:
       - main
-      - feat/prod-gate
+      - integrate/**
     paths:
       - backend/**
       - .github/workflows/backend-image.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -51,7 +57,7 @@ jobs:
           owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
           case "$REF" in
             refs/heads/main) package="erp-prod/backend" ;;
-            refs/heads/feat/prod-gate) package="erp-proto/backend" ;;
+            refs/heads/integrate/*) package="erp-rc/backend" ;;
             *) echo "::error::branch $REF must not build a backend image"; exit 1 ;;
           esac
           echo "image=ghcr.io/${owner}/${package}" >> "$GITHUB_OUTPUT"
@@ -88,10 +94,12 @@ jobs:
           IMAGE: ${{ steps.target.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
           COMMIT: ${{ github.sha }}
+          REF: ${{ github.ref_name }}
         run: |
           {
             echo "### Backend image"
             echo ""
             echo "- Image: \`${IMAGE}@${DIGEST}\`"
             echo "- Commit: \`${COMMIT}\`"
+            echo "- Branch: \`${REF}\`"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -5,6 +5,8 @@
 # данных должны совпадать с настройками ограничителя на сервере продукта:
 #   ERP_PROD_BACK_NETWORK, ERP_PROD_EDGE_NETWORK, ERP_PROD_DATA_DIR, ERP_PROD_IMAGE_PREFIXES
 # ERP_PROD_GITHUB_REPO=владелец/репозиторий — для проверки происхождения образа (gh attestation).
+# Образ из ветки интеграции (пакет erp-rc/backend: backend выкладывается раньше вливания в main) —
+# дополнительно ERP_PROD_SOURCE_BRANCH=integrate/<имя>: ветка, из которой он обязан быть собран.
 # Результат: dist/<версия>.json и SHA-256 — её одобряет владелец сервера.
 set -euo pipefail
 [[ $# -eq 3 ]] || { echo "usage: make-backend-release.sh <образ@sha256:…> <commit> <версия>" >&2; exit 64; }
@@ -21,13 +23,21 @@ for v in "$BACK" "$EDGE"; do [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || 
 # Происхождение образа. Имя пакета само по себе ничего не доказывает: запись в пакеты реестра
 # GitHub выдаётся репозиторию целиком, а не ветке. Доказывает подтверждение сборки (attestation):
 # образ собран файлом backend-image.yml этого репозитория из нужной ветки и из этого коммита.
-# Ветка определяется по имени пакета и не настраивается: erp-prod — только main.
+# Ветка определяется по имени пакета: erp-prod — только main и не настраивается; erp-rc — ветка
+# интеграции, которую называет тот, кто собирает версию, и которую подтверждает attestation.
 GH_REPO="${ERP_PROD_GITHUB_REPO:?задайте ERP_PROD_GITHUB_REPO: владелец/репозиторий на GitHub}"
 [[ "$GH_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "недопустимый ERP_PROD_GITHUB_REPO" >&2; exit 64; }
+SOURCE_BRANCH="${ERP_PROD_SOURCE_BRANCH:-}"
 case "$IMAGE" in
-  ghcr.io/*/erp-prod/backend@*) SOURCE_REF="refs/heads/main" ;;
-  ghcr.io/*/erp-proto/backend@*) SOURCE_REF="refs/heads/feat/prod-gate" ;;
-  *) echo "образ backend берётся только из пакетов erp-prod/backend и erp-proto/backend" >&2; exit 64 ;;
+  ghcr.io/*/erp-prod/backend@*)
+    [[ -z "$SOURCE_BRANCH" || "$SOURCE_BRANCH" == "main" ]] \
+      || { echo "пакет erp-prod/backend собирается только из main: ERP_PROD_SOURCE_BRANCH для него не задаётся" >&2; exit 64; }
+    SOURCE_REF="refs/heads/main" ;;
+  ghcr.io/*/erp-rc/backend@*)
+    [[ "$SOURCE_BRANCH" =~ ^integrate/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$ && "$SOURCE_BRANCH" != *..* ]] \
+      || { echo "образ из пакета erp-rc/backend: задайте ERP_PROD_SOURCE_BRANCH=integrate/<имя> — ветку интеграции, из которой он собран" >&2; exit 64; }
+    SOURCE_REF="refs/heads/$SOURCE_BRANCH" ;;
+  *) echo "образ backend берётся только из пакетов erp-prod/backend (main) и erp-rc/backend (ветка интеграции)" >&2; exit 64 ;;
 esac
 GH="${ERP_PROD_GH:-gh}"
 "$GH" attestation verify --help >/dev/null 2>&1 \
