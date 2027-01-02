@@ -278,7 +278,10 @@ write_manifest() {
   repo_sha="$(git -C "$SCRIPT_DIR/.." rev-parse HEAD 2>/dev/null || true)"
   branch="$(git -C "$SCRIPT_DIR/.." rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   dirty="$(git -C "$SCRIPT_DIR/.." status --short 2>/dev/null | wc -l | tr -d ' ')"
-  compose_services="$(compose config --services 2>/dev/null | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], ensure_ascii=False))' || printf '[]')"
+  # One JSON list whatever happens: with pipefail a failed `compose config` used to add a second "[]" after the
+  # one Python had already printed, and the manifest below stopped being valid.
+  compose_services="$({ compose config --services 2>/dev/null || true; } | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()], ensure_ascii=False))')"
+  [[ -n "$compose_services" ]] || compose_services='[]'
   docker_versions="$(docker version --format '{{json .}}' 2>/dev/null || printf '{}')"
 
   python3 - "$out" <<PY
