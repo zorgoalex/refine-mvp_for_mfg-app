@@ -907,6 +907,11 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
             </Tooltip>
           </Badge>
         ) : null}
+        {isMobile && activeFilterCount > 0 ? (
+          <Button block className="calendar-navigation__reset-filters" icon={<ClearOutlined />} onClick={handleClearFilters}>
+            Сбросить фильтры
+          </Button>
+        ) : null}
         {isMobile ? (
           <>
             {/* Row 1: навигация по дням (‹ Сегодня › Обновить).
@@ -1038,6 +1043,9 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
                   {filtersOpen ? 'Скрыть фильтры' : 'Фильтры'}
                 </Button>
               </Badge>
+            ) : null}
+            {activeFilterCount > 0 ? (
+              <Button icon={<ClearOutlined />} onClick={handleClearFilters}>Сбросить фильтры</Button>
             ) : null}
             <CalendarPrintButton
               weeks={workbenchWeeks}
