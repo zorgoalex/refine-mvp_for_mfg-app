@@ -7,6 +7,12 @@
 services:
   backend:
     profiles: ["legacy-backend"]
+    # A profile alone does not stop `docker compose up ... backend`: naming a service enables its
+    # profile. With zero replicas Compose creates no container even then, so a command left over
+    # from the time before the gate cannot start a second backend next to the gate's one
+    # (both would answer to the name `backend` and run the same queues and timers).
+    deploy:
+      replicas: 0
   cnc-telegram-worker:
     # The worker's only dependency was the backend of this project.
     depends_on: !override {}
