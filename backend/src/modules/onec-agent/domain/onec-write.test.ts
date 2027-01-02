@@ -82,8 +82,25 @@ describe('result of counterparty.ensure', () => {
     for (const status of ['expired', 'cancelled', 'expired_undelivered'] as const) {
       expect(decideCounterpartyAttempt(status, null, 'client:42', 'h').kind).toBe('retryable');
     }
-    expect(decideCounterpartyAttempt('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code: 'INVALID_PAYLOAD' } }), 'client:42', 'h'))
-      .toEqual({ kind: 'retryable', code: 'INVALID_PAYLOAD' });
+    // the six codes of the agent that mean «1C was not called» (to-erp/0244); the same reading for both commands
+    const commands = [
+      (status: 'dead_letter' | 'business_error', body: string) => decideCounterpartyAttempt(status, body, 'client:42', 'h'),
+      (status: 'dead_letter' | 'business_error', body: string) => decideNomenclatureAttempt(status, body, 'film:7', 'h'),
+    ];
+    for (const decide of commands) {
+      for (const code of ['INVALID_COMMAND_ID', 'UNSUPPORTED_COMMAND_TYPE', 'UNSUPPORTED_PAYLOAD_VERSION', 'INVALID_PAYLOAD', 'PAYLOAD_TOO_LARGE', 'PAYLOAD_HASH_MISMATCH']) {
+        expect(decide('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code } }))).toEqual({ kind: 'retryable', code });
+        // even such a code is not trusted when the agent says the outcome is unknown
+        expect(decide('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code, details: { outcomeUnknown: true } } })).kind).toBe('outcome_unknown');
+        // the same code from 1C itself comes as a business error: a final refusal, never «not called»
+        expect(decide('business_error', JSON.stringify({ status: 'business_error', error: { code } }))).toEqual({ kind: 'failed_final', code, candidates: [] });
+      }
+      // the other dead letters of the agent, and the names that never existed in it, need a person
+      for (const code of ['UNKNOWN_RESULT_LIMIT', 'COMMAND_PAYLOAD_CONFLICT', 'ADMINISTRATIVE_EXECUTION_UNKNOWN', 'COMMAND_EXPIRED',
+        'PAYLOAD_VERSION_UNSUPPORTED', 'COMMAND_TYPE_UNSUPPORTED', 'SCHEMA_VALIDATION_FAILED']) {
+        expect(decide('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code } }))).toEqual({ kind: 'outcome_unknown', code });
+      }
+    }
     // an unnamed or unknown dead letter is not proof of «no effect»
     expect(decideCounterpartyAttempt('dead_letter', JSON.stringify({ status: 'dead_letter' }), 'client:42', 'h').kind).toBe('outcome_unknown');
     expect(decideCounterpartyAttempt('dead_letter', JSON.stringify({ status: 'dead_letter', error: { code: 'SOMETHING_ELSE' } }), 'client:42', 'h').kind).toBe('outcome_unknown');

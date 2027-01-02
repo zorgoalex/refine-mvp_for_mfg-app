@@ -146,12 +146,15 @@ export const TERMINAL_COMMAND_STATUSES = ['succeeded', 'business_error', 'dead_l
 export type TerminalCommandStatus = (typeof TERMINAL_COMMAND_STATUSES)[number];
 
 /**
- * Dead-letter reasons of the agent that are decided before the command reaches 1C (validation of the envelope and the
- * payload, an unsupported type, an expired command) — the only dead letters that prove nothing was created.
+ * Dead-letter codes the agent sets when it takes the command from the lease, before any call to 1C — the only dead
+ * letters that prove nothing was created. The exact names of agent 1.3.18, given by the 1C side (agent-bridge
+ * to-erp/0244, 02.01.2027). They count only together with the status `dead_letter`: 1C itself answers with some of the
+ * same codes, and then the agent sends `business_error`. Every other dead letter (`UNKNOWN_RESULT_LIMIT`,
+ * `COMMAND_PAYLOAD_CONFLICT`, `ADMINISTRATIVE_EXECUTION_UNKNOWN`, anything new) needs a person. An expired command
+ * comes with the status `expired`, not as a dead letter.
  */
 export const DEAD_LETTER_BEFORE_ONEC: ReadonlySet<string> = new Set([
-  'INVALID_PAYLOAD', 'PAYLOAD_TOO_LARGE', 'PAYLOAD_VERSION_UNSUPPORTED', 'COMMAND_TYPE_UNSUPPORTED', 'UNSUPPORTED_COMMAND_TYPE',
-  'COMMAND_EXPIRED', 'SCHEMA_VALIDATION_FAILED',
+  'INVALID_COMMAND_ID', 'UNSUPPORTED_COMMAND_TYPE', 'UNSUPPORTED_PAYLOAD_VERSION', 'INVALID_PAYLOAD', 'PAYLOAD_TOO_LARGE', 'PAYLOAD_HASH_MISMATCH',
 ]);
 
 export type AttemptDecision =
