@@ -75,6 +75,12 @@ describe('calendar filters integration', () => {
     expect(board).toContain('Сбросить');
   });
 
+  it('applied filters are reset without opening the panel: in the NewLine toolbar and on a phone', () => {
+    const toolbar = board.slice(board.indexOf('wb-cal-toolbar__toggle'), board.indexOf('<CalendarPrintButton'));
+    expect(toolbar).toMatch(/\{activeFilterCount > 0 \? \(\s*<Button[^\n]*onClick=\{handleClearFilters\}>Сбросить фильтры/);
+    expect(board).toMatch(/\{isMobile && activeFilterCount > 0 \? \(\s*<Button[^\n]*calendar-navigation__reset-filters[^\n]*onClick=\{handleClearFilters\}>\s*Сбросить фильтры/);
+  });
+
   it('applies filters after order details are enriched', () => {
     expect(dataHook).toContain('applyCalendarFilters(ordersWithDetails, filters)');
     expect(dataHook).toContain('materialOptions');
