@@ -1,7 +1,7 @@
-import type { CalendarFilterOption, CalendarFilters, CalendarMillingKind, CalendarOrder, ProductionWorkflowDisplay } from '../types/calendar';
-import { getMillingDisplayValue, isDefaultMdf16Material } from './statusColors';
+import type { CalendarFilterOption, CalendarFilters, CalendarOrder, ProductionWorkflowDisplay } from '../types/calendar';
+import { isDefaultMdf16Material } from './statusColors';
 
-type CalendarListFilterKey = 'orderStatusNames' | 'millingKinds' | 'productionStageCodes';
+type CalendarListFilterKey = 'orderStatusNames' | 'millingTypeNames' | 'productionStageCodes';
 type CalendarTextFilterKey = Exclude<keyof CalendarFilters, CalendarListFilterKey>;
 
 const TEXT_FILTER_KEYS: CalendarTextFilterKey[] = [
@@ -9,14 +9,10 @@ const TEXT_FILTER_KEYS: CalendarTextFilterKey[] = [
   'orderQuery',
   'clientQuery',
   'materialName',
-  'millingTypeName',
   'paymentStatusName',
 ];
 
-const LIST_FILTER_KEYS: CalendarListFilterKey[] = ['orderStatusNames', 'millingKinds', 'productionStageCodes'];
-
-/** The milling captions of the calendar card, in the order of the filter. */
-export const CALENDAR_MILLING_KINDS: readonly CalendarMillingKind[] = ['Модерн', 'Фрезеровка', 'Выборка'];
+const LIST_FILTER_KEYS: CalendarListFilterKey[] = ['orderStatusNames', 'millingTypeNames', 'productionStageCodes'];
 
 const normalize = (value: unknown) => String(value ?? '').trim().toLowerCase();
 
@@ -53,12 +49,6 @@ const detailMillingNames = (order: CalendarOrder) =>
     .map((detail) => detail.milling_type?.milling_type_name)
     .filter(Boolean);
 
-/** What the card shows as its milling, as a filter option. */
-export const calendarMillingKinds = (order: CalendarOrder): CalendarMillingKind[] => {
-  const shown = normalize(getMillingDisplayValue(order.order_details));
-  return CALENDAR_MILLING_KINDS.filter((kind) => shown === normalize(kind));
-};
-
 /** The production stages of the card's bottom strip as filter options, in its order: «О — Отрисован». */
 export const calendarStageOptions = (display: ProductionWorkflowDisplay | undefined): CalendarFilterOption[] =>
   [...new Set([...(display?.displayOrderCodes ?? []), ...Object.keys(display?.codeToName ?? {})])]
@@ -79,8 +69,8 @@ export const cleanCalendarFilters = (filters: CalendarFilters): CalendarFilters 
   }
   const statuses = (filters.orderStatusNames ?? []).map((name) => name.trim()).filter(Boolean);
   if (statuses.length > 0) next.orderStatusNames = [...new Set(statuses)];
-  const kinds = CALENDAR_MILLING_KINDS.filter((kind) => filters.millingKinds?.includes(kind));
-  if (kinds.length > 0) next.millingKinds = kinds;
+  const millings = (filters.millingTypeNames ?? []).map((name) => name.trim()).filter(Boolean);
+  if (millings.length > 0) next.millingTypeNames = [...new Set(millings)];
   const stages = (filters.productionStageCodes ?? []).map((code) => code.trim()).filter(Boolean);
   if (stages.length > 0) next.productionStageCodes = [...new Set(stages)];
   return next;
@@ -123,11 +113,10 @@ export const matchesCalendarFilters = (
     }
   }
 
-  if (hasValue(filters.millingTypeName)) {
-    const millingMatches = detailMillingNames(order).some((name) =>
-      includesNormalized(name, filters.millingTypeName),
-    );
-    if (!millingMatches) return false;
+  // The milling types of the details themselves, not the caption of the card: any of the chosen ones
+  if (hasValue(filters.millingTypeNames)) {
+    const millings = detailMillingNames(order);
+    if (!filters.millingTypeNames?.some((chosen) => millings.some((name) => equalsNormalized(name, chosen)))) return false;
   }
 
   if (hasValue(filters.paymentStatusName) && !equalsNormalized(order.payment_status_name, filters.paymentStatusName)) {
@@ -137,11 +126,6 @@ export const matchesCalendarFilters = (
   if (hasValue(filters.orderStatusNames)
     && !filters.orderStatusNames?.some((name) => hasValue(name) && equalsNormalized(order.order_status_name, name))) {
     return false;
-  }
-
-  if (hasValue(filters.millingKinds)) {
-    const kinds = calendarMillingKinds(order);
-    if (!filters.millingKinds?.some((kind) => kinds.includes(kind))) return false;
   }
 
   if (hasValue(filters.productionStageCodes)

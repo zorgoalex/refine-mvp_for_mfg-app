@@ -65,12 +65,12 @@ describe('calendar filters integration', () => {
     expect(board).toContain('name="orderQuery"');
     expect(board).toContain('name="clientQuery"');
     expect(board).toContain('name="materialName"');
-    expect(board).toContain('name="millingTypeName"');
+    expect(board).not.toContain('Вид фрезеровки');
     expect(board).toContain('name="paymentStatusName"');
     expect(board).toMatch(/name="orderStatusNames"[^<]*<Select\s+mode="multiple"/);
-    expect(board).toMatch(/canFilterByMillingKind = !packerMode && .*can\('references\.view', currentUser\)/);
-    expect(board).toMatch(/\{canFilterByMillingKind && \(\s*<Col[^>]*>\s*<Form\.Item name="millingKinds"/);
-    expect(board).toMatch(/name="millingKinds"[^<]*<Select\s+mode="multiple"/);
+    expect(board).toMatch(/canFilterByMilling = !packerMode && .*can\('references\.view', currentUser\)/);
+    expect(board).toMatch(/\{canFilterByMilling && \(\s*<Col[^>]*>\s*<Form\.Item name="millingTypeNames" label="Фрезеровка"/);
+    expect(board).toMatch(/name="millingTypeNames"[^<]*<Select\s+mode="multiple"[^<]*options=\{millingTypeOptions\}/);
     expect(board).toContain('Применить');
     expect(board).toContain('Сбросить');
   });

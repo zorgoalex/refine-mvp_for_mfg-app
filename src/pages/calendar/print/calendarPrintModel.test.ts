@@ -43,8 +43,8 @@ describe('calendar print sheets', () => {
     const filters = { clientQuery: 'Иванов', paymentStatusName: 'Не оплачен', quickSearch: ' ' };
     expect(calendarPrintFilterLine(filters, true, false)).toBe('Только производство · Клиент: Иванов');
     expect(calendarPrintFilterLine(filters, false, true)).toBe('Все заказы · Клиент: Иванов · Оплата: Не оплачен');
-    expect(calendarPrintFilterLine({ orderStatusNames: ['Выдан', 'Завершен'], millingKinds: ['Выборка'] }, false, false))
-      .toBe('Все заказы · Статус: Выдан, Завершен · Вид фрезеровки: Выборка');
+    expect(calendarPrintFilterLine({ orderStatusNames: ['Выдан', 'Завершен'], millingTypeNames: ['выборка арка', 'модерн'] }, false, false))
+      .toBe('Все заказы · Статус: Выдан, Завершен · Фрезеровка: выборка арка, модерн');
     expect(calendarPrintFilterLine({ productionStageCodes: ['drawn', 'gone'] }, false, false, { drawn: 'Отрисован' }))
       .toBe('Все заказы · Производственный статус: Отрисован, —');
     expect(calendarPrintStamp(new Date(2026, 9, 29, 9, 5))).toBe('29.10.2026 09:05');

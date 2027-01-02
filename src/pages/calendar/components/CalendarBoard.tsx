@@ -75,7 +75,7 @@ import {
   isPackerUser,
 } from '../../../utils/packerStatusAccess';
 import { useOrderFinancialVisibility } from '../../../hooks/useOrderFinancialVisibility';
-import { CALENDAR_MILLING_KINDS, calendarStageOptions, cleanCalendarFilters } from '../utils/calendarFilters';
+import { calendarStageOptions, cleanCalendarFilters } from '../utils/calendarFilters';
 import { can } from '../../../utils/permissions';
 import { isTabletTier, useDeviceTier } from '../../../hooks/useDeviceTier';
 
@@ -95,7 +95,6 @@ interface MobileCalendarDisclosureProps {
   onToggle: () => void;
 }
 
-const MILLING_KIND_OPTIONS = CALENDAR_MILLING_KINDS.map((kind) => ({ label: kind, value: kind }));
 
 export type CalendarContextSubmenuDirection = 'right' | 'left';
 
@@ -336,7 +335,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
   // Hooks для статусов и их обновления
   const currentUser = authSession.getUser();
   const packerMode = isPackerUser(currentUser);
-  const canFilterByMillingKind = !packerMode && (!featureFlags.useBackendPermissions || can('references.view', currentUser));
+  const canFilterByMilling = !packerMode && (!featureFlags.useBackendPermissions || can('references.view', currentUser));
   const { canViewFinancials } = useOrderFinancialVisibility(currentUser);
   const { support: calendarSendSupport, minIntervalMinutes: calendarSendInterval } = useCalendarSendSupport();
   const dayMenuAvailable = !packerMode && calendarSendSupport === 'supported';
@@ -355,10 +354,9 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
     orderQuery,
     clientQuery,
     materialName,
-    millingTypeName,
     paymentStatusName,
     orderStatusNames,
-    millingKinds,
+    millingTypeNames,
     productionStageCodes,
   } = filters;
   const stageOptions = useMemo(() => calendarStageOptions(productionWorkflowDisplay), [productionWorkflowDisplay]);
@@ -369,10 +367,9 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       orderQuery,
       clientQuery,
       materialName,
-      millingTypeName,
       paymentStatusName,
       orderStatusNames,
-      millingKinds,
+      millingTypeNames,
       productionStageCodes,
     });
   }, [
@@ -380,8 +377,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
     filterForm,
     filtersOpen,
     materialName,
-    millingKinds,
-    millingTypeName,
+    millingTypeNames,
     orderQuery,
     orderStatusNames,
     paymentStatusName,
@@ -393,7 +389,7 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
     onFiltersChange({
       ...cleanCalendarFilters({ ...filters, ...patch }),
       ...(filters.orderStatusNames && { orderStatusNames: filters.orderStatusNames }),
-      ...(filters.millingKinds && { millingKinds: filters.millingKinds }),
+      ...(filters.millingTypeNames && { millingTypeNames: filters.millingTypeNames }),
       ...(filters.productionStageCodes && { productionStageCodes: filters.productionStageCodes }),
     });
   }, [filters, onFiltersChange]);
@@ -408,10 +404,9 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
       orderQuery: values.orderQuery,
       clientQuery: values.clientQuery,
       materialName: values.materialName,
-      millingTypeName: values.millingTypeName,
       paymentStatusName: values.paymentStatusName,
       orderStatusNames: values.orderStatusNames,
-      millingKinds: values.millingKinds,
+      millingTypeNames: values.millingTypeNames,
       productionStageCodes: values.productionStageCodes,
     }));
   }, [filters.quickSearch, onFiltersChange]);
@@ -1294,26 +1289,15 @@ const CalendarBoard: React.FC<CalendarBoardProps> = ({
                   />
                 </Form.Item>
               </Col>
-              <Col xs={24} sm={12} md={8} lg={4}>
-                <Form.Item name="millingTypeName" label="Фрезеровка">
-                  <Select
-                    allowClear
-                    showSearch
-                    placeholder="Фрезеровка"
-                    options={millingTypeOptions}
-                    filterOption={selectFilterOption}
-                  />
-                </Form.Item>
-              </Col>
-              {/* Without the order details (packer) or the milling reference every kind would give an empty board */}
-              {canFilterByMillingKind && (
+              {/* Without the order details (packer) or the milling reference every choice would give an empty board */}
+              {canFilterByMilling && (
                 <Col xs={24} sm={12} md={8} lg={4}>
-                  <Form.Item name="millingKinds" label="Вид фрезеровки">
+                  <Form.Item name="millingTypeNames" label="Фрезеровка">
                     <Select
                       mode="multiple"
                       allowClear
-                      placeholder="Как на карточке"
-                      options={MILLING_KIND_OPTIONS}
+                      placeholder="Есть деталь с фрезеровкой"
+                      options={millingTypeOptions}
                       filterOption={selectFilterOption}
                     />
                   </Form.Item>

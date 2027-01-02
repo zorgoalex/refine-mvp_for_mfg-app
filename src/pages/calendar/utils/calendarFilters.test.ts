@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { CalendarOrder } from '../types/calendar';
 import {
   applyCalendarFilters,
-  calendarMillingKinds,
   calendarStageOptions,
   cleanCalendarFilters,
   getCalendarActiveFilterCount,
@@ -46,7 +45,7 @@ describe('calendarFilters', () => {
       orderQuery: 'ФК26',
       clientQuery: 'клиент',
       materialName: 'дуб',
-      millingTypeName: 'выборка',
+      millingTypeNames: ['выборка'],
       paymentStatusName: 'Частично оплачено',
       orderStatusNames: ['В работе'],
     })).toBe(true);
@@ -119,24 +118,24 @@ describe('calendarFilters', () => {
   ];
   const ids = (filters: Parameters<typeof applyCalendarFilters>[1]) => applyCalendarFilters(board, filters).map((row) => row.order_id);
 
-  it('milling kinds are what the card shows, one or several at once; neoclassic is «Выборка»', () => {
-    expect(board.map(calendarMillingKinds)).toEqual([['Модерн'], ['Фрезеровка'], ['Выборка'], ['Выборка'], []]);
-    expect(ids({ millingKinds: ['Модерн'] })).toEqual([1]);
-    expect(ids({ millingKinds: ['Выборка'] })).toEqual([3, 4]);
-    expect(ids({ millingKinds: ['Модерн', 'Фрезеровка'] })).toEqual([1, 2]);
-    expect(ids({ millingKinds: [] })).toEqual([1, 2, 3, 4, 5]);
+  it('milling types are those of the details, not the caption of the card: any of the chosen ones, by the exact name', () => {
+    expect(ids({ millingTypeNames: ['модерн'] })).toEqual([1, 2, 3, 4]);
+    expect(ids({ millingTypeNames: ['неоклассика'] })).toEqual([4]);
+    expect(ids({ millingTypeNames: ['Лапша-птичка', 'выборка-2ступени'] })).toEqual([2, 3]);
+    expect(ids({ millingTypeNames: ['выборка'] })).toEqual([]);
+    expect(ids({ millingTypeNames: [] })).toEqual([1, 2, 3, 4, 5]);
   });
 
-  it('several statuses at once, combined with the milling kinds', () => {
+  it('several statuses at once, combined with the milling types', () => {
     expect(ids({ orderStatusNames: ['Запланирован', 'Готов к выдаче'] })).toEqual([1, 4, 5]);
-    expect(ids({ orderStatusNames: ['В производстве'], millingKinds: ['Выборка', 'Модерн'] })).toEqual([3]);
-    expect(ids({ orderStatusNames: ['Запланирован'], millingKinds: ['Выборка'] })).toEqual([]);
+    expect(ids({ orderStatusNames: ['В производстве'], millingTypeNames: ['выборка-2ступени', 'неоклассика'] })).toEqual([3]);
+    expect(ids({ orderStatusNames: ['Запланирован'], millingTypeNames: ['неоклассика'] })).toEqual([]);
   });
 
   it('empty lists are no filter; a list counts as one active filter', () => {
-    expect(cleanCalendarFilters({ orderStatusNames: [' '], millingKinds: [] })).toEqual({});
-    const cleaned = cleanCalendarFilters({ orderStatusNames: ['Выдан', ' Выдан '], millingKinds: ['Выборка', 'Модерн'] });
-    expect(cleaned).toEqual({ orderStatusNames: ['Выдан'], millingKinds: ['Модерн', 'Выборка'] });
+    expect(cleanCalendarFilters({ orderStatusNames: [' '], millingTypeNames: [] })).toEqual({});
+    const cleaned = cleanCalendarFilters({ orderStatusNames: ['Выдан', ' Выдан '], millingTypeNames: ['неоклассика', ' неоклассика '] });
+    expect(cleaned).toEqual({ orderStatusNames: ['Выдан'], millingTypeNames: ['неоклассика'] });
     expect(getCalendarActiveFilterCount(cleaned)).toBe(2);
   });
 

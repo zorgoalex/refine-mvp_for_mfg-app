@@ -82,10 +82,9 @@ const FILTER_LABELS: Array<[keyof CalendarFilters, string]> = [
   ['orderQuery', 'Заказ'],
   ['clientQuery', 'Клиент'],
   ['materialName', 'Материал'],
-  ['millingTypeName', 'Фрезеровка'],
   ['paymentStatusName', 'Оплата'],
   ['orderStatusNames', 'Статус'],
-  ['millingKinds', 'Вид фрезеровки'],
+  ['millingTypeNames', 'Фрезеровка'],
   ['productionStageCodes', 'Производственный статус'],
 ];
 

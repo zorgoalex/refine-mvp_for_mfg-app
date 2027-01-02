@@ -121,6 +121,8 @@ export const useCalendarData = (
   // Загружаем справочник milling_types
   const { data: millingTypesData } = useList({
     resource: 'milling_types',
+    // Отключённые типы остаются у старых заказов: их названия нужны карточкам и фильтру
+    filters: [{ field: 'is_active', operator: 'in', value: [true, false] }],
     pagination: { pageSize: 1000 },
     queryOptions: { staleTime: 60000 },
   });
